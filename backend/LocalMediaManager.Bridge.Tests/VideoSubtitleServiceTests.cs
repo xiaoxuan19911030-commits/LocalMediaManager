@@ -223,6 +223,231 @@ public sealed class VideoSubtitleServiceTests : IDisposable
         Assert.False(File.Exists(Path.Combine(imageRoot, "SSIS-108", "subtitles", "custom.chs-2.srt")));
     }
 
+    [Fact]
+    public async Task AutoManageSubtitles_RespectsDefaultOffCopyDeduplicationMultiPartOrderingAndMoveSafety()
+    {
+        Directory.CreateDirectory(root);
+        await DatabaseUpgradeRunner.InitializeFreshAsync(root);
+        string dbPath = Path.Combine(root, "data", "LocalMediaManager.db");
+        string videoDir = Path.Combine(root, "Library");
+        string sharedDir = Path.Combine(root, "Shared");
+        string imageRoot = Path.Combine(root, "MediaStorage");
+        Directory.CreateDirectory(videoDir);
+        Directory.CreateDirectory(sharedDir);
+        Directory.CreateDirectory(imageRoot);
+
+        string cd1Path = Path.Combine(videoDir, "SSIS-200-CD1.mp4");
+        string cd2Path = Path.Combine(videoDir, "SSIS-200-CD2.mp4");
+        string abpPath = Path.Combine(videoDir, "ABP-300.mp4");
+        string sharedA = Path.Combine(sharedDir, "ABC-101.mp4");
+        string sharedB = Path.Combine(sharedDir, "DEF-202.mp4");
+        await File.WriteAllBytesAsync(cd1Path, new byte[64]);
+        await File.WriteAllBytesAsync(cd2Path, new byte[64]);
+        await File.WriteAllBytesAsync(abpPath, new byte[64]);
+        await File.WriteAllBytesAsync(sharedA, new byte[64]);
+        await File.WriteAllBytesAsync(sharedB, new byte[64]);
+
+        string cd1Sub = Path.Combine(videoDir, "SSIS-200-CD1.chs.srt");
+        string cd2Sub = Path.Combine(videoDir, "SSIS-200-CD2.chs.srt");
+        string abpSub = Path.Combine(videoDir, "[Team]ABP-300.ass");
+        string sharedSub = Path.Combine(sharedDir, "ABC-101_DEF-202.srt");
+        await File.WriteAllTextAsync(cd1Sub, "1\n00:00:01,000 --> 00:00:02,000\nCD1\n");
+        await File.WriteAllTextAsync(cd2Sub, "1\n00:00:01,000 --> 00:00:02,000\nCD2\n");
+        await File.WriteAllTextAsync(abpSub, "[Script Info]\n[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,ABP\n");
+        await File.WriteAllTextAsync(sharedSub, "1\n00:00:01,000 --> 00:00:02,000\nShared\n");
+
+        string now = DateTimeOffset.UtcNow.ToString("O");
+        await using (var conn = new SqliteConnection($"Data Source={dbPath}"))
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                UPDATE AppSettings SET ValueJson=$imgRoot WHERE Key='mediaStorage.rootPath';
+                INSERT INTO Libraries(Id, Name, LibraryType, IsEnabled, CreatedAt, UpdatedAt) VALUES(1, 'Main', 'Standard', 1, $now, $now);
+                INSERT INTO Movies(Id, Code, Title, DurationSeconds, IsScraped, ScrapeStatus, CreatedAt, UpdatedAt, ImportedAt)
+                VALUES(701, 'SSIS-200', 'MultiPart', 120, 1, 'Complete', $now, $now, $now),
+                      (702, 'ABP-300', 'CodeSub', 120, 1, 'Complete', $now, $now, $now),
+                      (703, 'ABC-101', 'SharedA', 120, 1, 'Complete', $now, $now, $now),
+                      (704, 'DEF-202', 'SharedB', 120, 1, 'Complete', $now, $now, $now);
+                INSERT INTO MediaFiles(Id, MovieId, LibraryId, FilePath, NormalizedPath, FileName, Extension, FileSize, MediaType, SourceType, IsPrimary, PartIndex, ExistsState, DurationSeconds, LastSeenAt, CreatedAt, UpdatedAt)
+                VALUES(801, 701, 1, $cd1, $cd1Norm, 'SSIS-200-CD1.mp4', '.mp4', 64, 'Video', 'Local', 1, 1, 'Present', 120, $now, $now, $now),
+                      (802, 701, 1, $cd2, $cd2Norm, 'SSIS-200-CD2.mp4', '.mp4', 64, 'Video', 'Local', 0, 2, 'Present', 120, $now, $now, $now),
+                      (803, 702, 1, $abp, $abpNorm, 'ABP-300.mp4', '.mp4', 64, 'Video', 'Local', 1, NULL, 'Present', 120, $now, $now, $now),
+                      (804, 703, 1, $shA, $shANorm, 'ABC-101.mp4', '.mp4', 64, 'Video', 'Local', 1, NULL, 'Present', 120, $now, $now, $now),
+                      (805, 704, 1, $shB, $shBNorm, 'DEF-202.mp4', '.mp4', 64, 'Video', 'Local', 1, NULL, 'Present', 120, $now, $now, $now);
+                """;
+            cmd.Parameters.AddWithValue("$imgRoot", JsonSerializer.Serialize(imageRoot));
+            cmd.Parameters.AddWithValue("$cd1", cd1Path);
+            cmd.Parameters.AddWithValue("$cd1Norm", cd1Path.ToLowerInvariant());
+            cmd.Parameters.AddWithValue("$cd2", cd2Path);
+            cmd.Parameters.AddWithValue("$cd2Norm", cd2Path.ToLowerInvariant());
+            cmd.Parameters.AddWithValue("$abp", abpPath);
+            cmd.Parameters.AddWithValue("$abpNorm", abpPath.ToLowerInvariant());
+            cmd.Parameters.AddWithValue("$shA", sharedA);
+            cmd.Parameters.AddWithValue("$shANorm", sharedA.ToLowerInvariant());
+            cmd.Parameters.AddWithValue("$shB", sharedB);
+            cmd.Parameters.AddWithValue("$shBNorm", sharedB.ToLowerInvariant());
+            cmd.Parameters.AddWithValue("$now", now);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        SqliteConnection.ClearAllPools();
+
+        var mediaStorage = new MediaStoragePathResolver(dbPath, root);
+        var locator = new FfmpegLocator(dbPath, root, searchEnvironmentPath: false);
+        var ffmpegSettings = new FfmpegPluginSettingsService(dbPath, locator);
+        var tickets = new ResourceAccessTicketService();
+        var subtitleService = new VideoSubtitleService(dbPath, locator, ffmpegSettings, tickets, mediaStorage);
+
+        // 1. Default disabled does nothing
+        SubtitleAutoManageSummary disabledSummary = await subtitleService.AutoManageSidecarSubtitlesForLibrariesAsync([1], CancellationToken.None);
+        Assert.Equal(0, disabledSummary.Copied);
+        Assert.Equal(0, disabledSummary.Moved);
+        Assert.False(Directory.Exists(Path.Combine(imageRoot, "SSIS-200", "subtitles")));
+
+        // 2. Enable copy mode via SettingsSaveCoordinator
+        var coordinator = new SettingsSaveCoordinator(dbPath, root, Path.Combine(root, "legacy.db"),
+            new MetadataProviderSettingsService(dbPath), new NfoService(dbPath, mediaStorage),
+            new PlaybackSettingsService(dbPath, Path.Combine(root, "legacy.db")));
+        UnifiedSettingsDto current = await coordinator.ReadAsync();
+        await coordinator.SaveAsync(current with {
+            MediaStorage = current.MediaStorage with {
+                RootPath = imageRoot,
+                SubtitleAutoManageEnabled = true,
+                SubtitleAutoManageMode = "copy",
+            },
+        });
+
+        SubtitleAutoManageSummary copySummary = await subtitleService.AutoManageSidecarSubtitlesForLibrariesAsync([1], CancellationToken.None);
+        Assert.Equal(5, copySummary.Copied);
+        Assert.Equal(0, copySummary.Moved);
+        Assert.Equal(0, copySummary.Failed);
+        Assert.True(File.Exists(cd1Sub));
+        Assert.True(File.Exists(abpSub));
+        Assert.True(File.Exists(Path.Combine(imageRoot, "SSIS-200", "subtitles", "SSIS-200-CD1.chs.srt")));
+        Assert.True(File.Exists(Path.Combine(imageRoot, "SSIS-200", "subtitles", "SSIS-200-CD2.chs.srt")));
+        Assert.True(File.Exists(Path.Combine(imageRoot, "ABP-300", "subtitles", "[Team]ABP-300.ass")));
+
+        // Second copy run skips identical managed files without creating -2 copies
+        SubtitleAutoManageSummary secondCopy = await subtitleService.AutoManageSidecarSubtitlesForLibrariesAsync([1], CancellationToken.None);
+        Assert.Equal(0, secondCopy.Copied);
+        Assert.Equal(5, secondCopy.Skipped);
+        Assert.DoesNotContain(Directory.GetFiles(Path.Combine(imageRoot, "ABP-300", "subtitles")), f => f.Contains("-2."));
+
+        // ListAsync deduplicates identical sidecar+managed and prioritizes matching part first
+        VideoSubtitleListDto cd2List = await subtitleService.ListAsync(701, 802, CancellationToken.None);
+        Assert.Equal(2, cd2List.Items.Count);
+        Assert.Equal("SSIS-200-CD2.chs.srt", cd2List.Items[0].FileName);
+        Assert.Equal("managed", cd2List.Items[0].Source);
+        Assert.Equal("SSIS-200-CD1.chs.srt", cd2List.Items[1].FileName);
+
+        // 3. Switch to move mode -> deletes unique sidecars, preserves shared multi-movie sidecar, preserves 字幕 tag
+        UnifiedSettingsDto reloaded = await coordinator.ReadAsync();
+        await coordinator.SaveAsync(reloaded with {
+            MediaStorage = reloaded.MediaStorage with {
+                SubtitleAutoManageEnabled = true,
+                SubtitleAutoManageMode = "move",
+            },
+        });
+
+        SubtitleAutoManageSummary moveSummary = await subtitleService.AutoManageSidecarSubtitlesForLibrariesAsync([1], CancellationToken.None);
+        Assert.Equal(3, moveSummary.Moved);
+        Assert.Equal(0, moveSummary.Failed);
+        Assert.False(File.Exists(cd1Sub));
+        Assert.False(File.Exists(cd2Sub));
+        Assert.False(File.Exists(abpSub));
+        Assert.True(File.Exists(sharedSub)); // Shared across ABC-101 and DEF-202 must stay untouched
+
+        // Managed copy still works after sidecar removal
+        VideoSubtitleListDto abpTracks = await subtitleService.ListAsync(702, 803, CancellationToken.None);
+        Assert.Single(abpTracks.Items);
+        Assert.Equal("[Team]ABP-300.ass", abpTracks.Items[0].FileName);
+
+        // FilenameSuffixTagService backfill still preserves 字幕 tag from managed subtitles
+        await using (var conn = new SqliteConnection($"Data Source={dbPath}"))
+        {
+            await conn.OpenAsync();
+            await using var clearCmd = conn.CreateCommand();
+            clearCmd.CommandText = "DELETE FROM MovieTags WHERE MovieId=702";
+            await clearCmd.ExecuteNonQueryAsync();
+        }
+        SqliteConnection.ClearAllPools();
+        await FilenameSuffixTagService.BackfillAllMoviesAsync(dbPath);
+        await using (var conn = new SqliteConnection($"Data Source={dbPath}"))
+        {
+            await conn.OpenAsync();
+            await using var q = conn.CreateCommand();
+            q.CommandText = "SELECT COUNT(*) FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.MovieId=702 AND t.Name='字幕'";
+            Assert.Equal(1L, Convert.ToInt64(await q.ExecuteScalarAsync()));
+        }
+    }
+
+    [Fact]
+    public async Task LibraryWorkflowServiceScan_AutoManagesSidecarSubtitlesForExistingAndNewlyImportedMovies()
+    {
+        Directory.CreateDirectory(root);
+        await DatabaseUpgradeRunner.InitializeFreshAsync(root);
+        string dbPath = Path.Combine(root, "data", "LocalMediaManager.db");
+        string mediaDir = Path.Combine(root, "ScanLib");
+        string imageRoot = Path.Combine(root, "MediaStorage");
+        Directory.CreateDirectory(mediaDir);
+        Directory.CreateDirectory(imageRoot);
+
+        string video1 = Path.Combine(mediaDir, "CAWD-500.mp4");
+        string sub1 = Path.Combine(mediaDir, "CAWD-500.chs.srt");
+        await File.WriteAllBytesAsync(video1, new byte[4096]);
+        await File.WriteAllTextAsync(sub1, "1\n00:00:01,000 --> 00:00:03,000\n首扫字幕\n");
+
+        var mediaStorage = new MediaStoragePathResolver(dbPath, root);
+        var locator = new FfmpegLocator(dbPath, root, searchEnvironmentPath: false);
+        var ffmpegSettings = new FfmpegPluginSettingsService(dbPath, locator);
+        var tickets = new ResourceAccessTicketService();
+        var coordinator = new SettingsSaveCoordinator(dbPath, root, Path.Combine(root, "legacy.db"),
+            new MetadataProviderSettingsService(dbPath), new NfoService(dbPath, mediaStorage),
+            new PlaybackSettingsService(dbPath, Path.Combine(root, "legacy.db")));
+        UnifiedSettingsDto initialSettings = await coordinator.ReadAsync();
+        await coordinator.SaveAsync(initialSettings with {
+            Scan = new ScanSettingsDto(0),
+            MediaStorage = initialSettings.MediaStorage with {
+                RootPath = imageRoot,
+                SubtitleAutoManageEnabled = false,
+            },
+        });
+
+        var subtitleService = new VideoSubtitleService(dbPath, locator, ffmpegSettings, tickets, mediaStorage);
+        var libraryService = new LibraryWorkflowService(dbPath, new MovieNumberExtractor(FindMovieNumberRules()), subtitleService: subtitleService);
+        LibraryMutationResult lib = await libraryService.CreateLibraryAsync(new("ScanSub", null, true, [new(mediaDir)], nameof(LibraryType.Standard)));
+
+        // First scan with auto-manage OFF imports movie without copying subtitle
+        ScanLaunchResult scan1 = await libraryService.StartScanAsync(lib.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await libraryService.RunQueuedScanForTestsAsync(scan1.TaskId));
+        Assert.False(File.Exists(Path.Combine(imageRoot, "CAWD-500", "subtitles", "CAWD-500.chs.srt")));
+
+        // Turn ON copy mode and rescan even though video file is unchanged
+        UnifiedSettingsDto updated = await coordinator.ReadAsync();
+        await coordinator.SaveAsync(updated with {
+            MediaStorage = updated.MediaStorage with {
+                RootPath = imageRoot,
+                SubtitleAutoManageEnabled = true,
+                SubtitleAutoManageMode = "copy",
+            },
+        });
+
+        ScanLaunchResult scan2 = await libraryService.StartScanAsync(lib.Id, new(FullScan: false, AutoSync: false));
+        Assert.True(await libraryService.RunQueuedScanForTestsAsync(scan2.TaskId));
+        Assert.True(File.Exists(Path.Combine(imageRoot, "CAWD-500", "subtitles", "CAWD-500.chs.srt")));
+        Assert.True(File.Exists(sub1));
+    }
+
+    private static string FindMovieNumberRules()
+    {
+        for (DirectoryInfo? current = new(AppContext.BaseDirectory); current is not null; current = current.Parent)
+        {
+            string file = Path.Combine(current.FullName, "backend", "LocalMediaManager.Bridge", "movie-number-rules.json");
+            if (File.Exists(file)) return file;
+        }
+        throw new FileNotFoundException("movie-number-rules.json");
+    }
+
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();

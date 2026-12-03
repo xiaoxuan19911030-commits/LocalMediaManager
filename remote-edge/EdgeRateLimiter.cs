@@ -74,6 +74,7 @@ public sealed class EdgeRateLimiter
         || path.StartsWith("/api/actors/", StringComparison.OrdinalIgnoreCase) && path.EndsWith("/image", StringComparison.OrdinalIgnoreCase)
         || path.StartsWith("/api/videos/", StringComparison.OrdinalIgnoreCase) &&
             (path.EndsWith("/stream", StringComparison.OrdinalIgnoreCase)
+             || path.Contains("/stream/hls/", StringComparison.OrdinalIgnoreCase)
              || path.EndsWith("/stream-ticket", StringComparison.OrdinalIgnoreCase)
              || path.Contains("/images", StringComparison.OrdinalIgnoreCase));
 

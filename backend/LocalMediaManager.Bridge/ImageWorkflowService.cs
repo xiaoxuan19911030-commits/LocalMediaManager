@@ -1534,6 +1534,26 @@ public sealed class ImageGenerationTaskService(
                 }
             }
         }
+        if (retained.Count == 0 && noPersonIndices.Count > 0)
+        {
+            noPersonIndices.Sort((leftIdx, rightIdx) => candidates[rightIdx].Score.CompareTo(candidates[leftIdx].Score));
+            foreach (int idx in noPersonIndices)
+            {
+                if (retained.Count >= desired) break;
+                ScreenshotCandidate c = candidates[idx];
+                bool isDup = settings.FilterDuplicateFrames && retained.Any(item => ScreenshotQualityAnalyzer.IsNearDuplicate(item.Quality, c.Quality));
+                if (isDup) continue;
+                int minDist = retained.Count == 0 ? 64 : retained.Min(item => ScreenshotQualityAnalyzer.HashDistance(item.Quality.PerceptualHash, c.Quality.PerceptualHash));
+                ScreenshotCandidate updated = c with { DuplicateDistance = minDist };
+                candidates[idx] = updated;
+                retained.Add(updated);
+                rescuedIndices.Add(idx);
+            }
+            if (retained.Count > 0)
+            {
+                await logs.WriteAsync(taskId, "Warning", $"当前影片未检测到人物或人脸画面，已自动降级保留 {retained.Count} 张基础画质最佳截图。", token);
+            }
+        }
         foreach (int idx in noPersonIndices)
         {
             if (rescuedIndices.Contains(idx)) continue;

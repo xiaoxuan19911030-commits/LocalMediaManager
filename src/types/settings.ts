@@ -70,6 +70,8 @@ export interface MediaStorageSettings {
   movieFolderTemplate: string
   fileNameTemplate: string
   usingFallbackDefault?: boolean
+  subtitleAutoManageEnabled?: boolean
+  subtitleAutoManageMode?: 'copy' | 'move'
 }
 export interface UnifiedSettings {
   amane?: AmaneSettings

@@ -471,6 +471,20 @@ export default function HomePage() {
       description="检测到当前还没有任何媒体库，按顺序完成以下几步即可开始管理影片。"
       action={<Button size="small" variant="text" onClick={dismissOnboarding}>暂时隐藏</Button>}
     >
+      {needFnosQuickAuth && (
+        <Alert
+          severity="info"
+          variant="outlined"
+          sx={{ mb: 1.5, borderColor: 'primary.main', bgcolor: 'action.hover', alignItems: 'center' }}
+          action={
+            <Button size="small" variant="contained" disabled={authorizingFnos} startIcon={<FolderRoundedIcon/>} onClick={() => void handleFnosQuickAuthorize()}>
+              {authorizingFnos ? '授权挂载中…' : '立即授权媒体目录'}
+            </Button>
+          }
+        >
+          第一步请先授权 NAS 媒体根目录：授权顶层媒体文件夹后（约 10～20 秒自动同步挂载），再完成以下配置与建库扫描。
+        </Alert>
+      )}
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' }, gap: 1.25 }}>
         <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
           <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 1 · 媒体资源目录</Typography>
@@ -492,7 +506,7 @@ export default function HomePage() {
             前往插件与网络
           </Button>
         </Paper>
-        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1, ...(needFnosQuickAuth ? { borderColor: 'primary.main', boxShadow: 1 } : {}) }}>
           <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 3 · {needFnosQuickAuth ? '授权并建库' : '新建媒体库'}</Typography>
           <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>{needFnosQuickAuth ? '应用内一键授权媒体目录' : '选择视频目录并选型'}</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>

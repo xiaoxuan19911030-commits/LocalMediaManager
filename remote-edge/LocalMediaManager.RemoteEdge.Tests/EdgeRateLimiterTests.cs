@@ -41,6 +41,8 @@ public sealed class EdgeRateLimiterTests
 
     [Theory]
     [InlineData("/api/videos/9/stream", EdgeRateLimitCategory.Media)]
+    [InlineData("/api/videos/9/stream/hls/seg-0.m4s", EdgeRateLimitCategory.Media)]
+    [InlineData("/api/videos/9/stream/hls/index.m3u8", EdgeRateLimitCategory.Media)]
     [InlineData("/api/videos/9/stream-ticket", EdgeRateLimitCategory.Media)]
     [InlineData("/api/resources/image/9/image-ticket", EdgeRateLimitCategory.Media)]
     [InlineData("/api/videos/9/play-source", EdgeRateLimitCategory.GeneralApi)]

@@ -610,6 +610,77 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
         Assert.True(ok.Settings.Playback.UseSystemDefault);
     }
 
+    [Fact]
+    public async Task SubtitleAutoManageDefaultsOffWithCopyModeAndMigratesManagedSubtitlesWithRoot()
+    {
+        UnifiedSettingsDto fresh = await coordinator.ReadAsync();
+        Assert.False(fresh.MediaStorage.SubtitleAutoManageEnabled);
+        Assert.Equal("copy", fresh.MediaStorage.SubtitleAutoManageMode);
+
+        string oldRoot = fresh.MediaStorage.RootPath;
+        string managedSubDir = Path.Combine(oldRoot, "SSIS-777", "subtitles");
+        Directory.CreateDirectory(managedSubDir);
+        string oldSubPath = Path.Combine(managedSubDir, "SSIS-777.chs.srt");
+        const string subContent = "1\n00:00:01,000 --> 00:00:03,000\n迁移测试\n";
+        await File.WriteAllTextAsync(oldSubPath, subContent);
+
+        UnifiedSettingsSaveResult invalidModeNormalized = await coordinator.SaveAsync(fresh with {
+            MediaStorage = fresh.MediaStorage with {
+                SubtitleAutoManageEnabled = true,
+                SubtitleAutoManageMode = "invalid-mode",
+            },
+        });
+        Assert.True(invalidModeNormalized.Settings.MediaStorage.SubtitleAutoManageEnabled);
+        Assert.Equal("copy", invalidModeNormalized.Settings.MediaStorage.SubtitleAutoManageMode);
+
+        string newRoot = Path.Combine(root, "MigratedMediaStorage");
+        Directory.CreateDirectory(newRoot);
+        UnifiedSettingsSaveResult migrated = await coordinator.SaveAsync(invalidModeNormalized.Settings with {
+            MediaStorage = invalidModeNormalized.Settings.MediaStorage with {
+                RootPath = newRoot,
+                SubtitleAutoManageMode = "move",
+            },
+        });
+        Assert.True(migrated.Settings.MediaStorage.SubtitleAutoManageEnabled);
+        Assert.Equal("move", migrated.Settings.MediaStorage.SubtitleAutoManageMode);
+
+        string migratedSubPath = Path.Combine(newRoot, "SSIS-777", "subtitles", "SSIS-777.chs.srt");
+        Assert.True(File.Exists(migratedSubPath));
+        Assert.Equal(subContent, await File.ReadAllTextAsync(migratedSubPath));
+
+        var resolver = new MediaStoragePathResolver(Database, InstallRoot);
+        MediaStorageSettingsDto resolved = await resolver.GetSettingsAsync();
+        Assert.True(resolved.SubtitleAutoManageEnabled);
+        Assert.Equal("move", resolved.SubtitleAutoManageMode);
+    }
+
+    [Fact]
+    public async Task ConfiguredImageRootOverridesDefaultMediaStorageWhenNotSaved()
+    {
+        string configuredRoot = Path.Combine(root, "ConfiguredNasMediaStorage");
+        Directory.CreateDirectory(configuredRoot);
+        await using (var conn = new SqliteConnection($"Data Source={Database}"))
+        {
+            await conn.OpenAsync();
+            await using var del = conn.CreateCommand();
+            del.CommandText = "DELETE FROM AppSettings WHERE Key = 'mediaStorage.rootPath'";
+            await del.ExecuteNonQueryAsync();
+        }
+        SqliteConnection.ClearAllPools();
+
+        var overridden = new SettingsSaveCoordinator(
+            Database,
+            InstallRoot,
+            LegacyDatabase,
+            new MetadataProviderSettingsService(Database),
+            new NfoService(Database, new MediaStoragePathResolver(Database, InstallRoot)),
+            new PlaybackSettingsService(Database, LegacyDatabase),
+            configuredImageRoot: configuredRoot);
+
+        UnifiedSettingsDto settings = await overridden.ReadAsync();
+        Assert.Equal(Path.GetFullPath(configuredRoot), Path.GetFullPath(settings.MediaStorage.RootPath));
+    }
+
     public Task DisposeAsync()
     {
         try { Directory.Delete(root, true); } catch { }

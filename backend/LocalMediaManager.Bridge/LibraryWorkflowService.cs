@@ -88,7 +88,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     ImageGenerationTaskService? imageTasks = null,
     string? allowedLibraryRoot = null,
     Action<TimeSpan>? transactionTiming = null,
-    Action? progressUpdate = null) : BackgroundService
+    Action? progressUpdate = null,
+    VideoSubtitleService? subtitleService = null) : BackgroundService
 {
     // Progress is a persisted UI hint, not a per-file journal. Real scan logs
     // showed 43 progress writes taking 26 seconds for 2694 files. Bound writes
@@ -1103,6 +1104,13 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                     if (lib.FolderErrors.Count == 0)
                         missing += await RefreshMissingStatesAsync(connection, lib.Id, lib.Candidates.Keys, scanMetrics);
                 }
+                if (subtitleService is not null && activeLibraries.Count > 0) {
+                    await RunSubtitleAutoManageAsync(
+                        connection,
+                        taskId,
+                        activeLibraries.Select(lib => lib.Id).ToArray(),
+                        control.Cancellation.Token);
+                }
             }
 
             control.Cancellation.Token.ThrowIfCancellationRequested();
@@ -1323,9 +1331,13 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             }
 
             int missing = 0;
-            using (scanMetrics.Measure("POST_PROCESSING"))
+            using (scanMetrics.Measure("POST_PROCESSING")) {
                 if (folderErrors.Count == 0)
                     missing = await RefreshMissingStatesAsync(connection, libraryId, candidates.Keys, scanMetrics);
+                if (subtitleService is not null) {
+                    await RunSubtitleAutoManageAsync(connection, taskId, [libraryId], control.Cancellation.Token);
+                }
+            }
 
             control.Cancellation.Token.ThrowIfCancellationRequested();
 
@@ -2288,6 +2300,38 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         command.CommandText = sql;
         foreach ((string name, object? value) in values) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
         return (await command.ExecuteScalarAsync())?.ToString();
+    }
+
+    private async Task RunSubtitleAutoManageAsync(
+        SqliteConnection connection,
+        long taskId,
+        IReadOnlyCollection<long> libraryIds,
+        CancellationToken token)
+    {
+        if (subtitleService is null || libraryIds.Count == 0) return;
+        try
+        {
+            SubtitleAutoManageSummary summary = await subtitleService.AutoManageSidecarSubtitlesForLibrariesAsync(libraryIds, token);
+            if (summary.Copied + summary.Moved + summary.Failed > 0)
+            {
+                await LogAsync(
+                    connection,
+                    null,
+                    taskId,
+                    summary.Failed > 0 ? "Warning" : "Info",
+                    $"外挂字幕统一托管：复制 {summary.Copied}，迁移 {summary.Moved}，跳过已托管 {summary.Skipped}，失败 {summary.Failed}。");
+                foreach (string warning in summary.Warnings.Take(3))
+                    await LogAsync(connection, null, taskId, "Warning", warning);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception error)
+        {
+            await LogAsync(connection, null, taskId, "Warning", $"外挂字幕统一托管处理异常：{error.Message}");
+        }
     }
 
     private sealed record PreviewGrant(string Operation, long EntityId, DateTimeOffset ExpiresAt);

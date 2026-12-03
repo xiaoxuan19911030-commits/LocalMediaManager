@@ -109,6 +109,11 @@ export interface WebPlaybackLaunchDetail {
   fnosHostPath?: string
   localFilePath?: string
   extension?: string
+  playbackMode?: 'direct' | 'hls-mp4-ctts' | 'hls-remux' | 'hls-transcode'
+  hlsUrl?: string
+  transcodeHlsUrl?: string
+  durationSeconds?: number
+  repairReason?: string
   queue?: WebPlaybackQueueItem[]
   queueIndex?: number
   filters?: AdvancedSearchFilters
@@ -120,7 +125,16 @@ async function dispatchBuiltInPlayback(
   url: string,
   filters: AdvancedSearchFilters,
   movieMeta?: PlayMovieMeta,
-  extras?: { fnosHostPath?: string; localFilePath?: string; extension?: string },
+  extras?: {
+    fnosHostPath?: string
+    localFilePath?: string
+    extension?: string
+    playbackMode?: 'direct' | 'hls-mp4-ctts' | 'hls-remux' | 'hls-transcode'
+    hlsUrl?: string
+    transcodeHlsUrl?: string
+    durationSeconds?: number
+    repairReason?: string
+  },
 ) {
   let displayName = movieMeta?.code?.trim() || movieMeta?.title?.trim() || ''
   let isMultiFile = movieMeta?.isMultiFile ?? Boolean(movieMeta?.queue?.length && movieMeta.queue.length > 1)
@@ -146,6 +160,11 @@ async function dispatchBuiltInPlayback(
       fnosHostPath: extras?.fnosHostPath,
       localFilePath: extras?.localFilePath,
       extension: extras?.extension,
+      playbackMode: extras?.playbackMode,
+      hlsUrl: extras?.hlsUrl,
+      transcodeHlsUrl: extras?.transcodeHlsUrl,
+      durationSeconds: extras?.durationSeconds,
+      repairReason: extras?.repairReason,
       queue: movieMeta?.queue,
       queueIndex: movieMeta?.queueIndex,
       filters,
@@ -153,7 +172,16 @@ async function dispatchBuiltInPlayback(
   }))
 }
 
-export async function resolveWebPlaybackStream(movieId: number, mediaFileId?: number): Promise<{ url: string; mediaFileId: number; fnosHostPath?: string }> {
+export async function resolveWebPlaybackStream(movieId: number, mediaFileId?: number): Promise<{
+  url: string
+  mediaFileId: number
+  fnosHostPath?: string
+  playbackMode?: 'direct' | 'hls-mp4-ctts' | 'hls-remux' | 'hls-transcode'
+  hlsUrl?: string
+  transcodeHlsUrl?: string
+  durationSeconds?: number
+  repairReason?: string
+}> {
   let source: PlaybackSource
   try { source = mediaFileId ? await bridge.playSourceFile(movieId, mediaFileId) : await bridge.playSource(movieId) } catch (error) {
     if (isConnectivityError(error)) throw new Error('Server 不可达，无法获取播放源。')
@@ -169,7 +197,16 @@ export async function resolveWebPlaybackStream(movieId: number, mediaFileId?: nu
   }
   const url = resolvePlaybackUrl(ticket.url)
   if (!url) throw new Error('Server 没有返回合法的远程播放地址。')
-  return { url, mediaFileId: resolved.mediaFileId || mediaFileId || 0, fnosHostPath: resolved.fnosHostPath }
+  return {
+    url,
+    mediaFileId: resolved.mediaFileId || mediaFileId || 0,
+    fnosHostPath: resolved.fnosHostPath,
+    playbackMode: ticket.playbackMode,
+    hlsUrl: ticket.hlsUrl ? resolvePlaybackUrl(ticket.hlsUrl) || undefined : undefined,
+    transcodeHlsUrl: ticket.transcodeHlsUrl ? resolvePlaybackUrl(ticket.transcodeHlsUrl) || undefined : undefined,
+    durationSeconds: ticket.durationSeconds,
+    repairReason: ticket.repairReason,
+  }
 }
 
 export async function playMovie(movieId: number, _filters: AdvancedSearchFilters = { query: '', sort: 'newest' }, mediaFileId?: number, movieMeta?: PlayMovieMeta) {
@@ -225,6 +262,11 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
     }, {
       fnosHostPath,
       extension: resolved.extension,
+      playbackMode: ticket.playbackMode,
+      hlsUrl: ticket.hlsUrl ? resolvePlaybackUrl(ticket.hlsUrl) || undefined : undefined,
+      transcodeHlsUrl: ticket.transcodeHlsUrl ? resolvePlaybackUrl(ticket.transcodeHlsUrl) || undefined : undefined,
+      durationSeconds: ticket.durationSeconds,
+      repairReason: ticket.repairReason,
     })
     return
   }
@@ -247,6 +289,11 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
       fnosHostPath: resolved.type === 'RemoteStream' ? resolved.fnosHostPath : undefined,
       localFilePath: resolved.type === 'LocalFile' ? resolved.path : undefined,
       extension: resolved.extension,
+      playbackMode: ticket.playbackMode,
+      hlsUrl: ticket.hlsUrl ? resolvePlaybackUrl(ticket.hlsUrl) || undefined : undefined,
+      transcodeHlsUrl: ticket.transcodeHlsUrl ? resolvePlaybackUrl(ticket.transcodeHlsUrl) || undefined : undefined,
+      durationSeconds: ticket.durationSeconds,
+      repairReason: ticket.repairReason,
     })
     return
   }

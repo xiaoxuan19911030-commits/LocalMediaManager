@@ -52,7 +52,7 @@ test('mobile UI polish prevents horizontal overflow, removes redundant top bar, 
   const actorDetail = readFileSync(resolve(root, 'src/pages/ActorDetailPage.tsx'), 'utf8')
 
   assert.match(shell, /max-height:540px\) and \(max-width:1024px\)/)
-  assert.match(shell, /preload="metadata"/)
+  assert.match(shell, /preload=\{mobileCompatMode \? 'auto' : 'metadata'\}/)
   assert.doesNotMatch(shell, /aria-label="打开菜单"/)
   assert.match(detail, /display:\s*\{\s*xs:\s*'none',\s*md:\s*'block'\s*\}/)
   assert.doesNotMatch(detail, /资料状态与文件管理/)

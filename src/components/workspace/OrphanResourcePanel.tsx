@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, LinearProgress, MenuItem, Pagination, Stack, TextField, Typography } from '@mui/material'
+import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, LinearProgress, MenuItem, Pagination, Snackbar, Stack, TextField, Typography } from '@mui/material'
 import { useNavigate } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
 import { bridge, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
@@ -89,6 +89,14 @@ export default function OrphanResourcePanel() {
     setBusy(true); setError('')
     try { await run() } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
   }
+  const feedbackRef = useRef<HTMLDivElement | null>(null)
+  const [toastMessage, setToastMessage] = useState('')
+  useEffect(() => {
+    const activeMessage = error || notice
+    if (!activeMessage) return
+    setToastMessage(activeMessage)
+    feedbackRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  }, [error, notice])
   const isConfirmedTab = classification === 'Confirmed'
   const isPossibleTab = classification === 'Possible'
   const isMissingTab = classification === 'Missing'
@@ -106,8 +114,10 @@ export default function OrphanResourcePanel() {
   }
 
   return <Stack spacing={1.5}>
-    {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
-    {notice && <Alert severity="info" onClose={() => setNotice('')}>{notice}</Alert>}
+    <Box ref={feedbackRef}>
+      {error && <Alert severity="error" onClose={() => setError('')} sx={{ mb: notice ? 1 : 0 }}>{error}</Alert>}
+      {notice && <Alert severity="info" onClose={() => setNotice('')}>{notice}</Alert>}
+    </Box>
     <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
       <Typography variant="body2" color="text.secondary">
         {!summary || summary.status === 'Never'
@@ -198,5 +208,6 @@ export default function OrphanResourcePanel() {
         {error && <Alert severity="error">{error}</Alert>}
       </Stack></DialogContent><DialogActions><Button disabled={busy} onClick={() => setConfirmMissingOpen(false)}>取消</Button><Button color="warning" disabled={busy || !selectedCount} onClick={() => void action(async () => { const result = await bridge.cleanMissingOrphanHistory(allMatching ? [] : selected, allMatching, kind, excluded, isUnknownTab ? 'Unknown' : 'Missing'); setNotice(result.message); setConfirmMissingOpen(false); setSelected([]); setAllMatching(false); setExcluded([]); await load() })}>{isUnknownTab ? '确认清理登记' : '确认清理记录'}</Button></DialogActions>
     </Dialog>
+    <Snackbar open={Boolean(toastMessage)} autoHideDuration={4500} onClose={() => setToastMessage('')} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }} message={toastMessage}/>
   </Stack>
 }

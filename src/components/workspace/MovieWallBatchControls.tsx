@@ -8,7 +8,7 @@ import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import { Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, MenuItem, MenuList, Paper, Rating, Stack, Typography } from '@mui/material'
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
 import { RenamePreviewDialog } from '@/components/RenamePreviewDialog'
@@ -115,7 +115,7 @@ export function useMovieWallBatchControls({
     setCropSubmenuOpen(false)
     setContextMenu({
       mouseX: Math.max(8, Math.min(event.clientX + 2, window.innerWidth - 180)),
-      mouseY: Math.max(8, Math.min(event.clientY - 6, window.innerHeight - 320)),
+      mouseY: Math.max(8, Math.min(event.clientY - 6, window.innerHeight - 380)),
       item,
       cropMode: 'AutoFace',
     })
@@ -774,6 +774,16 @@ export function MovieWallContextOverlay({
     toggleBatchTag,
     applyBatchTags,
   } = controls
+
+  useLayoutEffect(() => {
+    const el = contextMenuRef.current
+    if (!contextMenu || !el) return
+    const rect = el.getBoundingClientRect()
+    const maxLeft = Math.max(8, window.innerWidth - rect.width - 8)
+    const maxTop = Math.max(8, window.innerHeight - rect.height - 8)
+    el.style.left = `${Math.max(8, Math.min(contextMenu.mouseX, maxLeft))}px`
+    el.style.top = `${Math.max(8, Math.min(contextMenu.mouseY, maxTop))}px`
+  }, [contextMenu, contextMenuRef, cropSubmenuOpen, selected.length, editMode])
 
   return <>
     {contextMenu && <Paper ref={contextMenuRef} elevation={8} onContextMenu={(event) => event.preventDefault()} sx={{ position: 'fixed', top: contextMenu.mouseY, left: contextMenu.mouseX, zIndex: (theme) => theme.zIndex.modal, minWidth: 148, py: .5, borderRadius: 1.5, '& .MuiMenuItem-root': { minHeight: 34, py: .75, fontSize: 14 } }}>

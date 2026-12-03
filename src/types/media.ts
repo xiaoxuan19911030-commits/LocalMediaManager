@@ -1003,6 +1003,7 @@ export interface VisualDuplicateItem {
   edition?: string | null
   rating: number
   favorite: boolean
+  hasCover?: boolean
   recommendation: string
   recommendationReasons: string[]
 }

@@ -14,6 +14,76 @@ public sealed class UnifiedAutomationScheduler : BackgroundService
     public void RegisterHandler(string taskType, Func<AutomationPlan, AutomationSchedule, CancellationToken, Task<long?>> handler) => handlers[taskType.Trim()] = handler ?? throw new ArgumentNullException(nameof(handler));
     public Task RunOnceAsync(CancellationToken token = default) => TickAsync(token);
 
+    public async Task<string> RunScheduleNowAsync(long planId, long scheduleId, CancellationToken token = default)
+    {
+        IReadOnlyList<AutomationPlan> plans = await store.ReadPlansAsync(token);
+        AutomationPlan plan = plans.FirstOrDefault(p => p.Id == planId)
+            ?? throw new KeyNotFoundException("自动化计划不存在。");
+        if (!plan.IsBuiltIn || plan.TaskType.Equals("CustomCheck", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("自定义计划已停用，不支持手动执行。");
+        AutomationSchedule schedule = plan.Schedules.FirstOrDefault(s => s.Id == scheduleId)
+            ?? throw new KeyNotFoundException("自动化子调度不存在。");
+        if (!handlers.TryGetValue(schedule.TaskType, out Func<AutomationPlan, AutomationSchedule, CancellationToken, Task<long?>>? handler))
+            throw new InvalidOperationException($"计划类型 {schedule.TaskType} 未注册执行器。");
+        if (!await store.TryAcquireLeaseAsync(plan.Id, schedule.Id, owner, TimeSpan.FromMinutes(2), token))
+            throw new InvalidOperationException("该定时计划正在执行中，请稍候再试。");
+
+        string occurrenceKey = $"manual:{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}";
+        long runId = 0;
+        try
+        {
+            runId = await store.StartRunAsync(plan.Id, schedule.Id, schedule.ScheduleKey, occurrenceKey, token);
+        }
+        catch
+        {
+            using CancellationTokenSource releaseTimeout = new(TimeSpan.FromSeconds(3));
+            try { await store.ReleaseLeaseAsync(schedule.Id, owner, releaseTimeout.Token); } catch { }
+            throw;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            using CancellationTokenSource heartbeatStop = new();
+            Task heartbeat = LeaseHeartbeatAsync(schedule.Id, heartbeatStop.Token);
+            try
+            {
+                long? taskId;
+                try { taskId = await handler(plan, schedule, CancellationToken.None); }
+                finally { heartbeatStop.Cancel(); try { await heartbeat; } catch (OperationCanceledException) { } }
+
+                AutomationScheduleDefinition definition = ToDefinition(plan, schedule);
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                DateTimeOffset? next = schedule.IsEnabled
+                    ? (schedule.NextRunAt is { } existing && existing > now
+                        ? existing
+                        : AutomationSchedulerCore.GetNextOccurrence(definition, now, now))
+                    : null;
+                await store.FinishRunAsync(runId, "Completed", taskId, token: CancellationToken.None);
+                await store.MarkScheduleDueAsync(schedule.Id, occurrenceKey, next, "Completed", taskId, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    await store.FinishRunAsync(runId, "Failed", error: ex.Message, token: CancellationToken.None);
+                    await store.MarkScheduleDueAsync(schedule.Id, occurrenceKey, schedule.IsEnabled ? schedule.NextRunAt : null, "Failed", token: CancellationToken.None);
+                }
+                catch (Exception persistError) when (persistError is SqliteException or IOException)
+                {
+                    Console.Error.WriteLine($"AUTOMATION_MANUAL_RUN_PERSIST_FAILED: {persistError.Message}");
+                }
+            }
+            finally
+            {
+                using CancellationTokenSource releaseTimeout = new(TimeSpan.FromSeconds(3));
+                try { await store.ReleaseLeaseAsync(schedule.Id, owner, releaseTimeout.Token); }
+                catch (Exception releaseError) { Console.Error.WriteLine($"AUTOMATION_LEASE_RELEASE_FAILED: {releaseError.Message}"); }
+            }
+        });
+
+        return occurrenceKey;
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using PeriodicTimer timer = new(pollInterval);

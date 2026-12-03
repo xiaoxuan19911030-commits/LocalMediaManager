@@ -535,11 +535,11 @@ function DuplicateDeleteDialog({ preview, busy, onClose, onExecute }: {
   </Dialog>
 }
 
-function DuplicatePoster({ movieId, title }: { movieId: number; title: string }) {
+function DuplicatePoster({ movieId, title, hasCover = true }: { movieId: number; title: string; hasCover?: boolean }) {
   const [failed, setFailed] = useState(false)
   const src = movieThumbnailUrl(movieId)
   return <Box sx={{ width: 64, aspectRatio: '2 / 3', borderRadius: 1.25, overflow: 'hidden', bgcolor: 'action.hover', display: 'grid', placeItems: 'center' }}>
-    {failed ? <Typography variant="caption" color="text.disabled">暂无海报</Typography> : <SmartImage src={src} alt={title} onError={() => setFailed(true)}/>}
+    {!hasCover || failed ? <Typography variant="caption" color="text.disabled">暂无海报</Typography> : <SmartImage src={src} alt={title} onError={() => setFailed(true)}/>}
   </Box>
 }
 
@@ -605,7 +605,7 @@ function VisualDuplicateItemRow({ item, keep, onKeep, onOpen }: {
   return <Paper variant="outlined" sx={{ p: 1, borderRadius: 2, bgcolor: keep ? 'action.selected' : 'background.paper' }}>
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'auto 76px minmax(0,1fr)', md: 'auto 88px minmax(210px,1.1fr) minmax(220px,1fr) minmax(260px,1.2fr) auto' }, gap: 1.25, alignItems: 'center' }}>
       <Radio checked={keep} onChange={onKeep} slotProps={{ input: { 'aria-label': `保留视觉版本 ${item.title || item.code || item.movieId}` } }}/>
-      <DuplicatePoster movieId={item.movieId} title={item.title || item.code}/>
+      <DuplicatePoster movieId={item.movieId} title={item.title || item.code} hasCover={item.hasCover ?? true}/>
       <Stack sx={{ minWidth: 0 }} spacing={.35}>
         <Stack direction="row" spacing={.5} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
           <Typography sx={{ fontWeight: 900 }} noWrap>{item.title || '未命名影片'}</Typography>

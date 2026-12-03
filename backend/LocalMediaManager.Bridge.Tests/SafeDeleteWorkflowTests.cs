@@ -957,6 +957,109 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task PermanentAndMetadataDeleteCleanManagedNfoSubtitlesSkipMetadataArchiveAndPruneMovieFolder()
+    {
+        string managedRoot = Path.Combine(root, "ManagedAllClean");
+        string permDir = Path.Combine(managedRoot, "SONE-104");
+        string permSubDir = Path.Combine(permDir, "subtitles");
+        string permPoster = Path.Combine(permDir, "SONE-104-poster.jpg");
+        string permShot = Path.Combine(permDir, "SONE-104-screenshot-01.jpg");
+        string permNfo = Path.Combine(permDir, "SONE-104.nfo");
+        string permSub = Path.Combine(permSubDir, "SONE-104.chs.srt");
+
+        string sharedDir = Path.Combine(managedRoot, "DUP-500");
+        string sharedSubDir = Path.Combine(sharedDir, "subtitles");
+        string sharedPoster = Path.Combine(managedRoot, "dup-shared-poster.jpg");
+        string sharedSub = Path.Combine(sharedSubDir, "DUP-500.chs.srt");
+        string outsideNfo = nfo; // movie 1 also has an external NFO path outside MediaStorage -> must remain untouched
+
+        string metaDir = Path.Combine(managedRoot, "META-900");
+        string metaSubDir = Path.Combine(metaDir, "subtitles");
+        string metaPoster = Path.Combine(metaDir, "META-900-poster.jpg");
+        string metaNfo = Path.Combine(metaDir, "META-900.nfo");
+        string metaSub = Path.Combine(metaSubDir, "META-900.srt");
+        string metaVideo = Path.Combine(root, "META-900.mp4");
+
+        Directory.CreateDirectory(permSubDir);
+        Directory.CreateDirectory(sharedSubDir);
+        Directory.CreateDirectory(metaSubDir);
+        await File.WriteAllTextAsync(permPoster, "poster");
+        await File.WriteAllTextAsync(permShot, "shot");
+        await File.WriteAllTextAsync(permNfo, "<movie />");
+        await File.WriteAllTextAsync(permSub, "1\n00:00:01,000 --> 00:00:02,000\nhi\n");
+        await File.WriteAllTextAsync(sharedPoster, "shared-poster");
+        await File.WriteAllTextAsync(sharedSub, "1\n00:00:01,000 --> 00:00:02,000\nshared\n");
+        await File.WriteAllTextAsync(metaPoster, "meta-poster");
+        await File.WriteAllTextAsync(metaNfo, "<movie />");
+        await File.WriteAllTextAsync(metaSub, "1\n00:00:01,000 --> 00:00:02,000\nmeta\n");
+        await File.WriteAllBytesAsync(metaVideo, [1, 2, 3, 4]);
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var db = await Open()) {
+            await Execute(db, "INSERT INTO Movies(Id,Code,Title,NfoPath,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(11,'DUP-500','Dup A',NULL,0,0,'pending','Test',$at,$at),(12,'DUP-500','Dup B',NULL,0,0,'pending','Test',$at,$at),(13,'META-900','Meta Movie',$mnfo,0,0,'pending','Test',$at,$at)",
+                ("$mnfo", metaNfo), ("$at", at));
+            await Execute(db, "INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(13,13,$mv,$mv,'META-900.mp4','.mp4',4,'Video','Local',1,'Present',$at,$at)",
+                ("$mv", metaVideo), ("$at", at));
+            await Execute(db, "INSERT INTO Images(MovieId,ImageType,FilePath,CreatedAt,UpdatedAt) VALUES(1,'Poster',$pp,$at,$at),(1,'Screenshot',$ps,$at,$at),(11,'Poster',$sp,$at,$at),(12,'Poster',$sp,$at,$at),(13,'Poster',$mp,$at,$at)",
+                ("$pp", permPoster), ("$ps", permShot), ("$sp", sharedPoster), ("$mp", metaPoster), ("$at", at));
+            await Execute(db, "INSERT INTO NfoDocuments(MovieId,FilePath,CreatedAt,UpdatedAt) VALUES(1,$pn,$at,$at),(13,$mnfo,$at,$at)",
+                ("$pn", permNfo), ("$mnfo", metaNfo), ("$at", at));
+        }
+
+        var resolver = new MediaStoragePathResolver(Database, root, runtimeRootOverride: managedRoot);
+        using var service = new SafeDeleteWorkflowService(
+            Database,
+            writer,
+            new TaskLogService(Database),
+            permanentFiles: new TestPermanentFiles(),
+            orphanImageRoot: managedRoot,
+            autoCleanupManagedResources: true,
+            mediaStorageResolver: resolver);
+
+        var p1 = await service.PreviewAsync(new([1], "permanent"));
+        var t1 = await service.ExecuteAsync(new SafeDeletePreviewCommand([1], "permanent"), new(p1.ConfirmationToken, true, 1, true));
+        var p11 = await service.PreviewAsync(new([11], "metadata"));
+        var t11 = await service.ExecuteAsync(new SafeDeletePreviewCommand([11], "metadata"), new(p11.ConfirmationToken));
+        var p13 = await service.PreviewAsync(new([13], "metadata"));
+        var t13 = await service.ExecuteAsync(new SafeDeletePreviewCommand([13], "metadata"), new(p13.ConfirmationToken));
+
+        await service.StartAsync(default);
+        try {
+            Assert.Equal("Completed", await AwaitDelete(t1.TaskId));
+            Assert.Equal("Completed", await AwaitDelete(t11.TaskId));
+            Assert.Equal("Completed", await AwaitDelete(t13.TaskId));
+            await service.WaitForPostDeleteCleanupAsync();
+
+            // Permanent delete cleans video + exclusive managed poster/screenshot/NFO/subtitles and prunes folder
+            Assert.False(File.Exists(media));
+            Assert.False(File.Exists(permPoster));
+            Assert.False(File.Exists(permShot));
+            Assert.False(File.Exists(permNfo));
+            Assert.False(File.Exists(permSub));
+            Assert.False(Directory.Exists(permDir));
+            Assert.True(File.Exists(outsideNfo));
+
+            // Metadata delete keeps video file but cleans exclusive managed poster/NFO/subtitles and prunes folder
+            Assert.True(File.Exists(metaVideo));
+            Assert.False(File.Exists(metaPoster));
+            Assert.False(File.Exists(metaNfo));
+            Assert.False(File.Exists(metaSub));
+            Assert.False(Directory.Exists(metaDir));
+
+            // Shared movie with remaining same-code row retains shared image & subtitle folder
+            Assert.True(File.Exists(sharedPoster));
+            Assert.True(File.Exists(sharedSub));
+
+            await using var verify = await Open();
+            Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM RetainedResources WHERE Kind='Metadata'"));
+            Assert.Equal("Deleted", await Text(verify, "SELECT Classification FROM RetainedResources WHERE Path=$p", ("$p", permNfo)));
+            Assert.Equal("Deleted", await Text(verify, "SELECT Classification FROM RetainedResources WHERE Path=$p", ("$p", metaNfo)));
+        } finally {
+            await service.StopAsync(default);
+        }
+    }
+
     private sealed class RootScopedPermanentFiles(string authorizedRoot) : IPermanentFileDeletion
     {
         private readonly object gate = new();

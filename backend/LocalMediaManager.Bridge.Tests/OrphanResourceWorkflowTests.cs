@@ -562,6 +562,62 @@ public sealed partial class SafeDeleteWorkflowTests
         } finally { await service.StopAsync(default); }
     }
 
+    [Fact]
+    public async Task OrphanScan_ExcludesInternalCacheAndReactivatesDeletedPathKey()
+    {
+        string storageRoot = Path.Combine(root, "CacheExclusionStorage");
+        Directory.CreateDirectory(storageRoot);
+        string cacheFile = Path.Combine(storageRoot, ".lmm-cache", "thumbs", "101-poster.webp");
+        WriteOrphanTestJpeg(cacheFile);
+        string reactivatedAsset = Path.Combine(storageRoot, "MOVIE-910", "MOVIE-910-poster-generated-20261202000000.jpg");
+        WriteOrphanTestJpeg(reactivatedAsset);
+        string reactivatedKey = Path.GetFullPath(reactivatedAsset);
+
+        await using (var db = await Open())
+        {
+            await Execute(db, "INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,Path,PathKey,Classification,UpdatedAt) VALUES(8801,NULL,'Poster',$path,$key,'Deleted','at')", ("$path", reactivatedAsset), ("$key", reactivatedKey));
+        }
+
+        using var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), permanentFiles: new TestPermanentFiles(), orphanImageRoot: storageRoot);
+        await service.StartAsync(default);
+        try
+        {
+            var scan = await service.StartOrphanScanAsync();
+            Assert.Equal("Completed", await AwaitDelete(scan.TaskId));
+
+            var confirmed = await service.OrphanPageAsync(null, "Confirmed", 100, 0);
+            Assert.DoesNotContain(confirmed.Items, i => string.Equals(Path.GetFullPath(i.Path!), Path.GetFullPath(cacheFile), StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(confirmed.Items, i => string.Equals(Path.GetFullPath(i.Path!), reactivatedKey, StringComparison.OrdinalIgnoreCase));
+        }
+        finally { await service.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task CleanMissingOrphanHistory_ClearsStaleTerminalDeleteProtectionAndCleansUnknown()
+    {
+        string danglingPath = Path.Combine(root, "gone-unknown.jpg");
+        string danglingKey = Path.GetFullPath(danglingPath);
+        await using (var db = await Open())
+        {
+            await Execute(db, "INSERT INTO Tasks(Id,TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt) VALUES(9101,'DeleteResources','Completed','Completed',1,1,1,'{}','at','at')");
+            await Execute(db, "INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,Path,PathKey,Classification,UpdatedAt) VALUES(9201,NULL,'Poster',$path,$key,'Unknown','at')", ("$path", danglingPath), ("$key", danglingKey));
+            await Execute(db, "INSERT INTO OrphanResourceScan(Id,Status,CompletedTaskId,CompletedAt,Unknown) VALUES(1,'Completed',9100,'at',1) ON CONFLICT(Id) DO UPDATE SET Status='Completed',CompletedTaskId=9100,CompletedAt='at',Unknown=1");
+            await Execute(db, "INSERT INTO OrphanResourceScanItems(ScanTaskId,ResourceId,Classification,Reason,Size,IdentityTicket) VALUES(9100,9201,'Unknown','stale-unknown',128,'ticket-9201')");
+            await Execute(db, "INSERT INTO DeleteProtections(ProtectionKey,ResourceId,TaskId,PlanJson,BackupPath,CreatedAt) VALUES('prot-stale-9201',9201,9101,'{}','','at')");
+            await Execute(db, "INSERT INTO DeleteProtectedPaths(ProtectionKey,Path) VALUES('prot-stale-9201',$path)", ("$path", danglingKey));
+        }
+
+        using var service = PermanentService(new TestPermanentFiles());
+        OrphanMissingCleanResult cleaned = await service.CleanMissingOrphanHistoryAsync(new([9201], Classification: "Unknown"));
+        Assert.Equal(1, cleaned.Cleaned);
+        Assert.Equal(0, cleaned.Skipped);
+
+        await using var verify = await Open();
+        Assert.Equal("Deleted", await Text(verify, "SELECT Classification FROM RetainedResources WHERE Id=9201"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM DeleteProtections WHERE ProtectionKey='prot-stale-9201'"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM DeleteProtectedPaths WHERE ProtectionKey='prot-stale-9201'"));
+    }
+
     private static void WriteOrphanTestJpeg(string path)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);

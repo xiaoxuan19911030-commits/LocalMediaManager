@@ -198,7 +198,7 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(cinemaPlayer, /cinema-hover-preview/)
   assert.match(cinemaPlayer, /videoSubtitles/)
   assert.match(cinemaPlayer, /SubtitlesRoundedIcon/)
-  assert.match(cinemaPlayer, /preload=\{compatMode \? 'auto' : 'metadata'\}/)
+  assert.match(cinemaPlayer, /preload=\{isCompatOrTranscode \? 'auto' : 'metadata'\}/)
   assert.match(cinemaPlayer, /正在启动防抖兼容播放/)
   assert.doesNotMatch(cinemaPlayer, /opacity:\s*paused\s*\?\s*1\s*:\s*0/)
 
@@ -278,4 +278,54 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   const playerSource = read('src/components/FloatingCinemaPlayer.tsx')
   assert.match(playerSource, /导入字幕/)
   assert.match(playerSource, /uploadVideoSubtitle/)
+
+  // Optional unified external subtitle auto-management settings
+  assert.match(settings, /外挂字幕统一托管/)
+  assert.match(settings, /复制托管/)
+  assert.match(settings, /迁移托管/)
+  assert.match(settings, /确认切换为「迁移托管」？/)
+  assert.match(settings, /subtitles\//)
+
+  // Replace sticky MovieWall sync banner with global sidebar active-task badge + silent MovieWall refresh
+  const mediaPage = read('src/pages/MediaPage.tsx')
+  assert.doesNotMatch(mediaPage, /同步进行中：/)
+  assert.match(mediaPage, /bridge\.syncBatchProgress/)
+  assert.match(shell, /activeTaskCount/)
+  assert.match(shell, /进行中任务/)
+
+  // Seamless CTTS repair + HLS playback (zero black-screen seek)
+  const hlsPlayerSource = read('src/services/hlsPlayer.ts')
+  assert.match(hlsPlayerSource, /attachMediaSource/)
+  assert.match(hlsPlayerSource, /Hls\.isSupported/)
+  assert.match(playerSource, /attachMediaSource/)
+  assert.match(playerSource, /原画 · 无损/)
+  assert.doesNotMatch(playerSource, /videoRenderKey/)
+  assert.match(shell, /attachMediaSource/)
+  assert.match(nginxTemplate, /stream\(\?:\/hls\/\[\^\/\]\+\)\?\$/)
+  const mp4Engine = read('backend/LocalMediaManager.Bridge/Mp4CttsRepairEngine.cs')
+  assert.match(mp4Engine, /NeedsCttsRepair/)
+  assert.match(mp4Engine, /ParseSampleSlice/)
+
+  // 3.3.4 E2E polish regressions: pagination height stability, custom plan removal,
+  // run-now action, FFmpeg detection/NAS copy, /health before saveClientRuntime, hasCover, multi-file chip
+  const adaptiveGridHook = read('src/components/workspace/useAdaptiveGridPageSize.ts')
+  assert.doesNotMatch(adaptiveGridHook, /cardRect\.height/)
+  assert.match(adaptiveGridHook, /nominalCardHeight/)
+  assert.match(adaptiveGridHook, /lastWidth/)
+
+  assert.match(mediaCard, /nominalCardHeight/)
+  assert.match(mediaCard, /stableTop/)
+
+  assert.doesNotMatch(settings, /自定义计划/)
+  assert.match(settings, /立即执行/)
+  assert.match(settings, /ffmpegLoaded/)
+  assert.match(settings, /Docker \/ NAS Server 镜像默认内置 FFmpeg/)
+  assert.match(settings, /const health = await fetch\(`\$\{normalized\}\/health`\)[\s\S]*saveClientRuntime/)
+  assert.match(settings, /coldRetryCountRef/)
+
+  const organizerPageSource = read('src/pages/OrganizerPage.tsx')
+  assert.match(organizerPageSource, /hasCover/)
+
+  assert.match(tasksPageSource, /\/settings\?section=automation/)
+  assert.match(movieDetail, /含 \$\{playableFiles\.length\} 个视频文件/)
 })

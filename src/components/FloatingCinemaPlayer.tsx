@@ -22,6 +22,7 @@ import { bridge } from '@/services/bridge'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { resolvePlaybackUrl, type WebPlaybackLaunchDetail } from '@/services/desktopPlayback'
 import { launchExternalWebPlayer, type ExternalWebPlayerKind } from '@/services/externalPlayerLinks'
+import { attachMediaSource } from '@/services/hlsPlayer'
 import { invalidateMovieImages } from '@/services/imageResources'
 import type { SeekPreviewInfo, VideoSubtitleTrack } from '@/types/media'
 import type { PlaybackSettings } from '@/types/settings'
@@ -105,6 +106,17 @@ function formatMediaTime(seconds: number) {
   return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`
 }
 
+function appendQueryParam(baseUrl: string, key: string, value: string): string {
+  try {
+    const parsed = new URL(baseUrl, window.location.href)
+    parsed.searchParams.set(key, value)
+    return parsed.toString()
+  } catch {
+    const sep = baseUrl.includes('?') ? '&' : '?'
+    return `${baseUrl}${sep}${encodeURIComponent(key)}=${encodeURIComponent(value)}`
+  }
+}
+
 function buildStreamSrc(baseUrl: string, compat: boolean, startSeconds: number): string {
   if (!compat) return baseUrl
   const floored = startSeconds > 0.5 ? Math.floor(startSeconds) : 0
@@ -154,6 +166,8 @@ export function FloatingCinemaPlayer({
   rectRef.current = rect
 
   const [paused, setPaused] = useState(false)
+  const pausedRef = useRef(paused)
+  pausedRef.current = paused
   const [duration, setDuration] = useState(0)
   const currentTimeRef = useRef(0)
   const durationRef = useRef(0)
@@ -161,10 +175,21 @@ export function FloatingCinemaPlayer({
   const bufferedPercentRef = useRef(0)
   const pendingRestoreTimeRef = useRef<number | null>(null)
   const scrubbingPreviewTimeRef = useRef<number | null>(null)
+  const initialStartAssignedRef = useRef(false)
+  const autoFallbackUsedRef = useRef(false)
+  const audioPrefsAppliedRef = useRef(false)
 
-  const [compatMode, setCompatMode] = useState(false)
+  type PlayerStreamMode = 'direct' | 'auto-hls' | 'auto-fallback-hls' | 'manual-deinterlace-hls' | 'legacy-compat'
+  const hasAutoHls = Boolean(playback.hlsUrl && playback.playbackMode && playback.playbackMode !== 'direct')
+  const [trackedUrl, setTrackedUrl] = useState(playback.url)
+  const [streamMode, setStreamMode] = useState<PlayerStreamMode>(() => (hasAutoHls ? 'auto-hls' : 'direct'))
   const [compatLoading, setCompatLoading] = useState(false)
   const [compatSeek, setCompatSeek] = useState<{ start: number; nonce: number }>({ start: 0, nonce: 0 })
+  if (trackedUrl !== playback.url) {
+    setTrackedUrl(playback.url)
+    setStreamMode(hasAutoHls ? 'auto-hls' : 'direct')
+    setCompatSeek({ start: 0, nonce: 0 })
+  }
   const [externalMenuOpen, setExternalMenuOpen] = useState(false)
 
   const [seekPreview, setSeekPreview] = useState<SeekPreviewInfo | null>(null)
@@ -195,6 +220,7 @@ export function FloatingCinemaPlayer({
   const toastTimerRef = useRef<number | undefined>(undefined)
   const volumeSaveTimerRef = useRef<number | undefined>(undefined)
   const clickTimerRef = useRef<number | undefined>(undefined)
+  const loadingDelayTimerRef = useRef<number | undefined>(undefined)
   const lastPositionSaveRef = useRef(0)
 
   const compactBar = !isFullscreen && rect.width < 460
@@ -208,11 +234,42 @@ export function FloatingCinemaPlayer({
   const hasPrevInQueue = queueLength > 1 && queueIndex > 0
   const hasNextInQueue = queueLength > 1 && queueIndex + 1 < queueLength
 
-  const activeVideoSrc = useMemo(
-    () => buildStreamSrc(playback.url, compatMode, compatSeek.start),
-    [compatMode, compatSeek.start, playback.url],
-  )
-  const videoRenderKey = compatMode ? `${activeVideoSrc}#${compatSeek.nonce}` : playback.url
+  const isLegacyCompat = streamMode === 'legacy-compat'
+  const isHlsMode = streamMode === 'auto-hls' || streamMode === 'auto-fallback-hls' || streamMode === 'manual-deinterlace-hls'
+  const isCompatOrTranscode = streamMode === 'auto-fallback-hls'
+    || streamMode === 'manual-deinterlace-hls'
+    || streamMode === 'legacy-compat'
+    || (streamMode === 'auto-hls' && playback.playbackMode === 'hls-transcode')
+  const isAutoLossless = streamMode === 'auto-hls'
+    && (playback.playbackMode === 'hls-mp4-ctts' || playback.playbackMode === 'hls-remux')
+
+  const activeVideoSrc = useMemo(() => {
+    if (streamMode === 'auto-hls' && playback.hlsUrl) return playback.hlsUrl
+    if (streamMode === 'auto-fallback-hls' && playback.transcodeHlsUrl) return playback.transcodeHlsUrl
+    if (streamMode === 'manual-deinterlace-hls' && playback.transcodeHlsUrl) {
+      return appendQueryParam(playback.transcodeHlsUrl, 'deinterlace', '1')
+    }
+    if (streamMode === 'legacy-compat') return buildStreamSrc(playback.url, true, compatSeek.start)
+    return playback.url
+  }, [compatSeek.start, playback.hlsUrl, playback.transcodeHlsUrl, playback.url, streamMode])
+
+  const clearLoadingDebounce = useCallback(() => {
+    if (loadingDelayTimerRef.current !== undefined) {
+      window.clearTimeout(loadingDelayTimerRef.current)
+      loadingDelayTimerRef.current = undefined
+    }
+    setCompatLoading(false)
+  }, [])
+
+  const scheduleLoadingIndicator = useCallback((delayMs = 350) => {
+    if (loadingDelayTimerRef.current !== undefined) {
+      window.clearTimeout(loadingDelayTimerRef.current)
+    }
+    loadingDelayTimerRef.current = window.setTimeout(() => {
+      loadingDelayTimerRef.current = undefined
+      setCompatLoading(true)
+    }, delayMs)
+  }, [])
 
   const persistWindowRect = useCallback((nextRect: PlayerWindowRect) => {
     onPersistRect(nextRect)
@@ -259,9 +316,7 @@ export function FloatingCinemaPlayer({
   }, [initialRect.x, initialRect.y, initialRect.width, initialRect.height])
 
   useEffect(() => {
-    setCompatMode(false)
-    setCompatLoading(false)
-    setCompatSeek({ start: 0, nonce: 0 })
+    clearLoadingDebounce()
     setExternalMenuOpen(false)
     setSubtitleMenuOpen(false)
     setSeekPreview(null)
@@ -270,19 +325,84 @@ export function FloatingCinemaPlayer({
     setSubtitleTracks([])
     setActiveSubtitleIndex(-1)
     pendingRestoreTimeRef.current = null
-    knownDurationRef.current = 0
-    setDuration(0)
+    initialStartAssignedRef.current = false
+    autoFallbackUsedRef.current = false
+    audioPrefsAppliedRef.current = false
+    const presetDuration = typeof playback.durationSeconds === 'number' && Number.isFinite(playback.durationSeconds) && playback.durationSeconds > 0
+      ? playback.durationSeconds
+      : 0
+    knownDurationRef.current = presetDuration
+    setDuration(presetDuration)
     setPaused(false)
     setSpeedMenuOpen(false)
     lastPositionSaveRef.current = 0
-    syncTimelineDom(0, 0, 0)
+    syncTimelineDom(0, presetDuration, 0)
     if (playbackSettingsRef.current.defaultMode === 'fullscreen') {
       const timer = window.setTimeout(() => {
         void containerRef.current?.requestFullscreen?.().catch(() => undefined)
       }, 0)
       return () => window.clearTimeout(timer)
     }
-  }, [playback.url, syncTimelineDom])
+  }, [clearLoadingDebounce, playback.durationSeconds, playback.url, syncTimelineDom])
+
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video || !activeVideoSrc) return
+    const hlsActive = isHlsMode && Boolean(
+      (streamMode === 'auto-hls' && playback.hlsUrl)
+      || ((streamMode === 'auto-fallback-hls' || streamMode === 'manual-deinterlace-hls') && playback.transcodeHlsUrl),
+    )
+    let startPos: number | undefined
+    if (hlsActive) {
+      if (pendingRestoreTimeRef.current !== null) {
+        startPos = pendingRestoreTimeRef.current
+        pendingRestoreTimeRef.current = null
+      } else if (!initialStartAssignedRef.current) {
+        initialStartAssignedRef.current = true
+        if (!playback.isMultiFile && playbackSettingsRef.current.rememberProgress && resumePosition > 0) {
+          startPos = resumePosition
+        }
+      }
+    }
+
+    const detach = attachMediaSource(video, {
+      src: activeVideoSrc,
+      isHls: hlsActive,
+      startPosition: startPos,
+      onReady: () => {
+        clearLoadingDebounce()
+        if (!audioPrefsAppliedRef.current) {
+          audioPrefsAppliedRef.current = true
+          video.playbackRate = playbackSettingsRef.current.playbackRate || 1
+          video.volume = playbackSettingsRef.current.rememberVolume ? playbackSettingsRef.current.volume : 1
+          video.muted = playbackSettingsRef.current.defaultMuted
+        }
+        if (!pausedRef.current) {
+          void video.play().catch(() => undefined)
+        }
+      },
+      onFatalError: (message) => {
+        clearLoadingDebounce()
+        if (
+          streamMode === 'auto-hls'
+          && playback.playbackMode !== 'hls-transcode'
+          && !autoFallbackUsedRef.current
+          && playback.transcodeHlsUrl
+        ) {
+          autoFallbackUsedRef.current = true
+          pendingRestoreTimeRef.current = currentTimeRef.current
+          onPlayerError('')
+          scheduleLoadingIndicator(350)
+          setStreamMode('auto-fallback-hls')
+          showHud('无损流异常，正在自动切换至防抖兼容流…')
+          return
+        }
+        onPlayerError(message)
+      },
+    })
+    return () => detach()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeVideoSrc, compatSeek.nonce, isHlsMode, playback.hlsUrl, playback.transcodeHlsUrl, streamMode])
 
   useEffect(() => {
     let active = true
@@ -381,7 +501,7 @@ export function FloatingCinemaPlayer({
 
   useEffect(() => {
     applyVideoTextTrackModes()
-  }, [applyVideoTextTrackModes, subtitleTracks, compatMode, compatSeek.start, compatSeek.nonce])
+  }, [applyVideoTextTrackModes, subtitleTracks, streamMode, compatSeek.start, compatSeek.nonce])
 
   useEffect(() => {
     const onWindowResize = () => {
@@ -406,6 +526,7 @@ export function FloatingCinemaPlayer({
     if (toastTimerRef.current !== undefined) window.clearTimeout(toastTimerRef.current)
     if (volumeSaveTimerRef.current !== undefined) window.clearTimeout(volumeSaveTimerRef.current)
     if (clickTimerRef.current !== undefined) window.clearTimeout(clickTimerRef.current)
+    if (loadingDelayTimerRef.current !== undefined) window.clearTimeout(loadingDelayTimerRef.current)
   }, [])
 
   const showHud = useCallback((text: string, percent?: number) => {
@@ -416,10 +537,11 @@ export function FloatingCinemaPlayer({
     }, 1300)
   }, [])
 
+  const controlsEngagedRef = useRef(false)
   const bumpIdle = useCallback(() => {
     setControlsIdle(false)
     if (idleTimerRef.current !== undefined) window.clearTimeout(idleTimerRef.current)
-    if (!paused && !scrubbing && !speedMenuOpen && !subtitleMenuOpen && !externalMenuOpen && !playerError) {
+    if (!paused && !scrubbing && !speedMenuOpen && !subtitleMenuOpen && !externalMenuOpen && !playerError && !controlsEngagedRef.current) {
       idleTimerRef.current = window.setTimeout(() => setControlsIdle(true), 2300)
     }
   }, [paused, scrubbing, speedMenuOpen, subtitleMenuOpen, externalMenuOpen, playerError])
@@ -502,18 +624,35 @@ export function FloatingCinemaPlayer({
   const seekBySeconds = useCallback((deltaSeconds: number) => {
     const video = videoRef.current
     if (!video) return
-    const baseCurrent = compatMode ? compatSeek.start + (Number.isFinite(video.currentTime) ? video.currentTime : 0) : video.currentTime
+    const baseCurrent = isLegacyCompat
+      ? compatSeek.start + (Number.isFinite(video.currentTime) ? video.currentTime : 0)
+      : (Number.isFinite(video.currentTime) ? video.currentTime : currentTimeRef.current)
     const knownDur = knownDurationRef.current > 0 ? knownDurationRef.current : durationRef.current
-    const effectiveDur = compatMode
+    const effectiveDur = isLegacyCompat
       ? (knownDur > 0 ? knownDur : Infinity)
-      : (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity)
+      : (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : (knownDur > 0 ? knownDur : Infinity))
     const nextTime = Math.max(0, Math.min(effectiveDur, baseCurrent + deltaSeconds))
-    if (compatMode) {
-      const maxStart = Number.isFinite(effectiveDur) && effectiveDur > 3 ? Math.floor(effectiveDur - 2) : Infinity
-      const targetSec = Math.max(0, Math.min(Math.floor(nextTime), maxStart))
-      setCompatLoading(true)
-      setCompatSeek(prev => ({ start: targetSec, nonce: prev.nonce + 1 }))
-      syncTimelineDom(targetSec, durationRef.current, 0)
+    if (isLegacyCompat) {
+      const offsetInStream = nextTime - compatSeek.start
+      let bufferedHit = false
+      if (offsetInStream >= 0) {
+        for (let i = 0; i < video.buffered.length; i += 1) {
+          if (offsetInStream >= video.buffered.start(i) && offsetInStream <= video.buffered.end(i)) {
+            bufferedHit = true
+            break
+          }
+        }
+      }
+      if (bufferedHit) {
+        video.currentTime = offsetInStream
+        syncTimelineDom(nextTime, durationRef.current, bufferedPercentRef.current)
+      } else {
+        const maxStart = Number.isFinite(effectiveDur) && effectiveDur > 3 ? Math.floor(effectiveDur - 2) : Infinity
+        const targetSec = Math.max(0, Math.min(Math.floor(nextTime), maxStart))
+        scheduleLoadingIndicator(250)
+        setCompatSeek(prev => ({ start: targetSec, nonce: prev.nonce + 1 }))
+        syncTimelineDom(targetSec, durationRef.current, 0)
+      }
     } else {
       video.currentTime = nextTime
       syncTimelineDom(nextTime, durationRef.current, bufferedPercentRef.current)
@@ -521,38 +660,47 @@ export function FloatingCinemaPlayer({
     const sign = deltaSeconds >= 0 ? `+${Math.round(deltaSeconds)}` : `${Math.round(deltaSeconds)}`
     showHud(`${deltaSeconds >= 0 ? '快进' : '快退'} ${sign}s · ${formatMediaTime(nextTime)}`)
     bumpIdle()
-  }, [bumpIdle, compatMode, compatSeek.start, showHud, syncTimelineDom])
+  }, [bumpIdle, compatSeek.start, isLegacyCompat, scheduleLoadingIndicator, showHud, syncTimelineDom])
 
   const toggleCompatMode = useCallback((forceNext?: boolean) => {
-    const nextCompat = typeof forceNext === 'boolean' ? forceNext : !compatMode
+    const nextCompat = typeof forceNext === 'boolean' ? forceNext : !isCompatOrTranscode
     const video = videoRef.current
-    if (video && Number.isFinite(video.duration) && video.duration > 0 && !compatMode) {
+    if (video && Number.isFinite(video.duration) && video.duration > 0 && !isLegacyCompat) {
       knownDurationRef.current = video.duration
     }
-    const currentEffective = compatMode
+    const currentEffective = isLegacyCompat
       ? compatSeek.start + (video && Number.isFinite(video.currentTime) ? video.currentTime : 0)
       : (video && Number.isFinite(video.currentTime) ? video.currentTime : currentTimeRef.current)
     onPlayerError('')
     setPaused(false)
     if (nextCompat) {
-      const effectiveDur = knownDurationRef.current || durationRef.current
-      const maxStart = Number.isFinite(effectiveDur) && effectiveDur > 3 ? Math.floor(effectiveDur - 2) : Infinity
-      const startSec = Math.max(0, Math.min(Math.floor(currentEffective), maxStart))
-      pendingRestoreTimeRef.current = null
-      setCompatLoading(true)
-      setCompatSeek(prev => ({ start: startSec, nonce: prev.nonce + 1 }))
-      setCompatMode(true)
-      syncTimelineDom(startSec, effectiveDur, 0)
-      showHud('防抖兼容模式已开启（FFmpeg 实时反交错）')
+      if (playback.transcodeHlsUrl) {
+        pendingRestoreTimeRef.current = currentEffective
+        scheduleLoadingIndicator(350)
+        setCompatSeek({ start: 0, nonce: 0 })
+        setStreamMode('manual-deinterlace-hls')
+        showHud('防抖兼容转码已开启（切片流 · 拖动无黑屏）')
+      } else {
+        const effectiveDur = knownDurationRef.current || durationRef.current
+        const maxStart = Number.isFinite(effectiveDur) && effectiveDur > 3 ? Math.floor(effectiveDur - 2) : Infinity
+        const startSec = Math.max(0, Math.min(Math.floor(currentEffective), maxStart))
+        pendingRestoreTimeRef.current = null
+        scheduleLoadingIndicator(250)
+        setCompatSeek(prev => ({ start: startSec, nonce: prev.nonce + 1 }))
+        setStreamMode('legacy-compat')
+        syncTimelineDom(startSec, effectiveDur, 0)
+        showHud('防抖兼容模式已开启（FFmpeg 实时反交错）')
+      }
     } else {
-      setCompatLoading(false)
+      clearLoadingDebounce()
       pendingRestoreTimeRef.current = currentEffective
-      setCompatMode(false)
       setCompatSeek({ start: 0, nonce: 0 })
-      showHud('已切回原画直出播放')
+      const preferAutoLossless = Boolean(playback.hlsUrl && playback.playbackMode && playback.playbackMode !== 'direct' && playback.playbackMode !== 'hls-transcode')
+      setStreamMode(preferAutoLossless ? 'auto-hls' : 'direct')
+      showHud(preferAutoLossless ? '已切回无损自动修复流' : '已切回原画直出播放')
     }
     bumpIdle()
-  }, [bumpIdle, compatMode, compatSeek.start, onPlayerError, showHud, syncTimelineDom])
+  }, [bumpIdle, clearLoadingDebounce, compatSeek.start, isCompatOrTranscode, isLegacyCompat, onPlayerError, playback.hlsUrl, playback.playbackMode, playback.transcodeHlsUrl, scheduleLoadingIndicator, showHud, syncTimelineDom])
 
   const toggleFullscreen = useCallback(() => {
     const host = containerRef.current
@@ -594,7 +742,7 @@ export function FloatingCinemaPlayer({
       const blob = await new Promise<Blob>((resolve, reject) => {
         canvas.toBlob(result => (result ? resolve(result) : reject(new Error('截图编码失败。'))), 'image/jpeg', 0.92)
       })
-      const stamp = Math.max(0, Math.floor((compatMode ? compatSeek.start : 0) + (video.currentTime || 0)))
+      const stamp = Math.max(0, Math.floor((isLegacyCompat ? compatSeek.start : 0) + (video.currentTime || 0)))
       const fileName = `player-shot-${playback.movieId}-${stamp}s.jpg`
       await bridge.uploadMovieImage(playback.movieId, 'Screenshot', blob, fileName, true)
       invalidateMovieImages(playback.movieId)
@@ -752,22 +900,36 @@ export function FloatingCinemaPlayer({
   const seekToPointer = (clientX: number, commitCompatSeek = true) => {
     const bar = progressRef.current
     const video = videoRef.current
-    const effectiveDur = compatMode
+    const effectiveDur = isLegacyCompat
       ? (knownDurationRef.current > 0 ? knownDurationRef.current : (video && Number.isFinite(video.duration) ? compatSeek.start + video.duration : durationRef.current))
-      : (video && Number.isFinite(video.duration) ? video.duration : 0)
+      : (video && Number.isFinite(video.duration) && video.duration > 0 ? video.duration : (knownDurationRef.current > 0 ? knownDurationRef.current : durationRef.current))
     if (!bar || !video || !Number.isFinite(effectiveDur) || effectiveDur <= 0) return
     const bounds = bar.getBoundingClientRect()
     const ratio = Math.max(0, Math.min(1, (clientX - bounds.left) / Math.max(1, bounds.width)))
     const nextTime = ratio * effectiveDur
     setHoverSeek({ leftPercent: ratio * 100, timeSeconds: nextTime, timeLabel: formatMediaTime(nextTime) })
-    if (compatMode) {
+    if (isLegacyCompat) {
       scrubbingPreviewTimeRef.current = nextTime
       syncTimelineDom(nextTime, effectiveDur, bufferedPercentRef.current)
       if (commitCompatSeek) {
-        const maxStart = effectiveDur > 3 ? Math.floor(effectiveDur - 2) : Infinity
-        const startSec = Math.max(0, Math.min(Math.floor(nextTime), maxStart))
-        setCompatLoading(true)
-        setCompatSeek(prev => ({ start: startSec, nonce: prev.nonce + 1 }))
+        const offsetInStream = nextTime - compatSeek.start
+        let bufferedHit = false
+        if (offsetInStream >= 0) {
+          for (let i = 0; i < video.buffered.length; i += 1) {
+            if (offsetInStream >= video.buffered.start(i) && offsetInStream <= video.buffered.end(i)) {
+              bufferedHit = true
+              break
+            }
+          }
+        }
+        if (bufferedHit) {
+          video.currentTime = offsetInStream
+        } else {
+          const maxStart = effectiveDur > 3 ? Math.floor(effectiveDur - 2) : Infinity
+          const startSec = Math.max(0, Math.min(Math.floor(nextTime), maxStart))
+          scheduleLoadingIndicator(250)
+          setCompatSeek(prev => ({ start: startSec, nonce: prev.nonce + 1 }))
+        }
       }
     } else {
       video.currentTime = nextTime
@@ -786,7 +948,7 @@ export function FloatingCinemaPlayer({
     const onMove = (ev: PointerEvent) => seekToPointer(ev.clientX, false)
     const onUp = (ev: PointerEvent) => {
       setScrubbing(false)
-      if (compatMode) {
+      if (isLegacyCompat) {
         seekToPointer(ev.clientX, true)
       }
       scrubbingPreviewTimeRef.current = null
@@ -830,7 +992,7 @@ export function FloatingCinemaPlayer({
 
   const formatVideoError = (video: HTMLVideoElement | null) => {
     const code = video?.error?.code
-    if (compatMode) {
+    if (isCompatOrTranscode) {
       return clientCapabilities().isDesktop
         ? '防抖兼容转码流启动失败（请确认「设置 → 插件」已安装启用 FFmpeg），也可点击「外部打开」用本地播放器播放。'
         : '防抖兼容转码流加载失败（请确认服务端 FFmpeg 就绪），可使用「外部打开」或复制直链播放。'
@@ -892,10 +1054,9 @@ export function FloatingCinemaPlayer({
     >
       <video
         ref={videoRef}
-        key={videoRenderKey}
+        key={playback.url}
         crossOrigin="anonymous"
-        src={activeVideoSrc}
-        preload={compatMode ? 'auto' : 'metadata'}
+        preload={isCompatOrTranscode ? 'auto' : 'metadata'}
         autoPlay
         playsInline
         onPlay={() => {
@@ -903,23 +1064,29 @@ export function FloatingCinemaPlayer({
           onPlaybackStarted()
         }}
         onPlaying={() => {
-          setCompatLoading(false)
+          clearLoadingDebounce()
           setPaused(false)
         }}
+        onWaiting={() => {
+          scheduleLoadingIndicator(350)
+        }}
+        onSeeked={() => {
+          clearLoadingDebounce()
+        }}
         onLoadedData={() => {
-          setCompatLoading(false)
+          clearLoadingDebounce()
           applyVideoTextTrackModes()
         }}
         onCanPlay={(event) => {
-          setCompatLoading(false)
-          if (compatMode && !paused && event.currentTarget.paused) {
+          clearLoadingDebounce()
+          if (isCompatOrTranscode && !paused && event.currentTarget.paused) {
             void event.currentTarget.play().catch(() => undefined)
           }
         }}
         onPause={() => {
           setPaused(true)
           if (videoRef.current && Number.isFinite(videoRef.current.currentTime)) {
-            onSavePosition((compatMode ? compatSeek.start : 0) + videoRef.current.currentTime)
+            onSavePosition((isLegacyCompat ? compatSeek.start : 0) + videoRef.current.currentTime)
           }
         }}
         onVolumeChange={(event) => {
@@ -929,23 +1096,28 @@ export function FloatingCinemaPlayer({
         }}
         onLoadedMetadata={(event) => {
           const video = event.currentTarget
-          const activeRate = playbackSettingsRef.current.playbackRate || 1
-          const activeVol = playbackSettingsRef.current.rememberVolume ? playbackSettingsRef.current.volume : 1
-          const activeMute = playbackSettingsRef.current.defaultMuted
-          video.playbackRate = activeRate
-          video.volume = activeVol
-          video.muted = activeMute
-          setPlaybackRate(activeRate)
-          setVolume(Math.round(activeVol * 100))
-          setMuted(activeMute)
-          if (!compatMode && Number.isFinite(video.duration) && video.duration > 0) {
+          if (!audioPrefsAppliedRef.current) {
+            audioPrefsAppliedRef.current = true
+            const activeRate = playbackSettingsRef.current.playbackRate || 1
+            const activeVol = playbackSettingsRef.current.rememberVolume ? playbackSettingsRef.current.volume : 1
+            const activeMute = playbackSettingsRef.current.defaultMuted
+            video.playbackRate = activeRate
+            video.volume = activeVol
+            video.muted = activeMute
+            setPlaybackRate(activeRate)
+            setVolume(Math.round(activeVol * 100))
+            setMuted(activeMute)
+          } else {
+            video.playbackRate = playbackRate
+          }
+          if (!isLegacyCompat && Number.isFinite(video.duration) && video.duration > 0) {
             knownDurationRef.current = video.duration
             setDuration(video.duration)
             durationRef.current = video.duration
           }
-          const totalDur = compatMode
+          const totalDur = isLegacyCompat
             ? (knownDurationRef.current > 0 ? knownDurationRef.current : (Number.isFinite(video.duration) && video.duration > 0 ? compatSeek.start + video.duration : 0))
-            : (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0)
+            : (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : knownDurationRef.current)
           if (totalDur > 0 && totalDur !== durationRef.current) {
             setDuration(totalDur)
             durationRef.current = totalDur
@@ -954,7 +1126,7 @@ export function FloatingCinemaPlayer({
             setSeekDurationHint(Math.round(totalDur))
           }
           applyVideoTextTrackModes()
-          if (!compatMode) {
+          if (!isLegacyCompat && !isHlsMode) {
             const restoreTarget = pendingRestoreTimeRef.current !== null
               ? pendingRestoreTimeRef.current
               : (!playback.isMultiFile && playbackSettingsRef.current.rememberProgress && resumePosition > 0 ? resumePosition : null)
@@ -966,25 +1138,25 @@ export function FloatingCinemaPlayer({
               return
             }
           }
-          const effectiveTime = (compatMode ? compatSeek.start : 0) + (Number.isFinite(video.currentTime) ? video.currentTime : 0)
+          const effectiveTime = (isLegacyCompat ? compatSeek.start : 0) + (Number.isFinite(video.currentTime) ? video.currentTime : 0)
           syncTimelineDom(effectiveTime, totalDur, bufferedPercentRef.current)
         }}
         onTimeUpdate={(event) => {
           const video = event.currentTarget
           const effectiveTime = scrubbingPreviewTimeRef.current !== null
             ? scrubbingPreviewTimeRef.current
-            : (compatMode ? compatSeek.start : 0) + (Number.isFinite(video.currentTime) ? video.currentTime : 0)
+            : (isLegacyCompat ? compatSeek.start : 0) + (Number.isFinite(video.currentTime) ? video.currentTime : 0)
           const rawDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0
-          const effectiveDur = compatMode
+          const effectiveDur = isLegacyCompat
             ? (knownDurationRef.current > 0 ? knownDurationRef.current : (rawDur > 0 ? compatSeek.start + rawDur : durationRef.current))
-            : rawDur
-          if (!compatMode && rawDur > 0) knownDurationRef.current = rawDur
+            : (rawDur > 0 ? rawDur : knownDurationRef.current)
+          if (!isLegacyCompat && rawDur > 0) knownDurationRef.current = rawDur
           if (effectiveDur > 0 && Math.abs(effectiveDur - durationRef.current) >= 1) {
             setDuration(effectiveDur)
           }
           let nextBuf = bufferedPercentRef.current
           if (effectiveDur > 0 && video.buffered.length > 0) {
-            const end = (compatMode ? compatSeek.start : 0) + video.buffered.end(video.buffered.length - 1)
+            const end = (isLegacyCompat ? compatSeek.start : 0) + video.buffered.end(video.buffered.length - 1)
             nextBuf = Math.min(100, Math.max(0, (end / effectiveDur) * 100))
           }
           syncTimelineDom(effectiveTime, effectiveDur, nextBuf)
@@ -995,15 +1167,26 @@ export function FloatingCinemaPlayer({
         }}
         onProgress={(event) => {
           const video = event.currentTarget
-          const effectiveDur = compatMode ? (knownDurationRef.current || durationRef.current) : (Number.isFinite(video.duration) ? video.duration : 0)
+          const effectiveDur = isLegacyCompat ? (knownDurationRef.current || durationRef.current) : (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : knownDurationRef.current)
           if (effectiveDur > 0 && video.buffered.length > 0) {
-            const end = (compatMode ? compatSeek.start : 0) + video.buffered.end(video.buffered.length - 1)
+            const end = (isLegacyCompat ? compatSeek.start : 0) + video.buffered.end(video.buffered.length - 1)
             syncTimelineDom(currentTimeRef.current, effectiveDur, Math.min(100, Math.max(0, (end / effectiveDur) * 100)))
           }
         }}
         onError={(event) => {
-          setCompatLoading(false)
-          onPlayerError(formatVideoError(event.currentTarget))
+          clearLoadingDebounce()
+          const video = event.currentTarget
+          const code = video?.error?.code
+          if (streamMode === 'direct' && (code === 3 || code === 4) && !autoFallbackUsedRef.current && playback.transcodeHlsUrl) {
+            autoFallbackUsedRef.current = true
+            pendingRestoreTimeRef.current = currentTimeRef.current
+            onPlayerError('')
+            scheduleLoadingIndicator(350)
+            setStreamMode('auto-fallback-hls')
+            showHud('编码兼容切换中，正在启用无感兼容流…')
+            return
+          }
+          onPlayerError(formatVideoError(video))
         }}
         onEnded={onEnded}
         style={{
@@ -1017,7 +1200,7 @@ export function FloatingCinemaPlayer({
         {subtitleTracks.map((track, idx) => {
           const baseSrc = resolvePlaybackUrl(track.url)
           if (!baseSrc) return null
-          const trackSrc = compatMode && compatSeek.start > 0
+          const trackSrc = isLegacyCompat && compatSeek.start > 0
             ? `${baseSrc}${baseSrc.includes('?') ? '&' : '?'}offset=${compatSeek.start}`
             : baseSrc
           return (
@@ -1037,6 +1220,10 @@ export function FloatingCinemaPlayer({
       <Box
         data-player-ui="true"
         onPointerDown={handleTopDragPointerDown}
+        onMouseEnter={() => { controlsEngagedRef.current = true; bumpIdle() }}
+        onMouseLeave={() => { controlsEngagedRef.current = false; bumpIdle() }}
+        onFocusCapture={() => { controlsEngagedRef.current = true; bumpIdle() }}
+        onBlurCapture={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) { controlsEngagedRef.current = false; bumpIdle() } }}
         sx={{
           position: 'absolute',
           top: 0,
@@ -1384,7 +1571,7 @@ export function FloatingCinemaPlayer({
             onClose={() => onPlayerError('')}
             action={
               <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
-                {!compatMode && (
+                {!isCompatOrTranscode && (
                   <Button color="inherit" size="small" onClick={() => toggleCompatMode(true)}>
                     防抖兼容播放
                   </Button>
@@ -1394,7 +1581,10 @@ export function FloatingCinemaPlayer({
                   size="small"
                   onClick={() => {
                     onPlayerError('')
-                    if (videoRef.current) {
+                    if (isHlsMode) {
+                      pendingRestoreTimeRef.current = currentTimeRef.current
+                      setCompatSeek(prev => ({ ...prev, nonce: prev.nonce + 1 }))
+                    } else if (videoRef.current) {
                       videoRef.current.load()
                       void videoRef.current.play().catch(() => undefined)
                     }
@@ -1423,6 +1613,10 @@ export function FloatingCinemaPlayer({
       <Box
         data-player-ui="true"
         onClick={(e) => e.stopPropagation()}
+        onMouseEnter={() => { controlsEngagedRef.current = true; bumpIdle() }}
+        onMouseLeave={() => { controlsEngagedRef.current = false; bumpIdle() }}
+        onFocusCapture={() => { controlsEngagedRef.current = true; bumpIdle() }}
+        onBlurCapture={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) { controlsEngagedRef.current = false; bumpIdle() } }}
         sx={{
           position: 'absolute',
           left: 0,
@@ -1691,11 +1885,13 @@ export function FloatingCinemaPlayer({
             </ButtonBase>
 
             <ButtonBase
-              title={compatMode
-                ? '防抖兼容模式已开启（服务端 FFmpeg 实时去抖），点击切回原画直出'
-                : '遇到画面抖动、花屏或无法硬解时点击开启防抖兼容模式'}
+              title={isCompatOrTranscode
+                ? '防抖兼容模式已开启（切片流 · 拖动无黑屏），点击切回原画/无损流'
+                : isAutoLossless
+                  ? `已自动启用无损修复（${playback.repairReason || '时间戳优化'}），点击可切换至防抖兼容转码`
+                  : '遇到画面抖动、花屏或无法硬解时点击开启防抖兼容模式'}
               aria-label="防抖兼容模式"
-              aria-pressed={compatMode}
+              aria-pressed={isCompatOrTranscode}
               onClick={() => toggleCompatMode()}
               sx={{
                 height: 28,
@@ -1704,14 +1900,25 @@ export function FloatingCinemaPlayer({
                 borderRadius: '7px',
                 fontSize: 11.5,
                 fontWeight: 700,
-                color: compatMode ? '#fff' : 'rgba(255,255,255,0.92)',
-                bgcolor: compatMode ? 'rgba(46, 134, 255, 0.82)' : 'transparent',
+                color: (isCompatOrTranscode || isAutoLossless) ? '#fff' : 'rgba(255,255,255,0.92)',
+                bgcolor: isCompatOrTranscode
+                  ? 'rgba(46, 134, 255, 0.82)'
+                  : isAutoLossless
+                    ? 'rgba(16, 185, 129, 0.28)'
+                    : 'transparent',
                 textShadow: '0 1px 3px rgba(0,0,0,0.65)',
-                '&:hover': { bgcolor: compatMode ? 'rgba(46, 134, 255, 0.95)' : 'rgba(255,255,255,0.18)', color: '#fff' },
+                '&:hover': {
+                  bgcolor: isCompatOrTranscode
+                    ? 'rgba(46, 134, 255, 0.95)'
+                    : isAutoLossless
+                      ? 'rgba(16, 185, 129, 0.42)'
+                      : 'rgba(255,255,255,0.18)',
+                  color: '#fff',
+                },
               }}
             >
-              {compatMode ? <TuneRoundedIcon sx={{ fontSize: 15 }} /> : <HighQualityRoundedIcon sx={{ fontSize: 15 }} />}
-              {!compactBar && <span>{compatMode ? '防抖 · 开' : '原画'}</span>}
+              {isCompatOrTranscode ? <TuneRoundedIcon sx={{ fontSize: 15 }} /> : <HighQualityRoundedIcon sx={{ fontSize: 15 }} />}
+              {!compactBar && <span>{isCompatOrTranscode ? '防抖 · 开' : isAutoLossless ? '原画 · 无损' : '原画'}</span>}
             </ButtonBase>
 
             <Box sx={{ position: 'relative' }}>

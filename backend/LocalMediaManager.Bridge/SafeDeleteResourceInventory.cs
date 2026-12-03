@@ -6,9 +6,9 @@ public sealed partial class SafeDeleteWorkflowService
 {
     // Called in the final short SQL transaction BEFORE the movie cascade. No
     // filesystem calls: preserve authoritative resource provenance for scanning.
-    private static Task RetainMovieResourcesAsync(SqliteConnection db, SqliteTransaction tx,
+    private Task RetainMovieResourcesAsync(SqliteConnection db, SqliteTransaction tx,
         long taskId, SafeDeleteMoviePreview item, CancellationToken token) =>
-        RetainMovieResourcesAsync(db, tx, taskId, item.MovieId, token, includeMetadataSnapshot: true);
+        RetainMovieResourcesAsync(db, tx, taskId, item.MovieId, token, includeMetadataSnapshot: !autoCleanupManagedResources);
 
     internal static async Task RetainMovieResourcesAsync(SqliteConnection db, SqliteTransaction tx,
         long? sourceTaskId, long movieId, CancellationToken token, bool includeMetadataSnapshot = true)
@@ -19,6 +19,7 @@ public sealed partial class SafeDeleteWorkflowService
             ("Images", "FilePath", "ImageType", "FileHash", "COALESCE(FileSize,0)"),
             ("NfoDocuments", "FilePath", "'NFO'", "FileHash", "0"),
             ("ImageCacheEntries", "CachePath", "'Thumbnail'", "FileHash", "COALESCE(FileSize,0)"),
+            ("GeneratedCoverInfo", "GeneratedCoverPath", "'GeneratedCover'", "NULL", "0"),
             ("Movies", "NfoPath", "'NFO'", "NULL", "0"),
             ("MediaFiles", "FilePath", "MediaType", "FileHash", "COALESCE(FileSize,0)") }) {
             if (!await HasTableAsync(db, source.Item1, token, tx)) continue;

@@ -10,6 +10,7 @@ import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import PauseRoundedIcon from '@mui/icons-material/PauseRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import ReplayRoundedIcon from '@mui/icons-material/ReplayRounded'
+import ScheduleRoundedIcon from '@mui/icons-material/ScheduleRounded'
 import { Alert, Box, Button, Card, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
@@ -464,6 +465,11 @@ export default function TasksPage() {
           <ListItemIcon sx={{ minWidth: 32 }}><DeleteSweepRoundedIcon fontSize="small" color="error"/></ListItemIcon>
           <ListItemText primary="清除所有任务" sx={{ color: 'error.main' }}/>
         </MenuItem>
+        <Divider/>
+        <MenuItem onClick={() => { setMobileBulkAnchor(null); navigate('/settings?section=automation') }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><ScheduleRoundedIcon fontSize="small"/></ListItemIcon>
+          <ListItemText primary="定时计划"/>
+        </MenuItem>
       </Menu>
     </Box>
   ) : (
@@ -487,7 +493,7 @@ export default function TasksPage() {
     </Stack>
   )
 
-  return <WorkspacePage title="任务中心" description="统一查看扫描、同步、截图和文件操作等长任务。" stats={stats} filters={filters} activeFilterCount={(statusFilter !== 'all' ? 1 : 0) + (typeFilter !== 'all' ? 1 : 0)} onClearFilters={() => { setPage(0); setStatusFilter('all'); setTypeFilter('all') }} loading={!tasks && !error} error={error} primaryActions={[refreshAction(() => void load(false))]}>
+  return <WorkspacePage title="任务中心" description="统一查看扫描、同步、截图和文件操作等长任务。" stats={stats} filters={filters} activeFilterCount={(statusFilter !== 'all' ? 1 : 0) + (typeFilter !== 'all' ? 1 : 0)} onClearFilters={() => { setPage(0); setStatusFilter('all'); setTypeFilter('all') }} loading={!tasks && !error} error={error} primaryActions={[{ key: 'automation-schedules', label: '定时计划', icon: <ScheduleRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/settings?section=automation') }, refreshAction(() => void load(false))]}>
     {notice && <Alert severity="success" onClose={() => setNotice('')} sx={{ mb: 2 }}>{notice}</Alert>}
     {tasks && (visible.length === 0 ? <EmptyState title="暂无任务" description="当前筛选条件下没有任务。"/> : <Stack spacing={1}>{visible.map(task => <TaskCard key={task.id} task={task} busy={busy} onMutate={mutate} onCancel={() => setCancelTarget(task)} onDelete={() => setDeleteTarget(task)} onLogs={() => void openLogs(task)} onOpenMovie={(movieId) => navigate(`/movies/${movieId}`)}/>)}</Stack>)}
     {tasks && <Stack direction="row" spacing={2} sx={{ mt: 2, alignItems: 'center' }}><Button disabled={page === 0} onClick={() => { setPage(page - 1); scrollMainTo(0, 'smooth') }}>上一页</Button><Typography variant="body2">第 {page + 1} 页 · 共 {total} 项</Typography><Button disabled={(page + 1) * 50 >= total} onClick={() => { setPage(page + 1); scrollMainTo(0, 'smooth') }}>下一页</Button></Stack>}

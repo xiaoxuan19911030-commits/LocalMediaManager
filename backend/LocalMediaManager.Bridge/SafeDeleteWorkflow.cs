@@ -411,14 +411,21 @@ public sealed partial class SafeDeleteWorkflowService(
                 || (payload.Mode == "permanent" && !(payload.PreserveMovies && payload.MediaFileIds is { Count: > 0 }))
                 || (payload.Mode == "media" && payload.DeleteDatabaseInfo && !payload.PreserveMovies);
             if (autoCleanupManagedResources && deletedFullMovies) {
-                long[] succeededMovieIds = results
+                SafeDeleteMovieResult[] succeededItems = results
                     .Where(item => item.Status == "Success")
+                    .ToArray();
+                long[] succeededMovieIds = succeededItems
                     .Select(item => item.MovieId)
                     .Distinct()
                     .ToArray();
                 if (succeededMovieIds.Length > 0) {
+                    var succeededMovieCodes = new Dictionary<long, string>();
+                    foreach (SafeDeleteMovieResult item in succeededItems) {
+                        if (!string.IsNullOrWhiteSpace(item.Code))
+                            succeededMovieCodes.TryAdd(item.MovieId, item.Code);
+                    }
                     cleanupGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    ScheduleManagedResourceCleanup(taskId, succeededMovieIds, cleanupGate.Task);
+                    ScheduleManagedResourceCleanup(taskId, succeededMovieIds, cleanupGate.Task, succeededMovieCodes);
                 }
             }
             try {
@@ -781,7 +788,9 @@ public sealed partial class SafeDeleteWorkflowService(
                                                 ? (hasSharedVideo
                                                     ? "与保留影片共享同一磁盘视频文件，已保留原文件不动并合并清理多余资料库记录。"
                                                     : "所选影片已无现存视频文件，资料库记录已清理。")
-                                                : "所选影片的视频及资料库记录已删除；图片、NFO 和元数据存档保留待孤立资源检查。",
+                                                : (autoCleanupManagedResources
+                                                    ? "所选影片的视频、资料库记录及独占托管图片/NFO/字幕已清理。"
+                                                    : "所选影片的视频及资料库记录已删除；图片、NFO 和元数据存档保留待孤立资源检查。"),
                                             entry.Files, delRes.AuditId);
                                     }
 
@@ -1307,7 +1316,9 @@ public sealed partial class SafeDeleteWorkflowService(
                         ? (hasSharedVideo
                             ? "与保留影片共享同一磁盘视频文件，已保留原文件不动并合并清理多余资料库记录。"
                             : "所选影片已无现存视频文件，资料库记录已清理。")
-                        : "所选影片的视频及资料库记录已删除；图片、NFO 和元数据存档保留待孤立资源检查。",
+                        : (autoCleanupManagedResources
+                            ? "所选影片的视频、资料库记录及独占托管图片/NFO/字幕已清理。"
+                            : "所选影片的视频及资料库记录已删除；图片、NFO 和元数据存档保留待孤立资源检查。"),
                     files.ToArray(), result.AuditId);
             }
             await SaveMovieReceiptAsync(taskId, success, token, final, commit);

@@ -110,7 +110,17 @@ public sealed partial class SafeDeleteWorkflowService
                 await using var insertTx=db.BeginTransaction(deferred:false);
                 await using var insertCmd=db.CreateCommand();
                 insertCmd.Transaction=insertTx;
-                insertCmd.CommandText="INSERT OR IGNORE INTO RetainedResources(Kind,Path,PathKey,UpdatedAt) VALUES($kind,$path,$key,$at)";
+                insertCmd.CommandText="""
+                    INSERT INTO RetainedResources(Kind,Path,PathKey,UpdatedAt) VALUES($kind,$path,$key,$at)
+                    ON CONFLICT(PathKey) DO UPDATE SET
+                      Kind=excluded.Kind,
+                      Path=excluded.Path,
+                      Classification='Unknown',
+                      Reason='',
+                      IdentityTicket=NULL,
+                      UpdatedAt=excluded.UpdatedAt
+                    WHERE RetainedResources.Classification='Deleted'
+                    """;
                 var pKind=insertCmd.Parameters.Add("$kind",SqliteType.Text);
                 var pPath=insertCmd.Parameters.Add("$path",SqliteType.Text);
                 var pKey=insertCmd.Parameters.Add("$key",SqliteType.Text);
@@ -138,6 +148,7 @@ public sealed partial class SafeDeleteWorkflowService
                 foreach(var entry in entries) {
                     token.ThrowIfCancellationRequested();
                     if(entry.Name.StartsWith(".lmm-delete",StringComparison.Ordinal)) continue;
+                    if(entry.Name.Equals(".lmm-cache",StringComparison.OrdinalIgnoreCase)) continue;
                     if((entry.Attributes&FileAttributes.ReparsePoint)!=0) continue;
                     if(entry is DirectoryInfo) { stack.Push(entry.FullName);continue; }
                     string extension=Path.GetExtension(entry.Name).ToLowerInvariant();
@@ -225,6 +236,10 @@ public sealed partial class SafeDeleteWorkflowService
             var resolvedChunk=new Dictionary<long,(string Status,string Reason,long Size,string? Identity)>(chunk.Length);
             foreach(var item in chunk) {
                 try {
+                    if(IsInsideInternalCacheDirectory(item.Path)) {
+                        resolvedChunk[item.Id]=("Referenced","软件内部自动维护的缓存目录（.lmm-cache），不纳入孤立清理。",0,null);
+                        continue;
+                    }
                     bool movieExists=item.OriginalMovieId.HasValue && existingMovies.Contains(item.OriginalMovieId.Value);
                     if(movieExists) {
                         if (item.Path is not null && !SafeFileExists(item.Path))
@@ -344,6 +359,13 @@ public sealed partial class SafeDeleteWorkflowService
         finish.CommandText="DELETE FROM OrphanResourceScanItems WHERE ScanTaskId<>$id; UPDATE OrphanResourceScan SET Status='Completed',CompletedTaskId=$id,CompletedAt=$at,Total=$total,Confirmed=$confirmed,Possible=$possible,Unknown=$unknown,EstimatedBytes=$bytes,ScanRevision=$revision,IsStale=CASE WHEN Revision=$revision THEN 0 ELSE 1 END WHERE Id=1; UPDATE Tasks SET Status='Completed',Stage='Completed',Progress=100,TotalItems=$total,CompletedItems=$total,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id";
         foreach(var (name,value) in new (string,object)[]{("$id",taskId),("$at",Now()),("$total",known.Count),("$confirmed",confirmed),("$possible",possible),("$unknown",unknown),("$bytes",bytes),("$revision",revision)}) finish.Parameters.AddWithValue(name,value);
         await finish.ExecuteNonQueryAsync(token);await tx.CommitAsync(token);
+    }
+
+    private static bool IsInsideInternalCacheDirectory(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        return path.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries)
+            .Any(segment => segment.Equals(".lmm-cache", StringComparison.OrdinalIgnoreCase));
     }
 
     private static async Task<HashSet<long>> PendingResourceMoviesAsync(SqliteConnection db,long ownTask,CancellationToken token,SqliteTransaction? tx=null)

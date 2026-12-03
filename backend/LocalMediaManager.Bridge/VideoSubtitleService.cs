@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
@@ -18,6 +19,13 @@ public sealed record VideoSubtitleTrackDto(
 
 public sealed record VideoSubtitleListDto(
     IReadOnlyList<VideoSubtitleTrackDto> Items);
+
+public sealed record SubtitleAutoManageSummary(
+    int Copied,
+    int Moved,
+    int Skipped,
+    int Failed,
+    IReadOnlyList<string> Warnings);
 
 public sealed record DiscoveredSubtitleFile(
     string FilePath,
@@ -201,22 +209,428 @@ public sealed class VideoSubtitleService(
             ? DiscoverSidecarSubtitles(context.FilePath, context.MovieCode)
             : [];
 
-        if (managed.Count == 0) return sidecar;
-        if (sidecar.Count == 0) return managed;
+        if (managed.Count == 0 && sidecar.Count == 0) return [];
 
-        var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var seenPaths = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var managedSignatures = new HashSet<(long Length, string Sha256)>();
         var merged = new List<DiscoveredSubtitleFile>(managed.Count + sidecar.Count);
-        foreach (DiscoveredSubtitleFile item in managed.Concat(sidecar))
+
+        foreach (DiscoveredSubtitleFile item in managed)
         {
-            if (seen.Add(Path.GetFullPath(item.FilePath)))
+            if (seenPaths.Add(Path.GetFullPath(item.FilePath)))
+            {
                 merged.Add(item);
+                if (TryComputeFileSignature(item.FilePath, out long length, out string hex))
+                    managedSignatures.Add((length, hex));
+            }
+        }
+
+        foreach (DiscoveredSubtitleFile item in sidecar)
+        {
+            if (!seenPaths.Add(Path.GetFullPath(item.FilePath))) continue;
+            if (managedSignatures.Count > 0
+                && TryComputeFileSignature(item.FilePath, out long length, out string hex)
+                && managedSignatures.Contains((length, hex)))
+            {
+                continue;
+            }
+            merged.Add(item);
         }
 
         return merged
-            .OrderBy(item => item.LanguagePriority)
+            .OrderBy(item => MatchesVideoStem(Path.GetFileNameWithoutExtension(item.FileName), videoStem) ? 0 : 1)
+            .ThenBy(item => item.LanguagePriority)
             .ThenBy(item => string.Equals(item.Source, "managed", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
             .ThenBy(item => item.FileName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+    }
+
+    public async Task<SubtitleAutoManageSummary> AutoManageSidecarSubtitlesForLibrariesAsync(
+        IReadOnlyCollection<long> libraryIds,
+        CancellationToken token)
+    {
+        if (mediaStorage is null || libraryIds.Count == 0 || !File.Exists(databasePath))
+            return new(0, 0, 0, 0, []);
+
+        MediaStorageSettingsDto settings;
+        try { settings = await mediaStorage.GetSettingsAsync(token); }
+        catch (OperationCanceledException) { throw; }
+        catch { return new(0, 0, 0, 0, []); }
+
+        if (!settings.SubtitleAutoManageEnabled)
+            return new(0, 0, 0, 0, []);
+
+        bool moveSource = string.Equals(settings.SubtitleAutoManageMode, "move", StringComparison.OrdinalIgnoreCase);
+        StringComparer pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        StringComparison pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string normalizedStorageRoot = NormalizeDirectoryPath(settings.RootPath);
+
+        var rowsByDirectory = new Dictionary<string, List<(long MovieId, string FilePath, string MovieCode)>>(pathComparer);
+        await using (SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadOnly, token))
+        {
+            long[] distinctIds = libraryIds.Where(id => id > 0).Distinct().ToArray();
+            if (distinctIds.Length == 0) return new(0, 0, 0, 0, []);
+            string placeholders = string.Join(",", distinctIds.Select((_, idx) => $"$lib{idx}"));
+            await using SqliteCommand cmd = connection.CreateCommand();
+            cmd.CommandText = $"""
+                SELECT mf.MovieId, mf.FilePath, COALESCE(m.Code, '')
+                  FROM MediaFiles mf
+                  JOIN Movies m ON m.Id = mf.MovieId
+                 WHERE mf.LibraryId IN ({placeholders})
+                   AND mf.MediaType = 'Video'
+                   AND COALESCE(mf.ExistsState, 'Present') = 'Present'
+                   AND trim(COALESCE(mf.FilePath, '')) <> ''
+                 ORDER BY mf.MovieId, mf.Id
+                """;
+            for (int i = 0; i < distinctIds.Length; i++)
+                cmd.Parameters.AddWithValue($"$lib{i}", distinctIds[i]);
+
+            await using SqliteDataReader reader = await cmd.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token))
+            {
+                long movieId = reader.GetInt64(0);
+                string filePath = reader.GetString(1);
+                string movieCode = reader.GetString(2);
+                string? dir = Path.GetDirectoryName(filePath);
+                if (string.IsNullOrWhiteSpace(dir)) continue;
+                string normalizedDir = NormalizeDirectoryPath(dir);
+                if (IsSameOrSubdirectory(normalizedDir, normalizedStorageRoot, pathComparison))
+                    continue;
+                if (!rowsByDirectory.TryGetValue(normalizedDir, out var list))
+                {
+                    list = [];
+                    rowsByDirectory[normalizedDir] = list;
+                }
+                list.Add((movieId, filePath, movieCode));
+            }
+        }
+
+        if (rowsByDirectory.Count == 0)
+            return new(0, 0, 0, 0, []);
+
+        int copied = 0, moved = 0, skipped = 0, failed = 0;
+        var warnings = new List<string>();
+        void AddWarning(string msg)
+        {
+            if (warnings.Count < 20) warnings.Add(msg);
+        }
+
+        var managedCache = new Dictionary<long, List<(string Path, long Length, byte[] Hash)>>();
+
+        foreach ((string directory, List<(long MovieId, string FilePath, string MovieCode)> videoRows) in rowsByDirectory)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!Directory.Exists(directory)) continue;
+
+            FileInfo[] allFiles;
+            try
+            {
+                allFiles = new DirectoryInfo(directory).GetFiles();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            var subtitleFiles = new List<FileInfo>();
+            int playableVideoCount = 0;
+            foreach (FileInfo file in allFiles)
+            {
+                if ((file.Attributes & FileAttributes.ReparsePoint) != 0 || file.LinkTarget is not null)
+                {
+                    if (MediaFileExtensions.IsPlayableVideoFile(file.FullName)) playableVideoCount++;
+                    continue;
+                }
+                if (SupportedSubtitleExtensions.Contains(file.Extension))
+                    subtitleFiles.Add(file);
+                else if (MediaFileExtensions.IsPlayableVideoFile(file.FullName))
+                    playableVideoCount++;
+            }
+
+            if (subtitleFiles.Count == 0) continue;
+
+            var matchedMovieIdsBySubPath = new Dictionary<string, HashSet<long>>(pathComparer);
+            var pairs = new List<(long MovieId, string SubPath, string RefVideoPath)>();
+            var seenPairs = new HashSet<(long MovieId, string SubPath)>(MoviePathPairComparer.Create(pathComparer));
+
+            foreach ((long movieId, string videoPath, string movieCode) in videoRows)
+            {
+                string videoStem = Path.GetFileNameWithoutExtension(videoPath);
+                List<FileInfo> matched = subtitleFiles
+                    .Where(sub =>
+                    {
+                        string subStem = Path.GetFileNameWithoutExtension(sub.Name);
+                        return MatchesVideoStem(subStem, videoStem) || MatchesMovieCode(subStem, movieCode);
+                    })
+                    .ToList();
+
+                if (matched.Count == 0 && playableVideoCount <= 1)
+                    matched = subtitleFiles;
+
+                foreach (FileInfo sub in matched)
+                {
+                    string fullSubPath = Path.GetFullPath(sub.FullName);
+                    if (!matchedMovieIdsBySubPath.TryGetValue(fullSubPath, out var idSet))
+                    {
+                        idSet = [];
+                        matchedMovieIdsBySubPath[fullSubPath] = idSet;
+                    }
+                    idSet.Add(movieId);
+
+                    if (seenPairs.Add((movieId, fullSubPath)))
+                        pairs.Add((movieId, fullSubPath, videoPath));
+                }
+            }
+
+            foreach ((long movieId, string subPath, string refVideoPath) in pairs)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    if (!File.Exists(subPath))
+                    {
+                        skipped++;
+                        continue;
+                    }
+                    FileInfo srcInfo = new(subPath);
+                    if ((srcInfo.Attributes & FileAttributes.ReparsePoint) != 0 || srcInfo.LinkTarget is not null)
+                    {
+                        skipped++;
+                        AddWarning($"跳过符号链接字幕：{Path.GetFileName(subPath)}");
+                        continue;
+                    }
+                    long srcLength = srcInfo.Length;
+                    if (srcLength <= 0 || srcLength > MaxSubtitleFileBytes)
+                    {
+                        skipped++;
+                        AddWarning($"跳过空文件或超过 10 MB 的字幕：{Path.GetFileName(subPath)}");
+                        continue;
+                    }
+
+                    byte[] srcHash = ComputeFileSha256(subPath);
+                    List<(string Path, long Length, byte[] Hash)> existingManaged = await GetOrLoadManagedSubtitlesAsync(movieId, managedCache, token);
+                    (string Path, long Length, byte[] Hash)? identicalManaged = existingManaged
+                        .Cast<(string Path, long Length, byte[] Hash)?>()
+                        .FirstOrDefault(entry => entry!.Value.Length == srcLength && CryptographicOperations.FixedTimeEquals(entry.Value.Hash, srcHash));
+
+                    bool sharedAcrossMovies = matchedMovieIdsBySubPath.TryGetValue(subPath, out var owners) && owners.Count > 1;
+
+                    if (identicalManaged is not null)
+                    {
+                        if (!moveSource)
+                        {
+                            skipped++;
+                            continue;
+                        }
+                        if (sharedAcrossMovies)
+                        {
+                            skipped++;
+                            AddWarning($"多部影片共用同目录字幕，保留原文件：{Path.GetFileName(subPath)}");
+                            continue;
+                        }
+                        if (!VerifyManagedCopyMatches(identicalManaged.Value.Path, srcLength, srcHash))
+                        {
+                            failed++;
+                            AddWarning($"托管字幕校验未通过，未移除原文件：{Path.GetFileName(subPath)}");
+                            continue;
+                        }
+                        await TryEnsureSubtitleTagAsync(movieId, refVideoPath, token);
+                        try
+                        {
+                            File.Delete(subPath);
+                            moved++;
+                        }
+                        catch (Exception deleteEx) when (deleteEx is IOException or UnauthorizedAccessException)
+                        {
+                            failed++;
+                            AddWarning($"已存在托管字幕但无法移除原字幕：{Path.GetFileName(subPath)}（{deleteEx.Message}）");
+                        }
+                        continue;
+                    }
+
+                    string targetDir = await mediaStorage.ResolveMovieSubtitleDirectoryAsync(movieId, token);
+                    Directory.CreateDirectory(targetDir);
+                    string stem = SanitizeSubtitleStem(Path.GetFileNameWithoutExtension(subPath));
+                    string ext = Path.GetExtension(subPath).ToLowerInvariant();
+                    string targetPath = ResolveUniqueSubtitlePath(targetDir, stem, ext);
+                    string tempPath = Path.Combine(targetDir, $".{Guid.NewGuid():N}.tmp");
+                    try
+                    {
+                        await using (var srcStream = File.OpenRead(subPath))
+                        await using (var tmpStream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous))
+                        {
+                            await srcStream.CopyToAsync(tmpStream, token);
+                        }
+                        if (!VerifyManagedCopyMatches(tempPath, srcLength, srcHash))
+                            throw new IOException("字幕复制内容校验不一致。");
+                        File.Move(tempPath, targetPath);
+                    }
+                    catch
+                    {
+                        try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                        throw;
+                    }
+
+                    existingManaged.Add((targetPath, srcLength, srcHash));
+                    await TryEnsureSubtitleTagAsync(movieId, refVideoPath, token);
+
+                    if (!moveSource)
+                    {
+                        copied++;
+                    }
+                    else if (sharedAcrossMovies)
+                    {
+                        copied++;
+                        AddWarning($"多部影片共用同目录字幕，已改为复制保留原文件：{Path.GetFileName(subPath)}");
+                    }
+                    else if (!VerifyManagedCopyMatches(targetPath, srcLength, srcHash))
+                    {
+                        failed++;
+                        AddWarning($"托管字幕校验失败，保留原文件：{Path.GetFileName(subPath)}");
+                    }
+                    else
+                    {
+                        try
+                        {
+                            File.Delete(subPath);
+                            moved++;
+                        }
+                        catch (Exception deleteEx) when (deleteEx is IOException or UnauthorizedAccessException)
+                        {
+                            failed++;
+                            AddWarning($"已复制托管但无法移除原字幕：{Path.GetFileName(subPath)}（{deleteEx.Message}）");
+                        }
+                    }
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    failed++;
+                    AddWarning($"托管字幕失败：{Path.GetFileName(subPath)}（{ex.Message}）");
+                }
+            }
+        }
+
+        return new(copied, moved, skipped, failed, warnings);
+    }
+
+    private async Task<List<(string Path, long Length, byte[] Hash)>> GetOrLoadManagedSubtitlesAsync(
+        long movieId,
+        Dictionary<long, List<(string Path, long Length, byte[] Hash)>> cache,
+        CancellationToken token)
+    {
+        if (cache.TryGetValue(movieId, out var cached))
+            return cached;
+
+        var items = new List<(string Path, long Length, byte[] Hash)>();
+        if (mediaStorage is not null)
+        {
+            IReadOnlyList<string> dirs;
+            try { dirs = await mediaStorage.ResolveMovieSubtitleDirectoriesAsync(movieId, token); }
+            catch (OperationCanceledException) { throw; }
+            catch { dirs = []; }
+
+            foreach (string dir in dirs)
+            {
+                if (!Directory.Exists(dir)) continue;
+                IEnumerable<FileInfo> files;
+                try { files = new DirectoryInfo(dir).EnumerateFiles(); }
+                catch { continue; }
+                foreach (FileInfo file in files)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if ((file.Attributes & FileAttributes.ReparsePoint) != 0 || file.LinkTarget is not null) continue;
+                    if (!SupportedSubtitleExtensions.Contains(file.Extension)) continue;
+                    try
+                    {
+                        long len = file.Length;
+                        if (len <= 0 || len > MaxSubtitleFileBytes) continue;
+                        items.Add((file.FullName, len, ComputeFileSha256(file.FullName)));
+                    }
+                    catch { }
+                }
+            }
+        }
+        cache[movieId] = items;
+        return items;
+    }
+
+    private async Task TryEnsureSubtitleTagAsync(long movieId, string referenceFilePath, CancellationToken token)
+    {
+        try
+        {
+            await SqlitePriority.WaitForBackgroundTurnAsync(token);
+            await SqliteBusyRetry.ExecuteAsync(async ct =>
+            {
+                await using SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, ct);
+                await using SqliteTransaction tx = (SqliteTransaction)await connection.BeginTransactionAsync(ct);
+                await FilenameSuffixTagService.ApplyForMovieAsync(
+                    connection,
+                    tx,
+                    movieId,
+                    referenceFilePath,
+                    FilenameSuffixTagService.ExtractDedicatedFolderHint(referenceFilePath),
+                    ct);
+                await tx.CommitAsync(ct);
+            }, token, maxAttempts: 3);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { /* Best-effort tagging must not abort subtitle management. */ }
+    }
+
+    private static bool TryComputeFileSignature(string filePath, out long length, out string hexHash)
+    {
+        length = 0;
+        hexHash = string.Empty;
+        try
+        {
+            FileInfo info = new(filePath);
+            if (!info.Exists || info.Length <= 0 || info.Length > MaxSubtitleFileBytes) return false;
+            length = info.Length;
+            hexHash = Convert.ToHexString(ComputeFileSha256(filePath));
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static byte[] ComputeFileSha256(string filePath)
+    {
+        using FileStream stream = File.OpenRead(filePath);
+        return SHA256.HashData(stream);
+    }
+
+    private static bool VerifyManagedCopyMatches(string filePath, long expectedLength, byte[] expectedHash)
+    {
+        try
+        {
+            FileInfo info = new(filePath);
+            if (!info.Exists || info.Length != expectedLength) return false;
+            return CryptographicOperations.FixedTimeEquals(ComputeFileSha256(filePath), expectedHash);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string NormalizeDirectoryPath(string path) =>
+        Path.GetFullPath(path.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+    private static bool IsSameOrSubdirectory(string candidate, string root, StringComparison comparison) =>
+        string.Equals(candidate, root, comparison) || candidate.StartsWith(root + Path.DirectorySeparatorChar, comparison);
+
+    private sealed class MoviePathPairComparer : IEqualityComparer<(long MovieId, string SubPath)>
+    {
+        private readonly StringComparer _pathComparer;
+        private MoviePathPairComparer(StringComparer pathComparer) => _pathComparer = pathComparer;
+        public static MoviePathPairComparer Create(StringComparer pathComparer) => new(pathComparer);
+        public bool Equals((long MovieId, string SubPath) x, (long MovieId, string SubPath) y) =>
+            x.MovieId == y.MovieId && _pathComparer.Equals(x.SubPath, y.SubPath);
+        public int GetHashCode((long MovieId, string SubPath) obj) =>
+            HashCode.Combine(obj.MovieId, _pathComparer.GetHashCode(obj.SubPath));
     }
 
     private async Task<IReadOnlyList<DiscoveredSubtitleFile>> DiscoverManagedSubtitlesAsync(

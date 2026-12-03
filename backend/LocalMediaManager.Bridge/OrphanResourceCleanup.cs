@@ -420,11 +420,15 @@ public sealed partial class SafeDeleteWorkflowService
     }
 
     private static readonly HashSet<string> AutoCleanManagedVisualKinds = new(StringComparer.OrdinalIgnoreCase) {
-        "Screenshot", "Preview", "GIF", "Poster", "Fanart", "BigPic", "ExtraPic", "Thumbnail", "WallCrop", "GeneratedCover", "GeneratedCard", "Image", "Cache"
+        "Screenshot", "Preview", "GIF", "Poster", "Fanart", "BigPic", "ExtraPic", "Thumbnail", "WallCrop", "GeneratedCover", "GeneratedCard", "Image", "Cache", "NFO", "Subtitle"
+    };
+
+    private static readonly HashSet<string> ManagedSubtitleExtensions = new(StringComparer.OrdinalIgnoreCase) {
+        ".srt", ".ass", ".ssa", ".vtt"
     };
 
     private static readonly HashSet<string> ReservedManagedTopDirectories = new(StringComparer.OrdinalIgnoreCase) {
-        "Actors", "WallCrops", "Cache", "Thumbnails", "Nfo"
+        "Actors", "Actresses", "WallCrops", "Cache", "Thumbnails", "Nfo", ".lmm-cache", ".lmm-temp"
     };
 
     private long externalCleanupSeq;
@@ -439,14 +443,18 @@ public sealed partial class SafeDeleteWorkflowService
         ScheduleManagedResourceCleanup(key, ids);
     }
 
-    private void ScheduleManagedResourceCleanup(long taskId, long[] deletedMovieIds, Task? startAfter = null)
+    private void ScheduleManagedResourceCleanup(
+        long taskId,
+        long[] deletedMovieIds,
+        Task? startAfter = null,
+        IReadOnlyDictionary<long, string>? deletedMovieCodes = null)
     {
         if (!autoCleanupManagedResources || deletedMovieIds.Length == 0 || postDeleteShutdown.IsCancellationRequested)
             return;
         Task cleanupTask = Task.Run(async () => {
             try {
                 if (startAfter is not null) await startAfter;
-                await CleanupDeletedMovieManagedResourcesAsync(deletedMovieIds, postDeleteShutdown.Token);
+                await CleanupDeletedMovieManagedResourcesAsync(deletedMovieIds, postDeleteShutdown.Token, deletedMovieCodes);
             } catch (OperationCanceledException) {
             } catch (Exception error) {
                 Console.Error.WriteLine($"Post-delete managed cleanup failed for task {taskId}: {error.Message}");
@@ -530,43 +538,93 @@ public sealed partial class SafeDeleteWorkflowService
         } catch { /* best-effort empty folder cleanup inside MediaStorage only */ }
     }
 
-    internal async Task CleanupDeletedMovieManagedResourcesAsync(long[] deletedMovieIds, CancellationToken token)
+    private static string SafeManagedFolderSegment(string value)
     {
-        if (deletedMovieIds.Length == 0) return;
+        string clean = string.Concat((value ?? string.Empty).Select(ch => Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch)).Trim();
+        while (clean.EndsWith('.') || clean.EndsWith(' ')) clean = clean[..^1];
+        return string.IsNullOrWhiteSpace(clean) ? "unknown" : clean;
+    }
+
+    private static string? TryExtractTopMovieFolderUnderManagedRoots(string filePath, IReadOnlyList<string> managedRoots)
+    {
+        try {
+            string full = Path.GetFullPath(filePath);
+            StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            string? matchingRoot = managedRoots
+                .Where(root => full.StartsWith(root + Path.DirectorySeparatorChar, cmp)
+                    || (Path.AltDirectorySeparatorChar != Path.DirectorySeparatorChar && full.StartsWith(root + Path.AltDirectorySeparatorChar, cmp)))
+                .OrderByDescending(root => root.Length)
+                .FirstOrDefault();
+            if (matchingRoot is null) return null;
+            string relative = Path.GetRelativePath(matchingRoot, full);
+            int sepIndex = relative.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
+            if (sepIndex <= 0) return null;
+            string top = relative[..sepIndex];
+            if (ReservedManagedTopDirectories.Contains(top) || top.StartsWith("MOVIE-", StringComparison.OrdinalIgnoreCase))
+                return null;
+            return top;
+        } catch {
+            return null;
+        }
+    }
+
+    internal async Task CleanupDeletedMovieManagedResourcesAsync(
+        long[] deletedMovieIds,
+        CancellationToken token,
+        IReadOnlyDictionary<long, string>? deletedMovieCodes = null)
+    {
+        long[] distinctMovieIds = deletedMovieIds.Distinct().Where(id => id > 0).ToArray();
+        if (distinctMovieIds.Length == 0) return;
         IReadOnlyList<string> managedRoots = await ResolveManagedVisualRootsAsync(token);
         if (managedRoots.Count == 0) return;
 
         var candidates = new List<(long Id, long OriginalMovieId, string Kind, string Path)>();
+        var metadataCandidates = new List<(long Id, long OriginalMovieId)>();
         var protectedIds = new HashSet<long>();
         var protectedPathSet = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         var existingMovies = new HashSet<long>();
         var referencedPaths = new HashSet<string>(StringComparer.Ordinal);
+        var liveMovieCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         await using (SqliteConnection read = await OpenAsync(SqliteOpenMode.ReadOnly, token)) {
             if (!await HasTableAsync(read, "RetainedResources", token)) return;
-            foreach (long[] idChunk in deletedMovieIds.Distinct().Where(id => id > 0).Chunk(400)) {
+            foreach (long[] idChunk in distinctMovieIds.Chunk(400)) {
                 await using var q = read.CreateCommand();
                 q.CommandText = """
                     SELECT Id, OriginalMovieId, Kind, Path
                       FROM RetainedResources
                      WHERE OriginalMovieId IN (SELECT value FROM json_each($movieIds))
                        AND Classification <> 'Deleted'
-                       AND Path IS NOT NULL
-                       AND Path <> ''
                     """;
                 q.Parameters.AddWithValue("$movieIds", JsonSerializer.Serialize(idChunk));
                 await using var rows = await q.ExecuteReaderAsync(token);
                 while (await rows.ReadAsync(token)) {
-                    if (rows.IsDBNull(1) || rows.IsDBNull(2) || rows.IsDBNull(3)) continue;
+                    if (rows.IsDBNull(1) || rows.IsDBNull(2)) continue;
+                    long id = rows.GetInt64(0);
+                    long origMovieId = rows.GetInt64(1);
                     string kind = rows.GetString(2);
+                    if (string.Equals(kind, "Metadata", StringComparison.OrdinalIgnoreCase)) {
+                        metadataCandidates.Add((id, origMovieId));
+                        continue;
+                    }
+                    if (rows.IsDBNull(3)) continue;
                     string path = rows.GetString(3);
+                    if (string.IsNullOrWhiteSpace(path)) continue;
                     if (!AutoCleanManagedVisualKinds.Contains(kind) || !IsPathInsideAnyManagedRoot(path, managedRoots)) continue;
-                    candidates.Add((rows.GetInt64(0), rows.GetInt64(1), kind, path));
+                    candidates.Add((id, origMovieId, kind, path));
                 }
             }
-            if (candidates.Count == 0) return;
 
-            foreach (long[] resChunk in candidates.Select(c => c.Id).Chunk(500)) {
+            foreach (long[] movieChunk in distinctMovieIds.Chunk(500)) {
+                await using var mq = read.CreateCommand();
+                mq.CommandText = "SELECT Id FROM Movies WHERE Id IN (SELECT value FROM json_each($ids))";
+                mq.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(movieChunk));
+                await using var mrows = await mq.ExecuteReaderAsync(token);
+                while (await mrows.ReadAsync(token)) existingMovies.Add(mrows.GetInt64(0));
+            }
+
+            long[] resourceIdsToCheck = candidates.Select(c => c.Id).Concat(metadataCandidates.Select(m => m.Id)).Distinct().ToArray();
+            foreach (long[] resChunk in resourceIdsToCheck.Chunk(500)) {
                 await using var pq = read.CreateCommand();
                 pq.CommandText = "SELECT ResourceId FROM DeleteProtections WHERE ResourceId IN (SELECT value FROM json_each($ids))";
                 pq.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(resChunk));
@@ -581,17 +639,38 @@ public sealed partial class SafeDeleteWorkflowService
                 while (await dprows.ReadAsync(token)) if (!dprows.IsDBNull(0)) protectedPathSet.Add(dprows.GetString(0));
             }
 
-            foreach (long[] movieChunk in candidates.Select(c => c.OriginalMovieId).Distinct().Chunk(500)) {
-                await using var mq = read.CreateCommand();
-                mq.CommandText = "SELECT Id FROM Movies WHERE Id IN (SELECT value FROM json_each($ids))";
-                mq.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(movieChunk));
-                await using var mrows = await mq.ExecuteReaderAsync(token);
-                while (await mrows.ReadAsync(token)) existingMovies.Add(mrows.GetInt64(0));
-            }
-
             foreach (string[] pathChunk in candidates.Select(c => c.Path).Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).Chunk(400)) {
                 foreach (string hit in await FindReferencedPathsAsync(read, null, pathChunk, token))
                     referencedPaths.Add(hit);
+            }
+
+            var candidateNormalizedCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (deletedMovieCodes is not null) {
+                foreach (long id in distinctMovieIds) {
+                    if (existingMovies.Contains(id)) continue;
+                    if (deletedMovieCodes.TryGetValue(id, out string? rawCode)) {
+                        string normalized = MetadataNamingPolicy.NormalizeMovieNumberOrEmpty(rawCode);
+                        if (normalized.Length > 0) candidateNormalizedCodes.Add(normalized);
+                    }
+                }
+            }
+            foreach (var c in candidates) {
+                if (existingMovies.Contains(c.OriginalMovieId)) continue;
+                string? top = TryExtractTopMovieFolderUnderManagedRoots(c.Path, managedRoots);
+                if (!string.IsNullOrWhiteSpace(top)) candidateNormalizedCodes.Add(top);
+            }
+
+            foreach (string[] codeChunk in candidateNormalizedCodes.Chunk(400)) {
+                await using var cq = read.CreateCommand();
+                cq.CommandText = "SELECT DISTINCT upper(trim(COALESCE(Code,''))) FROM Movies WHERE upper(trim(COALESCE(Code,''))) IN (SELECT value FROM json_each($codes))";
+                cq.Parameters.AddWithValue("$codes", JsonSerializer.Serialize(codeChunk));
+                await using var crows = await cq.ExecuteReaderAsync(token);
+                while (await crows.ReadAsync(token)) {
+                    if (!crows.IsDBNull(0)) {
+                        string liveCode = crows.GetString(0);
+                        if (!string.IsNullOrWhiteSpace(liveCode)) liveMovieCodes.Add(liveCode);
+                    }
+                }
             }
         }
 
@@ -603,7 +682,6 @@ public sealed partial class SafeDeleteWorkflowService
                 continue;
             safeToDelete.Add((candidate.Id, candidate.Path));
         }
-        if (safeToDelete.Count == 0) return;
 
         var cleaned = new List<(long Id, string Path)>(safeToDelete.Count);
         foreach (var item in safeToDelete) {
@@ -614,7 +692,7 @@ public sealed partial class SafeDeleteWorkflowService
                     continue;
                 }
                 var info = new FileInfo(item.Path);
-                if (info.LinkTarget is not null) continue;
+                if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.LinkTarget is not null) continue;
                 File.Delete(item.Path);
                 TryPruneEmptyManagedDirectories(item.Path, managedRoots);
                 cleaned.Add(item);
@@ -623,7 +701,66 @@ public sealed partial class SafeDeleteWorkflowService
                 // Leave row in RetainedResources for Orphan Scan fallback.
             }
         }
-        if (cleaned.Count == 0) return;
+
+        // Clean up managed subtitles under <MediaStorage>/<MovieFolder>/subtitles/ for deleted movies.
+        var candidateFolderMap = new Dictionary<long, HashSet<string>>();
+        foreach (long id in distinctMovieIds) {
+            if (existingMovies.Contains(id)) continue;
+            var folders = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal) {
+                $"MOVIE-{id}"
+            };
+            if (deletedMovieCodes is not null && deletedMovieCodes.TryGetValue(id, out string? rawCode)) {
+                string normalized = MetadataNamingPolicy.NormalizeMovieNumberOrEmpty(rawCode);
+                if (normalized.Length > 0 && !liveMovieCodes.Contains(normalized))
+                    folders.Add(SafeManagedFolderSegment(normalized));
+            }
+            candidateFolderMap[id] = folders;
+        }
+        foreach (var c in candidates) {
+            if (!candidateFolderMap.TryGetValue(c.OriginalMovieId, out var folders)) continue;
+            string? top = TryExtractTopMovieFolderUnderManagedRoots(c.Path, managedRoots);
+            if (!string.IsNullOrWhiteSpace(top) && !liveMovieCodes.Contains(top))
+                folders.Add(top);
+        }
+
+        var scannedSubtitleDirs = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach ((long _, HashSet<string> folders) in candidateFolderMap) {
+            foreach (string root in managedRoots) {
+                foreach (string folder in folders) {
+                    token.ThrowIfCancellationRequested();
+                    string subDir = Path.Combine(root, folder, "subtitles");
+                    string fullSubDir;
+                    try { fullSubDir = Path.GetFullPath(subDir); }
+                    catch { continue; }
+                    if (!scannedSubtitleDirs.Add(fullSubDir) || !Directory.Exists(fullSubDir)) continue;
+                    try {
+                        var dirInfo = new DirectoryInfo(fullSubDir);
+                        if ((dirInfo.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                        foreach (FileInfo file in dirInfo.EnumerateFiles()) {
+                            token.ThrowIfCancellationRequested();
+                            if ((file.Attributes & FileAttributes.ReparsePoint) != 0 || file.LinkTarget is not null) continue;
+                            if (!ManagedSubtitleExtensions.Contains(file.Extension)) continue;
+                            if (protectedPathSet.Count > 0 && MediaMutationGuard.Aliases(file.FullName).Any(protectedPathSet.Contains))
+                                continue;
+                            try {
+                                File.Delete(file.FullName);
+                            } catch (OperationCanceledException) { throw; }
+                            catch { }
+                        }
+                        TryPruneEmptyManagedDirectories(Path.Combine(fullSubDir, ".prune"), managedRoots);
+                    } catch (OperationCanceledException) { throw; }
+                    catch { }
+                }
+            }
+        }
+
+        long[] cleanedMetadataIds = metadataCandidates
+            .Where(m => !protectedIds.Contains(m.Id) && !existingMovies.Contains(m.OriginalMovieId))
+            .Select(m => m.Id)
+            .Distinct()
+            .ToArray();
+
+        if (cleaned.Count == 0 && cleanedMetadataIds.Length == 0) return;
 
         await SqliteBusyRetry.ExecuteAsync(async retryToken => {
             await using SqliteConnection db = await OpenAsync(SqliteOpenMode.ReadWrite, retryToken);
@@ -633,7 +770,12 @@ public sealed partial class SafeDeleteWorkflowService
                 foreach (string hit in await FindReferencedPathsAsync(db, tx, pathChunk, retryToken))
                     lateRefs.Add(hit);
             }
-            long[] finalIds = cleaned.Where(c => !lateRefs.Contains(ReferenceKey(c.Path))).Select(c => c.Id).Distinct().ToArray();
+            long[] finalIds = cleaned
+                .Where(c => !lateRefs.Contains(ReferenceKey(c.Path)))
+                .Select(c => c.Id)
+                .Concat(cleanedMetadataIds)
+                .Distinct()
+                .ToArray();
             if (finalIds.Length > 0) {
                 string at = Now();
                 foreach (long[] idChunk in finalIds.Chunk(500)) {

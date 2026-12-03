@@ -6,6 +6,11 @@ namespace LocalMediaManager.Bridge;
 /// <summary>Copies only LMM-managed resources when the MediaStorage root changes.</summary>
 internal sealed class MediaStorageMigrationService
 {
+    private static readonly HashSet<string> ManagedSubtitleExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".srt", ".ass", ".ssa", ".vtt"
+    };
+
     private sealed record PathRow(string Table, string KeyColumn, string Column, long Id, string Path);
 
     public async Task MigrateAsync(SqliteConnection connection, SqliteTransaction transaction, string oldRoot, string newRoot, CancellationToken token)
@@ -14,11 +19,14 @@ internal sealed class MediaStorageMigrationService
         newRoot = NormalizeRoot(newRoot);
         if (string.Equals(oldRoot, newRoot, StringComparison.OrdinalIgnoreCase)) return;
         List<PathRow> rows = await ReadRowsAsync(connection, transaction, oldRoot, token);
+        List<string> subtitleFiles = ReadManagedSubtitleFiles(oldRoot);
         var created = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
             foreach (PathRow row in rows)
                 await CopyVerifiedAsync(row.Path, Destination(oldRoot, newRoot, row.Path), created, token);
+            foreach (string subtitlePath in subtitleFiles)
+                await CopyVerifiedAsync(subtitlePath, Destination(oldRoot, newRoot, subtitlePath), created, token);
             foreach (PathRow row in rows)
                 await UpdateAsync(connection, transaction, row, Destination(oldRoot, newRoot, row.Path), token);
         }
@@ -30,6 +38,33 @@ internal sealed class MediaStorageMigrationService
             }
             throw;
         }
+    }
+
+    private static List<string> ReadManagedSubtitleFiles(string root)
+    {
+        var files = new List<string>();
+        if (!Directory.Exists(root)) return files;
+        IEnumerable<DirectoryInfo> movieDirs;
+        try { movieDirs = new DirectoryInfo(root).EnumerateDirectories(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return files; }
+
+        foreach (DirectoryInfo movieDir in movieDirs)
+        {
+            if ((movieDir.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+            DirectoryInfo subDir = new(Path.Combine(movieDir.FullName, "subtitles"));
+            if (!subDir.Exists || (subDir.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+            try
+            {
+                foreach (FileInfo file in subDir.EnumerateFiles())
+                {
+                    if ((file.Attributes & FileAttributes.ReparsePoint) != 0 || file.LinkTarget is not null) continue;
+                    if (!ManagedSubtitleExtensions.Contains(file.Extension)) continue;
+                    files.Add(file.FullName);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return files;
     }
 
     private static async Task<List<PathRow>> ReadRowsAsync(SqliteConnection connection, SqliteTransaction transaction, string root, CancellationToken token)

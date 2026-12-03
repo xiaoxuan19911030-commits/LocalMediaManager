@@ -27,7 +27,9 @@ public sealed record MediaStorageSettingsDto(
     string NfoDirectory,
     string MovieFolderTemplate,
     string FileNameTemplate,
-    bool UsingFallbackDefault = false);
+    bool UsingFallbackDefault = false,
+    bool SubtitleAutoManageEnabled = false,
+    string SubtitleAutoManageMode = "copy");
 
 public sealed record UnifiedSettingsDto(
     MetaTubeSettingsDto MetaTube,
@@ -55,7 +57,8 @@ public sealed class SettingsSaveCoordinator(
     string legacyConfigDatabasePath,
     MetadataProviderSettingsService metadata,
     NfoService nfo,
-    PlaybackSettingsService playback)
+    PlaybackSettingsService playback,
+    string? configuredImageRoot = null)
 {
     private static readonly Regex TemplateTokenRegex = new("\\{([^}]+)\\}", RegexOptions.Compiled);
     private readonly SemaphoreSlim legacyMigrationGate = new(1, 1);
@@ -97,8 +100,24 @@ public sealed class SettingsSaveCoordinator(
             await metadata.ReadAmaneAsync());
     }
 
-    public UnifiedSettingsDto DefaultSettings() => SettingsDefaults.UnifiedForEnvironment(installRoot, databasePath);
+    public UnifiedSettingsDto DefaultSettings()
+    {
+        UnifiedSettingsDto defaults = SettingsDefaults.UnifiedForEnvironment(installRoot, databasePath);
+        return string.IsNullOrWhiteSpace(configuredImageRoot)
+            ? defaults
+            : defaults with { MediaStorage = DefaultMediaStorageForEnvironment() };
+    }
     public static UnifiedSettingsDto Defaults(string? databasePath = null, string? installRoot = null) => SettingsDefaults.UnifiedForEnvironment(installRoot, databasePath);
+
+    private MediaStorageSettingsDto DefaultMediaStorageForEnvironment()
+    {
+        MediaStorageSettingsDto defaults = SettingsDefaults.MediaStorageForEnvironment(installRoot, databasePath);
+        if (string.IsNullOrWhiteSpace(configuredImageRoot)) return defaults;
+        return defaults with {
+            RootPath = Path.GetFullPath(configuredImageRoot.Trim()),
+            UsingFallbackDefault = false,
+        };
+    }
 
     public async Task<UnifiedSettingsSaveResult> SaveAsync(UnifiedSettingsDto input, bool createMissingMediaStorageRoot = false, CancellationToken token = default)
     {
@@ -112,9 +131,10 @@ public sealed class SettingsSaveCoordinator(
         IReadOnlyList<string> changed = ChangedFields(before, clean);
         if (changed.Count == 0) return new(clean, [], "设置没有变化。");
 
+        bool mediaStorageRootChanged = !string.Equals(before.MediaStorage.RootPath, clean.MediaStorage.RootPath, StringComparison.OrdinalIgnoreCase);
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
         await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
-        if (!string.Equals(before.MediaStorage.RootPath, clean.MediaStorage.RootPath, StringComparison.OrdinalIgnoreCase))
+        if (mediaStorageRootChanged)
             await new MediaStorageMigrationService().MigrateAsync(connection, transaction, before.MediaStorage.RootPath, clean.MediaStorage.RootPath, token);
         await StoreAsync(connection, transaction, "metadata.metatube.enabled", clean.MetaTube.Enabled, "boolean", token);
         await StoreAsync(connection, transaction, "metadata.metatube.baseUrl", clean.MetaTube.BaseUrl, "string", token);
@@ -174,12 +194,14 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "mediaStorage.directory.nfo", clean.MediaStorage.NfoDirectory, "string", token);
         await StoreAsync(connection, transaction, "mediaStorage.template.movieFolder", clean.MediaStorage.MovieFolderTemplate, "string", token);
         await StoreAsync(connection, transaction, "mediaStorage.template.fileName", clean.MediaStorage.FileNameTemplate, "string", token);
+        await StoreAsync(connection, transaction, "mediaStorage.subtitleAutoManage.enabled", clean.MediaStorage.SubtitleAutoManageEnabled, "boolean", token);
+        await StoreAsync(connection, transaction, "mediaStorage.subtitleAutoManage.mode", clean.MediaStorage.SubtitleAutoManageMode, "string", token);
         await StoreAsync(connection, transaction, "rename.settings", clean.Rename!, "json", token);
         await transaction.CommitAsync(token);
         metadata.InvalidateCache();
-        if (changed.Contains("mediaStorage", StringComparer.Ordinal))
+        if (mediaStorageRootChanged)
             MediaStorageLegacyCleanupService.DeleteLegacyDirectories(clean.MediaStorage.RootPath);
-        if (changed.Contains("mediaStorage", StringComparer.Ordinal) || changed.Contains("dataBackup", StringComparer.Ordinal))
+        if (mediaStorageRootChanged || changed.Contains("dataBackup", StringComparer.Ordinal))
             SignalFnOSStorageReconcile();
         return new(clean with { JavBus = clean.JavBus with { CookieUpdateRequested = false } }, changed, "设置已保存。");
     }
@@ -404,7 +426,7 @@ public sealed class SettingsSaveCoordinator(
 
     private async Task<MediaStorageSettingsDto> ReadMediaStorageAsync(CancellationToken token)
     {
-        MediaStorageSettingsDto defaults = SettingsDefaults.MediaStorageForEnvironment(installRoot, databasePath);
+        MediaStorageSettingsDto defaults = DefaultMediaStorageForEnvironment();
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         await using SqliteCommand command = connection.CreateCommand();
@@ -426,8 +448,13 @@ public sealed class SettingsSaveCoordinator(
             TextSetting(values, "mediaStorage.directory.nfo", defaults.NfoDirectory),
             TextSetting(values, "mediaStorage.template.movieFolder", defaults.MovieFolderTemplate),
             TextSetting(values, "mediaStorage.template.fileName", defaults.FileNameTemplate),
-            usesRuntimeDefault && defaults.UsingFallbackDefault);
+            usesRuntimeDefault && defaults.UsingFallbackDefault,
+            BoolSetting(values, "mediaStorage.subtitleAutoManage.enabled", false),
+            NormalizeSubtitleAutoManageMode(TextSetting(values, "mediaStorage.subtitleAutoManage.mode", "copy")));
     }
+
+    internal static string NormalizeSubtitleAutoManageMode(string? value) =>
+        string.Equals(value?.Trim(), "move", StringComparison.OrdinalIgnoreCase) ? "move" : "copy";
 
     private MediaStorageSettingsDto NormalizeMediaStorage(MediaStorageSettingsDto input, bool createMissingRoot)
     {
@@ -446,7 +473,9 @@ public sealed class SettingsSaveCoordinator(
             throw new ArgumentException("媒体存储资源目录不能重复。", nameof(input.PostersDirectory));
         string movieFolder = NormalizeTemplate(input.MovieFolderTemplate, "影片资源文件夹规则");
         string fileName = NormalizeTemplate(input.FileNameTemplate, "文件名规则");
-        return new(root, directories[1], directories[2], directories[3], directories[4], directories[5], directories[0], directories[6], directories[7], movieFolder, fileName);
+        return new(root, directories[1], directories[2], directories[3], directories[4], directories[5], directories[0], directories[6], directories[7], movieFolder, fileName,
+            SubtitleAutoManageEnabled: input.SubtitleAutoManageEnabled,
+            SubtitleAutoManageMode: NormalizeSubtitleAutoManageMode(input.SubtitleAutoManageMode));
     }
 
     private static MovieWallDisplaySettingsDto NormalizeMovieWallDisplay(MovieWallDisplaySettingsDto? input)
@@ -507,10 +536,10 @@ public sealed class SettingsSaveCoordinator(
         string root;
         try { root = Path.GetFullPath(value.Trim()); }
         catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException) {
-            throw new ArgumentException("媒体存储根目录必须是合法 Windows 路径。", nameof(value));
+            throw new ArgumentException(OperatingSystem.IsWindows() ? "媒体存储根目录必须是合法 Windows 路径。" : "媒体存储根目录必须是合法路径。", nameof(value));
         }
         if (!Path.IsPathRooted(root)) throw new ArgumentException("媒体存储根目录必须是绝对路径。", nameof(value));
-        if (ContainsInvalidWindowsPathSegment(root)) throw new ArgumentException("媒体存储根目录必须是合法 Windows 路径。", nameof(value));
+        if (ContainsInvalidWindowsPathSegment(root)) throw new ArgumentException(OperatingSystem.IsWindows() ? "媒体存储根目录必须是合法 Windows 路径。" : "媒体存储根目录包含无效路径片段。", nameof(value));
         if (File.Exists(root)) throw new ArgumentException("媒体存储根目录不能指向单个文件。", nameof(value));
         if (IsBlockedApplicationPath(root)) throw new ArgumentException("媒体存储根目录不能位于程序安装目录、resources 或 Web assets 内。", nameof(value));
         if (!Directory.Exists(root))

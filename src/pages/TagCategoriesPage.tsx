@@ -72,7 +72,7 @@ export default function TagCategoriesPage() {
   const [input, setInput] = useState(saved.input ?? '')
   const [query, setQuery] = useState(saved.query ?? '')
   const [page, setPage] = useState(saved.page ?? 1)
-  const { pageSize, gridRef } = useAdaptiveGridPageSize({ defaultPageSize, minCardWidth: 190 })
+  const { pageSize, gridRef } = useAdaptiveGridPageSize({ defaultPageSize, minCardWidth: 260, estimatedCardHeight: 76 })
   const { isMobile } = useMobileLayout()
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
   const [mobileMoreAnchor, setMobileMoreAnchor] = useState<HTMLElement | null>(null)
@@ -218,7 +218,7 @@ export default function TagCategoriesPage() {
         </MenuItem>
       </Menu>
       {error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}
-      {loading ? <Box sx={{ minHeight: 240, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : (
+      {loading && items.length === 0 ? <Box sx={{ minHeight: 240, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : (
         items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 0.65, pb: total > pageSize ? 9 : 0 }}>
           {items.map((item) => <Card key={`${item.categoryKey ?? category}-${item.id}`} variant="outlined" sx={{ minWidth: 0 }}>
             <CardActionArea onClick={() => open(item)}>
@@ -233,12 +233,12 @@ export default function TagCategoriesPage() {
           </Card>)}
         </Box> : <EmptyState title="没有匹配内容" description="当前范围下没有可展示的分类项。"/>
       )}
-      {total > pageSize && <FloatingPagination page={page} totalPages={totalPages} onPageChange={(value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
+      {total > pageSize && <FloatingPagination page={page} totalPages={totalPages} loading={loading} onPageChange={(value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
     </Box>
   }
 
   return <WorkspacePage listToolbar title="标签" description={`共 ${total} 个${category === 'all' ? '分类项' : meta.noun}`} headerSearch={headerSearch}
-    filters={filters} activeFilterCount={dirty ? 1 : 0} onClearFilters={clearFilters} loading={loading} error={error}
+    filters={filters} activeFilterCount={dirty ? 1 : 0} onClearFilters={clearFilters} loading={loading && items.length === 0} error={error}
     primaryActions={[
       { key: 'custom-tags', label: '自定义标签管理', icon: <SettingsSuggestRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/tags/custom') },
       refreshAction(() => { invalidateBridgeCache('/api/entities'); load() }),
@@ -256,7 +256,7 @@ export default function TagCategoriesPage() {
         </CardActionArea>
       </Card>)}
     </Box> : <EmptyState title="没有匹配内容" description="当前范围下没有可展示的分类项。"/>}
-    {total > pageSize && <FloatingPagination page={page} totalPages={totalPages} onPageChange={(value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
+    {total > pageSize && <FloatingPagination page={page} totalPages={totalPages} loading={loading} onPageChange={(value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
   </WorkspacePage>
 }
 

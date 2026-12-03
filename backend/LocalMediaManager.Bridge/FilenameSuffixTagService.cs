@@ -335,7 +335,8 @@ public sealed class FilenameSuffixTagService
         string? parentFolderName,
         CancellationToken cancellationToken,
         bool inferStandardScrapedCensored,
-        Dictionary<string, string[]?>? directoryCache)
+        Dictionary<string, string[]?>? directoryCache,
+        string? mediaStorageRoot = null)
     {
         if (movieId <= 0) return 0;
         if (!await TableExistsAsync(connection, transaction, "Tags", cancellationToken)
@@ -391,6 +392,12 @@ public sealed class FilenameSuffixTagService
                 && !IntrinsicUncensoredCodePattern.IsMatch(movieCode)));
 
         var detected = new List<(string Tag, string Category)>(4);
+        if (!anySubtitle)
+        {
+            string? resolvedRoot = mediaStorageRoot ?? await ReadMediaStorageRootAsync(connection, transaction, cancellationToken);
+            if (HasManagedSubtitleFile(resolvedRoot, movieId, movieCode))
+                anySubtitle = true;
+        }
         if (anySubtitle) detected.Add((SubtitleTag, SubtitleCategory));
         if (anyUncensored) detected.Add((UncensoredTag, UncensoredCategory));
         if (anyCracked) detected.Add((CrackedTag, CrackedCategory));
@@ -547,6 +554,7 @@ public sealed class FilenameSuffixTagService
         int tagsAdded = 0;
         int editionChanges = 0;
         var directoryCache = new Dictionary<string, string[]?>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        string? mediaStorageRoot = await ReadMediaStorageRootAsync(connection, null, cancellationToken);
 
         foreach (long movieId in movieIds) {
             cancellationToken.ThrowIfCancellationRequested();
@@ -560,7 +568,7 @@ public sealed class FilenameSuffixTagService
             (bool editionUpdated, int movieAdded) = await SqliteBusyRetry.ExecuteAsync(async ct => {
                 await using var tx = await connection.BeginTransactionAsync(ct);
                 bool ed = await ReconcileMovieEditionsAndPrimaryCoreAsync(connection, tx, movieId, ct, directoryCache);
-                int added = await ApplyForMovieCoreAsync(connection, tx, movieId, null, null, ct, inferStandardScrapedCensored: true, directoryCache);
+                int added = await ApplyForMovieCoreAsync(connection, tx, movieId, null, null, ct, inferStandardScrapedCensored: true, directoryCache, mediaStorageRoot);
                 await tx.CommitAsync(ct);
                 return (ed, added);
             }, cancellationToken, maxAttempts: 4);
@@ -583,6 +591,69 @@ public sealed class FilenameSuffixTagService
             $"已检查 {checkedMovies} 部影片，为 {updatedMovies} 部影片补打 {tagsAdded} 个自定义标签"
             + (editionChanges > 0 ? $"（更新 {editionChanges} 部版本标识）" : string.Empty)
             + (mergedCategories > 0 ? $"，并合并 {mergedCategories} 个重复分类。" : "。"));
+    }
+
+    private static bool HasManagedSubtitleFile(string? mediaStorageRoot, long movieId, string? movieCode)
+    {
+        if (string.IsNullOrWhiteSpace(mediaStorageRoot) || movieId <= 0) return false;
+        try
+        {
+            string primaryFolder = SafeMovieStorageSegment(MetadataNamingPolicy.NormalizeMovieNumber(movieCode, movieId));
+            string[] candidates =
+            [
+                Path.Combine(mediaStorageRoot, primaryFolder, "subtitles"),
+                Path.Combine(mediaStorageRoot, $"MOVIE-{movieId}", "subtitles"),
+            ];
+            foreach (string dir in candidates.Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal))
+            {
+                if (!Directory.Exists(dir)) continue;
+                foreach (FileInfo file in new DirectoryInfo(dir).EnumerateFiles())
+                {
+                    if ((file.Attributes & FileAttributes.ReparsePoint) != 0 || file.LinkTarget is not null) continue;
+                    if (SubtitleExtensions.Contains(file.Extension)) return true;
+                }
+            }
+        }
+        catch { /* unreadable storage must never break scan or backfill */ }
+        return false;
+    }
+
+    private static string SafeMovieStorageSegment(string value)
+    {
+        string clean = string.Concat((value ?? string.Empty).Select(ch => Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch)).Trim();
+        while (clean.EndsWith('.') || clean.EndsWith(' ')) clean = clean[..^1];
+        return string.IsNullOrWhiteSpace(clean) ? "unknown" : clean;
+    }
+
+    private static async Task<string?> ReadMediaStorageRootAsync(
+        SqliteConnection connection,
+        System.Data.Common.DbTransaction? transaction,
+        CancellationToken token)
+    {
+        string? envOverride = Environment.GetEnvironmentVariable("LMM_IMAGE_ROOT");
+        if (!string.IsNullOrWhiteSpace(envOverride))
+        {
+            try { return Path.GetFullPath(envOverride.Trim()); }
+            catch { }
+        }
+        try
+        {
+            if (await TableExistsAsync(connection, transaction, "AppSettings", token))
+            {
+                await using SqliteCommand cmd = connection.CreateCommand();
+                cmd.Transaction = transaction as SqliteTransaction;
+                cmd.CommandText = "SELECT ValueJson FROM AppSettings WHERE Key='mediaStorage.rootPath' LIMIT 1";
+                object? raw = await cmd.ExecuteScalarAsync(token);
+                if (raw is string rawJson && !string.IsNullOrWhiteSpace(rawJson))
+                {
+                    string? parsed = System.Text.Json.JsonSerializer.Deserialize<string>(rawJson);
+                    if (!string.IsNullOrWhiteSpace(parsed)) return parsed;
+                }
+            }
+        }
+        catch { }
+        string? dbPath = string.IsNullOrWhiteSpace(connection.DataSource) ? null : connection.DataSource;
+        return SettingsDefaults.MediaStorageForEnvironment(AppContext.BaseDirectory, dbPath).RootPath;
     }
 
     private sealed record MovieVideoFile(long Id, string FilePath, string FileName, int? PartIndex, string? Edition, bool IsPrimary);

@@ -361,6 +361,47 @@ public sealed class AutomationSchedulerContractTests
         });
     }
 
+    [Fact]
+    public async Task RunScheduleNowAsync_ExecutesBuiltInScheduleAndRejectsCustomCheckPlan()
+    {
+        await WithFreshDatabaseAsync(async c =>
+        {
+            var store = new AutomationPlanStore(c.DataSource);
+            await store.EnsureBuiltInPlansAsync();
+            IReadOnlyList<AutomationPlan> plans = await store.ReadPlansAsync();
+            AutomationPlan scanPlan = plans.Single(p => p.PlanKey == AutomationSchedulerCore.OrphanResourceScanPlanKey);
+            AutomationSchedule scanSchedule = scanPlan.Schedules.Single();
+
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var scheduler = new UnifiedAutomationScheduler(store);
+            scheduler.RegisterHandler(scanSchedule.TaskType, (_, _, _) =>
+            {
+                tcs.TrySetResult(true);
+                return Task.FromResult<long?>(null);
+            });
+
+            string occurrence = await scheduler.RunScheduleNowAsync(scanPlan.Id, scanSchedule.Id);
+            Assert.StartsWith("manual:", occurrence);
+            Assert.True(await tcs.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+
+            // Wait for background run completion & lease release before temp DB cleanup
+            DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (await store.TryAcquireLeaseAsync(scanPlan.Id, scanSchedule.Id, "test-verify", TimeSpan.FromSeconds(1)))
+                {
+                    await store.ReleaseLeaseAsync(scanSchedule.Id, "test-verify");
+                    break;
+                }
+                await Task.Delay(25);
+            }
+
+            await Execute(c, "INSERT INTO AutomationPlans(Id, PlanKey, Name, TaskType, IsBuiltIn, IsEnabled, SortOrder, PayloadJson, CreatedAt, UpdatedAt) VALUES(999, 'custom_legacy', 'Custom', 'CustomCheck', 0, 1, 99, '{}', datetime('now'), datetime('now'))");
+            await Execute(c, "INSERT INTO AutomationPlanSchedules(Id, PlanId, ScheduleKey, Name, TaskType, IsEnabled, ScheduleKind, DaysOfWeekMask, PayloadJson, SortOrder, CreatedAt, UpdatedAt) VALUES(999, 999, 'default', 'Custom', 'CustomCheck', 1, 'manual', 127, '{}', 0, datetime('now'), datetime('now'))");
+            await Assert.ThrowsAsync<ArgumentException>(() => scheduler.RunScheduleNowAsync(999, 999));
+        });
+    }
+
     private static async Task WithFreshDatabaseAsync(Func<SqliteConnection, Task> action)
     {
         string root = Path.Combine(Path.GetTempPath(), "lmm-automation-contract-tests", Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);

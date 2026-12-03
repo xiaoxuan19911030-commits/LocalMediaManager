@@ -264,7 +264,8 @@ static TimeSpan? UpstreamTimeoutForPath(string? path)
 static bool IsVideoStreamPath(string? path) =>
     path is not null
     && path.StartsWith("/api/videos/", StringComparison.OrdinalIgnoreCase)
-    && path.EndsWith("/stream", StringComparison.OrdinalIgnoreCase);
+    && (path.EndsWith("/stream", StringComparison.OrdinalIgnoreCase)
+        || path.Contains("/stream/hls/", StringComparison.OrdinalIgnoreCase));
 
 static bool IsHopByHopHeader(string name) =>
     name.Equals("Connection", StringComparison.OrdinalIgnoreCase)

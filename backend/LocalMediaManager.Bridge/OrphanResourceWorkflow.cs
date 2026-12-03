@@ -378,24 +378,85 @@ public sealed partial class SafeDeleteWorkflowService
 
         long[] candidateIds = candidates.Select(c => c.Id).ToArray();
         var protectedIds = new HashSet<long>();
+        var staleProtectionKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (long[] idChunk in candidateIds.Chunk(500)) {
             await using var pq = db.CreateCommand();
             pq.Transaction = tx;
-            pq.CommandText = "SELECT ResourceId FROM DeleteProtections WHERE ResourceId IN (SELECT value FROM json_each($ids))";
+            pq.CommandText = """
+                SELECT dp.ResourceId, dp.ProtectionKey, COALESCE(t.Status, ''), COALESCE(dp.BackupPath, '')
+                  FROM DeleteProtections dp
+                  LEFT JOIN Tasks t ON t.Id = dp.TaskId
+                 WHERE dp.ResourceId IN (SELECT value FROM json_each($ids))
+                """;
             pq.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(idChunk));
             await using var prows = await pq.ExecuteReaderAsync(token);
-            while (await prows.ReadAsync(token)) if (!prows.IsDBNull(0)) protectedIds.Add(prows.GetInt64(0));
+            while (await prows.ReadAsync(token)) {
+                if (prows.IsDBNull(0)) continue;
+                long rid = prows.GetInt64(0);
+                string protKey = prows.IsDBNull(1) ? string.Empty : prows.GetString(1);
+                string taskStatus = prows.GetString(2);
+                string backupPath = prows.GetString(3);
+                bool deadFence = string.IsNullOrEmpty(taskStatus) || taskStatus is "Completed" or "Cancelled";
+                bool activeFence = !deadFence || !string.IsNullOrWhiteSpace(backupPath);
+                if (activeFence) {
+                    protectedIds.Add(rid);
+                } else if (!string.IsNullOrEmpty(protKey)) {
+                    staleProtectionKeys.Add(protKey);
+                }
+            }
         }
 
         var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var protectedPathSet = new HashSet<string>(pathComparer);
+        var candidateAliasSet = new HashSet<string>(pathComparer);
+        foreach (var c in candidates) {
+            if (!string.IsNullOrWhiteSpace(c.Path)) {
+                foreach (string alias in MediaMutationGuard.Aliases(c.Path))
+                    candidateAliasSet.Add(alias);
+            }
+        }
         if (await HasTableAsync(db, "DeleteProtectedPaths", token, tx)) {
             await using var dpp = db.CreateCommand();
             dpp.Transaction = tx;
-            dpp.CommandText = "SELECT Path FROM DeleteProtectedPaths WHERE Path IS NOT NULL";
+            dpp.CommandText = """
+                SELECT dpp.Path, dpp.ProtectionKey, COALESCE(t.Status, ''), COALESCE(dp.BackupPath, '')
+                  FROM DeleteProtectedPaths dpp
+                  JOIN DeleteProtections dp ON dp.ProtectionKey = dpp.ProtectionKey
+                  LEFT JOIN Tasks t ON t.Id = dp.TaskId
+                 WHERE dpp.Path IS NOT NULL
+                """;
             await using var dprows = await dpp.ExecuteReaderAsync(token);
             while (await dprows.ReadAsync(token)) {
-                if (!dprows.IsDBNull(0)) protectedPathSet.Add(dprows.GetString(0));
+                if (dprows.IsDBNull(0)) continue;
+                string protectedPath = dprows.GetString(0);
+                string protKey = dprows.IsDBNull(1) ? string.Empty : dprows.GetString(1);
+                string taskStatus = dprows.GetString(2);
+                string backupPath = dprows.GetString(3);
+                bool deadFence = string.IsNullOrEmpty(taskStatus) || taskStatus is "Completed" or "Cancelled";
+                bool activeFence = !deadFence || !string.IsNullOrWhiteSpace(backupPath);
+                if (activeFence) {
+                    protectedPathSet.Add(protectedPath);
+                } else if (!string.IsNullOrEmpty(protKey) && candidateAliasSet.Contains(protectedPath)) {
+                    staleProtectionKeys.Add(protKey);
+                }
+            }
+        }
+
+        if (staleProtectionKeys.Count > 0) {
+            foreach (string[] keyChunk in staleProtectionKeys.Chunk(400)) {
+                string keyJson = JsonSerializer.Serialize(keyChunk);
+                if (await HasTableAsync(db, "DeleteProtectedPaths", token, tx)) {
+                    await using var delPaths = db.CreateCommand();
+                    delPaths.Transaction = tx;
+                    delPaths.CommandText = "DELETE FROM DeleteProtectedPaths WHERE ProtectionKey IN (SELECT value FROM json_each($keys))";
+                    delPaths.Parameters.AddWithValue("$keys", keyJson);
+                    await delPaths.ExecuteNonQueryAsync(token);
+                }
+                await using var delProt = db.CreateCommand();
+                delProt.Transaction = tx;
+                delProt.CommandText = "DELETE FROM DeleteProtections WHERE ProtectionKey IN (SELECT value FROM json_each($keys))";
+                delProt.Parameters.AddWithValue("$keys", keyJson);
+                await delProt.ExecuteNonQueryAsync(token);
             }
         }
 

@@ -40,24 +40,39 @@ export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onP
   useLayoutEffect(() => {
     const grid = gridRef.current
     if (!grid || !onPageCapacityChange || !hasItems) return
+    let lastWidth = -1
+    let lastViewportHeight = -1
+    const aspectRatio = display.posterOrientation === 'landscape' ? (9 / 16) : (3 / 2)
     const updateCapacity = () => {
+      const currentWidth = grid.clientWidth
+      const currentViewportHeight = window.innerHeight
+      if (Math.abs(currentWidth - lastWidth) < 1 && Math.abs(currentViewportHeight - lastViewportHeight) < 1) return
       const card = grid.firstElementChild as HTMLElement | null
       diagnostic('MOVIEWALL_RESIZE_OBSERVER_CALLBACK', { target: 'grid', width: grid.clientWidth, height: grid.clientHeight })
       if (!card) return
       const styles = window.getComputedStyle(grid)
       const gap = Number.parseFloat(styles.columnGap) || 0
+      const rowGap = Number.parseFloat(styles.rowGap) || gap
       const gridRect = grid.getBoundingClientRect()
       const cardRect = card.getBoundingClientRect()
-      diagnostic('MOVIEWALL_MEASURE_EFFECT_ENTER', { containerRef: true, measureCardRef: true, containerClientWidth: grid.clientWidth, containerClientHeight: grid.clientHeight, containerRect: { width: gridRect.width, height: gridRect.height }, cardClientWidth: card.clientWidth, cardClientHeight: card.clientHeight, cardRect: { width: cardRect.width, height: cardRect.height } })
+      const nominalCardHeight = cardRect.width > 0 ? cardRect.width * aspectRatio + 114 : cardRect.height
+      const main = grid.closest('main')
+      const scrollTop = main ? main.scrollTop : window.scrollY
+      const stableTop = Math.max(0, gridRect.top + scrollTop)
+      diagnostic('MOVIEWALL_MEASURE_EFFECT_ENTER', { containerRef: true, measureCardRef: true, containerClientWidth: grid.clientWidth, containerClientHeight: grid.clientHeight, containerRect: { width: gridRect.width, height: gridRect.height }, cardClientWidth: card.clientWidth, cardClientHeight: card.clientHeight, cardRect: { width: cardRect.width, height: nominalCardHeight } })
       const capacity = movieWallPageCapacity({
-        containerWidth: gridRect.width, cardWidth: cardRect.width, cardHeight: cardRect.height,
-        containerTop: gridRect.top, viewportHeight: window.innerHeight, columnGap: gap,
-        rowGap: Number.parseFloat(styles.rowGap) || gap,
+        containerWidth: gridRect.width, cardWidth: cardRect.width, cardHeight: nominalCardHeight,
+        containerTop: stableTop, viewportHeight: currentViewportHeight, columnGap: gap,
+        rowGap,
       })
-      diagnostic('MOVIEWALL_CAPACITY_INPUT', { containerWidth: gridRect.width, containerHeight: gridRect.height, cardWidth: cardRect.width, cardHeight: cardRect.height, gap, rowGap: Number.parseFloat(styles.rowGap) || gap, containerTop: gridRect.top, viewportHeight: window.innerHeight })
-      if (capacity === undefined) diagnostic('MOVIEWALL_CAPACITY_UNDEFINED', { reasons: { containerWidth: gridRect.width <= 0, containerHeight: gridRect.height <= 0, cardWidth: cardRect.width <= 0, cardHeight: cardRect.height <= 0 } })
-      else diagnostic('MOVIEWALL_CAPACITY_RESULT', { capacity })
-      if (capacity) onPageCapacityChange(capacity)
+      diagnostic('MOVIEWALL_CAPACITY_INPUT', { containerWidth: gridRect.width, containerHeight: gridRect.height, cardWidth: cardRect.width, cardHeight: nominalCardHeight, gap, rowGap, containerTop: stableTop, viewportHeight: currentViewportHeight })
+      if (capacity === undefined) diagnostic('MOVIEWALL_CAPACITY_UNDEFINED', { reasons: { containerWidth: gridRect.width <= 0, containerHeight: gridRect.height <= 0, cardWidth: cardRect.width <= 0, cardHeight: nominalCardHeight <= 0 } })
+      else {
+        lastWidth = currentWidth
+        lastViewportHeight = currentViewportHeight
+        diagnostic('MOVIEWALL_CAPACITY_RESULT', { capacity })
+        onPageCapacityChange(capacity)
+      }
     }
     const observer = new ResizeObserver(updateCapacity)
     diagnostic('MOVIEWALL_RESIZE_OBSERVER_CREATE', { width: grid.clientWidth, height: grid.clientHeight })

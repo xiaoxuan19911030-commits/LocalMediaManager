@@ -111,7 +111,8 @@ builder.Services.AddSingleton(serviceProvider => new LibraryWorkflowService(
     serviceProvider.GetRequiredService<MetadataProviderSettingsService>(),
     serviceProvider.GetRequiredService<FfmpegPluginSettingsService>(),
     serviceProvider.GetRequiredService<ImageGenerationTaskService>(),
-    allowedLibraryRoot));
+    allowedLibraryRoot,
+    subtitleService: serviceProvider.GetRequiredService<VideoSubtitleService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<LibraryWorkflowService>());
 var mediaStorageResolver = new MediaStoragePathResolver(databasePath, installRoot, configuredImageRoot);
 builder.Services.AddSingleton(mediaStorageResolver);
@@ -149,6 +150,11 @@ builder.Services.AddSingleton(new FfmpegLocator(databasePath, AppContext.BaseDir
 builder.Services.AddSingleton(serviceProvider => new FfmpegPluginSettingsService(
     databasePath, serviceProvider.GetRequiredService<FfmpegLocator>()));
 builder.Services.AddSingleton<CompatVideoStreamService>();
+builder.Services.AddSingleton<Mp4CttsRepairService>();
+builder.Services.AddSingleton(serviceProvider => new AdaptivePlaybackHlsService(
+    serviceProvider.GetRequiredService<FfmpegLocator>(),
+    serviceProvider.GetRequiredService<FfmpegPluginSettingsService>(),
+    serviceProvider.GetRequiredService<Mp4CttsRepairService>()));
 builder.Services.AddSingleton(serviceProvider => new SeekPreviewService(
     databasePath,
     serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
@@ -229,7 +235,8 @@ builder.Services.AddSingleton(serviceProvider => new SettingsSaveCoordinator(
     configDatabasePath,
     serviceProvider.GetRequiredService<MetadataProviderSettingsService>(),
     serviceProvider.GetRequiredService<NfoService>(),
-    serviceProvider.GetRequiredService<PlaybackSettingsService>()));
+    serviceProvider.GetRequiredService<PlaybackSettingsService>(),
+    configuredImageRoot));
 builder.Services.AddSingleton<MetaTubeProvider>();
 builder.Services.AddSingleton<AmaneProvider>();
 builder.Services.AddSingleton<JavBusProvider>();
@@ -403,7 +410,6 @@ var app = builder.Build();
     AutomationMaintenanceHandler maintenance = app.Services.GetRequiredService<AutomationMaintenanceHandler>();
     scheduler.RegisterHandler("DatabaseBackup", maintenance.BackupAsync);
     scheduler.RegisterHandler("Cleanup", maintenance.CleanupAsync);
-    scheduler.RegisterHandler("CustomCheck", app.Services.GetRequiredService<CustomAutomationPlanService>().ExecuteScheduledCheckAsync);
     scheduler.RegisterHandler("HealthCheck", app.Services.GetRequiredService<HealthCheckService>().ExecuteScheduledAsync);
     ActorProfileCompleteTaskService actorComplete = app.Services.GetRequiredService<ActorProfileCompleteTaskService>();
     scheduler.RegisterHandler("ActorProfileComplete", async (_, _, token) =>
@@ -444,7 +450,8 @@ app.Use(async (context, next) => {
     // and starve background sync/screenshot/delete workers.
     string path = context.Request.Path.Value ?? string.Empty;
     bool isVideoStream = path.StartsWith("/api/videos/", StringComparison.OrdinalIgnoreCase)
-        && path.EndsWith("/stream", StringComparison.OrdinalIgnoreCase);
+        && (path.EndsWith("/stream", StringComparison.OrdinalIgnoreCase)
+            || path.Contains("/stream/hls/", StringComparison.OrdinalIgnoreCase));
     if (isVideoStream) {
         IHttpMinResponseDataRateFeature? minRate = context.Features.Get<IHttpMinResponseDataRateFeature>();
         if (minRate is not null) minRate.MinDataRate = null;
@@ -533,6 +540,7 @@ app.Use(async (context, next) => {
         bool ticketAccess = context.Items.ContainsKey("LMM.ResourceTicket")
             && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
             && (context.Request.Path.Value?.EndsWith("/stream", StringComparison.OrdinalIgnoreCase) == true
+                || context.Request.Path.Value?.Contains("/stream/hls/", StringComparison.OrdinalIgnoreCase) == true
                 || context.Request.Path.Value?.EndsWith("/primary", StringComparison.OrdinalIgnoreCase) == true
                 || context.Request.Path.Value?.EndsWith("/content", StringComparison.OrdinalIgnoreCase) == true
                 || context.Request.Path.Value?.EndsWith("/image", StringComparison.OrdinalIgnoreCase) == true);
@@ -610,7 +618,7 @@ app.Use(async (context, next) => {
         await context.Response.WriteAsJsonAsync(new { code = "PLATFORM_NOT_SUPPORTED", message = error.Message });
     } catch (ArgumentException error) {
         context.Response.StatusCode = StatusCodes.Status400BadRequest;
-        await context.Response.WriteAsJsonAsync(new { code = "INVALID_INPUT", message = error.Message });
+        await context.Response.WriteAsJsonAsync(new { code = "INVALID_INPUT", message = CleanArgumentMessage(error) });
     } catch (InvalidDataException error) {
         context.Response.StatusCode = StatusCodes.Status400BadRequest;
         await context.Response.WriteAsJsonAsync(new { code = "INVALID_IMAGE", message = error.Message });
@@ -701,7 +709,7 @@ app.MapGet("/api/media-directories", (string? path, MediaDirectoryBrowser browse
     }
     catch (ArgumentException error)
     {
-        return Results.BadRequest(new { message = error.Message });
+        return Results.BadRequest(new { message = CleanArgumentMessage(error) });
     }
 });
 app.MapPost("/api/platform/fnos/media-folder/resolve", async (FnosMediaPathCommand command, FnosPathSelectionService service, CancellationToken token) =>
@@ -916,6 +924,11 @@ app.MapPut("/api/automation/schedules/{scheduleId:long}", async (long scheduleId
 {
     await store.SetScheduleAsync(scheduleId, command, token);
     return Results.Ok(await store.ReadPlansAsync(token));
+});
+app.MapPost("/api/automation/plans/{planId:long}/schedules/{scheduleId:long}/run-now", async (long planId, long scheduleId, UnifiedAutomationScheduler scheduler, CancellationToken token) =>
+{
+    string occurrenceKey = await scheduler.RunScheduleNowAsync(planId, scheduleId, token);
+    return Results.Ok(new { status = "Started", occurrenceKey, message = "已立即触发计划执行，可在执行记录或任务中心查看进度。" });
 });
 app.MapGet("/api/automation/plans/{planId:long}/runs", async (long planId, long? scheduleId, int? limit, AutomationPlanStore store, CancellationToken token) =>
     Results.Ok(await store.ReadRunsAsync(planId, scheduleId, limit ?? 100, token)));
@@ -1155,7 +1168,7 @@ app.MapPut("/api/libraries/{libraryId:long}/folder-collection/cover", async (lon
         MutationResult result = await writer.SetFolderCollectionCoverAsync(libraryId, command.Path, command.MovieId, token);
         return Results.Ok(new { libraryId, folderPath = command.Path, customCoverMovieId = (long?)command.MovieId, message = result.Message });
     } catch (ArgumentException error) {
-        return Results.BadRequest(new { code = "INVALID_FOLDER_COVER", message = error.Message });
+        return Results.BadRequest(new { code = "INVALID_FOLDER_COVER", message = CleanArgumentMessage(error) });
     }
 });
 
@@ -1165,7 +1178,7 @@ app.MapDelete("/api/libraries/{libraryId:long}/folder-collection/cover", async (
         MutationResult result = await writer.ClearFolderCollectionCoverAsync(libraryId, path, token);
         return Results.Ok(new { libraryId, folderPath = path, customCoverMovieId = (long?)null, message = result.Message });
     } catch (ArgumentException error) {
-        return Results.BadRequest(new { code = "INVALID_FOLDER_COVER", message = error.Message });
+        return Results.BadRequest(new { code = "INVALID_FOLDER_COVER", message = CleanArgumentMessage(error) });
     }
 });
 
@@ -1710,6 +1723,66 @@ static async Task<IResult> HandleVideoStreamResultAsync(
         enableRangeProcessing: true);
 }
 
+app.MapMethods("/api/videos/{dataId:long}/stream/hls/{asset}", new[] { "GET", "HEAD" }, async (long dataId, string asset, string? mode, int? deinterlace, HttpContext context, ResourceAccessTicketService tickets, AdaptivePlaybackHlsService adaptiveHls) =>
+    await HandleVideoHlsAssetAsync(dataId, null, asset, mode, (deinterlace ?? 0) == 1, context, tickets, adaptiveHls));
+
+app.MapMethods("/api/videos/{dataId:long}/media-files/{mediaFileId:long}/stream/hls/{asset}", new[] { "GET", "HEAD" }, async (long dataId, long mediaFileId, string asset, string? mode, int? deinterlace, HttpContext context, ResourceAccessTicketService tickets, AdaptivePlaybackHlsService adaptiveHls) =>
+    await HandleVideoHlsAssetAsync(dataId, mediaFileId, asset, mode, (deinterlace ?? 0) == 1, context, tickets, adaptiveHls));
+
+async Task<IResult> HandleVideoHlsAssetAsync(
+    long movieId,
+    long? mediaFileId,
+    string asset,
+    string? mode,
+    bool forceDeinterlace,
+    HttpContext context,
+    ResourceAccessTicketService tickets,
+    AdaptivePlaybackHlsService adaptiveHls)
+{
+    long resourceId = mediaFileId ?? movieId;
+    string suppliedTicket = context.Items["LMM.ResourceTicket"] as string ?? string.Empty;
+    if (!tickets.Validate(suppliedTicket, resourceId, "stream"))
+        return Results.Unauthorized();
+
+    string? path;
+    if (tickets.TryGetStreamFile(suppliedTicket, resourceId, out string cachedPath, out _)) {
+        path = cachedPath;
+    } else {
+        if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
+        using (SqlitePriority.EnterForeground()) {
+            await using var connection = await OpenReadOnlyAsync(databasePath);
+            await using var command = connection.CreateCommand();
+            if (mediaFileId is long selectedId) {
+                command.CommandText = "SELECT COALESCE(FilePath, '') FROM MediaFiles WHERE Id=$file AND MovieId=$movie AND MediaType='Video' AND ExistsState<>'Missing' LIMIT 1";
+                command.Parameters.AddWithValue("$file", selectedId);
+                command.Parameters.AddWithValue("$movie", movieId);
+            } else {
+                command.CommandText = "SELECT COALESCE(FilePath, '') FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 AND MediaType='Video' LIMIT 1";
+                command.Parameters.AddWithValue("$id", movieId);
+            }
+            path = (await command.ExecuteScalarAsync(context.RequestAborted))?.ToString();
+        }
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            return Results.NotFound("影片没有可播放的视频文件。");
+        if (!IsVideoFile(path))
+            return Results.BadRequest("该记录不是可播放的影片文件。");
+        tickets.SetStreamFile(suppliedTicket, resourceId, path, VideoContentType(path));
+    }
+
+    if (!File.Exists(path))
+        return Results.NotFound("选中的影片文件不存在。");
+    if (HttpMethods.IsGet(context.Request.Method)) {
+        context.Response.OnStarting(() => {
+            if (context.Response.StatusCode == StatusCodes.Status200OK)
+                tickets.MarkStreamRequested(suppliedTicket, resourceId);
+            return Task.CompletedTask;
+        });
+    }
+
+    await adaptiveHls.ServeHlsAssetAsync(context, suppliedTicket, path, asset, mode, forceDeinterlace, context.RequestAborted);
+    return Results.Empty;
+}
+
 app.MapGet("/api/videos/{movieId:long}/seek-preview", async (long movieId, long? mediaFileId, double? duration, SeekPreviewService seekPreviews, CancellationToken token) =>
     Results.Ok(await seekPreviews.GetOrStartAsync(movieId, mediaFileId, token, duration)));
 
@@ -1763,22 +1836,38 @@ app.MapPost("/api/system/shutdown", (HttpContext context, IHostApplicationLifeti
     return Results.Ok(new { status = "stopping" });
 });
 
-app.MapGet("/api/videos/{dataId:long}/stream-ticket", async (long dataId, ResourceAccessTicketService tickets, CancellationToken token) => {
+app.MapGet("/api/videos/{dataId:long}/stream-ticket", async (long dataId, ResourceAccessTicketService tickets, AdaptivePlaybackHlsService adaptiveHls, CancellationToken token) => {
     var ticket = tickets.Issue(dataId);
+    string? path = null;
     if (File.Exists(databasePath)) {
         try {
             await using var connection = await OpenReadOnlyAsync(databasePath);
             await using var command = connection.CreateCommand();
             command.CommandText = "SELECT COALESCE(FilePath, '') FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 AND MediaType='Video' LIMIT 1";
             command.Parameters.AddWithValue("$id", dataId);
-            string? path = (await command.ExecuteScalarAsync(token))?.ToString();
+            path = (await command.ExecuteScalarAsync(token))?.ToString();
             if (!string.IsNullOrWhiteSpace(path) && IsVideoFile(path) && File.Exists(path))
                 tickets.SetStreamFile(ticket.Token, dataId, path, VideoContentType(path));
         } catch { /* fallback to lookup on /stream */ }
     }
-    return Results.Ok(new { token = ticket.Token, expiresAt = ticket.ExpiresAt, url = $"/api/videos/{dataId}/stream?ticket={Uri.EscapeDataString(ticket.Token)}" });
+    PlaybackPlanDto plan = new("direct", 0, null, false, true);
+    if (!string.IsNullOrWhiteSpace(path) && IsVideoFile(path) && File.Exists(path)) {
+        try { plan = await adaptiveHls.ProbePlaybackPlanAsync(path, token); } catch { }
+    }
+    string escapedTicket = Uri.EscapeDataString(ticket.Token);
+    string hlsBase = $"/api/videos/{dataId}/stream/hls/index.m3u8";
+    return Results.Ok(new {
+        token = ticket.Token,
+        expiresAt = ticket.ExpiresAt,
+        url = $"/api/videos/{dataId}/stream?ticket={escapedTicket}",
+        playbackMode = plan.Mode,
+        hlsUrl = plan.Mode != "direct" ? $"{hlsBase}?ticket={escapedTicket}" : null,
+        transcodeHlsUrl = $"{hlsBase}?ticket={escapedTicket}&mode=transcode",
+        durationSeconds = plan.DurationSeconds,
+        repairReason = plan.RepairReason,
+    });
 });
-app.MapGet("/api/videos/{dataId:long}/media-files/{mediaFileId:long}/stream-ticket", async (long dataId, long mediaFileId, ResourceAccessTicketService tickets, CancellationToken token) => {
+app.MapGet("/api/videos/{dataId:long}/media-files/{mediaFileId:long}/stream-ticket", async (long dataId, long mediaFileId, ResourceAccessTicketService tickets, AdaptivePlaybackHlsService adaptiveHls, CancellationToken token) => {
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
     await using var connection = await OpenReadOnlyAsync(databasePath);
     await using var command = connection.CreateCommand();
@@ -1791,7 +1880,22 @@ app.MapGet("/api/videos/{dataId:long}/media-files/{mediaFileId:long}/stream-tick
     var ticket = tickets.Issue(mediaFileId);
     if (!string.IsNullOrWhiteSpace(path) && IsVideoFile(path) && File.Exists(path))
         tickets.SetStreamFile(ticket.Token, mediaFileId, path, VideoContentType(path));
-    return Results.Ok(new { token = ticket.Token, expiresAt = ticket.ExpiresAt, url = $"/api/videos/{dataId}/media-files/{mediaFileId}/stream?ticket={Uri.EscapeDataString(ticket.Token)}" });
+    PlaybackPlanDto plan = new("direct", 0, null, false, true);
+    if (!string.IsNullOrWhiteSpace(path) && IsVideoFile(path) && File.Exists(path)) {
+        try { plan = await adaptiveHls.ProbePlaybackPlanAsync(path, token); } catch { }
+    }
+    string escapedTicket = Uri.EscapeDataString(ticket.Token);
+    string hlsBase = $"/api/videos/{dataId}/media-files/{mediaFileId}/stream/hls/index.m3u8";
+    return Results.Ok(new {
+        token = ticket.Token,
+        expiresAt = ticket.ExpiresAt,
+        url = $"/api/videos/{dataId}/media-files/{mediaFileId}/stream?ticket={escapedTicket}",
+        playbackMode = plan.Mode,
+        hlsUrl = plan.Mode != "direct" ? $"{hlsBase}?ticket={escapedTicket}" : null,
+        transcodeHlsUrl = $"{hlsBase}?ticket={escapedTicket}&mode=transcode",
+        durationSeconds = plan.DurationSeconds,
+        repairReason = plan.RepairReason,
+    });
 });
 app.MapPost("/api/videos/stream-ticket-state", (StreamTicketStateCommand command, ResourceAccessTicketService tickets) =>
     Results.Ok(new { requested = tickets.WasStreamRequested(command.Token, command.ResourceId) }));
@@ -1985,6 +2089,18 @@ static IResult CachedImageResult(HttpContext context, ImageAssetContent content)
         PerformanceDiagnosticsRuntime.Service!.Record("Image", "Response", "IMAGE_RESPONSE_PREPARE", Stopwatch.GetElapsedTime(started).TotalMilliseconds, "Success", null,
             new Dictionary<string, object?> { ["requestId"] = requestId, ["statusCode"] = 200, ["sourceBytes"] = file.Length, ["pathKey"] = pathKey, ["transportBoundary"] = "framework-file-result", ["responseBytesAvailable"] = false });
     return Results.File(content.Path, content.ContentType, enableRangeProcessing: true);
+}
+
+static string CleanArgumentMessage(ArgumentException error)
+{
+    string msg = error.Message ?? string.Empty;
+    if (!string.IsNullOrEmpty(error.ParamName))
+    {
+        string suffix = $" (Parameter '{error.ParamName}')";
+        if (msg.EndsWith(suffix, StringComparison.Ordinal))
+            msg = msg[..^suffix.Length];
+    }
+    return msg.Trim();
 }
 
 static string ResolveDefaultDataRoot()

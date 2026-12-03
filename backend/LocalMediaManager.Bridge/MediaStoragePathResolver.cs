@@ -209,7 +209,9 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
             TextSetting(values, "mediaStorage.directory.gif", defaults.GifDirectory),
             TextSetting(values, "mediaStorage.directory.nfo", defaults.NfoDirectory),
             TextSetting(values, "mediaStorage.template.movieFolder", defaults.MovieFolderTemplate),
-            TextSetting(values, "mediaStorage.template.fileName", defaults.FileNameTemplate));
+            TextSetting(values, "mediaStorage.template.fileName", defaults.FileNameTemplate),
+            SubtitleAutoManageEnabled: BoolSetting(values, "mediaStorage.subtitleAutoManage.enabled", false),
+            SubtitleAutoManageMode: SettingsSaveCoordinator.NormalizeSubtitleAutoManageMode(TextSetting(values, "mediaStorage.subtitleAutoManage.mode", "copy")));
         string afterStamp = SqlitePriority.ComputeDatabaseFileStamp(databasePath);
         lock (settingsCacheLock)
         {
@@ -285,6 +287,13 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
     {
         if (!values.TryGetValue(key, out string? raw)) return fallback;
         try { return JsonSerializer.Deserialize<string>(raw) ?? fallback; }
+        catch (JsonException) { return fallback; }
+    }
+
+    private static bool BoolSetting(IReadOnlyDictionary<string, string> values, string key, bool fallback)
+    {
+        if (!values.TryGetValue(key, out string? raw)) return fallback;
+        try { return JsonSerializer.Deserialize<bool>(raw); }
         catch (JsonException) { return fallback; }
     }
 }

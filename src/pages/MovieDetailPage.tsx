@@ -2383,6 +2383,9 @@ export default function MovieDetailPage() {
                   </IconButton>
                 </Tooltip>
               )}
+              {playableFiles.length >= 2 && (
+                <Chip size="small" color="info" variant="outlined" label={`含 ${playableFiles.length} 个视频文件`} sx={{ flexShrink: 0 }}/>
+              )}
               {movie.numberRecognition && (
                 <Button
                   size="small"

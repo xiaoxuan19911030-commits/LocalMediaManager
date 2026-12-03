@@ -350,6 +350,7 @@ export const bridge = {
   automationCleanupItems: () => request<AutomationCleanupItem[]>('/api/automation/cleanup/items'),
   automationPlanEnabled: (id: number, enabled: boolean) => request<AutomationPlan>(`/api/automation/plans/${id}/enabled`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
   automationSchedule: (id: number, value: AutomationScheduleUpdate) => request<AutomationPlan[]>('/api/automation/schedules/' + id, { method: 'PUT', body: JSON.stringify(value) }),
+  runAutomationScheduleNow: (planId: number, scheduleId: number) => request<{ status: string; occurrenceKey?: string; message: string }>(`/api/automation/plans/${planId}/schedules/${scheduleId}/run-now`, { method: 'POST' }),
   automationAllRuns: (limit = 200) => request<AutomationPlanRun[]>(`/api/automation/runs?limit=${limit}`),
   healthCheckLatest: () => request<HealthCheckSnapshot | null>('/api/health-check/latest'),
   runHealthCheck: (full = true) => request<HealthCheckSnapshot>('/api/health-check/run', { method: 'POST', body: JSON.stringify({ full }) }, true, 10 * 60_000),
@@ -659,8 +660,26 @@ export const bridge = {
   backfillSmartScreenshots: (movieIds?: number[], maxCount = 50) => request<import('@/types/media').SmartScreenshotBackfillResult>('/api/smart-organization/images/backfill-screenshots', { method: 'POST', body: JSON.stringify({ movieIds: movieIds?.length ? movieIds : null, maxCount }) }, true, 60_000),
   playSource: (dataId: number) => request<PlaybackSource>(`/api/videos/${dataId}/play-source`),
   playSourceFile: (dataId: number, mediaFileId: number) => request<PlaybackSource>(`/api/videos/${dataId}/media-files/${mediaFileId}/play-source`),
-  streamTicket: (dataId: number) => request<{ token: string; expiresAt: string; url: string }>(`/api/videos/${dataId}/stream-ticket`),
-  streamTicketFile: (dataId: number, mediaFileId: number) => request<{ token: string; expiresAt: string; url: string }>(`/api/videos/${dataId}/media-files/${mediaFileId}/stream-ticket`),
+  streamTicket: (dataId: number) => request<{
+    token: string
+    expiresAt: string
+    url: string
+    playbackMode?: 'direct' | 'hls-mp4-ctts' | 'hls-remux' | 'hls-transcode'
+    hlsUrl?: string
+    transcodeHlsUrl?: string
+    durationSeconds?: number
+    repairReason?: string
+  }>(`/api/videos/${dataId}/stream-ticket`),
+  streamTicketFile: (dataId: number, mediaFileId: number) => request<{
+    token: string
+    expiresAt: string
+    url: string
+    playbackMode?: 'direct' | 'hls-mp4-ctts' | 'hls-remux' | 'hls-transcode'
+    hlsUrl?: string
+    transcodeHlsUrl?: string
+    durationSeconds?: number
+    repairReason?: string
+  }>(`/api/videos/${dataId}/media-files/${mediaFileId}/stream-ticket`),
   streamTicketState: (token: string, resourceId: number) => request<{ requested: boolean }>('/api/videos/stream-ticket-state',
     { method: 'POST', body: JSON.stringify({ token, resourceId }) }, true, 5000, undefined, false, 0),
   videoSeekPreview: (dataId: number, mediaFileId?: number, durationSeconds?: number, signal?: AbortSignal) => {

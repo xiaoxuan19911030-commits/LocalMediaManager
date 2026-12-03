@@ -201,6 +201,21 @@ public sealed class VisualDuplicateServiceTests : IDisposable
         Assert.Equal(4, rows[0].Rating);
         Assert.Equal(1920, rows[0].ResolutionWidth);
         Assert.Equal(1080, rows[0].ResolutionHeight);
+        Assert.False(rows[0].HasCover);
+
+        await using (var conn = new SqliteConnection($"Data Source={dbPath}"))
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "INSERT INTO Images(MovieId, ImageType, FilePath, IsPrimary, Ownership, IsLocked, IsDerived, CreatedAt, UpdatedAt) VALUES(101, 'Poster', 'D:\\img\\cover.jpg', 1, 'Provider', 0, 0, $now, $now)";
+            cmd.Parameters.AddWithValue("$now", now);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        SqliteConnection.ClearAllPools();
+
+        List<VisualDuplicateService.DbMovieRow> rowsWithCover = await service.QueryCandidatesAsync("uncoded", null, CancellationToken.None);
+        Assert.Single(rowsWithCover);
+        Assert.True(rowsWithCover[0].HasCover);
     }
 
     public void Dispose()

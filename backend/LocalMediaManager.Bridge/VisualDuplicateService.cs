@@ -29,7 +29,8 @@ public sealed record VisualDuplicateItemDto(
     int Rating,
     bool Favorite,
     string Recommendation,
-    IReadOnlyList<string> RecommendationReasons);
+    IReadOnlyList<string> RecommendationReasons,
+    bool HasCover = true);
 
 public sealed record VisualDuplicateGroupDto(
     string GroupKey,
@@ -77,7 +78,8 @@ public sealed record VisualDuplicateCandidate(
     string? Edition,
     int Rating,
     bool Favorite,
-    VideoVisualFingerprint Fingerprint);
+    VideoVisualFingerprint Fingerprint,
+    bool HasCover = true);
 
 public sealed class VisualDuplicateService(
     string databasePath,
@@ -326,7 +328,8 @@ public sealed class VisualDuplicateService(
                     c.Rating,
                     c.Favorite,
                     i == 0 ? "建议保留" : "候选清理",
-                    i == 0 ? reasons : []));
+                    i == 0 ? reasons : [],
+                    c.HasCover));
             }
 
             string groupKey = $"visual-{best.MovieId}";
@@ -488,7 +491,8 @@ public sealed class VisualDuplicateService(
             row.Edition,
             row.Rating,
             row.Favorite,
-            fp);
+            fp,
+            row.HasCover);
 
     private static async Task<VideoVisualFingerprint?> ExtractFingerprintAsync(
         string ffmpegPath,
@@ -499,7 +503,9 @@ public sealed class VisualDuplicateService(
         double duration = row.DurationSeconds;
         double[] sampleSeconds = duration > 10d
             ? [Math.Max(1d, duration * 0.20d), Math.Max(2d, duration * 0.50d), Math.Max(3d, duration * 0.80d)]
-            : [15d, 60d, 180d];
+            : duration > 0.5d
+                ? [Math.Max(0.1d, duration * 0.20d), Math.Max(0.2d, duration * 0.50d), Math.Max(0.3d, duration * 0.80d)]
+                : [15d, 60d, 180d];
 
         var hashes = new List<ulong>(sampleSeconds.Length);
         int nonFlatCount = 0;
@@ -605,6 +611,11 @@ public sealed class VisualDuplicateService(
         if (libraryId is > 0)
             whereParts.Add("f.LibraryId=$libraryId");
 
+        bool hasImagesTable = await TableExistsAsync(connection, "Images", token);
+        string hasCoverExpr = hasImagesTable
+            ? "EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND COALESCE(i.FilePath,'')<>'')"
+            : "0";
+
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT m.Id,
@@ -620,7 +631,8 @@ public sealed class VisualDuplicateService(
                    COALESCE(f.SourceType,''),
                    {editionCol},
                    CAST(ROUND(COALESCE(s.UserRating,0)) AS INTEGER),
-                   COALESCE(s.IsFavorite,0)
+                   COALESCE(s.IsFavorite,0),
+                   {hasCoverExpr}
               FROM Movies m
               JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1
               LEFT JOIN Libraries l ON l.Id=f.LibraryId
@@ -651,9 +663,18 @@ public sealed class VisualDuplicateService(
                 reader.GetString(11),
                 reader.IsDBNull(12) ? null : reader.GetString(12),
                 reader.GetInt32(13),
-                reader.GetInt64(14) == 1));
+                reader.GetInt64(14) == 1,
+                Convert.ToInt64(reader.GetValue(15), CultureInfo.InvariantCulture) == 1));
         }
         return result;
+    }
+
+    private static async Task<bool> TableExistsAsync(SqliteConnection connection, string table, CancellationToken token)
+    {
+        await using SqliteCommand cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM sqlite_master WHERE type='table' AND name=$name LIMIT 1";
+        cmd.Parameters.AddWithValue("$name", table);
+        return await cmd.ExecuteScalarAsync(token) is not null;
     }
 
     private static async Task<bool> ColumnExistsAsync(SqliteConnection connection, string table, string column, CancellationToken token)
@@ -738,5 +759,6 @@ public sealed class VisualDuplicateService(
         string SourceType,
         string? Edition,
         int Rating,
-        bool Favorite);
+        bool Favorite,
+        bool HasCover = true);
 }

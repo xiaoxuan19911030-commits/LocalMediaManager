@@ -1,4 +1,4 @@
-import { Button, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, MenuItem, Paper, Snackbar, Stack, Typography } from '@mui/material'
+import { Button, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Snackbar, Stack, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
@@ -9,7 +9,7 @@ import { bridge, invalidateBridgeCache, isUserStateOrPlaybackPath, LMM_DATA_CHAN
 import { clearCoverCropCache } from '@/services/coverCropBatch'
 import { serialPoll } from '@/services/serialPoll'
 import { isMetadataHealthFilter, metadataHealthFilters } from '@/features/metadataHealth'
-import type { FilteredMovieSyncResult, MovieGroup, SyncBatchProgress } from '@/types/media'
+import type { FilteredMovieSyncResult, MovieGroup } from '@/types/media'
 
 const numericParam = (params: URLSearchParams, name: string) => {
   const value = Number(params.get(name) || 0)
@@ -46,8 +46,6 @@ export default function MediaPage() {
   const [syncLaunchSummary, setSyncLaunchSummary] = useState<{ previewCount: number; result: FilteredMovieSyncResult }>()
   const [reloadSignal, setReloadSignal] = useState(0)
   const [syncTaskIds, setSyncTaskIds] = useState<number[]>([])
-  const [syncProgress, setSyncProgress] = useState<SyncBatchProgress>()
-  const [cancelSyncBusy, setCancelSyncBusy] = useState(false)
   const [groupDialog, setGroupDialog] = useState<{ group?: MovieGroup; busy: boolean }>()
   const refresh = useCallback(() => {
     invalidateBridgeCache('/api/search/advanced')
@@ -78,22 +76,19 @@ export default function MediaPage() {
   const { selected, setSelected, setEditMode } = controls
   useEffect(() => {
     if (!syncTaskIds.length) {
-      setSyncProgress(undefined)
       return
     }
     const controller = new AbortController()
     let lastSucceeded = 0
     const poll = async () => {
-      let total = 0, active = 0, succeeded = 0, failed = 0
+      let active = 0, succeeded = 0, failed = 0
       for (let offset = 0; offset < syncTaskIds.length; offset += 5000) {
         const progress = await bridge.syncBatchProgress(syncTaskIds.slice(offset, offset + 5000), controller.signal)
-        total += progress.total
         active += progress.active
         succeeded += progress.succeeded
         failed += progress.failed
       }
       if (controller.signal.aborted) return
-      setSyncProgress({ total: total || syncTaskIds.length, active, succeeded, failed })
       if (succeeded > lastSucceeded) {
         clearCoverCropCache()
         refresh()
@@ -102,7 +97,6 @@ export default function MediaPage() {
       if (active === 0) {
         const finishedIds = new Set(syncTaskIds)
         setSyncTaskIds((current) => current.filter((id) => !finishedIds.has(id)))
-        setSyncProgress(undefined)
         setNotice(`同步任务结束：成功 ${succeeded} 项，失败 ${failed} 项。影片墙已刷新。`)
         clearCoverCropCache()
         refresh()
@@ -111,21 +105,7 @@ export default function MediaPage() {
     void poll().catch(() => undefined)
     const stop = serialPoll(poll, 4000)
     return () => { controller.abort(); stop() }
-  }, [syncTaskIds])
-  const cancelTrackedSync = async () => {
-    if (!syncTaskIds.length || cancelSyncBusy) return
-    setCancelSyncBusy(true)
-    try {
-      const result = await bridge.cancelSyncTasks(syncTaskIds)
-      setNotice(result.message)
-      setSyncTaskIds([])
-      setSyncProgress(undefined)
-    } catch (reason) {
-      setNotice((reason as Error).message)
-    } finally {
-      setCancelSyncBusy(false)
-    }
-  }
+  }, [refresh, syncTaskIds])
   const createMovieGroup = async () => {
     if (selected.length < 2 || !(await appConfirm({ title: '创建影片聚合组', message: `将 ${selected.length} 部影片创建为聚合组？原影片和实体文件都会保留。`, confirmText: '创建聚合组' }))) return
     try {
@@ -163,20 +143,6 @@ export default function MediaPage() {
   }
 
   return <>
-    {syncTaskIds.length > 0 && <Paper variant="outlined" sx={{ position: 'sticky', top: 0, zIndex: 10, mb: 1.25, px: 1.5, py: 1, borderRadius: 2, borderColor: 'primary.main', bgcolor: 'background.paper' }}>
-      <Stack spacing={.75}>
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
-          <Typography variant="body2" sx={{ fontWeight: 750 }}>
-            同步进行中：已完成 {(syncProgress?.succeeded ?? 0) + (syncProgress?.failed ?? 0)} / {syncProgress?.total ?? syncTaskIds.length}（成功 {syncProgress?.succeeded ?? 0}，失败 {syncProgress?.failed ?? 0}，剩余 {syncProgress?.active ?? syncTaskIds.length}）
-          </Typography>
-          <Stack direction="row" spacing={1}>
-            <Button size="small" variant="outlined" onClick={() => navigate('/tasks')}>查看任务中心</Button>
-            <Button size="small" color="warning" variant="outlined" disabled={cancelSyncBusy} onClick={() => void cancelTrackedSync()}>{cancelSyncBusy ? '取消中…' : '取消同步'}</Button>
-          </Stack>
-        </Stack>
-        <LinearProgress variant={syncProgress && syncProgress.total > 0 ? 'determinate' : 'indeterminate'} value={syncProgress && syncProgress.total > 0 ? Math.min(100, Math.round(((syncProgress.succeeded + syncProgress.failed) / syncProgress.total) * 100)) : 0} sx={{ borderRadius: 999 }}/>
-      </Stack>
-    </Paper>}
     <MovieWall key={JSON.stringify(category.defaults)} title="影片墙" description={(total) => `共 ${total} 部影片`} stateKey={Object.values(category.defaults).some((value) => value !== undefined) ? `lmm.movieWall.media:${JSON.stringify(category.defaults)}` : 'lmm.movieWall.media'} defaults={category.defaults} defaultLabel={category.label && !category.defaults.metadataStatus ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}><StatusBadge tone="info" label={category.label}/><Button size="small" variant="text" onClick={() => navigate('/media')} sx={{ minHeight: 22, py: 0, px: 0.75, fontSize: '0.72rem', minWidth: 0 }}>查看全部</Button></Stack> : undefined}
       selectable={controls.editMode} selectedIds={selected} onSelect={controls.handleSelectMovie} onContextMenu={controls.openContextMenu}
       onOpenItem={controls.handleOpenMovie} reloadSignal={reloadSignal}

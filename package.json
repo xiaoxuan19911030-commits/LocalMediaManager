@@ -28,6 +28,7 @@
     "@mui/material": "^9.0.1",
     "@tauri-apps/api": "2.11.1",
     "@trimjs/web-app": "0.4.2",
+    "hls.js": "^1.7.4",
     "react": "19.2.7",
     "react-dom": "19.2.7",
     "react-router": "^8.0.0"
@@ -42,10 +43,3 @@
     "vite": "^8.0.14"
   }
 }
-
-
-
-
-
-
-

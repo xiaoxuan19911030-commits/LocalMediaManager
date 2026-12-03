@@ -28,7 +28,7 @@ server {
   }
   # Disable buffering for video Range streams so seeking stays responsive and
   # avoids staging large video chunks onto container temporary disk.
-  location ~ ^/app/localmediamanager/api/videos/[0-9]+(?:/media-files/[0-9]+)?/stream$ {
+  location ~ ^/app/localmediamanager/api/videos/[0-9]+(?:/media-files/[0-9]+)?/stream(?:/hls/[^/]+)?$ {
     proxy_buffering off;
     proxy_request_buffering off;
     proxy_read_timeout 12h;
