@@ -9,6 +9,7 @@ import LockRoundedIcon from '@mui/icons-material/LockRounded'
 import NavigateNextRoundedIcon from '@mui/icons-material/NavigateNextRounded'
 import TimerOutlinedIcon from '@mui/icons-material/TimerOutlined'
 import UploadRoundedIcon from '@mui/icons-material/UploadRounded'
+import { copyTextToClipboard } from '@/utils/clipboard'
 import {
   Alert,
   Autocomplete,
@@ -529,10 +530,9 @@ export function MovieMetadataEditorDialog({
 
   const handleCopyXml = async () => {
     if (!xmlPreview.xml) return
-    try {
-      await navigator.clipboard.writeText(xmlPreview.xml)
+    if (await copyTextToClipboard(xmlPreview.xml)) {
       setStatusMessage('已复制 XML')
-    } catch {
+    } else {
       setError('复制失败，请手动复制。')
     }
   }
@@ -852,7 +852,7 @@ export function MovieMetadataEditorDialog({
                 </Box>
 
                 <Box>
-                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, display: 'block', mb: 0.35 }}>个人评分</Typography>
+                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, display: 'block', mb: 0.35 }}>收藏评分</Typography>
                   <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', height: 40, px: 1.25, borderRadius: '10px', border: 1, borderColor: 'divider', bgcolor: 'background.paper' }}>
                     <Rating
                       size="small"

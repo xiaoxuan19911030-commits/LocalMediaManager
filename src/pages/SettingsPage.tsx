@@ -3,6 +3,7 @@ import ChevronLeftRoundedIcon from '@mui/icons-material/ChevronLeftRounded'
 import ChevronRightRoundedIcon from '@mui/icons-material/ChevronRightRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import CloudDownloadRoundedIcon from '@mui/icons-material/CloudDownloadRounded'
+import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import DarkModeRoundedIcon from '@mui/icons-material/DarkModeRounded'
 import DnsRoundedIcon from '@mui/icons-material/DnsRounded'
 import DriveFileRenameOutlineRoundedIcon from '@mui/icons-material/DriveFileRenameOutlineRounded'
@@ -20,8 +21,11 @@ import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import RestoreRoundedIcon from '@mui/icons-material/RestoreRounded'
 import ScheduleRoundedIcon from '@mui/icons-material/ScheduleRounded'
 import TuneRoundedIcon from '@mui/icons-material/TuneRounded'
-import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, LinearProgress, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, type SwitchProps } from '@mui/material'
+import VisibilityOffRoundedIcon from '@mui/icons-material/VisibilityOffRounded'
+import VisibilityRoundedIcon from '@mui/icons-material/VisibilityRounded'
+import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, InputAdornment, LinearProgress, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, type SwitchProps } from '@mui/material'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
+import { copyTextToClipboard } from '@/utils/clipboard'
 import { scrollMainTo } from '@/utils/mainScroll'
 import { alpha } from '@mui/material/styles'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -1135,6 +1139,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   const fnosAppliedRequestRef = useRef('')
   const [scraperVersions, setScraperVersions] = useState<ScraperVersionsOverview>()
   const [amaneWebOpening, setAmaneWebOpening] = useState(false)
+  const [showAmaneToken, setShowAmaneToken] = useState(false)
   const network = providerNetwork ?? { proxyMode: 'System', proxyUrl: '', username: '', password: '' }
   const refreshScraperVersions = useCallback((force = false) => {
     bridge.scraperVersions(force).then(setScraperVersions).catch(() => undefined)
@@ -1363,10 +1368,9 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   }), [composeAmanePort, composeDataDir, composeMetaTubePort, composeProxyUrl])
   const normalizedComposeDataDir = (composeDataDir.trim().replace(/[\\/]+$/, '') || './scraper-data').replace(/^\.[\\/]/, '')
   const copyScraperCompose = async () => {
-    try {
-      await navigator.clipboard.writeText(composeYamlText)
+    if (await copyTextToClipboard(composeYamlText)) {
       setNotice('已复制 AM + MU Docker Compose 模板到剪贴板。')
-    } catch {
+    } else {
       setComposePreviewOpen(true)
       setNotice('无法直接访问剪贴板，已展开下方模板请全选复制。')
     }
@@ -1585,11 +1589,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     try {
       const session = await bridge.prepareAmaneWebSession(targetUrl, apiToken)
       if (session.mode === 'clipboard' && apiToken) {
-        try {
-          await navigator.clipboard?.writeText(apiToken)
-        } catch {
-          // Clipboard permission may be restricted on HTTP; keep the fallback hint.
-        }
+        await copyTextToClipboard(apiToken)
       }
       if (popup && !popup.closed) {
         popup.opener = null
@@ -1979,7 +1979,50 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
       <Stack spacing={1}>
         <PluginRow title="Amane 增强同步" description="多源影片元数据、演员和图片资料补充。" status={amaneStatusLabel} tone={amaneStatusTone} versionBadge={renderVersionBadge(scraperVersions?.amane)} enabled={amane.enabled} onEnabledChange={enabled => setAmane({ ...amane, enabled })} expanded={expandedPlugin === 'amane'} onToggle={() => setExpandedPlugin(expandedPlugin === 'amane' ? '' : 'amane')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshScraperVersions(true); refreshDiagnostics() }}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('Amane', bridge.testAmane(amane))}>测试同步</Button></>}>
           <TextField size="small" fullWidth label="Amane 服务地址" placeholder="http://127.0.0.1:18086/" value={amane.baseUrl} onChange={event => setAmane({ ...amane, baseUrl: event.target.value })}/>
-          <TextField size="small" fullWidth label="API Token" type="password" autoComplete="new-password" helperText="一键部署会自动填入；如需手工部署或排障，请查看安装与配置指南。" value={amane.apiToken} onChange={event => setAmane({ ...amane, apiToken: event.target.value })}/>
+          <TextField
+            size="small"
+            fullWidth
+            label="API Token"
+            type={showAmaneToken ? 'text' : 'password'}
+            autoComplete="new-password"
+            helperText="一键部署会自动填入；如需手工部署或排障，请查看安装与配置指南。"
+            value={amane.apiToken}
+            onChange={event => setAmane({ ...amane, apiToken: event.target.value })}
+            slotProps={{
+              input: {
+                endAdornment: (
+                  <InputAdornment position="end">
+                    <Tooltip title={showAmaneToken ? '隐藏 API Token' : '查看明文'}>
+                      <IconButton
+                        size="small"
+                        aria-label="显示或隐藏 Amane API Token"
+                        onClick={() => setShowAmaneToken(value => !value)}
+                      >
+                        {showAmaneToken ? <VisibilityOffRoundedIcon fontSize="small"/> : <VisibilityRoundedIcon fontSize="small"/>}
+                      </IconButton>
+                    </Tooltip>
+                    <Tooltip title="复制 API Token">
+                      <span>
+                        <IconButton
+                          size="small"
+                          edge="end"
+                          aria-label="复制 Amane API Token"
+                          disabled={!amane.apiToken.trim()}
+                          onClick={() => {
+                            void copyTextToClipboard(amane.apiToken.trim()).then((copied) => {
+                              setNotice(copied ? '已复制 Amane API Token' : '复制失败，请点击眼睛图标显示后手动复制。')
+                            })
+                          }}
+                        >
+                          <ContentCopyRoundedIcon fontSize="small"/>
+                        </IconButton>
+                      </span>
+                    </Tooltip>
+                  </InputAdornment>
+                ),
+              },
+            }}
+          />
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
             <Button size="small" variant="outlined" startIcon={<OpenInNewRoundedIcon/>} disabled={amaneWebOpening || !amane.baseUrl.trim()} onClick={() => void openAmaneWebConsole()}>
               {amaneWebOpening ? '打开中…' : '打开 Amane 网页'}

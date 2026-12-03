@@ -294,11 +294,11 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
   </Box>
 
   const visualFilters = <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25} useFlexGap sx={{ alignItems: { xs: 'stretch', sm: 'center' }, flexWrap: 'wrap' }}>
-    <TextField select size="small" label="扫描范围" value={visualScope} onChange={event => setVisualScope(event.target.value as 'uncoded' | 'all')} sx={{ width: { xs: '100%', sm: 220 } }} disabled={visualRunning}>
+    <TextField select size="small" label="扫描范围" value={visualScope} onChange={event => setVisualScope(event.target.value as 'uncoded' | 'all')} sx={{ width: { xs: '100%', sm: 230 } }} disabled={visualRunning}>
       <MenuItem value="uncoded">仅无番号 / 未识别影片</MenuItem>
       <MenuItem value="all">全部本地可访问影片</MenuItem>
     </TextField>
-    <TextField select size="small" label="视觉严格度" value={visualMaxDistance} onChange={event => setVisualMaxDistance(Number(event.target.value))} sx={{ width: { xs: '100%', sm: 210 } }} disabled={visualRunning}>
+    <TextField select size="small" label="视觉严格度" value={visualMaxDistance} onChange={event => setVisualMaxDistance(Number(event.target.value))} sx={{ width: { xs: '100%', sm: 265 } }} disabled={visualRunning}>
       <MenuItem value={6}>严格（汉明距 ≤ 6 / ≥90%）</MenuItem>
       <MenuItem value={10}>标准推荐（汉明距 ≤ 10 / ≥84%）</MenuItem>
       <MenuItem value={14}>宽松（汉明距 ≤ 14 / ≥78%）</MenuItem>

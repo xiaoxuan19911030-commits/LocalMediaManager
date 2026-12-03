@@ -317,7 +317,7 @@ export default function HomePage() {
     void bridge.setUserState(item.dataId, value === null ? { clearRating: true } : { rating: value })
       .then(() => {
         window.dispatchEvent(new CustomEvent('lmm:user-state-updated', { detail: { movieId: item.dataId, rating: value ?? 0 } }))
-        setNotice(value === null ? '已清除评分' : '已保存评分')
+        setNotice(value === null ? '已清除收藏评分并取消收藏' : `已评 ${value} 星并加入「我的收藏」`)
       })
       .catch((reason: Error) => {
         setNotice(reason.message)

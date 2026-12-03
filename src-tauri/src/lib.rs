@@ -1356,17 +1356,32 @@ fn build_amane_autologin_script(token: &str) -> String {
     format!(
         r#"(function(){{
   try {{
-    if (window.sessionStorage.getItem('__lmm_amane_autologin') === '1') return;
-    window.sessionStorage.setItem('__lmm_amane_autologin', '1');
     var tk = {json_token};
-    fetch('/api/system/desktop', {{
-      headers: {{ Authorization: 'Bearer ' + tk }},
-      credentials: 'same-origin'
-    }}).then(function(res){{
-      if (res && res.ok) {{
-        window.location.reload();
+    var sig = tk.length + ':' + tk.slice(0, 4) + ':' + tk.slice(-4);
+    if (window.sessionStorage.getItem('__lmm_amane_autologin') === sig) return;
+    var ok = false;
+    try {{
+      var xhr = new XMLHttpRequest();
+      xhr.open('GET', '/api/system/desktop', false);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('Authorization', 'Bearer ' + tk);
+      xhr.send(null);
+      if (xhr.status >= 200 && xhr.status < 300) {{
+        ok = true;
+        window.sessionStorage.setItem('__lmm_amane_autologin', sig);
       }}
-    }}).catch(function(){{}});
+    }} catch (_syncErr) {{}}
+    if (!ok) {{
+      fetch('/api/system/desktop', {{
+        headers: {{ Authorization: 'Bearer ' + tk }},
+        credentials: 'same-origin'
+      }}).then(function(res){{
+        if (res && res.ok) {{
+          window.sessionStorage.setItem('__lmm_amane_autologin', sig);
+          window.location.reload();
+        }}
+      }}).catch(function(){{}});
+    }}
   }} catch (_e) {{}}
 }})();"#
     )
@@ -3193,6 +3208,7 @@ mod tests {
         assert!(crate::build_amane_autologin_script("   ").is_empty());
         let script = crate::build_amane_autologin_script("abc\"def\\ghi");
         assert!(script.contains("__lmm_amane_autologin"));
+        assert!(script.contains("XMLHttpRequest"));
         assert!(script.contains("/api/system/desktop"));
         assert!(script.contains("\"abc\\\"def\\\\ghi\""));
     }

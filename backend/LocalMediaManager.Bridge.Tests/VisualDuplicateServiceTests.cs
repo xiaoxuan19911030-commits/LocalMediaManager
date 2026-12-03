@@ -1,10 +1,12 @@
 using LocalMediaManager.Bridge;
+using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace LocalMediaManager.Bridge.Tests;
 
-public sealed class VisualDuplicateServiceTests
+public sealed class VisualDuplicateServiceTests : IDisposable
 {
+    private readonly string root = Path.Combine(Path.GetTempPath(), "lmm-visual-dup-tests", Guid.NewGuid().ToString("N"));
     [Fact]
     public void ComputeDHash64_RejectsInvalidAndFlatFramesAndHashesGradient()
     {
@@ -152,5 +154,58 @@ public sealed class VisualDuplicateServiceTests
         Assert.Equal("建议保留", group.Items[0].Recommendation);
         Assert.NotEmpty(group.Items[0].RecommendationReasons);
         Assert.All(group.Items.Skip(1), item => Assert.Equal("候选清理", item.Recommendation));
+    }
+
+    [Fact]
+    public async Task QueryCandidatesAsync_ExecutesCleanlyAgainstFreshDatabaseAndReadsIsFavoriteColumn()
+    {
+        string dataDir = Path.Combine(root, "data");
+        Directory.CreateDirectory(dataDir);
+        string dbPath = Path.Combine(dataDir, "LocalMediaManager.db");
+        await DatabaseUpgradeRunner.InitializeFreshAsync(root);
+
+        string now = DateTimeOffset.UtcNow.ToString("O");
+        await using (var conn = new SqliteConnection($"Data Source={dbPath}"))
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO Libraries(Id, Name, LibraryType, CreatedAt, UpdatedAt)
+                VALUES(1, 'LocalClip', 'Local', $now, $now);
+
+                INSERT INTO Movies(Id, Code, Title, DurationSeconds, IsScraped, ScrapeStatus, CreatedAt, UpdatedAt, ImportedAt)
+                VALUES(101, '', 'Sample No Code', 600, 0, 'Unmatched', $now, $now, $now);
+
+                INSERT INTO MediaFiles(Id, MovieId, LibraryId, FilePath, NormalizedPath, FileName, Extension, FileSize, MediaType, SourceType, IsPrimary, ExistsState, DurationSeconds, ResolutionWidth, ResolutionHeight, LastSeenAt, CreatedAt, UpdatedAt)
+                VALUES(201, 101, 1, 'D:\Videos\LocalClip\sample.mp4', 'd:\videos\localclip\sample.mp4', 'sample.mp4', '.mp4', 104857600, 'Video', 'Local', 1, 'Exists', 600, 1920, 1080, $now, $now, $now);
+
+                INSERT INTO UserMovieState(MovieId, UserRating, HasUserRating, IsFavorite, UpdatedAt)
+                VALUES(101, 4, 1, 1, $now);
+                """;
+            cmd.Parameters.AddWithValue("$now", now);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        SqliteConnection.ClearAllPools();
+
+        var locator = new FfmpegLocator(dbPath, root, searchEnvironmentPath: false);
+        var ffmpegSettings = new FfmpegPluginSettingsService(dbPath, locator);
+        var mediaStorage = new MediaStoragePathResolver(dbPath, root);
+        var service = new VisualDuplicateService(dbPath, mediaStorage, locator, ffmpegSettings);
+
+        List<VisualDuplicateService.DbMovieRow> rows = await service.QueryCandidatesAsync("uncoded", null, CancellationToken.None);
+
+        Assert.Single(rows);
+        Assert.Equal(101, rows[0].MovieId);
+        Assert.Equal(201, rows[0].MediaFileId);
+        Assert.True(rows[0].Favorite);
+        Assert.Equal(4, rows[0].Rating);
+        Assert.Equal(1920, rows[0].ResolutionWidth);
+        Assert.Equal(1080, rows[0].ResolutionHeight);
+    }
+
+    public void Dispose()
+    {
+        SqliteConnection.ClearAllPools();
+        try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); } catch { }
     }
 }

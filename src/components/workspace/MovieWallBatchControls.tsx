@@ -828,10 +828,10 @@ export function MovieWallContextOverlay({
       onClose={closeRenameDialog}
     />
     <Dialog open={batchRatingDialog} onClose={() => !batchBusy && setBatchRatingDialog(false)} fullWidth maxWidth="xs">
-      <DialogTitle>批量评分（{selected.length} 部影片）</DialogTitle>
+      <DialogTitle>批量收藏评分（{selected.length} 部影片）</DialogTitle>
       <DialogContent dividers>
         <Stack spacing={1.5} sx={{ alignItems: 'center', py: 1 }}>
-          <Typography variant="body2" color="text.secondary">评分即收藏：1–5 星会同步标记为已收藏，清除评分会取消收藏。</Typography>
+          <Typography variant="body2" color="text.secondary">收藏评分：1–5 星会同步加入「我的收藏」，清除评分将移出收藏。</Typography>
           <Rating size="large" value={batchRatingValue} onChange={(_, value) => setBatchRatingValue(value)}/>
         </Stack>
       </DialogContent>

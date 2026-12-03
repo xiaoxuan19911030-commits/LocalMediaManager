@@ -38,15 +38,15 @@ export function createLmmTheme(mode: PaletteMode) {
         styleOverrides: {
           root: {
             borderRadius: 10,
-            transition: 'transform .15s cubic-bezier(.2,.8,.2,1), box-shadow .2s ease, background-color .18s ease, border-color .18s ease',
-            '&:active:not(:disabled)': { transform: 'scale(0.97)' },
+            transition: 'transform .15s cubic-bezier(.2,.8,.2,1), scale .15s cubic-bezier(.2,.8,.2,1), box-shadow .2s ease, background-color .18s ease, border-color .18s ease',
+            '&:active:not(:disabled)': { scale: '0.97' },
             '&.MuiButton-containedPrimary': {
               boxShadow: dark ? `0 4px 14px ${alpha(primaryMain, 0.28)}` : `0 4px 12px ${alpha(primaryMain, 0.22)}`,
               '&:hover': {
                 boxShadow: dark ? `0 6px 20px ${alpha(primaryMain, 0.42)}` : `0 6px 18px ${alpha(primaryMain, 0.3)}`,
               },
             },
-            '@media (prefers-reduced-motion: reduce)': { transition: 'none', '&:active:not(:disabled)': { transform: 'none' } },
+            '@media (prefers-reduced-motion: reduce)': { transition: 'none', '&:active:not(:disabled)': { scale: 'none' } },
             [mobileMq]: { padding: '4px 10px', minHeight: 32 },
           },
           sizeSmall: { [mobileMq]: { padding: '3px 8px', minHeight: 28, fontSize: '0.78rem' } },
@@ -55,9 +55,9 @@ export function createLmmTheme(mode: PaletteMode) {
       MuiIconButton: {
         styleOverrides: {
           root: {
-            transition: 'transform .14s cubic-bezier(.2,.8,.2,1), background-color .18s ease, color .18s ease',
-            '&:active:not(:disabled)': { transform: 'scale(0.92)' },
-            '@media (prefers-reduced-motion: reduce)': { transition: 'none', '&:active:not(:disabled)': { transform: 'none' } },
+            transition: 'transform .14s cubic-bezier(.2,.8,.2,1), scale .14s cubic-bezier(.2,.8,.2,1), background-color .18s ease, color .18s ease',
+            '&:active:not(:disabled)': { scale: '0.92' },
+            '@media (prefers-reduced-motion: reduce)': { transition: 'none', '&:active:not(:disabled)': { scale: 'none' } },
           },
         },
       },

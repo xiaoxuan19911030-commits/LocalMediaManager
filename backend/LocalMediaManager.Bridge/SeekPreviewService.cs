@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using SkiaSharp;
 
 namespace LocalMediaManager.Bridge;
 
@@ -30,6 +31,10 @@ public sealed class SeekPreviewService(
 {
     public const int DefaultTileWidth = 160;
     public const int DefaultTileHeight = 90;
+    public const long DefaultMaxCacheBytes = 300L * 1024 * 1024;
+    public const int DefaultMaxCacheEntries = 2000;
+    private const int MaxSpriteTiles = 36;
+    private const int MaxSpriteCols = 6;
 
     private readonly SemaphoreSlim generateGate = new(2, 2);
     private readonly ConcurrentDictionary<string, byte> inFlight = new(StringComparer.Ordinal);
@@ -42,13 +47,41 @@ public sealed class SeekPreviewService(
         double safeDur = double.IsFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : 60d;
         int interval = safeDur < 30d
             ? Math.Max(1, (int)Math.Floor(safeDur / 10d))
-            : Math.Max(5, (int)Math.Ceiling(safeDur / 60d));
-        int count = Math.Clamp((int)Math.Ceiling(safeDur / interval), 1, 64);
-        int cols = Math.Min(8, count);
+            : Math.Max(5, (int)Math.Ceiling(safeDur / MaxSpriteTiles));
+        int count = Math.Clamp((int)Math.Ceiling(safeDur / interval), 1, MaxSpriteTiles);
+        int cols = Math.Min(MaxSpriteCols, count);
         int rows = Math.Max(1, (int)Math.Ceiling(count / (double)cols));
         _ = tileWidth;
         _ = tileHeight;
         return (interval, cols, rows, count);
+    }
+
+    internal static string[] BuildSingleFrameSeekArgs(
+        string inputPath,
+        double timestampSeconds,
+        int tileWidth = DefaultTileWidth,
+        int tileHeight = DefaultTileHeight)
+    {
+        if (string.IsNullOrWhiteSpace(inputPath))
+            throw new ArgumentException("视频文件路径不能为空。", nameof(inputPath));
+
+        double safeTs = double.IsFinite(timestampSeconds) && timestampSeconds > 0 ? timestampSeconds : 0d;
+        int safeW = Math.Clamp(tileWidth, 48, 480);
+        int safeH = Math.Clamp(tileHeight, 28, 360);
+        string filter = $"scale={safeW}:{safeH}:force_original_aspect_ratio=decrease,pad={safeW}:{safeH}:(ow-iw)/2:(oh-ih)/2:black";
+
+        return
+        [
+            "-hide_banner",
+            "-loglevel", "error",
+            "-ss", safeTs.ToString("0.###", CultureInfo.InvariantCulture),
+            "-i", inputPath,
+            "-frames:v", "1",
+            "-vf", filter,
+            "-f", "image2pipe",
+            "-vcodec", "mjpeg",
+            "pipe:1",
+        ];
     }
 
     internal static string[] BuildSpriteFfmpegArgs(
@@ -91,7 +124,7 @@ public sealed class SeekPreviewService(
             "-vf", filter,
             "-frames:v", "1",
             "-c:v", "libwebp",
-            "-quality", "65",
+            "-quality", "68",
             "-y", outputPath,
         ]);
         return [.. args];
@@ -121,6 +154,7 @@ public sealed class SeekPreviewService(
 
         SeekPreviewMeta? existing = TryReadMeta(metaPath, imagePath);
         if (existing is not null) {
+            TouchCacheTimestamp(imagePath);
             string imageUrl = IssueImageUrl(movieId, target.MediaFileId);
             return new(
                 "ready",
@@ -160,6 +194,7 @@ public sealed class SeekPreviewService(
         string cacheDir = await mediaStorage.ResolveSeekPreviewCacheDirectoryAsync(token);
         string imagePath = Path.Combine(cacheDir, CacheFileStem(movieId, target.MediaFileId, fileInfo) + ".webp");
         if (!File.Exists(imagePath)) return null;
+        TouchCacheTimestamp(imagePath);
         return new(imagePath, "image/webp");
     }
 
@@ -192,29 +227,220 @@ public sealed class SeekPreviewService(
             Directory.CreateDirectory(cacheDir);
             string tempWebp = Path.Combine(cacheDir, $"{baseName}.{Guid.NewGuid():N}.tmp.webp");
             try {
-                bool ok = await RunSpriteFfmpegAsync(ffmpegPath, BuildSpriteFfmpegArgs(
-                    videoPath, tempWebp, interval, cols, rows, DefaultTileWidth, DefaultTileHeight, keyframesOnly: true));
-                if (!ok || !File.Exists(tempWebp) || new FileInfo(tempWebp).Length <= 0) {
+                bool builtFast = await GenerateFastSpriteAsync(
+                    videoPath, ffmpegPath, tempWebp, interval, cols, rows, count, durationSeconds);
+                if (!builtFast || !File.Exists(tempWebp) || new FileInfo(tempWebp).Length <= 0) {
                     TryDelete(tempWebp);
-                    ok = await RunSpriteFfmpegAsync(ffmpegPath, BuildSpriteFfmpegArgs(
-                        videoPath, tempWebp, interval, cols, rows, DefaultTileWidth, DefaultTileHeight, keyframesOnly: false));
-                }
-                if (!ok || !File.Exists(tempWebp) || new FileInfo(tempWebp).Length <= 0) {
-                    TryDelete(tempWebp);
-                    return;
+                    bool fallbackOk = await RunSpriteFfmpegAsync(ffmpegPath, BuildSpriteFfmpegArgs(
+                        videoPath, tempWebp, interval, cols, rows, DefaultTileWidth, DefaultTileHeight, keyframesOnly: true));
+                    if (!fallbackOk || !File.Exists(tempWebp) || new FileInfo(tempWebp).Length <= 0) {
+                        TryDelete(tempWebp);
+                        return;
+                    }
                 }
 
                 File.Move(tempWebp, imagePath, overwrite: true);
+                TouchCacheTimestamp(imagePath);
                 var meta = new SeekPreviewMeta(interval, cols, rows, DefaultTileWidth, DefaultTileHeight, count, durationSeconds);
                 string tempMeta = Path.Combine(cacheDir, $"{baseName}.{Guid.NewGuid():N}.tmp.json");
                 await File.WriteAllTextAsync(tempMeta, JsonSerializer.Serialize(meta));
                 File.Move(tempMeta, metaPath, overwrite: true);
+                EnforceLruBudget(cacheDir);
             } catch {
                 TryDelete(tempWebp);
             }
         } finally {
             if (acquired) generateGate.Release();
             inFlight.TryRemove(baseName, out _);
+        }
+    }
+
+    private static async Task<bool> GenerateFastSpriteAsync(
+        string videoPath,
+        string ffmpegPath,
+        string outputWebpPath,
+        int interval,
+        int cols,
+        int rows,
+        int count,
+        double durationSeconds)
+    {
+        if (count <= 0) return false;
+        byte[]?[] frames = new byte[]?[count];
+        using var overallCts = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        double maxTimestamp = Math.Max(0.2d, durationSeconds - 0.5d);
+
+        try {
+            await Parallel.ForEachAsync(
+                Enumerable.Range(0, count),
+                new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = overallCts.Token },
+                async (index, ct) =>
+                {
+                    double targetSeconds = Math.Min(maxTimestamp, index * (double)interval + Math.Min(1.0d, interval * 0.25d));
+                    string[] args = BuildSingleFrameSeekArgs(videoPath, targetSeconds, DefaultTileWidth, DefaultTileHeight);
+                    frames[index] = await CaptureSingleFrameBytesAsync(ffmpegPath, args, ct);
+                });
+        } catch (OperationCanceledException) {
+            // Fall through and stitch whatever frames succeeded if any.
+        }
+
+        byte[]? webpBytes = StitchFramesToWebp(frames, cols, rows, DefaultTileWidth, DefaultTileHeight);
+        if (webpBytes is null || webpBytes.Length == 0)
+            return false;
+
+        await File.WriteAllBytesAsync(outputWebpPath, webpBytes);
+        return true;
+    }
+
+    internal static byte[]? StitchFramesToWebp(
+        IReadOnlyList<byte[]?> encodedFrames,
+        int cols,
+        int rows,
+        int tileWidth = DefaultTileWidth,
+        int tileHeight = DefaultTileHeight)
+    {
+        if (encodedFrames.Count == 0 || cols <= 0 || rows <= 0 || tileWidth <= 0 || tileHeight <= 0)
+            return null;
+
+        var decoded = new SKBitmap?[encodedFrames.Count];
+        SKBitmap? firstValid = null;
+        try {
+            for (int i = 0; i < encodedFrames.Count; i++) {
+                byte[]? bytes = encodedFrames[i];
+                if (bytes is null || bytes.Length == 0) continue;
+                try {
+                    SKBitmap? bmp = SKBitmap.Decode(bytes);
+                    if (bmp is not null && bmp.Width > 0 && bmp.Height > 0) {
+                        decoded[i] = bmp;
+                        firstValid ??= bmp;
+                    } else {
+                        bmp?.Dispose();
+                    }
+                } catch {
+                    // Skip malformed frame bytes.
+                }
+            }
+
+            if (firstValid is null)
+                return null;
+
+            using var sheet = new SKBitmap(cols * tileWidth, rows * tileHeight, SKColorType.Rgba8888, SKAlphaType.Premul);
+            using var canvas = new SKCanvas(sheet);
+            canvas.Clear(SKColors.Black);
+
+            SKBitmap? lastSeen = firstValid;
+            for (int i = 0; i < encodedFrames.Count; i++) {
+                SKBitmap? tile = decoded[i];
+                if (tile is not null) lastSeen = tile;
+                else tile = lastSeen;
+                if (tile is null) continue;
+
+                int col = i % cols;
+                int row = i / cols;
+                var dest = SKRect.Create(col * tileWidth, row * tileHeight, tileWidth, tileHeight);
+                using SKImage tileImg = SKImage.FromBitmap(tile);
+                canvas.DrawImage(tileImg, dest, new SKSamplingOptions(SKFilterMode.Linear));
+            }
+            canvas.Flush();
+
+            using SKImage image = SKImage.FromBitmap(sheet);
+            using SKData? data = image.Encode(SKEncodedImageFormat.Webp, 68);
+            return data?.ToArray();
+        } finally {
+            foreach (SKBitmap? bmp in decoded)
+                bmp?.Dispose();
+        }
+    }
+
+    private static async Task<byte[]?> CaptureSingleFrameBytesAsync(string ffmpegPath, string[] args, CancellationToken parentToken)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(parentToken);
+        cts.CancelAfter(TimeSpan.FromSeconds(6));
+
+        var startInfo = new ProcessStartInfo {
+            FileName = ffmpegPath,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (string arg in args)
+            startInfo.ArgumentList.Add(arg);
+
+        using Process? process = Process.Start(startInfo);
+        if (process is null) return null;
+        try { process.StandardInput.Close(); } catch { }
+
+        using var ms = new MemoryStream();
+        Task copyTask = process.StandardOutput.BaseStream.CopyToAsync(ms, cts.Token);
+        Task<string> stderrTask = process.StandardError.ReadToEndAsync(cts.Token);
+        try {
+            await Task.WhenAll(copyTask, stderrTask);
+            await process.WaitForExitAsync(cts.Token);
+            if (process.ExitCode != 0 || ms.Length == 0)
+                return null;
+            return ms.ToArray();
+        } catch {
+            try { process.Kill(entireProcessTree: true); } catch { }
+            return null;
+        }
+    }
+
+    internal static (int DeletedEntries, long FreedBytes) EnforceLruBudget(
+        string cacheDir,
+        long maxBytes = DefaultMaxCacheBytes,
+        int maxEntries = DefaultMaxCacheEntries)
+    {
+        if (string.IsNullOrWhiteSpace(cacheDir) || !Directory.Exists(cacheDir))
+            return (0, 0);
+
+        List<FileInfo> files;
+        try {
+            files = new DirectoryInfo(cacheDir)
+                .EnumerateFiles("*.webp", SearchOption.TopDirectoryOnly)
+                .OrderBy(f => f.LastWriteTimeUtc)
+                .ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        } catch {
+            return (0, 0);
+        }
+
+        long totalBytes = files.Sum(f => f.Length);
+        int count = files.Count;
+        int deleted = 0;
+        long freed = 0;
+
+        foreach (FileInfo webp in files) {
+            if (totalBytes <= maxBytes && count <= maxEntries)
+                break;
+
+            long fileSize = webp.Length;
+            string metaPath = Path.ChangeExtension(webp.FullName, ".json");
+            long metaSize = 0;
+            try {
+                if (File.Exists(metaPath))
+                    metaSize = new FileInfo(metaPath).Length;
+            } catch { }
+
+            TryDelete(webp.FullName);
+            TryDelete(metaPath);
+
+            totalBytes -= fileSize;
+            count--;
+            deleted++;
+            freed += fileSize + metaSize;
+        }
+
+        return (deleted, freed);
+    }
+
+    private static void TouchCacheTimestamp(string imagePath)
+    {
+        try {
+            File.SetLastWriteTimeUtc(imagePath, DateTime.UtcNow);
+        } catch {
+            // Non-fatal on read-only mounts or concurrent moves.
         }
     }
 

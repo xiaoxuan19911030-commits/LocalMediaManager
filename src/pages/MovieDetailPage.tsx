@@ -12,13 +12,13 @@ import EditRoundedIcon from '@mui/icons-material/EditRounded'
 import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded'
 import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
-import HelpOutlineRoundedIcon from '@mui/icons-material/HelpOutlineRounded'
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import NavigateBeforeRoundedIcon from '@mui/icons-material/NavigateBeforeRounded'
 import NavigateNextRoundedIcon from '@mui/icons-material/NavigateNextRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
+import StarRoundedIcon from '@mui/icons-material/StarRounded'
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
 import ZoomInRoundedIcon from '@mui/icons-material/ZoomInRounded'
@@ -57,12 +57,14 @@ import { alpha } from '@mui/material/styles'
 import type { PointerEvent as ReactPointerEvent, ReactNode, WheelEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
+import { FavoriteRatingControl } from '@/components/FavoriteRatingControl'
 import { RenamePreviewDialog } from '@/components/RenamePreviewDialog'
 import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
 import { MetadataCandidateDialog } from '@/components/workspace/MetadataCandidateDialog'
 import { MovieMetadataEditorDialog } from '@/components/workspace/MovieMetadataEditorDialog'
 import { SmartImage, clearImageMemoryCacheForMovie, prefetchSmartImage } from '@/components/SmartImage'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
+import { copyTextToClipboard } from '@/utils/clipboard'
 import { LMM_DATA_CHANGED_EVENT, bridge } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { LMM_ACTIVE_PLAYBACK_EVENT, getActivePlayback, playMovie, playMovieFile, resolveWebPlaybackStream, type ActivePlaybackState } from '@/services/desktopPlayback'
@@ -1159,8 +1161,8 @@ export default function MovieDetailPage() {
           setNotice(`已在飞牛自带播放器中打开：${movie.code || movie.title}`)
         }
       } else if (kind === 'copy') {
-        await navigator.clipboard.writeText(stream.url)
-        setNotice('已复制视频播放直链')
+        const copied = await copyTextToClipboard(stream.url)
+        setNotice(copied ? '已复制视频播放直链' : '复制直链失败，请手动复制。')
         return
       } else {
         launchExternalWebPlayer(kind, stream.url)
@@ -1208,7 +1210,7 @@ export default function MovieDetailPage() {
     void ratingSaveChain.current.then(() => {
       if (ratingSaveSequence.current === sequence) {
         window.dispatchEvent(new CustomEvent('lmm:user-state-updated', { detail: { movieId: targetMovieId, rating: value ?? 0 } }))
-        setNotice(value === null ? '已清除评分' : '已保存评分')
+        setNotice(value === null ? '已清除收藏评分并取消收藏' : `已评 ${value} 星并加入「我的收藏」`)
       }
     }).catch((reason: Error) => {
       if (ratingSaveSequence.current !== sequence) return
@@ -1405,13 +1407,9 @@ export default function MovieDetailPage() {
   }
   const copyText = (value: string | undefined, successMessage: string) => {
     if (!value) return
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(value)
-        .then(() => setNotice(successMessage))
-        .catch(() => setNotice('复制失败，请手动选中复制。'))
-    } else {
-      setNotice('当前环境不支持自动复制，请手动复制。')
-    }
+    void copyTextToClipboard(value).then((copied) => {
+      setNotice(copied ? successMessage : '复制失败，请手动选中复制。')
+    })
   }
   const copyFilePath = () => copyText(primaryFile?.path ? formatVisiblePath(primaryFile.path) : undefined, '已复制文件路径')
   const openMovieFolder = () => {
@@ -1719,7 +1717,18 @@ export default function MovieDetailPage() {
       rightLabel="导演"
       right={<InlineEntityList items={movie.directors} onOpen={(item) => openFilteredWall('directorId', 'directorName', item)}/>}
     />
-    <DetailField label="系列"><InlineEntityList items={movie.series} onOpen={(item) => openFilteredWall('seriesId', 'seriesName', item)}/></DetailField>
+    <DetailFieldPair
+      leftLabel="系列"
+      left={<InlineEntityList items={movie.series} onOpen={(item) => openFilteredWall('seriesId', 'seriesName', item)}/>}
+      rightLabel="来源评分"
+      right={movie.providerRating > 0
+        ? <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minHeight: 24 }}>
+            <StarRoundedIcon sx={{ fontSize: 17, color: 'warning.main' }}/>
+            <Typography variant="body2" sx={{ fontWeight: 700, lineHeight: 1.7 }}>{movie.providerRating.toFixed(1)}</Typography>
+            <Typography variant="caption" color="text.secondary">/ 10</Typography>
+          </Stack>
+        : <Typography variant="body2" color="text.disabled" sx={{ lineHeight: 1.7 }}>暂无</Typography>}
+    />
     <DetailField label="标签"><InlineEntityList items={movie.genres} onOpen={(item) => openFilteredWall('genreId', 'genreName', item)}/></DetailField>
     <DetailField label="来源页"><SourceLink value={movie.sourceUrl} onOpen={(url) => capabilities.isWeb ? window.open(url, '_blank', 'noopener,noreferrer') : desktopPlatform.openUrl(url).catch((reason: Error) => setNotice(reason.message))}/></DetailField>
   </> : null
@@ -2031,8 +2040,11 @@ export default function MovieDetailPage() {
                   </Stack>
                   <Box sx={{ mt: 0.85, px: 1.1, py: 0.55, borderRadius: 1.75, bgcolor: 'action.hover', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 0.75 }}>
                     <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
-                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, flexShrink: 0 }}>评分</Typography>
+                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, flexShrink: 0 }}>收藏评分</Typography>
                       <Rating value={movie.userRatingSet ? movie.userRating : 0} precision={1} size="medium" onChange={(_, value) => saveRating(value)} sx={{ '& .MuiRating-icon': { p: 0.15 } }}/>
+                      {movie.userRatingSet && (
+                        <Chip size="small" color="warning" label="已收藏" sx={{ height: 20, fontSize: '0.68rem', fontWeight: 700 }}/>
+                      )}
                     </Stack>
                     {movie.userRatingSet && (
                       <Button size="small" variant="text" onClick={() => saveRating(null)} sx={{ minWidth: 0, px: 0.75, py: 0, minHeight: 24, fontSize: '0.72rem', flexShrink: 0 }}>清除</Button>
@@ -2128,16 +2140,14 @@ export default function MovieDetailPage() {
                   <DetailActorRail actors={movie.actors} onOpen={(actorId) => navigate(`/actors/${actorId}`)} onEdit={openActors}/>
                 </DetailField>
                 {detailMetadataFields}
-                <DetailField label="评分">
-                  <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-                    <Rating value={movie.userRatingSet ? movie.userRating : 0} precision={1} size="large" onChange={(_, value) => saveRating(value)} sx={{ '& .MuiRating-icon': { p: .25 } }}/>
-                    <Button size="small" disabled={!movie.userRatingSet} onClick={() => saveRating(null)}>清除评分</Button>
-                    {shortcutsEnabled && (
-                      <Tooltip title="快捷键：按 1–5 评分/收藏，按 0 清除评分">
-                        <HelpOutlineRoundedIcon sx={{ fontSize: 17, color: 'text.secondary', cursor: 'help' }}/>
-                      </Tooltip>
-                    )}
-                  </Stack>
+                <DetailField label="收藏评分">
+                  <FavoriteRatingControl
+                    value={movie.userRatingSet ? movie.userRating : 0}
+                    onChange={(value) => saveRating(value)}
+                    size="large"
+                    showHint
+                    shortcutTip={shortcutsEnabled ? '快捷键：按 1–5 收藏评分，按 0 清除评分' : undefined}
+                  />
                 </DetailField>
                 <DetailField label="我的标签">
                   <InlineEntityList
@@ -2417,39 +2427,82 @@ export default function MovieDetailPage() {
         </Box>
         <Paper variant="outlined" sx={{ mt: 1.5, p: 1.25, borderRadius: 2 }}>
           <Stack spacing={1.5}>
-            {tagGroups.map((group) => <Box key={group.id}>
-              <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: .75 }}>{group.name}</Typography>
-              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
-                {group.tags.map((tag) => {
-                  const item = { id: tag.id, name: tag.name }
-                  const selected = selectedTagIds.has(tag.id)
-                  const suggestion = !selected && tagSuggestions.find(item => item.id === tag.id)
-                  return <Tooltip key={tag.id} title={suggestion ? `智能提示：${suggestion.reason}` : ''}>
-                    <Button
-                      size="small"
-                      variant={selected ? 'contained' : 'outlined'}
-                      color={selected ? 'primary' : 'inherit'}
-                      onClick={() => toggleSelectedTag(item)}
-                      sx={(theme) => ({
-                        borderRadius: 999,
-                        minWidth: 0,
-                        px: 1.25,
-                        py: .45,
-                        textTransform: 'none',
-                        ...(suggestion ? {
-                          borderColor: 'warning.main',
-                          color: 'warning.main',
-                          backgroundColor: alpha(theme.palette.warning.main, 0.12),
-                        } : {}),
-                      })}
-                    >
-                      {selected ? `✓ ${tag.name}` : tag.name}
-                    </Button>
-                  </Tooltip>
-                })}
-              </Box>
-            </Box>)}
-            {!tagGroups.length && <Typography variant="body2" color="text.disabled">暂无自定义标签</Typography>}
+            {(() => {
+              const ratingNames = ['一星', '二星', '三星', '四星', '五星'] as const
+              const ratingTagByStar = new Map<number, { id: number; name: string }>()
+              const ratingTagIds = new Set<number>()
+              for (const group of tagGroups) {
+                for (const tag of group.tags) {
+                  if (!tag.isRating) continue
+                  ratingTagIds.add(tag.id)
+                  const starIdx = ratingNames.indexOf(tag.name.trim() as (typeof ratingNames)[number])
+                  if (starIdx >= 0) ratingTagByStar.set(starIdx + 1, { id: tag.id, name: tag.name })
+                }
+              }
+              const currentDialogRating = (() => {
+                for (const tag of selectedTags) {
+                  const starIdx = ratingNames.indexOf(tag.name.trim() as (typeof ratingNames)[number])
+                  if (starIdx >= 0) return starIdx + 1
+                }
+                return 0
+              })()
+              const nonRatingGroups = tagGroups
+                .map(group => ({ ...group, tags: group.tags.filter(tag => !tag.isRating) }))
+                .filter(group => group.tags.length > 0)
+              return <>
+                {ratingTagByStar.size > 0 && (
+                  <Box sx={{ pb: 1.25, borderBottom: 1, borderColor: 'divider' }}>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: .75 }}>收藏评分</Typography>
+                    <FavoriteRatingControl
+                      value={currentDialogRating}
+                      size="medium"
+                      showHint
+                      onChange={(next) => {
+                        setSelectedTags(value => {
+                          const base = value.filter(item => !ratingTagIds.has(item.id))
+                          if (next === null || next <= 0) return base
+                          const target = ratingTagByStar.get(next)
+                          return target ? [...base, target] : base
+                        })
+                      }}
+                    />
+                  </Box>
+                )}
+                {nonRatingGroups.map((group) => <Box key={group.id}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: .75 }}>{group.name}</Typography>
+                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+                    {group.tags.map((tag) => {
+                      const item = { id: tag.id, name: tag.name }
+                      const selected = selectedTagIds.has(tag.id)
+                      const suggestion = !selected && tagSuggestions.find(item => item.id === tag.id)
+                      return <Tooltip key={tag.id} title={suggestion ? `智能提示：${suggestion.reason}` : ''}>
+                        <Button
+                          size="small"
+                          variant={selected ? 'contained' : 'outlined'}
+                          color={selected ? 'primary' : 'inherit'}
+                          onClick={() => toggleSelectedTag(item)}
+                          sx={(theme) => ({
+                            borderRadius: 999,
+                            minWidth: 0,
+                            px: 1.25,
+                            py: .45,
+                            textTransform: 'none',
+                            ...(suggestion ? {
+                              borderColor: 'warning.main',
+                              color: 'warning.main',
+                              backgroundColor: alpha(theme.palette.warning.main, 0.12),
+                            } : {}),
+                          })}
+                        >
+                          {selected ? `✓ ${tag.name}` : tag.name}
+                        </Button>
+                      </Tooltip>
+                    })}
+                  </Box>
+                </Box>)}
+                {!nonRatingGroups.length && ratingTagByStar.size === 0 && <Typography variant="body2" color="text.disabled">暂无自定义标签</Typography>}
+              </>
+            })()}
           </Stack>
         </Paper>
       </DialogContent>
@@ -2625,48 +2678,44 @@ export default function MovieDetailPage() {
           <Box component="img" ref={viewerImageRef} src={currentViewerImage.url} alt={currentViewer?.type} decoding="async" onError={() => { void currentViewerImage.retryOnce() }} onDoubleClick={enterFullscreen} sx={{ maxWidth: zoom === 1 ? '100%' : 'none', maxHeight: zoom === 1 ? '100%' : 'none', transform: `scale(${zoom})`, transformOrigin: 'center', transition: 'transform .12s ease' }}/>
         )}
         {viewerItems.length > 1 && <>
-          <IconButton
-            aria-label="上一张大图"
-            disabled={viewerIndex <= 0}
-            onClick={() => setViewerIndex(value => Math.max(0, value - 1))}
-            sx={(theme) => ({
-              position: 'fixed',
-              left: { xs: 16, md: 36 },
-              top: '50%',
-              transform: 'translateY(-50%)',
-              zIndex: 3,
-              width: 48,
-              height: 48,
-              opacity: viewerIndex <= 0 ? 0.25 : 0.78,
-              bgcolor: alpha(theme.palette.common.black, 0.58),
-              border: '1px solid rgba(255,255,255,0.22)',
-              color: theme.palette.common.white,
-              '&:hover': { opacity: 1, bgcolor: alpha(theme.palette.common.black, 0.85) },
-            })}
-          >
-            <NavigateBeforeRoundedIcon sx={{ fontSize: 30 }}/>
-          </IconButton>
-          <IconButton
-            aria-label="下一张大图"
-            disabled={viewerIndex >= viewerItems.length - 1}
-            onClick={() => setViewerIndex(value => Math.min(viewerItems.length - 1, value + 1))}
-            sx={(theme) => ({
-              position: 'fixed',
-              right: { xs: 16, md: 36 },
-              top: '50%',
-              transform: 'translateY(-50%)',
-              zIndex: 3,
-              width: 48,
-              height: 48,
-              opacity: viewerIndex >= viewerItems.length - 1 ? 0.25 : 0.78,
-              bgcolor: alpha(theme.palette.common.black, 0.58),
-              border: '1px solid rgba(255,255,255,0.22)',
-              color: theme.palette.common.white,
-              '&:hover': { opacity: 1, bgcolor: alpha(theme.palette.common.black, 0.85) },
-            })}
-          >
-            <NavigateNextRoundedIcon sx={{ fontSize: 30 }}/>
-          </IconButton>
+          <Box sx={{ position: 'fixed', top: 0, bottom: 0, left: { xs: 16, md: 36 }, zIndex: 3, display: 'flex', alignItems: 'center', pointerEvents: 'none' }}>
+            <IconButton
+              aria-label="上一张大图"
+              disabled={viewerIndex <= 0}
+              onClick={() => setViewerIndex(value => Math.max(0, value - 1))}
+              sx={(theme) => ({
+                pointerEvents: 'auto',
+                width: 48,
+                height: 48,
+                opacity: viewerIndex <= 0 ? 0.25 : 0.78,
+                bgcolor: alpha(theme.palette.common.black, 0.58),
+                border: '1px solid rgba(255,255,255,0.22)',
+                color: theme.palette.common.white,
+                '&:hover': { opacity: 1, bgcolor: alpha(theme.palette.common.black, 0.85) },
+              })}
+            >
+              <NavigateBeforeRoundedIcon sx={{ fontSize: 30 }}/>
+            </IconButton>
+          </Box>
+          <Box sx={{ position: 'fixed', top: 0, bottom: 0, right: { xs: 16, md: 36 }, zIndex: 3, display: 'flex', alignItems: 'center', pointerEvents: 'none' }}>
+            <IconButton
+              aria-label="下一张大图"
+              disabled={viewerIndex >= viewerItems.length - 1}
+              onClick={() => setViewerIndex(value => Math.min(viewerItems.length - 1, value + 1))}
+              sx={(theme) => ({
+                pointerEvents: 'auto',
+                width: 48,
+                height: 48,
+                opacity: viewerIndex >= viewerItems.length - 1 ? 0.25 : 0.78,
+                bgcolor: alpha(theme.palette.common.black, 0.58),
+                border: '1px solid rgba(255,255,255,0.22)',
+                color: theme.palette.common.white,
+                '&:hover': { opacity: 1, bgcolor: alpha(theme.palette.common.black, 0.85) },
+              })}
+            >
+              <NavigateNextRoundedIcon sx={{ fontSize: 30 }}/>
+            </IconButton>
+          </Box>
         </>}
       </DialogContent>
       <DialogActions sx={{ flexWrap: 'wrap', gap: 0.5 }}>

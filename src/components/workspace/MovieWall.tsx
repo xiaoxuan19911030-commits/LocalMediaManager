@@ -908,7 +908,7 @@ export function MovieWall({
     void saving.then(() => {
       if (ratingSaveSequence.current.get(item.dataId) === sequence) {
         window.dispatchEvent(new CustomEvent('lmm:user-state-updated', { detail: { movieId: item.dataId, rating: value ?? 0 } }))
-        setNotice(value === null ? '已清除评分' : '已保存评分')
+        setNotice(value === null ? '已清除收藏评分并取消收藏' : `已评 ${value} 星并加入「我的收藏」`)
       }
     }).catch((reason: Error) => {
       if (ratingSaveSequence.current.get(item.dataId) !== sequence) return
@@ -1006,7 +1006,7 @@ export function MovieWall({
 
   const filters = <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: { xs: 'nowrap', md: 'wrap' }, overflowX: { xs: 'auto', md: 'visible' }, pb: { xs: .5, md: 0 }, maxWidth: '100%', WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' }, minWidth: 0 }}>
     {[
-      { key: 'rating', caption: '评分', value: labelForRating(rating) },
+      { key: 'rating', caption: '收藏评分', value: labelForRating(rating) },
       { key: 'metadata', caption: '资料状态', value: labelForMetadata(metadataStatus) },
       { key: 'image', caption: '图片', value: labelForImage(imageStatus) },
       { key: 'library', caption: '媒体库', value: labelForLibrary(libraryId, libraries) },

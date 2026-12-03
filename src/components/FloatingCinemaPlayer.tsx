@@ -25,6 +25,7 @@ import { launchExternalWebPlayer, type ExternalWebPlayerKind } from '@/services/
 import { invalidateMovieImages } from '@/services/imageResources'
 import type { SeekPreviewInfo, VideoSubtitleTrack } from '@/types/media'
 import type { PlaybackSettings } from '@/types/settings'
+import { copyTextToClipboard } from '@/utils/clipboard'
 
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
 const SUBTITLE_ENABLED_KEY = 'lmm.subtitleEnabled.v1'
@@ -301,7 +302,7 @@ export function FloatingCinemaPlayer({
             }
             return
           }
-          if (info.status === 'generating' && attempts < 16) {
+          if (info.status === 'generating' && attempts < 36) {
             pollTimer = window.setTimeout(poll, 1500)
           }
         })
@@ -780,9 +781,9 @@ export function FloatingCinemaPlayer({
 
   const copyStreamUrl = () => {
     setExternalMenuOpen(false)
-    void navigator.clipboard?.writeText(playback.url)
-      .then(() => showHud('已复制视频直链'))
-      .catch(() => showHud('复制直链失败'))
+    void copyTextToClipboard(playback.url).then((copied) => {
+      showHud(copied ? '已复制视频直链' : '复制直链失败')
+    })
   }
 
   const formatVideoError = (video: HTMLVideoElement | null) => {

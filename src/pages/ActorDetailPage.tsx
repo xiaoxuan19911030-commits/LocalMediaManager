@@ -26,6 +26,7 @@ import { bridge } from '@/services/bridge'
 import { chooseAndReplaceActorAvatar } from '@/services/imageReplacement'
 import { actorAvatarUrl, invalidateActorAvatar, invalidateImageResource, prefetchMovieImageTickets } from '@/services/imageResources'
 import type { ActorDetail, ActorProfileCandidate, MediaItem } from '@/types/media'
+import { copyTextToClipboard } from '@/utils/clipboard'
 
 const genderText = (value?: number) => value === 1 ? '男' : value === 2 ? '女' : value === 0 ? '未知' : '暂无'
 const normalizeActorKey = (value: string) => value.normalize('NFKC').trim().toLocaleLowerCase().replace(/[\s_.\-·'’]+/g, '')
@@ -173,32 +174,11 @@ export default function ActorDetailPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [candidateDialog, coverPickerOpen, editOpen, navigate])
 
-  const fallbackCopy = (value: string) => {
-    try {
-      const textarea = document.createElement('textarea')
-      textarea.value = value
-      textarea.setAttribute('readonly', '')
-      textarea.style.position = 'fixed'
-      textarea.style.opacity = '0'
-      document.body.appendChild(textarea)
-      textarea.select()
-      const copied = document.execCommand('copy')
-      document.body.removeChild(textarea)
-      return copied
-    } catch {
-      return false
-    }
-  }
-
   const copyActorName = (value: string) => {
     if (!value) return
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(value)
-        .then(() => setNotice('已复制演员姓名'))
-        .catch(() => setNotice(fallbackCopy(value) ? '已复制演员姓名' : '复制失败，请手动选中复制。'))
-    } else {
-      setNotice(fallbackCopy(value) ? '已复制演员姓名' : '当前环境不支持自动复制，请手动复制。')
-    }
+    void copyTextToClipboard(value).then((copied) => {
+      setNotice(copied ? '已复制演员姓名' : '复制失败，请手动选中复制。')
+    })
   }
 
   useEffect(() => {

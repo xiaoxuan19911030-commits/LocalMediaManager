@@ -19,6 +19,7 @@ import type { PlaybackSettings, UpdateCheckResult } from '@/types/settings'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { confirmExitIfTasksRunning, runAutoBackupIfDue } from '@/services/desktopShutdown'
 import { preloadRoute } from '@/app/router'
+import { copyTextToClipboard } from '@/utils/clipboard'
 import { ensureVisiblePathMappings } from '@/services/visiblePath'
 
 const defaultPlaybackSettings: PlaybackSettings = { playerPath: '', useSystemDefault: true, rememberPosition: true, rememberSize: true, defaultMode: 'floating', seekForwardSeconds: 30, seekBackwardSeconds: 5, rememberProgress: true, playbackRate: 1, autoPlayNext: false, rememberVolume: true, defaultMuted: false, volume: 1, windowX: 0, windowY: 0, windowWidth: 960, windowHeight: 540 }
@@ -245,7 +246,21 @@ export default function AppShell(){
     <Box sx={{px:1.5,py:1.75}}><BrandMark/></Box><Divider/>
     <Box sx={{px:1.25,pt:1.25}}>{searchInput('全局搜索 ( / )',!isMobile)}</Box>
     <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}><List sx={{px:1.1,py:1}}>{nav(primary)}</List><Divider sx={{mx:1.25}}/><List sx={{px:1.1,py:1}}>{nav(visibleUtility)}</List></Box>
-    <Box><Divider/><Box sx={{px:2,py:1.25}}><Typography variant="caption" title={buildInfo.revision} sx={{display:'block',overflowWrap:'anywhere',fontWeight:600,color:bridgeOnline===false?'error.main':'text.secondary'}}>LMM {buildInfo.version}</Typography><Typography variant="caption" title={bridgeOnline===false?'服务暂时无响应':`服务 ${health?.version ?? 'unknown'} 已连接`} sx={{display:'block',mt:.15,fontWeight:600,color:bridgeOnline===false?'error.main':'success.main'}}>{bridgeOnline===false?'服务无响应':`服务 ${health?.version ?? 'unknown'}`}</Typography>{updateNotice?.status==='update-available'&&updateNotice.latestVersion&&<Chip size="small" color="warning" variant="outlined" label={`发现新版本 v${updateNotice.latestVersion}`} onClick={()=>{setMobileDrawerOpen(false);navigate('/settings?section=about')}} sx={{mt:.75,maxWidth:'100%',height:22,fontSize:'0.7rem',cursor:'pointer'}}/>}</Box></Box>
+    <Box><Divider/><Box sx={{px:2,py:1.25}}>
+      <Box sx={{display:'grid',gridTemplateColumns:'36px minmax(0,1fr)',columnGap:0.75,rowGap:0.25,alignItems:'baseline'}}>
+        <Typography variant="caption" title={buildInfo.revision} sx={{fontWeight:600,color:bridgeOnline===false?'error.main':'text.secondary'}}>LMM</Typography>
+        <Typography variant="caption" title={buildInfo.revision} sx={{fontWeight:600,fontVariantNumeric:'tabular-nums',overflowWrap:'anywhere',color:bridgeOnline===false?'error.main':'text.secondary'}}>{buildInfo.version}</Typography>
+        {bridgeOnline===false ? (
+          <Typography variant="caption" title="服务暂时无响应" sx={{gridColumn:'1 / -1',fontWeight:600,color:'error.main'}}>服务无响应</Typography>
+        ) : (
+          <>
+            <Typography variant="caption" title={`服务 ${health?.version ?? 'unknown'} 已连接`} sx={{display:'flex',justifyContent:'space-between',fontWeight:600,color:'success.main'}}><span>服</span><span>务</span></Typography>
+            <Typography variant="caption" title={`服务 ${health?.version ?? 'unknown'} 已连接`} sx={{fontWeight:600,fontVariantNumeric:'tabular-nums',overflowWrap:'anywhere',color:'success.main'}}>{health?.version ?? 'unknown'}</Typography>
+          </>
+        )}
+      </Box>
+      {updateNotice?.status==='update-available'&&updateNotice.latestVersion&&<Chip size="small" color="warning" variant="outlined" label={`发现新版本 v${updateNotice.latestVersion}`} onClick={()=>{setMobileDrawerOpen(false);navigate('/settings?section=about')}} sx={{mt:.75,maxWidth:'100%',height:22,fontSize:'0.7rem',cursor:'pointer'}}/>}
+    </Box></Box>
   </>
   const activeBottomTab = pathname === '/' ? '/' : (pathname.startsWith('/media') || pathname.startsWith('/movies/')) ? '/media' : pathname.startsWith('/actors') ? '/actors' : pathname.startsWith('/favorites') ? '/favorites' : 'more'
   const enterMobileFullscreen = () => {
@@ -272,7 +287,7 @@ export default function AppShell(){
       return
     }
     if (kind === 'copy') {
-      void navigator.clipboard?.writeText(webPlayback.url).catch(() => undefined)
+      void copyTextToClipboard(webPlayback.url)
       return
     }
     launchExternalWebPlayer(kind, webPlayback.url)
@@ -289,7 +304,7 @@ export default function AppShell(){
     <Box sx={{ display: 'flex', gap: .5, flexWrap: 'wrap' }}>
       <Button color="inherit" size="small" onClick={()=>{setPlayerError('');if(videoRef.current){videoRef.current.load();void videoRef.current.play().catch(()=>undefined)}}}>重试</Button>
       <Button color="inherit" size="small" onClick={()=>launchExternalWebPlayer('native',webPlayback.url)}>新窗口</Button>
-      <Button color="inherit" size="small" onClick={()=>{void navigator.clipboard?.writeText(webPlayback.url).catch(()=>undefined)}}>复制链接</Button>
+      <Button color="inherit" size="small" onClick={()=>{void copyTextToClipboard(webPlayback.url)}}>复制链接</Button>
     </Box>
   ) : undefined
   const inlineAttrs = isMobile ? {} : ({ playsInline: true, 'webkit-playsinline': 'true', 'x5-playsinline': 'true' } as Record<string, unknown>)

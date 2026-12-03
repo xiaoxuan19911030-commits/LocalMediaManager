@@ -574,7 +574,7 @@ public sealed class VisualDuplicateService(
         }
     }
 
-    private async Task<List<DbMovieRow>> QueryCandidatesAsync(string scope, long? libraryId, CancellationToken token)
+    internal async Task<List<DbMovieRow>> QueryCandidatesAsync(string scope, long? libraryId, CancellationToken token)
     {
         var result = new List<DbMovieRow>();
         if (!File.Exists(databasePath)) return result;
@@ -620,7 +620,7 @@ public sealed class VisualDuplicateService(
                    COALESCE(f.SourceType,''),
                    {editionCol},
                    CAST(ROUND(COALESCE(s.UserRating,0)) AS INTEGER),
-                   COALESCE(s.Favorite,0)
+                   COALESCE(s.IsFavorite,0)
               FROM Movies m
               JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1
               LEFT JOIN Libraries l ON l.Id=f.LibraryId
@@ -723,7 +723,7 @@ public sealed class VisualDuplicateService(
         }
     }
 
-    private sealed record DbMovieRow(
+    internal sealed record DbMovieRow(
         long MovieId,
         long MediaFileId,
         string Code,

@@ -118,10 +118,10 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(shell, /FloatingCinemaPlayer/)
   assert.doesNotMatch(shell, /if\s*\(!clientCapabilities\(\)\.isWeb\)\s*\{\s*setPlaybackSettingsLoaded\(true\)/)
 
-  // 3.2.7: left-aligned sidebar footer, BrandMark no truncation, StatCard container responsiveness,
+  // 3.2.7 + 3.3.2: two-column aligned sidebar footer, BrandMark no truncation, StatCard container responsiveness,
   // detail column lg responsiveness + 修改番号 label, AutoTagBackfillDialog, compact inline task resultSummary
-  assert.match(shell, /LMM \{buildInfo\.version\}/)
-  assert.match(shell, /服务 \$\{health\?\.version \?\? 'unknown'\}/)
+  assert.match(shell, />LMM<[\s\S]*buildInfo\.version/)
+  assert.match(shell, /<span>服<\/span><span>务<\/span>[\s\S]*health\?\.version \?\? 'unknown'/)
   assert.doesNotMatch(shell, /已连接<\/Typography>/)
   assert.doesNotMatch(shell, /borderRadius:'50%'/)
 
@@ -150,10 +150,12 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   const tasksPage = read('src/pages/TasksPage.tsx')
   assert.match(tasksPage, /inlineResultSummary[\s\S]*Tooltip[\s\S]*borderLeft:\s*1/)
 
-  // 3.2.8: remove objective tag mentions, fix AppShell footer color sx, LibrariesPage outlined scan,
+  // 3.2.8: remove objective tag mentions, keep AppShell footer color inside sx (aligned grid in 3.3.2), LibrariesPage outlined scan,
   // TasksPage swapped buttons, and streamlined one-stop SmartOrganizationPage + OrphanResourcePanel
   assert.doesNotMatch(autoTagDialog, /客观词|白虎/)
-  assert.match(shell, /color:bridgeOnline===false\?'error\.main':'success\.main'/)
+  assert.match(shell, /gridTemplateColumns:'36px minmax\(0,1fr\)'/)
+  assert.match(shell, /color:'success\.main'/)
+  assert.match(shell, /color:'error\.main'/)
   assert.doesNotMatch(shell, /<Typography variant="caption" color=/)
 
   const librariesPage = read('src/pages/LibrariesPage.tsx')
@@ -236,4 +238,29 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(wallBatch, /renderBatchBar/)
   assert.match(wallBatch, /清空选择/)
   assert.match(wallBatch, /inline/)
+
+  // 3.3.2: theme active scale without transform override, centered card play & lightbox arrows without translate drift,
+  // Amane token reveal/copy + nginx X-Forwarded-Host, clipboard fallback, task progress fixed action track,
+  // unified 收藏评分 + 来源评分 display
+  const themeSource = read('src/themes/theme.ts')
+  assert.match(themeSource, /scale:\s*'0\.92'/)
+  assert.match(themeSource, /scale:\s*'0\.97'/)
+  assert.doesNotMatch(themeSource, /'&:active:not\(:disabled\)':\s*\{\s*transform:/)
+
+  assert.doesNotMatch(mediaCard, /<IconButton\s+className="media-play"[\s\S]*?translate\(-50%,-50%\)/)
+  assert.match(movieDetail, /收藏评分/)
+  assert.match(movieDetail, /来源评分/)
+  assert.match(movieDetail, /FavoriteRatingControl/)
+  assert.doesNotMatch(movieDetail, /<IconButton[^>]*aria-label="上一张大图"[\s\S]*?translateY\(-50%\)/)
+
+  assert.match(settings, /showAmaneToken/)
+  assert.match(settings, /复制 Amane API Token/)
+  assert.match(settings, /copyTextToClipboard/)
+
+  const tasksPageSource = read('src/pages/TasksPage.tsx')
+  assert.match(tasksPageSource, /minmax\(150px,0\.9fr\) 148px 116px/)
+  assert.match(tasksPageSource, /justifyContent:\s*'flex-end'/)
+
+  const nginxTemplate = read('fnos/app/docker/nginx.conf.template')
+  assert.match(nginxTemplate, /proxy_set_header X-Forwarded-Host \$http_host;/)
 })

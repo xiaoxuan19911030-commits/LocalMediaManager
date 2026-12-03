@@ -28,6 +28,7 @@ import { bridge } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { invalidateImageResource, movieThumbnailUrl, prefetchMovieImageTickets } from '@/services/imageResources'
+import { copyTextToClipboard } from '@/utils/clipboard'
 import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import { pathBaseName } from '@/utils/format'
 import type { MaintenanceIssue, MaintenanceReport, MetadataOverview, OrphanResourceSummary, SmartOrganizationReport } from '@/types/media'
@@ -642,33 +643,12 @@ function unsupportedActionsFor(type: ProblemType): UnsupportedProblemAction[] {
   return [{ label: '忽略问题', reason: '暂不支持：忽略状态尚未进入已验证的任务闭环。' }]
 }
 
-function fallbackCopyText(text: string): boolean {
-  try {
-    const textarea = document.createElement('textarea')
-    textarea.value = text
-    textarea.setAttribute('readonly', '')
-    textarea.style.position = 'fixed'
-    textarea.style.opacity = '0'
-    document.body.appendChild(textarea)
-    textarea.select()
-    const copied = document.execCommand('copy')
-    document.body.removeChild(textarea)
-    return copied
-  } catch {
-    return false
-  }
-}
-
 function copyPath(path: string | undefined, setNotice: (value: string) => void) {
   if (!path) { setNotice('没有可复制的路径'); return }
   const visible = formatVisiblePath(path)
-  if (navigator.clipboard?.writeText) {
-    navigator.clipboard.writeText(visible)
-      .then(() => setNotice('已复制路径'))
-      .catch(() => setNotice(fallbackCopyText(visible) ? '已复制路径' : '复制路径失败'))
-  } else {
-    setNotice(fallbackCopyText(visible) ? '已复制路径' : '复制路径失败')
-  }
+  void copyTextToClipboard(visible).then((copied) => {
+    setNotice(copied ? '已复制路径' : '复制路径失败')
+  })
 }
 
 function problemSelectionKey(item: Pick<ProblemItem, 'movieId' | 'actorId' | 'type'>) {

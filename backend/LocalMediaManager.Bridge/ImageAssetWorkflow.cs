@@ -197,6 +197,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     private string CacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "thumbnails"));
     private string AssetThumbCacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "asset-thumbnails"));
     private string ActorThumbCacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "actor-thumbnails"));
+    private string SeekPreviewCacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "seek-previews"));
     private const string CardThumbnailCacheKind = "CardThumbnailV6";
     private const int CardThumbnailPortraitWidth = 640;
     private const int CardThumbnailLandscapeMinHeight = 640;
@@ -583,7 +584,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             + extraFiles.Sum(file => file.Length);
         string token = CacheToken(rows, extraFiles);
         return new(rows.Count + extraFiles.Count, existing, rows.Count - (existing - extraFiles.Count), bytes, token,
-            ["仅删除 .lmm-cache 中可重建的缩略缓存，不删除源图、用户图片或智能卡图。"]);
+            ["仅删除 .lmm-cache 中可重建的缩略缓存与进度条预览雪碧图，不删除源图、用户图片或智能卡图。"]);
     }
 
     public async Task<ImageCacheCleanupResult> CleanupCacheAsync(string confirmationToken,
@@ -664,7 +665,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     private List<FileInfo> EnumerateUntrackedDerivedCacheFiles()
     {
         var files = new List<FileInfo>();
-        foreach (string dir in new[] { AssetThumbCacheRoot, ActorThumbCacheRoot }) {
+        foreach (string dir in new[] { AssetThumbCacheRoot, ActorThumbCacheRoot, SeekPreviewCacheRoot }) {
             if (!Directory.Exists(dir)) continue;
             try {
                 foreach (string path in Directory.EnumerateFiles(dir, "*", SearchOption.TopDirectoryOnly)) {
@@ -681,7 +682,8 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         string full = Path.GetFullPath(path);
         return full.StartsWith(CacheRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
             || full.StartsWith(AssetThumbCacheRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-            || full.StartsWith(ActorThumbCacheRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            || full.StartsWith(ActorThumbCacheRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            || full.StartsWith(SeekPreviewCacheRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 
     public async Task<IReadOnlyList<long>> ReadThumbnailCandidatesAsync(CancellationToken cancellationToken = default)

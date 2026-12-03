@@ -260,7 +260,7 @@ export default function FolderCollectionPage() {
     } : current)
     void bridge.setUserState(item.dataId, value === null ? { clearRating: true } : { rating: value })
       .then(() => {
-        setNotice(value === null ? '已清除评分' : '已保存评分')
+        setNotice(value === null ? '已清除收藏评分并取消收藏' : `已评 ${value} 星并加入「我的收藏」`)
         invalidateBridgeCache('/api/search/advanced')
         invalidateBridgeCache('/api/libraries/')
       })

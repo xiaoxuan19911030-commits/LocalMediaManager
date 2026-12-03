@@ -219,14 +219,38 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
             <MoreVertRoundedIcon sx={{ fontSize: 15 }}/>
           </IconButton>
         )}
-        <Tooltip title={isCollection ? '播放首集' : '播放'} disableInteractive slotProps={{ popper: { sx: { pointerEvents: 'none' } } }}>
-          <IconButton className="media-play" onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.preventDefault(); event.stopPropagation(); onPlay(item) }} onDoubleClick={(event) => event.stopPropagation()} color="primary"
-            sx={{ position: 'absolute', zIndex: 3, left: isMobile ? 'auto' : '50%', right: isMobile ? 5 : 'auto', top: isMobile ? 'auto' : '50%', bottom: isMobile ? 5 : 'auto', opacity: isMobile ? 1 : 0, transform: isMobile ? 'none' : 'translate(-50%,-50%)',
-              transition: 'opacity .22s ease, background-color .18s ease, box-shadow .2s ease', bgcolor: 'rgba(15,23,42,.82)', border: '1px solid rgba(255,255,255,.26)', color: 'common.white', width: isMobile ? 28 : 48, height: isMobile ? 28 : 48, boxShadow: '0 8px 22px rgba(0,0,0,.38)',
-              '&:hover': { bgcolor: 'primary.main', borderColor: 'primary.light', color: 'primary.contrastText', boxShadow: '0 10px 26px rgba(0,0,0,.48)' } }}>
-            <PlayArrowRoundedIcon sx={{ fontSize: isMobile ? 16 : 26 }} />
-          </IconButton>
-        </Tooltip>
+        <Box
+          sx={
+            isMobile
+              ? { position: 'absolute', zIndex: 3, right: 5, bottom: 5, pointerEvents: 'none' }
+              : { position: 'absolute', inset: 0, zIndex: 3, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }
+          }
+        >
+          <Tooltip title={isCollection ? '播放首集' : '播放'} disableInteractive slotProps={{ popper: { sx: { pointerEvents: 'none' } } }}>
+            <IconButton
+              className="media-play"
+              onPointerDown={(event) => event.stopPropagation()}
+              onMouseDown={(event) => event.stopPropagation()}
+              onClick={(event) => { event.preventDefault(); event.stopPropagation(); onPlay(item) }}
+              onDoubleClick={(event) => event.stopPropagation()}
+              color="primary"
+              sx={{
+                pointerEvents: 'auto',
+                opacity: isMobile ? 1 : 0,
+                transition: 'opacity .22s ease, background-color .18s ease, box-shadow .2s ease, scale .14s cubic-bezier(.2,.8,.2,1)',
+                bgcolor: 'rgba(15,23,42,.82)',
+                border: '1px solid rgba(255,255,255,.26)',
+                color: 'common.white',
+                width: isMobile ? 28 : 48,
+                height: isMobile ? 28 : 48,
+                boxShadow: '0 8px 22px rgba(0,0,0,.38)',
+                '&:hover': { bgcolor: 'primary.main', borderColor: 'primary.light', color: 'primary.contrastText', boxShadow: '0 10px 26px rgba(0,0,0,.48)' },
+              }}
+            >
+              <PlayArrowRoundedIcon sx={{ fontSize: isMobile ? 16 : 26 }} />
+            </IconButton>
+          </Tooltip>
+        </Box>
       </Box>
       <CardContent sx={isMobile ? { p: 0.55, '&:last-child': { pb: 0.6 } } : { p: 1.1, '&:last-child': { pb: 1.1 } }}>
         <Tooltip title={primaryText} placement="top"><Typography noWrap align="center" sx={isMobile ? { fontWeight: 700, fontSize: '0.74rem', lineHeight: 1.25 } : { fontWeight: 800, fontSize: '1rem' }}>{isCollection ? primaryText : (item.code || `#${item.dataId}`)}</Typography></Tooltip>
@@ -250,7 +274,11 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
                 : (item.releaseDate?.slice(0, 10) || item.importedAt?.slice(0, 10) || '日期未知')}
             </Typography>
             <Box onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} sx={{ display: 'flex', justifyContent: 'center' }}>
-              <Rating size="medium" readOnly={!onRatingClick || isCollection} value={Math.max(0, Math.min(5, item.grade))} onChange={(_, value) => onRatingClick?.(item, value)} sx={{ mt: .5, display: 'flex', '& .MuiRating-icon': { mx: .08, fontSize: '1.35rem' } }} />
+              <Tooltip title={onRatingClick && !isCollection ? '收藏评分：点击 1–5 星自动加入「我的收藏」' : ''}>
+                <Box sx={{ display: 'inline-flex' }}>
+                  <Rating size="medium" readOnly={!onRatingClick || isCollection} value={Math.max(0, Math.min(5, item.grade))} onChange={(_, value) => onRatingClick?.(item, value)} sx={{ mt: .5, display: 'flex', '& .MuiRating-icon': { mx: .08, fontSize: '1.35rem' } }} />
+                </Box>
+              </Tooltip>
             </Box>
           </Box>
         )}

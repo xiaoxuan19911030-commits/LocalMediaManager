@@ -60,7 +60,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
 
   return <>
     <MovieWall key={kind} title={favorite ? '我的收藏' : '最近播放'}
-      description={(total) => favorite ? `共 ${total} 部已收藏影片。` : `共 ${total} 部最近 30 天播放过的影片（超出 30 天自动隐藏）。`}
+      description={(total) => favorite ? `共 ${total} 部已收藏影片（给影片评 1–5 星即自动收藏，清除评分将移出收藏）。` : `共 ${total} 部最近 30 天播放过的影片（超出 30 天自动隐藏）。`}
       stateKey={`lmm.movieWall.${kind}`}
       defaults={favorite ? FAVORITES_DEFAULTS : HISTORY_DEFAULTS}
       pageSize={48}
@@ -72,7 +72,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
       batchBar={controls.renderBatchBar}
       onContextMenu={controls.openContextMenu}
       emptyTitle={favorite ? '暂无收藏' : '暂无播放历史'}
-      emptyDescription={favorite ? '数据存在时会显示在这里。' : '最近 30 天有播放记录的影片会显示在这里。'}/>
+      emptyDescription={favorite ? '给任意影片评 1–5 星（收藏评分）后，会自动显示在这里。' : '最近 30 天有播放记录的影片会显示在这里。'}/>
     <MovieWallContextOverlay controls={controls}/>
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
   </>

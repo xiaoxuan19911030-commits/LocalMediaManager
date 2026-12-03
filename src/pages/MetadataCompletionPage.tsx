@@ -22,6 +22,7 @@ import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import type { MetadataCompletionItem, MetadataCompletionPreview, MetadataCompletionScanCommand, MetadataManualImportPreview } from '@/types/media'
+import { copyTextToClipboard } from '@/utils/clipboard'
 
 const taskStorageKey = 'lmm.metadataCompletionTaskId.v1'
 const chatGptResearchPrompt = `请联网核查附件 CSV 中影片缺少的资料，每次只处理不超过 100 行，并提供可导回本地媒体管理器的 CSV 文件。严格保留原表头、列顺序、MovieId、行顺序、ExistingFields 和已有非空资料；只填写 StillMissing 所列且有可靠来源证实的 Number、Title、ReleaseDate、Studio、Actors、Genres、Director、Series、Description。查不到或无法确认时留空，不猜测，不用相似番号代替。多个演员或 Provider 标签用 | 分隔，日期格式为 YYYY-MM-DD。PosterUrl、FanartUrl 保持空白。不得自行修改 Result 为「番号已人工核对」；番号需由用户核对，来源网址和依据写入 Notes。只有用户确认资料完整后，才能由用户将 NfoAction 填为 Generate。输出标准 CSV 文件，不加说明行或额外列。`
@@ -175,8 +176,11 @@ export default function MetadataCompletionPage({ embedded = false }: { embedded?
   }
 
   const copyResearchPrompt = async () => {
-    try { await navigator.clipboard.writeText(chatGptResearchPrompt); setNotice('ChatGPT 联网查询要求已复制。请连同导出的 CSV 一起提供，并先核对要分享的资料。') }
-    catch { setError('复制失败，请检查浏览器剪贴板权限。') }
+    if (await copyTextToClipboard(chatGptResearchPrompt)) {
+      setNotice('ChatGPT 联网查询要求已复制。请连同导出的 CSV 一起提供，并先核对要分享的资料。')
+    } else {
+      setError('复制失败，请检查浏览器剪贴板权限。')
+    }
   }
 
   const downloadManualResult = () => {
