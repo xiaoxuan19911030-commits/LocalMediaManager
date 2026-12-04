@@ -229,6 +229,10 @@ builder.Services.AddSingleton(serviceProvider => new MovieMetadataEditorService(
     databasePath,
     serviceProvider.GetRequiredService<NfoService>(),
     serviceProvider.GetRequiredService<IMovieNumberExtractor>()));
+builder.Services.AddSingleton(serviceProvider => new AmaneConfigSyncService(
+    databasePath,
+    serviceProvider.GetRequiredService<IHttpClientFactory>(),
+    serviceProvider.GetRequiredService<MetadataProviderSettingsService>()));
 builder.Services.AddSingleton(serviceProvider => new SettingsSaveCoordinator(
     databasePath,
     installRoot,
@@ -236,7 +240,8 @@ builder.Services.AddSingleton(serviceProvider => new SettingsSaveCoordinator(
     serviceProvider.GetRequiredService<MetadataProviderSettingsService>(),
     serviceProvider.GetRequiredService<NfoService>(),
     serviceProvider.GetRequiredService<PlaybackSettingsService>(),
-    configuredImageRoot));
+    configuredImageRoot,
+    serviceProvider.GetRequiredService<AmaneConfigSyncService>()));
 builder.Services.AddSingleton<MetaTubeProvider>();
 builder.Services.AddSingleton<AmaneProvider>();
 builder.Services.AddSingleton<JavBusProvider>();
@@ -314,7 +319,8 @@ builder.Services.AddSingleton(serviceProvider => new MetadataSyncExecutor(
     httpClients: serviceProvider.GetRequiredService<IHttpClientFactory>(),
     adaptiveConcurrency: serviceProvider.GetRequiredService<AdaptiveMetadataConcurrency>(),
     actorImageImporter: serviceProvider.GetRequiredService<MovieImageImporter>(),
-    coverPreviews: serviceProvider.GetRequiredService<CandidateCoverPreviewStore>()));
+    coverPreviews: serviceProvider.GetRequiredService<CandidateCoverPreviewStore>(),
+    amaneConfigSync: serviceProvider.GetRequiredService<AmaneConfigSyncService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataSyncExecutor>());
 builder.Services.AddSingleton<MetadataSyncAutomationHandler>();
 builder.Services.AddSingleton(serviceProvider => new LibraryScanAutomationHandler(
@@ -357,7 +363,8 @@ builder.Services.AddSingleton(serviceProvider => new MetadataCompletionWorkflow(
     serviceProvider.GetRequiredService<TaskLogService>(),
     diagnostics: serviceProvider.GetRequiredService<ProviderDiagnosticsService>(),
     actorImageImporter: serviceProvider.GetRequiredService<MovieImageImporter>(),
-    coverCrops: serviceProvider.GetRequiredService<CoverCropService>()));
+    coverCrops: serviceProvider.GetRequiredService<CoverCropService>(),
+    amaneConfigSync: serviceProvider.GetRequiredService<AmaneConfigSyncService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataCompletionWorkflow>());
 IPermanentFileDeletion? permanentFiles = PermanentFileDeletion.FromEnvironment()
     ?? (OperatingSystem.IsWindows()
@@ -771,6 +778,10 @@ app.MapGet("/api/settings/providers/versions", async (bool? force, ScraperVersio
     Results.Ok(await versions.GetOverviewAsync(force == true, token)));
 app.MapPost("/api/settings/providers/amane/web-session", async (AmaneWebSessionCommand? command, HttpContext context, MetadataProviderSettingsService settingsService) =>
     await AmaneWebSessionHelper.PrepareAsync(command, context, settingsService));
+app.MapGet("/api/settings/providers/amane/cookie-status", async (MetadataProviderSettingsService settingsService, AmaneConfigSyncService configSync, CancellationToken token) =>
+    Results.Ok(await configSync.ReadRemoteCookieStatusAsync(await settingsService.ReadAmaneAsync(), await settingsService.ReadNetworkAsync(), token)));
+app.MapPost("/api/settings/providers/amane/sync-cookies", async (MetadataProviderSettingsService settingsService, AmaneConfigSyncService configSync, CancellationToken token) =>
+    Results.Ok(await configSync.SyncSiteCookiesAsync(await settingsService.ReadAmaneAsync(), await settingsService.ReadNetworkAsync(), AmaneConfigSyncService.SupportedSiteKeys, token)));
 app.MapPost("/api/settings/providers/diagnostics", async (ProviderDiagnosticsService service, CancellationToken token) =>
     Results.Ok(await service.ProbeAsync(token)));
 app.MapGet("/api/settings/diagnostics/overview", async (ProviderDiagnosticsService service, CancellationToken token) =>
@@ -989,10 +1000,10 @@ app.MapGet("/api/videos/sync/candidate-cover/{token}", async (string token, Cand
     await CandidateCoverPreviewEndpoint.FetchAsync(token, store, settingsService, httpClients, ct));
 app.MapPost("/api/videos/{movieId:long}/sync/candidate", async (long movieId, ApplyMetadataCandidateCommand command, MetadataSyncExecutor service, CancellationToken token) =>
     Results.Ok(await service.EnqueueCandidateAsync(movieId, command, token)));
-app.MapPost("/api/videos/{movieId:long}/sync", async (long movieId, string? source, MetadataSyncExecutor service) =>
-    Results.Ok(await service.EnqueueAsync(movieId, "Manual", overwrite: false, source)));
+app.MapPost("/api/videos/{movieId:long}/sync", async (long movieId, string? source, bool? deepRetry, MetadataSyncExecutor service) =>
+    Results.Ok(await service.EnqueueAsync(movieId, deepRetry == true ? "ProblemDeepRetry" : "Manual", overwrite: false, source, deepRetry: deepRetry == true)));
 app.MapPost("/api/videos/{movieId:long}/rescrape", async (long movieId, MetadataSyncExecutor service) => Results.Ok(await service.EnqueueAsync(movieId, "Rescrape", overwrite: true)));
-app.MapPost("/api/videos/batch/sync", async (IReadOnlyList<long> movieIds, MetadataSyncExecutor service) => Results.Ok(await service.EnqueueBatchAsync(movieIds)));
+app.MapPost("/api/videos/batch/sync", async (IReadOnlyList<long> movieIds, bool? deepRetry, MetadataSyncExecutor service) => Results.Ok(await service.EnqueueBatchAsync(movieIds, deepRetry == true)));
 app.MapPost("/api/videos/batch/sync-progress", async (SyncBatchProgressCommand command, MetadataSyncExecutor service, CancellationToken token) =>
     Results.Ok(await service.ReadBatchProgressAsync(command.TaskIds, token)));
 app.MapPost("/api/videos/library/sync", async (SyncLibraryCommand command, MetadataSyncExecutor service) => Results.Ok(await service.EnqueueLibraryAsync(command.LibraryId)));

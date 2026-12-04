@@ -213,10 +213,12 @@ const horizontalScrollSx = {
 
 function DetailActorRail({ actors, onOpen, onEdit }: { actors: NamedItem[]; onOpen: (actorId: number) => void; onEdit?: () => void }) {
   return <Box onWheel={horizontalWheel} sx={{ display: 'flex', gap: { xs: 1.25, md: 2 }, overflowX: 'auto', pb: .25, alignItems: 'flex-start', ...horizontalScrollSx }}>
-    {actors.length ? actors.map(actor => <Box key={actor.id} onClick={() => onOpen(actor.id)} sx={{ flex: { xs: '0 0 64px', md: '0 0 84px' }, textAlign: 'center', cursor: 'pointer', color: 'primary.main', '&:hover': { color: 'primary.light' } }}>
-      <ResourceAvatar src={actorAvatarUrl(actor.id)} alt={actor.name} sx={{ width: { xs: 44, md: 64 }, height: { xs: 44, md: 64 }, mx: 'auto', mb: { xs: .4, md: .75 }, bgcolor: 'action.hover', color: 'text.secondary', border: 1, borderColor: 'divider' }}>{actor.name.slice(0, 1)}</ResourceAvatar>
-      <Typography variant="body2" noWrap sx={{ fontWeight: { xs: 700, md: 750 } }}>{actor.name}</Typography>
-    </Box>) : <Typography variant="body2" color="text.secondary" sx={{ alignSelf: 'center' }}>暂无演员信息</Typography>}
+    {actors.length ? actors.map(actor => <Tooltip key={actor.id} title={actor.name} enterDelay={300}>
+      <Box onClick={() => onOpen(actor.id)} sx={{ flex: { xs: '0 0 64px', md: '0 0 84px' }, minWidth: 0, textAlign: 'center', cursor: 'pointer', color: 'primary.main', '&:hover': { color: 'primary.light' } }}>
+        <ResourceAvatar src={actorAvatarUrl(actor.id)} alt={actor.name} sx={{ width: { xs: 44, md: 64 }, height: { xs: 44, md: 64 }, mx: 'auto', mb: { xs: .4, md: .75 }, bgcolor: 'action.hover', color: 'text.secondary', border: 1, borderColor: 'divider' }}>{actor.name.slice(0, 1)}</ResourceAvatar>
+        <Typography variant="body2" noWrap sx={{ fontWeight: { xs: 700, md: 750 } }}>{actor.name}</Typography>
+      </Box>
+    </Tooltip>) : <Typography variant="body2" color="text.secondary" sx={{ alignSelf: 'center' }}>暂无演员信息</Typography>}
     {onEdit && (
       <Tooltip title="编辑演员">
         <Box
@@ -541,8 +543,9 @@ function SectionTitle({ icon, title }: { icon: ReactNode; title: string }) {
   </Stack>
 }
 
-function LinkText({ children, onClick }: { children: ReactNode; onClick: () => void }) {
-  return <Typography component="button" type="button" onClick={onClick} sx={{
+function LinkText({ children, title, onClick }: { children: ReactNode; title?: string; onClick: () => void }) {
+  const tooltipText = title ?? (typeof children === 'string' ? children : '')
+  const button = <Typography component="button" type="button" onClick={onClick} sx={{
     appearance: 'none',
     border: 1,
     borderColor: 'divider',
@@ -553,11 +556,15 @@ function LinkText({ children, onClick }: { children: ReactNode; onClick: () => v
     font: 'inherit',
     fontWeight: 750,
     lineHeight: 1.35,
-    maxWidth: '100%',
+    display: 'inline-block',
+    verticalAlign: 'middle',
+    maxWidth: 'min(100%, 220px)',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
     px: 1,
     py: .35,
     textAlign: 'left',
-    overflowWrap: 'anywhere',
     transition: theme => theme.transitions.create(['background-color', 'border-color', 'color'], { duration: theme.transitions.duration.shortest }),
     '&:hover': {
       bgcolor: 'action.selected',
@@ -565,6 +572,7 @@ function LinkText({ children, onClick }: { children: ReactNode; onClick: () => v
       color: 'primary.light',
     },
   }}>{children}</Typography>
+  return tooltipText ? <Tooltip title={tooltipText} enterDelay={300}>{button}</Tooltip> : button
 }
 
 function DetailField({ label, children, compact = false, noBorder = false }: { label: string; children: ReactNode; compact?: boolean; noBorder?: boolean }) {
@@ -629,7 +637,10 @@ function SourceLink({ value, onOpen }: { value?: string; onOpen: (value: string)
   </Typography>
 }
 
-function InlineEntityList({ items, empty = '暂无', onOpen, trailing }: { items: NamedItem[]; empty?: string; onOpen: (item: NamedItem) => void; trailing?: ReactNode }) {
+function InlineEntityList({ items, empty = '暂无', onOpen, trailing, maxVisible, resetKey }: { items: NamedItem[]; empty?: string; onOpen: (item: NamedItem) => void; trailing?: ReactNode; maxVisible?: number; resetKey?: string | number }) {
+  const [expanded, setExpanded] = useState(false)
+  useEffect(() => { setExpanded(false) }, [resetKey])
+
   const seen = new Set<number>()
   const readable = (items ?? []).filter((item) => {
     if (!item.name || item.name.includes('\uFFFD') || seen.has(item.id)) return false
@@ -637,8 +648,23 @@ function InlineEntityList({ items, empty = '暂无', onOpen, trailing }: { items
     return true
   })
   if (!readable.length && !trailing) return <Typography variant="body2" color="text.disabled">{empty}</Typography>
+  const hasHidden = Boolean(maxVisible && readable.length > maxVisible)
+  const displayed = hasHidden && !expanded ? readable.slice(0, maxVisible) : readable
   return <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
-    {readable.map((item) => <LinkText key={item.id} onClick={() => onOpen(item)}>{item.name}</LinkText>)}
+    {displayed.map((item) => <LinkText key={item.id} title={item.name} onClick={() => onOpen(item)}>{item.name}</LinkText>)}
+    {hasHidden && (
+      <Tooltip title={expanded ? '收起列表' : `展开全部 ${readable.length} 项`}>
+        <Chip
+          clickable
+          size="small"
+          color="primary"
+          variant="outlined"
+          label={expanded ? '收起' : `+${readable.length - (maxVisible ?? 0)} 展开`}
+          onClick={() => setExpanded(value => !value)}
+          sx={{ fontWeight: 700, height: 26 }}
+        />
+      </Tooltip>
+    )}
     {trailing}
   </Stack>
 }
@@ -1777,13 +1803,13 @@ export default function MovieDetailPage() {
     </DetailField>
     <DetailFieldPair
       leftLabel="厂商"
-      left={<InlineEntityList items={movie.studios} onOpen={(item) => openFilteredWall('studioId', 'studioName', item)}/>}
+      left={<InlineEntityList items={movie.studios} maxVisible={4} resetKey={movie.id} onOpen={(item) => openFilteredWall('studioId', 'studioName', item)}/>}
       rightLabel="导演"
-      right={<InlineEntityList items={movie.directors} onOpen={(item) => openFilteredWall('directorId', 'directorName', item)}/>}
+      right={<InlineEntityList items={movie.directors} maxVisible={4} resetKey={movie.id} onOpen={(item) => openFilteredWall('directorId', 'directorName', item)}/>}
     />
     <DetailFieldPair
       leftLabel="系列"
-      left={<InlineEntityList items={movie.series} onOpen={(item) => openFilteredWall('seriesId', 'seriesName', item)}/>}
+      left={<InlineEntityList items={movie.series} maxVisible={4} resetKey={movie.id} onOpen={(item) => openFilteredWall('seriesId', 'seriesName', item)}/>}
       rightLabel="来源评分"
       right={movie.providerRating > 0
         ? <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minHeight: 24 }}>
@@ -1793,7 +1819,7 @@ export default function MovieDetailPage() {
           </Stack>
         : <Typography variant="body2" color="text.disabled" sx={{ lineHeight: 1.7 }}>暂无</Typography>}
     />
-    <DetailField label="标签"><InlineEntityList items={movie.genres} onOpen={(item) => openFilteredWall('genreId', 'genreName', item)}/></DetailField>
+    <DetailField label="标签"><InlineEntityList items={movie.genres} maxVisible={isMobile ? 8 : 12} resetKey={movie.id} onOpen={(item) => openFilteredWall('genreId', 'genreName', item)}/></DetailField>
     <DetailField label="来源页"><SourceLink value={movie.sourceUrl} onOpen={(url) => capabilities.isWeb ? window.open(url, '_blank', 'noopener,noreferrer') : desktopPlatform.openUrl(url).catch((reason: Error) => setNotice(reason.message))}/></DetailField>
   </> : null
 
@@ -2150,6 +2176,8 @@ export default function MovieDetailPage() {
                 <DetailField label="我的标签">
                   <InlineEntityList
                     items={movie.tags}
+                    maxVisible={isMobile ? 8 : 12}
+                    resetKey={movie.id}
                     onOpen={(item) => openFilteredWall('customTagId', 'customTagName', item)}
                     trailing={
                       <Button
@@ -2216,6 +2244,8 @@ export default function MovieDetailPage() {
                 <DetailField label="我的标签">
                   <InlineEntityList
                     items={movie.tags}
+                    maxVisible={isMobile ? 8 : 12}
+                    resetKey={movie.id}
                     onOpen={(item) => openFilteredWall('customTagId', 'customTagName', item)}
                     trailing={
                       <Button
@@ -2234,7 +2264,7 @@ export default function MovieDetailPage() {
             )}
             {playableFiles.length > 1 && <Box sx={{ minWidth: 0, p: 1.25, border: 1, borderColor: 'divider', borderRadius: 1 }}>
               <SectionTitle icon={<FolderRoundedIcon/>} title="关联文件"/>
-              <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 76px), 1fr))', maxWidth: 568, gap: .75, minWidth: 0 }}>
+              <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 76px), 1fr))', maxWidth: 568, maxHeight: 220, overflowY: 'auto', pr: 0.25, gap: .75, minWidth: 0 }}>
                 {playableFiles.map((file) => {
                   const isPlaying = Boolean(activePlayback && activePlayback.movieId === movie.id && (activePlayback.mediaFileId === file.id || (activePlayback.mediaFileId === 0 && file.primary)))
                   return <Tooltip key={file.id} title={playbackFileTooltip(file, isPlaying)} placement="top" arrow>
@@ -2437,6 +2467,14 @@ export default function MovieDetailPage() {
                   label={`${track.label} · ${track.source === 'managed' ? '托管' : '同目录'}`}
                   title={track.fileName}
                   onDelete={track.deletable && !subtitleBusy ? () => void handleDeleteSubtitle(track) : undefined}
+                  sx={{
+                    maxWidth: 240,
+                    '& .MuiChip-label': {
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    },
+                  }}
                 />
               )) : <Typography variant="body2" color="text.secondary">暂无</Typography>}
               <Tooltip title="保存到媒体资源目录，不改动电影原目录（支持 .srt / .ass / .ssa / .vtt）">
@@ -2645,6 +2683,7 @@ export default function MovieDetailPage() {
           )}
           <Autocomplete
             multiple
+            limitTags={12}
             filterOptions={(options) => options}
             options={actorOptions}
             value={selectedActors}
@@ -2653,6 +2692,19 @@ export default function MovieDetailPage() {
             inputValue={actorSearch}
             onInputChange={(_, value) => setActorSearch(value)}
             onChange={(_, value) => setSelectedActors(value)}
+            slotProps={{
+              chip: {
+                size: 'small',
+                sx: {
+                  maxWidth: 220,
+                  '& .MuiChip-label': {
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  },
+                },
+              },
+            }}
             renderInput={(params) => <TextField {...params} autoFocus label="搜索并选择演员（支持输入新演员名）" margin="dense"/>}
           />
           {actorSearch.trim().length >= 2 && !actorOptions.some(o => o.name.toLowerCase() === actorSearch.trim().toLowerCase()) && (

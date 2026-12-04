@@ -8,7 +8,8 @@ public sealed record ActorProfileFieldSource(string Source, string UpdatedAt, bo
 public sealed record ActorProfileData(string? BirthDate = null, int? HeightCm = null, string? Cup = null,
     string? BirthPlace = null, string? ActivityPeriod = null, string? Description = null,
     IReadOnlyList<string>? Aliases = null, string? AvatarUrl = null, int? Gender = null,
-    IReadOnlyList<string>? FallbackAvatarUrls = null);
+    IReadOnlyList<string>? FallbackAvatarUrls = null,
+    string? Measurements = null, string? BloodType = null, string? DebutDate = null, string? SourceUrl = null);
 public sealed record ActorProfileCandidate(string Source, string MatchedName, string SourceUrl, double Confidence, ActorProfileData Profile,
     string? Diagnostic = null);
 public sealed record ActorProfileMergeResult(long ActorId, IReadOnlyList<string> UpdatedFields, IReadOnlyList<string> Conflicts, string SourcesJson);
@@ -28,7 +29,8 @@ public sealed class ActorProfileService(string databasePath)
     {
         await using var connection = await OpenAsync();
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        ActorRow actor = await ReadAsync(connection, (SqliteTransaction)transaction, actorId, cancellationToken)
+        bool hasExtended = await SqlitePriority.ColumnExistsAsync(connection, "Actors", "Measurements", cancellationToken, (SqliteTransaction)transaction);
+        ActorRow actor = await ReadAsync(connection, (SqliteTransaction)transaction, actorId, hasExtended, cancellationToken)
             ?? throw new KeyNotFoundException($"Actor {actorId} was not found.");
         Dictionary<string, ActorProfileFieldSource> sources = ParseSources(actor.SourcesJson);
         var values = new Dictionary<string, object?>();
@@ -43,10 +45,17 @@ public sealed class ActorProfileService(string databasePath)
         Add("BirthPlace", actor.BirthPlace, Clean(candidate.Profile.BirthPlace, 160));
         Add("ActivityPeriod", actor.ActivityPeriod, Clean(candidate.Profile.ActivityPeriod, 160));
         Add("Description", actor.Description, Clean(candidate.Profile.Description, 1200));
+        if (hasExtended) {
+            Add("Measurements", actor.Measurements, NormalizeMeasurements(candidate.Profile.Measurements));
+            Add("BloodType", actor.BloodType, NormalizeBloodType(candidate.Profile.BloodType));
+            Add("DebutDate", actor.DebutDate, NormalizeDebutDate(candidate.Profile.DebutDate));
+            Add("SourceUrl", actor.SourceUrl, NormalizeSourceUrl(candidate.Profile.SourceUrl) ?? NormalizeSourceUrl(candidate.SourceUrl));
+        }
 
         string? aliases = MergeAliases(actor.Alias, candidate.Profile.Aliases);
         if (!string.Equals(actor.Alias, aliases, StringComparison.Ordinal)) {
-            if (sources.TryGetValue("Alias", out ActorProfileFieldSource? tracked) && tracked.UserEdited)
+            bool aliasEmpty = string.IsNullOrWhiteSpace(actor.Alias);
+            if (!aliasEmpty && sources.TryGetValue("Alias", out ActorProfileFieldSource? tracked) && tracked.UserEdited)
                 conflicts.Add("Alias:userEdited");
             else Set("Alias", aliases);
         }
@@ -61,11 +70,12 @@ public sealed class ActorProfileService(string databasePath)
         void Add(string field, object? current, object? incoming)
         {
             if (incoming is null || incoming is string text && string.IsNullOrWhiteSpace(text)) return;
-            if (sources.TryGetValue(field, out ActorProfileFieldSource? tracked) && tracked.UserEdited) {
-                if (!Same(current, incoming)) conflicts.Add($"{field}:userEdited");
-                return;
-            }
-            if (current is not null && (current is not string currentText || !string.IsNullOrWhiteSpace(currentText))) {
+            bool currentEmpty = current is null || (current is string currentText && string.IsNullOrWhiteSpace(currentText));
+            if (!currentEmpty) {
+                if (sources.TryGetValue(field, out ActorProfileFieldSource? tracked) && tracked.UserEdited) {
+                    if (!Same(current, incoming)) conflicts.Add($"{field}:userEdited");
+                    return;
+                }
                 if (!Same(current, incoming)) conflicts.Add($"{field}:{candidate.Source}");
                 return;
             }
@@ -86,10 +96,26 @@ public sealed class ActorProfileService(string databasePath)
         return JsonSerializer.Serialize(sources, JsonOptions);
     }
 
+    public static string UpdateUserEditedSources(string? json, IEnumerable<string> lockFields, IEnumerable<string> unlockFields, string now)
+    {
+        Dictionary<string, ActorProfileFieldSource> sources = ParseSources(json);
+        foreach (string field in unlockFields) {
+            if (sources.TryGetValue(field, out ActorProfileFieldSource? prev) && prev.UserEdited)
+                sources.Remove(field);
+        }
+        foreach (string field in lockFields)
+            sources[field] = new("User", now, true);
+        return JsonSerializer.Serialize(sources, JsonOptions);
+    }
+
+    public static IReadOnlyDictionary<string, ActorProfileFieldSource> ParseFieldSources(string? json) =>
+        ParseSources(json);
+
     private static async Task UpdateAsync(SqliteConnection connection, SqliteTransaction transaction, long actorId,
         IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken)
     {
-        string[] allowed = ["Gender", "BirthDate", "HeightCm", "Cup", "BirthPlace", "ActivityPeriod", "Description", "Alias", "ProfileFieldSourcesJson", "UpdatedAt"];
+        string[] allowed = ["Gender", "BirthDate", "HeightCm", "Cup", "BirthPlace", "ActivityPeriod", "Description", "Alias",
+            "Measurements", "BloodType", "DebutDate", "SourceUrl", "ProfileFieldSourcesJson", "UpdatedAt"];
         if (values.Keys.Any(key => !allowed.Contains(key, StringComparer.Ordinal))) throw new InvalidOperationException("Unsupported actor profile field.");
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
@@ -99,15 +125,17 @@ public sealed class ActorProfileService(string databasePath)
         if (await command.ExecuteNonQueryAsync(cancellationToken) != 1) throw new InvalidOperationException("Actor profile update did not affect exactly one actor.");
     }
 
-    private static async Task<ActorRow?> ReadAsync(SqliteConnection connection, SqliteTransaction transaction, long actorId, CancellationToken cancellationToken)
+    private static async Task<ActorRow?> ReadAsync(SqliteConnection connection, SqliteTransaction transaction, long actorId, bool hasExtended, CancellationToken cancellationToken)
     {
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT Alias,BirthDate,Description,HeightCm,Cup,BirthPlace,ActivityPeriod,ProfileFieldSourcesJson,Gender FROM Actors WHERE Id=$id AND Id>0";
+        string extendedCols = hasExtended ? ",Measurements,BloodType,DebutDate,SourceUrl" : ",NULL,NULL,NULL,NULL";
+        command.CommandText = $"SELECT Alias,BirthDate,Description,HeightCm,Cup,BirthPlace,ActivityPeriod,ProfileFieldSourcesJson,Gender{extendedCols} FROM Actors WHERE Id=$id AND Id>0";
         command.Parameters.AddWithValue("$id", actorId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)
-            ? new(Text(reader, 0), Text(reader, 1), Text(reader, 2), Int(reader, 3), Text(reader, 4), Text(reader, 5), Text(reader, 6), reader.GetString(7), Int(reader, 8))
+            ? new(Text(reader, 0), Text(reader, 1), Text(reader, 2), Int(reader, 3), Text(reader, 4), Text(reader, 5), Text(reader, 6), reader.GetString(7), Int(reader, 8),
+                Text(reader, 9), Text(reader, 10), Text(reader, 11), Text(reader, 12))
             : null;
     }
 
@@ -141,9 +169,116 @@ public sealed class ActorProfileService(string databasePath)
         string? clean = Clean(value, 8)?.ToUpperInvariant().Replace("カップ", "", StringComparison.Ordinal);
         return clean is not null && Regex.IsMatch(clean, "^[A-N]$") ? clean : null;
     }
+
+    public static string? NormalizeMeasurements(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        string normalized = ToAsciiWidth(value).Trim();
+        normalized = Regex.Replace(normalized, @"[\(（]\s*[A-N]\s*(?:カップ|罩杯)?\s*[\)）]", " ", RegexOptions.IgnoreCase);
+        normalized = Regex.Replace(normalized, @"\bcm\b", "", RegexOptions.IgnoreCase);
+
+        Match bMatch = Regex.Match(normalized, @"(?<![A-Za-z])B\s*[:=]?\s*(\d{2,3})(?![\d.])", RegexOptions.IgnoreCase);
+        Match wMatch = Regex.Match(normalized, @"(?<![A-Za-z])W\s*[:=]?\s*(\d{2,3})(?![\d.])", RegexOptions.IgnoreCase);
+        Match hMatch = Regex.Match(normalized, @"(?<![A-Za-z])H\s*[:=]?\s*(\d{2,3})(?![\d.])", RegexOptions.IgnoreCase);
+        if (bMatch.Success || wMatch.Success || hMatch.Success) {
+            int? ParsePart(Match match, out bool invalid)
+            {
+                invalid = false;
+                if (!match.Success) return null;
+                if (int.TryParse(match.Groups[1].Value, out int n) && n is >= 40 and <= 200) return n;
+                invalid = true;
+                return null;
+            }
+            int? b = ParsePart(bMatch, out bool bBad);
+            int? w = ParsePart(wMatch, out bool wBad);
+            int? h = ParsePart(hMatch, out bool hBad);
+            if (bBad || wBad || hBad) return null;
+            return FormatMeasurements(b, w, h);
+        }
+
+        Match triple = Regex.Match(normalized, @"^(\d{2,3})\s*[-/・･,\s]+\s*(\d{2,3})\s*[-/・･,\s]+\s*(\d{2,3})$");
+        if (triple.Success
+            && int.TryParse(triple.Groups[1].Value, out int pb) && pb is >= 40 and <= 200
+            && int.TryParse(triple.Groups[2].Value, out int pw) && pw is >= 40 and <= 200
+            && int.TryParse(triple.Groups[3].Value, out int ph) && ph is >= 40 and <= 200) {
+            return FormatMeasurements(pb, pw, ph);
+        }
+        return null;
+    }
+
+    public static string? FormatMeasurements(int? bust, int? waist, int? hip)
+    {
+        var parts = new List<string>(3);
+        if (bust is >= 40 and <= 200) parts.Add($"B{bust.Value}");
+        else if (bust.HasValue) return null;
+        if (waist is >= 40 and <= 200) parts.Add($"W{waist.Value}");
+        else if (waist.HasValue) return null;
+        if (hip is >= 40 and <= 200) parts.Add($"H{hip.Value}");
+        else if (hip.HasValue) return null;
+        return parts.Count > 0 ? string.Join(" / ", parts) : null;
+    }
+
+    public static string? NormalizeBloodType(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        string clean = ToAsciiWidth(value).Trim().ToUpperInvariant()
+            .Replace("TYPE", "", StringComparison.Ordinal)
+            .Replace("型", "", StringComparison.Ordinal)
+            .Trim();
+        return clean is "A" or "B" or "O" or "AB" ? clean : null;
+    }
+
+    public static string? NormalizeDebutDate(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        string text = ToAsciiWidth(value).Trim();
+        Match ymd = Regex.Match(text, @"(?<y>19\d{2}|20\d{2})\s*[年/\-\.]\s*(?<m>\d{1,2})\s*[月/\-\.]\s*(?<d>\d{1,2})\s*日?");
+        if (ymd.Success
+            && int.TryParse(ymd.Groups["y"].Value, out int y1)
+            && int.TryParse(ymd.Groups["m"].Value, out int m1) && m1 is >= 1 and <= 12
+            && int.TryParse(ymd.Groups["d"].Value, out int d1) && d1 is >= 1 and <= 31) {
+            try { return new DateOnly(y1, m1, d1).ToString("yyyy-MM-dd"); }
+            catch (ArgumentOutOfRangeException) { return null; }
+        }
+        Match ym = Regex.Match(text, @"(?<y>19\d{2}|20\d{2})\s*[年/\-\.]\s*(?<m>\d{1,2})\s*月?");
+        if (ym.Success
+            && int.TryParse(ym.Groups["y"].Value, out int y2)
+            && int.TryParse(ym.Groups["m"].Value, out int m2) && m2 is >= 1 and <= 12) {
+            return $"{y2:0000}-{m2:00}";
+        }
+        Match yOnly = Regex.Match(text, @"^(?<y>19\d{2}|20\d{2})\s*年?$");
+        if (yOnly.Success) return yOnly.Groups["y"].Value;
+        return DateTimeOffset.TryParse(text, out DateTimeOffset dto) ? dto.ToString("yyyy-MM-dd") : null;
+    }
+
+    public static string? NormalizeSourceUrl(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        string clean = value.Trim();
+        if (clean.Length > 500) return null;
+        return Uri.TryCreate(clean, UriKind.Absolute, out Uri? uri)
+            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+            ? uri.AbsoluteUri
+            : null;
+    }
+
+    private static string ToAsciiWidth(string value) =>
+        new(value.Select(ch => ch switch {
+            >= '０' and <= '９' => (char)(ch - '０' + '0'),
+            >= 'Ａ' and <= 'Ｚ' => (char)(ch - 'Ａ' + 'A'),
+            >= 'ａ' and <= 'ｚ' => (char)(ch - 'ａ' + 'a'),
+            '／' => '/',
+            '－' or '‐' or '–' or '—' => '-',
+            '：' => ':',
+            '（' => '(',
+            '）' => ')',
+            _ => ch,
+        }).ToArray());
+
     private static string? Clean(string? value, int max) { string? text = value?.Trim(); return string.IsNullOrEmpty(text) ? null : text[..Math.Min(text.Length, max)]; }
     private static bool Same(object? left, object? right) => string.Equals(Convert.ToString(left), Convert.ToString(right), StringComparison.OrdinalIgnoreCase);
     private static string? Text(SqliteDataReader reader, int index) => reader.IsDBNull(index) ? null : reader.GetString(index);
     private static int? Int(SqliteDataReader reader, int index) => reader.IsDBNull(index) ? null : reader.GetInt32(index);
-    private sealed record ActorRow(string? Alias, string? BirthDate, string? Description, int? HeightCm, string? Cup, string? BirthPlace, string? ActivityPeriod, string SourcesJson, int? Gender);
+    private sealed record ActorRow(string? Alias, string? BirthDate, string? Description, int? HeightCm, string? Cup, string? BirthPlace, string? ActivityPeriod, string SourcesJson, int? Gender,
+        string? Measurements = null, string? BloodType = null, string? DebutDate = null, string? SourceUrl = null);
 }

@@ -722,6 +722,19 @@ public sealed class AmaneActorProfileProvider(IHttpClientFactory clients, Metada
             .Cast<string>()
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
+        string? measurements = ActorProfileService.NormalizeMeasurements(
+            Text(actor, "measurements") ?? Text(actor, "bwh") ?? Text(actor, "three_sizes"));
+        if (measurements is null && actor.TryGetProperty("measurements", out JsonElement measurementsObj) && measurementsObj.ValueKind == JsonValueKind.Object) {
+            measurements = ActorProfileService.FormatMeasurements(
+                Int(measurementsObj, "bust"), Int(measurementsObj, "waist"), Int(measurementsObj, "hip") ?? Int(measurementsObj, "hips"));
+        }
+        measurements ??= ActorProfileService.FormatMeasurements(
+            Int(actor, "bust"), Int(actor, "waist"), Int(actor, "hip") ?? Int(actor, "hips"));
+        string? bloodType = ActorProfileService.NormalizeBloodType(
+            Text(actor, "blood_type") ?? Text(actor, "bloodType") ?? Text(actor, "blood"));
+        string? debutDate = ActorProfileService.NormalizeDebutDate(
+            Text(actor, "debut_date") ?? Text(actor, "debut") ?? Text(actor, "debutDate"));
+        string? sourceUrl = ActorProfileService.NormalizeSourceUrl(SourceUrl(actor));
         return new(
             BirthDate: Text(actor, "birthday") ?? Text(actor, "birth_date"),
             HeightCm: Int(actor, "height"),
@@ -732,7 +745,11 @@ public sealed class AmaneActorProfileProvider(IHttpClientFactory clients, Metada
             Aliases: returnedAliases.Count > 0 ? returnedAliases : fallbackAliases,
             AvatarUrl: resolvedAvatars.FirstOrDefault(),
             Gender: GenderCode(Text(actor, "gender")),
-            FallbackAvatarUrls: resolvedAvatars.Length > 1 ? resolvedAvatars[1..] : null);
+            FallbackAvatarUrls: resolvedAvatars.Length > 1 ? resolvedAvatars[1..] : null,
+            Measurements: measurements,
+            BloodType: bloodType,
+            DebutDate: debutDate,
+            SourceUrl: sourceUrl);
     }
     private static bool HasSufficientExistingProfile(ActorProfileData profile)
     {
@@ -749,10 +766,14 @@ public sealed class AmaneActorProfileProvider(IHttpClientFactory clients, Metada
         || !string.IsNullOrWhiteSpace(profile.BirthDate)
         || profile.HeightCm is >= 100 and <= 250
         || !string.IsNullOrWhiteSpace(profile.Cup)
+        || !string.IsNullOrWhiteSpace(profile.Measurements)
+        || !string.IsNullOrWhiteSpace(profile.BloodType)
+        || !string.IsNullOrWhiteSpace(profile.DebutDate)
         || !string.IsNullOrWhiteSpace(profile.Description);
     private static string SummarizeFields(ActorProfileData profile) =>
         string.Join(',', new[] { profile.BirthDate is null ? null : "birthday", profile.Gender is null ? null : "gender", profile.HeightCm is null ? null : "height",
-            profile.Cup is null ? null : "cup", profile.BirthPlace is null ? null : "birthplace", profile.Description is null ? null : "overview",
+            profile.Cup is null ? null : "cup", profile.Measurements is null ? null : "measurements", profile.BloodType is null ? null : "blood_type",
+            profile.DebutDate is null ? null : "debut_date", profile.BirthPlace is null ? null : "birthplace", profile.Description is null ? null : "overview",
             profile.Aliases?.Count > 0 ? "aliases" : null, profile.AvatarUrl is null ? null : "avatar" }.Where(value => value is not null));
     private void PruneCachesIfNeeded()
     {
@@ -877,7 +898,11 @@ public sealed class MetaTubeActorProfileProvider(IHttpClientFactory clients, Met
             string? nationality = detail is JsonElement d5 ? Text(d5, "nationality") : null;
             string? summary = detail is JsonElement d6 ? Text(d6, "summary") : null;
             string[] returnedAliases = detail is JsonElement d7 ? Strings(d7, "aliases") : [];
+            string? measurements = detail is JsonElement dm ? ActorProfileService.NormalizeMeasurements(Text(dm, "measurements") ?? Text(dm, "bwh")) : null;
+            string? bloodType = detail is JsonElement db ? ActorProfileService.NormalizeBloodType(Text(db, "blood_type")) : null;
+            string? debutDate = detail is JsonElement dd ? ActorProfileService.NormalizeDebutDate(Text(dd, "debut_date")) : null;
             string sourceUrl = (detail is JsonElement d8 ? Text(d8, "homepage") : null) ?? match.Homepage ?? $"metatube://{match.Provider}/{match.Id}";
+            string? httpSourceUrl = ActorProfileService.NormalizeSourceUrl(sourceUrl);
 
             ActorProfileData profile = new(
                 BirthDate: birthday,
@@ -889,7 +914,11 @@ public sealed class MetaTubeActorProfileProvider(IHttpClientFactory clients, Met
                 Aliases: returnedAliases,
                 AvatarUrl: primaryAvatar,
                 Gender: null,
-                FallbackAvatarUrls: fallbacks.Length > 0 ? fallbacks : null);
+                FallbackAvatarUrls: fallbacks.Length > 0 ? fallbacks : null,
+                Measurements: measurements,
+                BloodType: bloodType,
+                DebutDate: debutDate,
+                SourceUrl: httpSourceUrl);
             double confidence = Normalize(match.Name) == Normalize(name) ? 0.96 : 0.92;
             candidates.Add(new(Name, match.Name, sourceUrl, confidence, profile,
                 $"MetaTube/{match.Provider} 命中；候选头像 {allDirect.Length} 张（优先走 MetaTube 代理缓存）。"));
@@ -1191,7 +1220,7 @@ public sealed class MinnanoActorProfileProvider(IHttpClientFactory clients, Meta
             foreach ((string url, string candidateName) in MinnanoParser.Results(html, search)) {
                 if (!names.Contains(NormalizeName(candidateName))) continue;
                 string detail = await GetTextAsync(client, new Uri(url), settings, cancellationToken);
-                ActorProfileData profile = MinnanoParser.Profile(detail);
+                ActorProfileData profile = MinnanoParser.Profile(detail) with { SourceUrl = ActorProfileService.NormalizeSourceUrl(url) };
                 candidates.Add(new(Name, candidateName, url, NormalizeName(candidateName) == NormalizeName(name) ? 0.98 : 0.9, profile));
                 if (candidates.Count >= 3) break;
             }
@@ -1282,10 +1311,23 @@ internal static class MinnanoParser
     {
         string? birthday = ProviderParsing.Date(ProviderParsing.Labeled(html, "生年月日", "誕生日"));
         int? height = Number(ProviderParsing.Labeled(html, "身長"));
-        string? cup = Regex.Match(ProviderParsing.Labeled(html, "カップ", "罩杯") ?? "", @"(?<![A-Za-z])([A-N])(?=\s*(?:カップ|罩杯)|(?![A-Za-z]))", RegexOptions.IgnoreCase) is { Success: true } match ? match.Groups[1].Value.ToUpperInvariant() : null;
+        string? rawMeasurements = ProviderParsing.Labeled(html, "スリーサイズ", "3サイズ", "サイズ");
+        string? measurements = ActorProfileService.NormalizeMeasurements(rawMeasurements);
+        string? labeledCup = ProviderParsing.Labeled(html, "カップ", "罩杯");
+        string? cup = Regex.Match(labeledCup ?? "", @"(?<![A-Za-z])([A-N])(?=\s*(?:カップ|罩杯)|(?![A-Za-z]))", RegexOptions.IgnoreCase) is { Success: true } cupMatch
+            ? cupMatch.Groups[1].Value.ToUpperInvariant()
+            : null;
+        if (cup is null && !string.IsNullOrWhiteSpace(rawMeasurements)) {
+            Match parenCup = Regex.Match(rawMeasurements, @"[\(（]\s*([A-N])\s*(?:カップ|罩杯)?\s*[\)）]|([A-N])\s*(?:カップ|罩杯)", RegexOptions.IgnoreCase);
+            if (parenCup.Success)
+                cup = (parenCup.Groups[1].Success ? parenCup.Groups[1].Value : parenCup.Groups[2].Value).ToUpperInvariant();
+        }
+        string? bloodType = ActorProfileService.NormalizeBloodType(ProviderParsing.Labeled(html, "血液型"));
+        string? debutDate = ActorProfileService.NormalizeDebutDate(ProviderParsing.Labeled(html, "デビュー", "デビュー日", "デビュー作"));
         string[] aliases = ProviderParsing.Links(html, "alias", "actress").Take(12).ToArray();
         string? avatar = ProviderParsing.Meta(html, "og:image");
-        return new(birthday, height, cup, null, ProviderParsing.Labeled(html, "デビュー", "活動期間"), null, aliases, avatar);
+        return new(birthday, height, cup, null, ProviderParsing.Labeled(html, "デビュー", "活動期間"), null, aliases, avatar,
+            Measurements: measurements, BloodType: bloodType, DebutDate: debutDate);
     }
     private static int? Number(string? value) => Regex.Match(value ?? "", @"\d{3}") is { Success: true } match && int.TryParse(match.Value, out int number) && number is >= 100 and <= 250 ? number : null;
 }
@@ -1307,8 +1349,18 @@ internal static class WikipediaJpParser
                 ? $"{date.Groups["y"].Value}-{int.Parse(date.Groups["m"].Value):00}-{int.Parse(date.Groups["d"].Value):00}" : null;
             int? height = Regex.Match(extract, @"身長\s*(\d{3})\s*cm", RegexOptions.IgnoreCase) is { Success: true } heightMatch ? int.Parse(heightMatch.Groups[1].Value) : null;
             string? birthplace = Regex.Match(extract, @"(?:出身地|出生地)[は:：\s]*([^。、\n]{2,40})") is { Success: true } place ? place.Groups[1].Value.Trim() : null;
+            string? measurements = Regex.Match(extract, @"(?:スリーサイズ|サイズ)[は:：\s]*([BＢ]?\s*\d{2,3}\s*(?:cm)?\s*(?:[\(（][A-NＡ-Ｎ](?:カップ)?[\)）])?\s*[-‐–/・\s]+[WＷ]?\s*\d{2,3}\s*(?:cm)?\s*[-‐–/・\s]+[HＨ]?\s*\d{2,3})") is { Success: true } measMatch
+                ? ActorProfileService.NormalizeMeasurements(measMatch.Groups[1].Value) : null;
+            string? bloodType = Regex.Match(extract, @"血液型[は:：\s]*([ABOＡＢＯ]{1,2})\s*型?") is { Success: true } bloodMatch
+                ? ActorProfileService.NormalizeBloodType(bloodMatch.Groups[1].Value) : null;
+            string? debutDate = null;
+            if (Regex.Match(extract, @"(19\d{2}|20\d{2})年(\d{1,2})月(?:(\d{1,2})日)?[^。\n]{0,24}デビュー") is { Success: true } debutBefore)
+                debutDate = ActorProfileService.NormalizeDebutDate(debutBefore.Value);
+            else if (Regex.Match(extract, @"デビュー[は:：\s]*(19\d{2}|20\d{2})年(?:(\d{1,2})月)?(?:(\d{1,2})日)?") is { Success: true } debutAfter)
+                debutDate = ActorProfileService.NormalizeDebutDate(debutAfter.Value);
             string description = extract.Length <= 500 ? extract : extract[..500];
-            results.Add(new("Wikipedia JP", title, url, 0.96, new(birth, height, null, birthplace, null, description, [])));
+            results.Add(new("Wikipedia JP", title, url, 0.96, new(birth, height, null, birthplace, null, description, [],
+                Measurements: measurements, BloodType: bloodType, DebutDate: debutDate, SourceUrl: ActorProfileService.NormalizeSourceUrl(url))));
         }
         return results;
     }

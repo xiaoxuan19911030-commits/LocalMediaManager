@@ -308,11 +308,30 @@ function ProblemsTab({ query, initialType, onClearQuery }: { query: string; init
     if (movieIds.length) void prefetchMovieImageTickets(movieIds)
   }, [visibleProblems])
   const hasMore = visibleProblems.length < problems.length
+  const visibleSyncableProblems = useMemo(
+    () => visibleProblems.filter((item) => Boolean(item.movieId) && canSyncIssue(item.type)),
+    [visibleProblems],
+  )
+  const visibleSyncableTypes = useMemo(
+    () => [...new Set(visibleSyncableProblems.map((item) => item.type))],
+    [visibleSyncableProblems],
+  )
+  const selectVisiblePage = () => {
+    if (!visibleSyncableProblems.length) return
+    const targetType = selectedTypes[0] ?? visibleSyncableTypes[0]
+    const keys = visibleSyncableProblems
+      .filter((item) => item.type === targetType)
+      .map(problemSelectionKey)
+    setSelected((current) => [...new Set([...current, ...keys])])
+    if (visibleSyncableTypes.length > 1) {
+      setNotice(`已全选当前页“${problemTypeLabels[targetType]}”（${keys.length} 项）；如需选中其他类型请先在上方“问题类型”中筛选。`)
+    }
+  }
   const clearFilters = () => { setStatus('all'); setType('all'); onClearQuery() }
   const observeSync = useTaskResult(load, setNotice)
   const syncOne = (movieId?: number, source?: 'JavBus') => {
     if (!movieId) return
-    bridge.syncMovie(movieId, source).then(result => { observeSync(result.taskId); setNotice(`${result.message} 可在任务中心查看。`) }).catch((reason: Error) => setNotice(reason.message))
+    bridge.syncMovie(movieId, source, true).then(result => { observeSync(result.taskId); setNotice(`${result.message} 可在任务中心查看。`) }).catch((reason: Error) => setNotice(reason.message))
   }
   const fillActorProfile = (actorId?: number) => {
     if (!actorId) return
@@ -328,7 +347,7 @@ function ProblemsTab({ query, initialType, onClearQuery }: { query: string; init
     if (!canBatchSync) return
     const ids = [...new Set(selectedProblems.map((item) => item.movieId!))]
     if (!ids.length) return
-    bridge.createBatchSync(ids).then(result => { setNotice(`${result.message} 可在任务中心查看。`); setSelected([]) }).catch((reason: Error) => setNotice(reason.message))
+    bridge.createBatchSync(ids, true).then(result => { setNotice(`${result.message} 可在任务中心查看。`); setSelected([]) }).catch((reason: Error) => setNotice(reason.message))
   }
   const filters = <Stack direction={{ xs: 'column', lg: 'row' }} spacing={1.1} useFlexGap sx={{ alignItems: { xs: 'stretch', lg: 'center' }, flexWrap: 'wrap' }}>
     <TextField select size="small" label="状态" value={status} onChange={(event) => setStatus(event.target.value as ProblemStatus)} sx={{ width: { xs: '100%', sm: 170 } }}>
@@ -341,12 +360,13 @@ function ProblemsTab({ query, initialType, onClearQuery }: { query: string; init
     <TextField select size="small" label="问题类型" value={type} onChange={(event) => setType(event.target.value as ProblemType)} sx={{ width: { xs: '100%', sm: 190 } }}>
       {Object.entries(problemTypeLabels).map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
     </TextField>
-    <Button variant="outlined" disabled={!canBatchSync} onClick={syncSelected}>批量重新同步</Button>
+    <Button variant="outlined" disabled={!visibleSyncableProblems.length} onClick={selectVisiblePage}>全选当前页</Button>
+    <Button variant="outlined" disabled={!canBatchSync} onClick={syncSelected}>批量深度重新同步</Button>
     <Button variant="outlined" disabled={!selected.length} onClick={() => setSelected([])}>取消选择</Button>
     {activeFilterCount > 0 && <Button color="inherit" onClick={clearFilters}>清除筛选</Button>}
   </Stack>
   return <Stack spacing={1.5}>
-    <SurfaceSection title="问题" description="发现问题、查看原因并执行现有修复能力。耗时操作继续进入任务中心。" action={<Button size="small" variant="outlined" disabled={loading} onClick={load}>{loading ? '正在扫描问题…' : '扫描问题'}</Button>}>
+    <SurfaceSection title="问题" description="在问题页触发同步与批量修复时，将自动开启全站深度重试（临时启用全部可用站点并提高超时上限，完成后自动还原）。" action={<Button size="small" variant="outlined" disabled={loading} onClick={load}>{loading ? '正在扫描问题…' : '扫描问题'}</Button>}>
       {filters}
     </SurfaceSection>
     <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
@@ -357,7 +377,7 @@ function ProblemsTab({ query, initialType, onClearQuery }: { query: string; init
       {selectedProblems.length > 0 && <Chip size="small" color="primary" label={`已选择 ${selectedProblems.length} 项`}/>}
     </Stack>
     {selectedProblems.length > 0 && <Alert severity={canBatchSync ? 'info' : 'warning'}>
-      {canBatchSync ? `将对 ${selectedProblems.length} 项执行“批量重新同步”，任务会进入任务中心。` : isMixedSelection ? '当前选择包含多种问题类型，请只选择同一种问题后再执行批量操作。' : '当前选择的问题暂不支持批量自动处理。'}
+      {canBatchSync ? `将对 ${selectedProblems.length} 项执行“全站深度重新同步”（临时启用全站来源并延长超时，任务完成后自动还原），任务会进入任务中心。` : isMixedSelection ? '当前选择包含多种问题类型，请只选择同一种问题后再执行批量操作。' : '当前选择的问题暂不支持批量自动处理。'}
     </Alert>}
     {error && <Alert severity="error">{error}</Alert>}
     {loading && !movieIssues ? <Box sx={{ minHeight: 240, display: 'grid', placeItems: 'center' }}><Stack spacing={1.25} sx={{ alignItems: 'center' }}><CircularProgress size={28}/><Typography color="text.secondary">正在扫描媒体库问题…</Typography></Stack></Box> :
@@ -490,7 +510,7 @@ function toProblem(item: MaintenanceIssue): ProblemItem {
   const fileMissing = isFileMissingIssue(item)
   const type = legacy ? 'legacy-data' : fileMissing ? 'image-file-missing' : inferred
   const name = item.detail?.split(' · ')[0]?.split(' 路 ')[0] || item.title
-  const code = item.detail?.match(/[A-Z]{2,10}-\d{2,6}/i)?.[0] ?? name
+  const code = item.detail?.match(/(?:FC2(?:[-_\s]*PPV)?[-_\s]*\d{5,9}|\d{6}[_-]\d{2,3}|\d{2,4}[A-Z]{2,12}-\d{2,6}|[A-Z]{2,12}-\d{2,6})/i)?.[0] ?? name
   const reason = reasonFor(item, type)
   const source = sourceFor(item, type)
   const actions = actionsFor(item, type)

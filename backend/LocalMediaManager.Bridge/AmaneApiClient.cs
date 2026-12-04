@@ -387,6 +387,12 @@ public sealed class AmaneApiClient
             Text(response, "created_at"), Text(response, "started_at"), Text(response, "finished_at"));
     }
 
+    public Task<JsonElement> GetConfigAsync(CancellationToken cancellationToken) =>
+        SendAsync(HttpMethod.Get, "api/config", null, cancellationToken);
+
+    public Task<JsonElement> PatchConfigAsync(object patch, CancellationToken cancellationToken) =>
+        SendAsync(HttpMethod.Patch, "api/config", patch, cancellationToken);
+
     private async Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(method, new Uri(root, path));

@@ -12,6 +12,8 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
     // in the latest network run. Keep enough room for the observed slow success while
     // preventing a failed upstream/source from occupying the single sync worker for minutes.
     internal const int MaximumSyncWaitSeconds = 35;
+    internal const int DeepRetryMaxSyncWaitSeconds = 150;
+    private readonly SemaphoreSlim deepRetryGate = new(4, 4);
 
     public string Name => "Amane";
 
@@ -25,6 +27,18 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
     }
 
     public async Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext settings, CancellationToken cancellationToken)
+    {
+        if (!settings.DeepRetry)
+            return await GetMetadataWithAdaptiveAsync(result, settings, cancellationToken);
+        await deepRetryGate.WaitAsync(cancellationToken);
+        try {
+            return await GetMetadataWithAdaptiveAsync(result, settings, cancellationToken);
+        } finally {
+            deepRetryGate.Release();
+        }
+    }
+
+    private async Task<ProviderMetadata?> GetMetadataWithAdaptiveAsync(MetadataSearchResult result, MetadataProviderContext settings, CancellationToken cancellationToken)
     {
         if (adaptiveConcurrency is null)
             return await GetMetadataCoreAsync(result, settings, cancellationToken);
@@ -46,7 +60,11 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
     {
         if (!settings.Amane.Enabled) return null;
 
-        int budgetSeconds = Math.Min(Math.Max(settings.Amane.TimeoutSeconds, 1), MaximumSyncWaitSeconds);
+        int maxWait = settings.DeepRetry ? DeepRetryMaxSyncWaitSeconds : MaximumSyncWaitSeconds;
+        int configured = settings.DeepRetry
+            ? Math.Max(settings.Amane.TimeoutSeconds, DeepRetryMaxSyncWaitSeconds)
+            : settings.Amane.TimeoutSeconds;
+        int budgetSeconds = Math.Min(Math.Max(configured, 1), maxWait);
         TimeSpan budget = TimeSpan.FromSeconds(budgetSeconds);
         using HttpClient client = CreateClient(settings);
         client.Timeout = budget;
@@ -165,6 +183,11 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
         if (completed.Status is "no_result" or "failed") {
             if (!string.IsNullOrWhiteSpace(completed.Error))
                 await LogAsync(settings, $"Amane 终态错误摘要：TaskId={completed.TaskId}；{Sanitize(completed.Error, settings.Amane.ApiToken)}。", cancellationToken);
+            string? diagnosticHint = BuildOutcomeDiagnosticHint(queryNumber, completed.Evidence, settings.Amane);
+            if (!string.IsNullOrWhiteSpace(diagnosticHint)) {
+                settings.RecordDiagnosticHint?.Invoke(diagnosticHint);
+                await LogAsync(settings, $"根因提示：{diagnosticHint}", cancellationToken);
+            }
             return null;
         }
         if (completed.Status == "timed_out") {
@@ -309,6 +332,49 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
             return $"{site}:{outcome}/{reason}{status}";
         }).Take(12).ToArray();
         return rows.Length == 0 ? "无来源记录" : string.Join(",", rows);
+    }
+
+    internal static string? BuildOutcomeDiagnosticHint(string queryNumber, JsonElement? source, AmaneSettingsDto settings)
+    {
+        if (source is not JsonElement value || value.ValueKind != JsonValueKind.Object
+            || !value.TryGetProperty("outcomes", out JsonElement outcomes) || outcomes.ValueKind != JsonValueKind.Array)
+            return null;
+
+        bool sawGeoRestricted = false;
+        bool sawMgstage403 = false;
+        bool sawJavdbMiss = false;
+        var upstreamErrors = new List<string>();
+
+        foreach (JsonElement row in outcomes.EnumerateArray()) {
+            string site = Text(row, "site") ?? "";
+            string outcome = Text(row, "outcome") ?? "";
+            string reason = Text(row, "reason") ?? "";
+            int? status = row.TryGetProperty("http_status", out JsonElement codeEl) && codeEl.ValueKind == JsonValueKind.Number
+                && codeEl.TryGetInt32(out int parsedCode) ? parsedCode : null;
+
+            if (reason.Equals("geo_restricted", StringComparison.OrdinalIgnoreCase))
+                sawGeoRestricted = true;
+            if (site.Equals("mgstage", StringComparison.OrdinalIgnoreCase) && status == 403)
+                sawMgstage403 = true;
+            if (site.Equals("javdb", StringComparison.OrdinalIgnoreCase) && outcome != "ok" && outcome != "cache_hit")
+                sawJavdbMiss = true;
+            if (status >= 500 || reason.Equals("unexpected", StringComparison.OrdinalIgnoreCase)) {
+                string desc = status >= 500 ? $"{site}(HTTP {status})" : $"{site}(解析异常)";
+                if (!string.IsNullOrWhiteSpace(site) && !upstreamErrors.Contains(desc, StringComparer.OrdinalIgnoreCase))
+                    upstreamErrors.Add(desc);
+            }
+        }
+
+        var hints = new List<string>();
+        if (sawGeoRestricted || sawMgstage403)
+            hints.Add("检测到 Amane 的 DMM/MGStage 地域受限或 403，请为刮削代理切换或分流日本节点");
+        if (queryNumber.StartsWith("FC2-", StringComparison.OrdinalIgnoreCase)
+            && sawJavdbMiss
+            && string.IsNullOrWhiteSpace(settings.SiteCookies?.JavDb))
+            hints.Add("未在 LMM 配置 JavDB Cookie，可在「设置 → 插件 → Amane」补充 JavDB Cookie 以提高 FC2 与老片命中率");
+        if (upstreamErrors.Count > 0)
+            hints.Add($"远端站点临时异常：{string.Join("、", upstreamErrors.Take(3))}");
+        return hints.Count == 0 ? null : string.Join("；", hints);
     }
 
     private static int CountUsefulFields(JsonElement metadata)

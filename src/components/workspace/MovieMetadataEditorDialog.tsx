@@ -937,11 +937,24 @@ export function MovieMetadataEditorDialog({
                 <Autocomplete
                   multiple
                   freeSolo
+                  limitTags={12}
                   size="small"
                   options={suggestions.actors}
                   value={draft.actors}
                   onChange={(_, values) => updateField('actors', values.map((v) => v.trim()).filter(Boolean), 'Actors')}
-                  slotProps={{ chip: { size: 'small' } }}
+                  slotProps={{
+                    chip: {
+                      size: 'small',
+                      sx: {
+                        maxWidth: 220,
+                        '& .MuiChip-label': {
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        },
+                      },
+                    },
+                  }}
                   renderInput={(params) => <TextField {...params} placeholder="搜索或回车" />}
                 />
               </Box>
@@ -981,11 +994,24 @@ export function MovieMetadataEditorDialog({
                       <Autocomplete
                         multiple
                         freeSolo
+                        limitTags={12}
                         size="small"
                         options={suggestions.genres}
                         value={draft.genres}
                         onChange={(_, values) => updateField('genres', values.map((v) => v.trim()).filter(Boolean), 'Genres')}
-                        slotProps={{ chip: { size: 'small' } }}
+                        slotProps={{
+                          chip: {
+                            size: 'small',
+                            sx: {
+                              maxWidth: 220,
+                              '& .MuiChip-label': {
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              },
+                            },
+                          },
+                        }}
                         renderInput={(params) => <TextField {...params} placeholder="搜索或回车" />}
                       />
                     </Box>
@@ -995,11 +1021,24 @@ export function MovieMetadataEditorDialog({
                       <Autocomplete
                         multiple
                         freeSolo
+                        limitTags={12}
                         size="small"
                         options={suggestions.tags}
                         value={draft.tags}
                         onChange={(_, values) => updateField('tags', values.map((v) => v.trim()).filter(Boolean))}
-                        slotProps={{ chip: { size: 'small' } }}
+                        slotProps={{
+                          chip: {
+                            size: 'small',
+                            sx: {
+                              maxWidth: 220,
+                              '& .MuiChip-label': {
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              },
+                            },
+                          },
+                        }}
                         renderInput={(params) => <TextField {...params} placeholder="搜索或回车" />}
                       />
                     </Box>

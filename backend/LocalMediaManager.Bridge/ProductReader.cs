@@ -74,7 +74,9 @@ public sealed record MovieDetailDto(long Id, string? Code, string? Title, string
 public sealed record EntityCardDto(long Id, string Name, long MovieCount, string? ImageUrl);
 public sealed record ActorDetailDto(long Id, string Name, string? Alias, int? Gender, string? BirthDate, string? Description,
     int? HeightCm, string? Cup, string? BirthPlace, string? ActivityPeriod, string? Source = null, long? CategoryId = null,
-    string? AvatarFetchStatus = null, string? AvatarFetchReason = null);
+    string? AvatarFetchStatus = null, string? AvatarFetchReason = null,
+    string? Measurements = null, string? BloodType = null, string? DebutDate = null, string? SourceUrl = null,
+    IReadOnlyDictionary<string, ActorProfileFieldSource>? FieldSources = null);
 public sealed record EntityPageDto(IReadOnlyList<EntityCardDto> Items, long Total, int Limit, int Offset);
 public sealed record TypedEntityCardDto(string EntityType, long Id, string Name, long MovieCount, string? ImageUrl);
 public sealed record AllEntitiesPageDto(IReadOnlyList<TypedEntityCardDto> Items, long Total, int Limit, int Offset);
@@ -2863,10 +2865,14 @@ public static class ProductReader
             && await HasColumnCachedAsync(connection, databasePath, "Actors", "Source");
         bool hasAvatarState = await HasColumnCachedAsync(connection, databasePath, "Actors", "AvatarFetchStatus")
             && await HasColumnCachedAsync(connection, databasePath, "Actors", "AvatarFetchReason");
+        bool hasExtended0043 = await HasColumnCachedAsync(connection, databasePath, "Actors", "Measurements");
+        bool hasFieldSources = await HasColumnCachedAsync(connection, databasePath, "Actors", "ProfileFieldSourcesJson");
         await using var command = connection.CreateCommand();
         string categoryCols = hasCategory ? ",Source,CategoryId" : ",NULL,NULL";
         string avatarCols = hasAvatarState ? ",AvatarFetchStatus,AvatarFetchReason" : ",NULL,NULL";
-        command.CommandText = $"SELECT Id,Name,Alias,Gender,BirthDate,Description,HeightCm,Cup,BirthPlace,ActivityPeriod{categoryCols}{avatarCols} FROM Actors WHERE Id=$id";
+        string extendedCols = hasExtended0043 ? ",Measurements,BloodType,DebutDate,SourceUrl" : ",NULL,NULL,NULL,NULL";
+        string sourcesCol = hasFieldSources ? ",ProfileFieldSourcesJson" : ",NULL";
+        command.CommandText = $"SELECT Id,Name,Alias,Gender,BirthDate,Description,HeightCm,Cup,BirthPlace,ActivityPeriod{categoryCols}{avatarCols}{extendedCols}{sourcesCol} FROM Actors WHERE Id=$id";
         command.Parameters.AddWithValue("$id", actorId);
         await using var reader = await command.ExecuteReaderAsync();
         if (!await reader.ReadAsync()) return null;
@@ -2875,7 +2881,12 @@ public static class ProductReader
             hasCategory ? Text(reader, 10) : null,
             hasCategory && !reader.IsDBNull(11) ? reader.GetInt64(11) : null,
             hasAvatarState ? Text(reader, 12) : null,
-            hasAvatarState ? Text(reader, 13) : null);
+            hasAvatarState ? Text(reader, 13) : null,
+            hasExtended0043 ? Text(reader, 14) : null,
+            hasExtended0043 ? Text(reader, 15) : null,
+            hasExtended0043 ? Text(reader, 16) : null,
+            hasExtended0043 ? Text(reader, 17) : null,
+            hasFieldSources ? ActorProfileService.ParseFieldSources(Text(reader, 18)) : null);
     }
 
     public static async Task<NeighborsDto> ReadNeighborsAsync(string databasePath, long movieId, string search, string sort)

@@ -328,4 +328,14 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
 
   assert.match(tasksPageSource, /\/settings\?section=automation/)
   assert.match(movieDetail, /含 \$\{playableFiles\.length\} 个视频文件/)
+
+  // 3.3.5: alias & multi-chip overflow collapse + single-item ellipsis guards across detail/editor/merge views
+  assert.match(actorDetail, /aliasesExpanded/)
+  assert.match(actorDetail, /aliasCollapseLimit/)
+  assert.match(actorDetail, /textOverflow:\s*'ellipsis'/)
+  assert.match(movieDetail, /maxVisible/)
+  assert.match(movieDetail, /resetKey/)
+  assert.match(folderDetail, /subfoldersExpanded/)
+  const customActorsPage = read('src/pages/CustomActorsPage.tsx')
+  assert.match(customActorsPage, /maxWidth:\s*'min\(100%, 360px\)'/)
 })

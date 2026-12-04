@@ -7,7 +7,7 @@ import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownR
 import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
 import PhotoLibraryRoundedIcon from '@mui/icons-material/PhotoLibraryRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
-import { Box, Breadcrumbs, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Link, ListItemButton, ListItemText, Menu, MenuItem, Paper, Snackbar, Stack, Typography } from '@mui/material'
+import { Box, Breadcrumbs, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Link, ListItemButton, ListItemText, Menu, MenuItem, Paper, Snackbar, Stack, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
@@ -97,6 +97,7 @@ export default function FolderCollectionPage() {
   const [menuAnchor, setMenuAnchor] = useState<{ el: HTMLElement; kind: 'rating' | 'image' | 'sort' }>()
   const [fileChoice, setFileChoice] = useState<{ item: MediaItem; movie: MovieDetail }>()
   const [screenshotBusy, setScreenshotBusy] = useState(false)
+  const [subfoldersExpanded, setSubfoldersExpanded] = useState(false)
   const [coverPickerOpen, setCoverPickerOpen] = useState(false)
   const [coverBusy, setCoverBusy] = useState(false)
   const [collectionRenameState, setCollectionRenameState] = useState<{
@@ -225,6 +226,7 @@ export default function FolderCollectionPage() {
       })
   }, [activeSubfolder, effectivePageSize, folderPath, imageStatus, numericLibraryId, page, query, ratingFilter, sort])
 
+  useEffect(() => { setSubfoldersExpanded(false) }, [folderPath, numericLibraryId])
   useEffect(() => { load() }, [load, reloadSignal])
   useEffect(() => () => { loadAbortRef.current?.abort(); cancelPendingCoverCrops(coverCropScopeRef.current) }, [])
 
@@ -491,43 +493,75 @@ export default function FolderCollectionPage() {
         </Stack>
       </Paper>
 
-      {detail.subfolders.length > 0 && (
-        <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', alignItems: 'center' }}>
-          <Chip
-            clickable
-            size="small"
-            color={!activeSubfolder ? 'primary' : 'default'}
-            variant={!activeSubfolder ? 'filled' : 'outlined'}
-            label={`全部 (${detail.totalItems})`}
-            onClick={() => selectSubfolder('')}
-          />
-          {detail.directItemCount > 0 && (
+      {detail.subfolders.length > 0 && (() => {
+        const subfolderCollapseLimit = isMobile ? 6 : 12
+        const selectedIndex = activeSubfolder
+          ? detail.subfolders.findIndex(sub => activeSubfolder === sub.relativePath || activeSubfolder === sub.name)
+          : -1
+        const forceExpanded = subfoldersExpanded || selectedIndex >= subfolderCollapseLimit
+        const hasHiddenSubfolders = detail.subfolders.length > subfolderCollapseLimit
+        const visibleSubfolders = forceExpanded || !hasHiddenSubfolders
+          ? detail.subfolders
+          : detail.subfolders.slice(0, subfolderCollapseLimit)
+        const hiddenSubfolderCount = detail.subfolders.length - visibleSubfolders.length
+        return (
+          <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', alignItems: 'center' }}>
             <Chip
               clickable
               size="small"
-              color={activeSubfolder === '__direct__' ? 'primary' : 'default'}
-              variant={activeSubfolder === '__direct__' ? 'filled' : 'outlined'}
-              label={`直接文件 (${detail.directItemCount})`}
-              onClick={() => selectSubfolder('__direct__')}
+              color={!activeSubfolder ? 'primary' : 'default'}
+              variant={!activeSubfolder ? 'filled' : 'outlined'}
+              label={`全部 (${detail.totalItems})`}
+              onClick={() => selectSubfolder('')}
             />
-          )}
-          {detail.subfolders.map(sub => {
-            const selectedSub = activeSubfolder === sub.relativePath || activeSubfolder === sub.name
-            return (
+            {detail.directItemCount > 0 && (
               <Chip
-                key={sub.relativePath}
                 clickable
                 size="small"
-                icon={<FolderRoundedIcon fontSize="small"/>}
-                color={selectedSub ? 'primary' : 'default'}
-                variant={selectedSub ? 'filled' : 'outlined'}
-                label={`${sub.name} (${sub.itemCount})`}
-                onClick={() => selectSubfolder(selectedSub ? '' : sub.relativePath)}
+                color={activeSubfolder === '__direct__' ? 'primary' : 'default'}
+                variant={activeSubfolder === '__direct__' ? 'filled' : 'outlined'}
+                label={`直接文件 (${detail.directItemCount})`}
+                onClick={() => selectSubfolder('__direct__')}
               />
-            )
-          })}
-        </Box>
-      )}
+            )}
+            {visibleSubfolders.map(sub => {
+              const selectedSub = activeSubfolder === sub.relativePath || activeSubfolder === sub.name
+              return (
+                <Tooltip key={sub.relativePath} title={`${sub.name} (${sub.itemCount})`} enterDelay={300}>
+                  <Chip
+                    clickable
+                    size="small"
+                    icon={<FolderRoundedIcon fontSize="small"/>}
+                    color={selectedSub ? 'primary' : 'default'}
+                    variant={selectedSub ? 'filled' : 'outlined'}
+                    label={`${sub.name} (${sub.itemCount})`}
+                    onClick={() => selectSubfolder(selectedSub ? '' : sub.relativePath)}
+                    sx={{
+                      maxWidth: isMobile ? 180 : 240,
+                      '& .MuiChip-label': {
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      },
+                    }}
+                  />
+                </Tooltip>
+              )
+            })}
+            {hasHiddenSubfolders && (
+              <Chip
+                clickable
+                size="small"
+                color="primary"
+                variant="outlined"
+                label={forceExpanded ? '收起' : `+${hiddenSubfolderCount} 展开`}
+                onClick={() => setSubfoldersExpanded(value => !value)}
+                sx={{ fontWeight: 700 }}
+              />
+            )}
+          </Box>
+        )
+      })()}
     </Stack>
   )
 

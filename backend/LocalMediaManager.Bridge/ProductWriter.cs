@@ -11,7 +11,10 @@ public sealed record TagCommand(string Name, string? Description, string? Color,
 public sealed record MovieTagsCommand(IReadOnlyList<long>? AddTagIds = null, IReadOnlyList<long>? RemoveTagIds = null);
 public sealed record BatchTagsCommand(IReadOnlyList<long> MovieIds, IReadOnlyList<long>? AddTagIds = null, IReadOnlyList<long>? RemoveTagIds = null);
 public sealed record ActorCommand(string Name, string? Alias, int? Gender, string? BirthDate, string? Description,
-    int? HeightCm = null, string? Cup = null, string? BirthPlace = null, string? ActivityPeriod = null);
+    int? HeightCm = null, string? Cup = null, string? BirthPlace = null, string? ActivityPeriod = null,
+    string? Measurements = null, string? BloodType = null, string? DebutDate = null, string? SourceUrl = null,
+    IReadOnlyList<string>? UnlockedFields = null, IReadOnlyList<string>? LockedFields = null,
+    bool ClearGender = false, bool ClearHeightCm = false);
 public sealed record MovieActorsCommand(IReadOnlyList<long> ActorIds);
 public sealed record ConfirmCommand(string ConfirmationToken);
 public sealed record MutationResult(bool Changed, long AuditId, string Message);
@@ -343,21 +346,151 @@ public sealed class ProductWriter(string databasePath)
     public async Task<MutationResult> UpdateActorAsync(long actorId, ActorCommand input)
     {
         string name = ValidateName(input.Name, "演员");
+        if (!input.ClearHeightCm && input.HeightCm is int h && (h < 100 || h > 250))
+            throw new ArgumentException("身高必须在 100 至 250 cm 之间。", nameof(input));
+        if (!input.ClearGender && input.Gender is int g && (g < 0 || g > 2))
+            throw new ArgumentException("性别参数无效。", nameof(input));
+
+        string? resolvedMeasurements = null;
+        if (!string.IsNullOrWhiteSpace(input.Measurements)) {
+            resolvedMeasurements = ActorProfileService.NormalizeMeasurements(input.Measurements)
+                ?? throw new ArgumentException("三围格式无效，请填写如 B85 / W56 / H86。", nameof(input));
+        }
+        string? resolvedBloodType = null;
+        if (!string.IsNullOrWhiteSpace(input.BloodType)) {
+            resolvedBloodType = ActorProfileService.NormalizeBloodType(input.BloodType)
+                ?? throw new ArgumentException("血型仅支持 A、B、O、AB。", nameof(input));
+        }
+        string? resolvedDebutDate = null;
+        if (!string.IsNullOrWhiteSpace(input.DebutDate)) {
+            resolvedDebutDate = ActorProfileService.NormalizeDebutDate(input.DebutDate)
+                ?? throw new ArgumentException("出道日期格式无效，支持 YYYY、YYYY-MM 或 YYYY-MM-DD。", nameof(input));
+        }
+        string? resolvedSourceUrl = null;
+        if (!string.IsNullOrWhiteSpace(input.SourceUrl)) {
+            resolvedSourceUrl = ActorProfileService.NormalizeSourceUrl(input.SourceUrl)
+                ?? throw new ArgumentException("来源链接必须是有效的 http:// 或 https:// 网址。", nameof(input));
+        }
+        string? resolvedCup = null;
+        if (!string.IsNullOrWhiteSpace(input.Cup)) {
+            string cleanCup = input.Cup.Trim().ToUpperInvariant().Replace("カップ", "", StringComparison.Ordinal).Replace("罩杯", "", StringComparison.Ordinal).Trim();
+            if (!System.Text.RegularExpressions.Regex.IsMatch(cleanCup, "^[A-N]$"))
+                throw new ArgumentException("罩杯仅支持 A 至 N。", nameof(input));
+            resolvedCup = cleanCup;
+        }
+        string? resolvedBirthDate = null;
+        if (!string.IsNullOrWhiteSpace(input.BirthDate)) {
+            resolvedBirthDate = DateOnly.TryParse(input.BirthDate.Trim(), out DateOnly parsedBirth)
+                ? parsedBirth.ToString("yyyy-MM-dd")
+                : input.BirthDate.Trim();
+        }
+
         await using var connection = await OpenAsync();
-        var before = await ReadActorAsync(connection, actorId) ?? throw new KeyNotFoundException("演员不存在。");
+        bool hasExtended = await SqlitePriority.ColumnExistsAsync(connection, "Actors", "Measurements");
+        var before = await ReadActorAsync(connection, actorId, hasExtended: hasExtended) ?? throw new KeyNotFoundException("演员不存在。");
         await using var transaction = await connection.BeginTransactionAsync();
         string now = Now();
-        string sources = ActorProfileService.MarkUserEdited((string?)before.ProfileFieldSourcesJson,
-            new[] { "Alias", "Gender", "BirthDate", "Description", "HeightCm", "Cup", "BirthPlace", "ActivityPeriod" }, now);
+
+        static string? ResolveOptionalText(string? incoming, string? normalizedNonEmpty, string? previous) =>
+            incoming is null ? previous : (string.IsNullOrWhiteSpace(incoming) ? null : normalizedNonEmpty ?? incoming.Trim());
+
         string? sanitizedAlias = ActorCatalogService.MergeAliasStrings(
             input.Alias is null ? (string?)before.Alias : input.Alias,
             null,
             name);
-        await ExecuteAsync(connection, transaction, "UPDATE Actors SET Name=$name,NormalizedName=$normalized,Alias=$alias,Gender=$gender,BirthDate=$birth,Description=$description,HeightCm=$height,Cup=$cup,BirthPlace=$place,ActivityPeriod=$period,ProfileFieldSourcesJson=$sources,UpdatedAt=$at WHERE Id=$id",
-            ("$name", name), ("$normalized", Normalize(name)), ("$alias", sanitizedAlias), ("$gender", input.Gender ?? before.Gender),
-            ("$birth", input.BirthDate?.Trim() ?? before.BirthDate), ("$description", input.Description?.Trim() ?? before.Description),
-            ("$height", input.HeightCm ?? before.HeightCm), ("$cup", input.Cup?.Trim() ?? before.Cup), ("$place", input.BirthPlace?.Trim() ?? before.BirthPlace),
-            ("$period", input.ActivityPeriod?.Trim() ?? before.ActivityPeriod), ("$sources", sources), ("$at", now), ("$id", actorId));
+        int? finalGender = input.ClearGender ? null : (input.Gender ?? (int?)before.Gender);
+        int? finalHeight = input.ClearHeightCm ? null : (input.HeightCm ?? (int?)before.HeightCm);
+        string? finalBirthDate = ResolveOptionalText(input.BirthDate, resolvedBirthDate, (string?)before.BirthDate);
+        string? finalDescription = ResolveOptionalText(input.Description, input.Description?.Trim(), (string?)before.Description);
+        string? finalCup = ResolveOptionalText(input.Cup, resolvedCup, (string?)before.Cup);
+        string? finalBirthPlace = ResolveOptionalText(input.BirthPlace, input.BirthPlace?.Trim(), (string?)before.BirthPlace);
+        string? finalActivityPeriod = ResolveOptionalText(input.ActivityPeriod, input.ActivityPeriod?.Trim(), (string?)before.ActivityPeriod);
+        string? finalMeasurements = ResolveOptionalText(input.Measurements, resolvedMeasurements, (string?)before.Measurements);
+        string? finalBloodType = ResolveOptionalText(input.BloodType, resolvedBloodType, (string?)before.BloodType);
+        string? finalDebutDate = ResolveOptionalText(input.DebutDate, resolvedDebutDate, (string?)before.DebutDate);
+        string? finalSourceUrl = ResolveOptionalText(input.SourceUrl, resolvedSourceUrl, (string?)before.SourceUrl);
+
+        var lockFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var unlockFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void TrackText(string field, string? prevVal, string? nextVal)
+        {
+            if (string.IsNullOrWhiteSpace(nextVal)) {
+                unlockFields.Add(field);
+                return;
+            }
+            if (!string.Equals(prevVal?.Trim(), nextVal.Trim(), StringComparison.Ordinal))
+                lockFields.Add(field);
+        }
+        void TrackInt(string field, int? prevVal, int? nextVal)
+        {
+            if (!nextVal.HasValue) {
+                unlockFields.Add(field);
+                return;
+            }
+            if (prevVal != nextVal)
+                lockFields.Add(field);
+        }
+
+        TrackText("Alias", (string?)before.Alias, sanitizedAlias);
+        TrackInt("Gender", (int?)before.Gender, finalGender);
+        TrackText("BirthDate", (string?)before.BirthDate, finalBirthDate);
+        TrackText("Description", (string?)before.Description, finalDescription);
+        TrackInt("HeightCm", (int?)before.HeightCm, finalHeight);
+        TrackText("Cup", (string?)before.Cup, finalCup);
+        TrackText("BirthPlace", (string?)before.BirthPlace, finalBirthPlace);
+        TrackText("ActivityPeriod", (string?)before.ActivityPeriod, finalActivityPeriod);
+        TrackText("Measurements", (string?)before.Measurements, finalMeasurements);
+        TrackText("BloodType", (string?)before.BloodType, finalBloodType);
+        TrackText("DebutDate", (string?)before.DebutDate, finalDebutDate);
+        TrackText("SourceUrl", (string?)before.SourceUrl, finalSourceUrl);
+
+        var nonEmptyMap = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase) {
+            ["Alias"] = !string.IsNullOrWhiteSpace(sanitizedAlias),
+            ["Gender"] = finalGender.HasValue,
+            ["BirthDate"] = !string.IsNullOrWhiteSpace(finalBirthDate),
+            ["Description"] = !string.IsNullOrWhiteSpace(finalDescription),
+            ["HeightCm"] = finalHeight.HasValue,
+            ["Cup"] = !string.IsNullOrWhiteSpace(finalCup),
+            ["BirthPlace"] = !string.IsNullOrWhiteSpace(finalBirthPlace),
+            ["ActivityPeriod"] = !string.IsNullOrWhiteSpace(finalActivityPeriod),
+            ["Measurements"] = !string.IsNullOrWhiteSpace(finalMeasurements),
+            ["BloodType"] = !string.IsNullOrWhiteSpace(finalBloodType),
+            ["DebutDate"] = !string.IsNullOrWhiteSpace(finalDebutDate),
+            ["SourceUrl"] = !string.IsNullOrWhiteSpace(finalSourceUrl),
+        };
+        if (input.LockedFields is not null) {
+            foreach (string field in input.LockedFields) {
+                if (nonEmptyMap.TryGetValue(field, out bool hasValue) && hasValue) {
+                    unlockFields.Remove(field);
+                    lockFields.Add(field);
+                }
+            }
+        }
+        if (input.UnlockedFields is not null) {
+            foreach (string field in input.UnlockedFields) {
+                lockFields.Remove(field);
+                unlockFields.Add(field);
+            }
+        }
+
+        string sources = ActorProfileService.UpdateUserEditedSources((string?)before.ProfileFieldSourcesJson, lockFields, unlockFields, now);
+        if (hasExtended) {
+            await ExecuteAsync(connection, transaction,
+                "UPDATE Actors SET Name=$name,NormalizedName=$normalized,Alias=$alias,Gender=$gender,BirthDate=$birth,Description=$description,HeightCm=$height,Cup=$cup,BirthPlace=$place,ActivityPeriod=$period,Measurements=$measurements,BloodType=$blood,DebutDate=$debut,SourceUrl=$sourceUrl,ProfileFieldSourcesJson=$sources,UpdatedAt=$at WHERE Id=$id",
+                ("$name", name), ("$normalized", Normalize(name)), ("$alias", sanitizedAlias), ("$gender", finalGender),
+                ("$birth", finalBirthDate), ("$description", finalDescription),
+                ("$height", finalHeight), ("$cup", finalCup), ("$place", finalBirthPlace),
+                ("$period", finalActivityPeriod), ("$measurements", finalMeasurements), ("$blood", finalBloodType),
+                ("$debut", finalDebutDate), ("$sourceUrl", finalSourceUrl),
+                ("$sources", sources), ("$at", now), ("$id", actorId));
+        } else {
+            await ExecuteAsync(connection, transaction,
+                "UPDATE Actors SET Name=$name,NormalizedName=$normalized,Alias=$alias,Gender=$gender,BirthDate=$birth,Description=$description,HeightCm=$height,Cup=$cup,BirthPlace=$place,ActivityPeriod=$period,ProfileFieldSourcesJson=$sources,UpdatedAt=$at WHERE Id=$id",
+                ("$name", name), ("$normalized", Normalize(name)), ("$alias", sanitizedAlias), ("$gender", finalGender),
+                ("$birth", finalBirthDate), ("$description", finalDescription),
+                ("$height", finalHeight), ("$cup", finalCup), ("$place", finalBirthPlace),
+                ("$period", finalActivityPeriod), ("$sources", sources), ("$at", now), ("$id", actorId));
+        }
         long audit = await AuditAsync(connection, transaction, "ActorUpdate", "Actor", actorId, before, input);
         await transaction.CommitAsync();
         LibraryCacheVersion.BumpMetadata(databasePath);
@@ -739,7 +872,7 @@ public sealed class ProductWriter(string databasePath)
         try { await using var cmd=c.CreateCommand(); cmd.Transaction=tx as SqliteTransaction; cmd.CommandText="SELECT Id,Name,Description,Color,Source,CategoryId FROM Tags WHERE Id=$id"; cmd.Parameters.AddWithValue("$id",id); await using var r=await cmd.ExecuteReaderAsync(); return await r.ReadAsync()?new { Id=r.GetInt64(0),Name=r.GetString(1),Description=r.IsDBNull(2)?null:r.GetString(2),Color=r.IsDBNull(3)?null:r.GetString(3),Source=r.GetString(4),CategoryId=r.IsDBNull(5)?(long?)null:r.GetInt64(5)}:null; }
         catch (SqliteException error) when (error.SqliteErrorCode == 1) { await using var cmd=c.CreateCommand(); cmd.Transaction=tx as SqliteTransaction; cmd.CommandText="SELECT Id,Name,Description,Color,Source FROM Tags WHERE Id=$id"; cmd.Parameters.AddWithValue("$id",id); await using var r=await cmd.ExecuteReaderAsync(); return await r.ReadAsync()?new { Id=r.GetInt64(0),Name=r.GetString(1),Description=r.IsDBNull(2)?null:r.GetString(2),Color=r.IsDBNull(3)?null:r.GetString(3),Source=r.GetString(4),CategoryId=(long?)null}:null; }
     }
-    private static async Task<dynamic?> ReadActorAsync(SqliteConnection c, long id, System.Data.Common.DbTransaction? tx=null) { await using var cmd=c.CreateCommand();cmd.Transaction=tx as SqliteTransaction;cmd.CommandText="SELECT Id,Name,Alias,Gender,BirthDate,Description,HeightCm,Cup,BirthPlace,ActivityPeriod,ProfileFieldSourcesJson FROM Actors WHERE Id=$id";cmd.Parameters.AddWithValue("$id",id);await using var r=await cmd.ExecuteReaderAsync();return await r.ReadAsync()?new {Id=r.GetInt64(0),Name=r.GetString(1),Alias=r.IsDBNull(2)?null:r.GetString(2),Gender=r.IsDBNull(3)?(int?)null:r.GetInt32(3),BirthDate=r.IsDBNull(4)?null:r.GetString(4),Description=r.IsDBNull(5)?null:r.GetString(5),HeightCm=r.IsDBNull(6)?(int?)null:r.GetInt32(6),Cup=r.IsDBNull(7)?null:r.GetString(7),BirthPlace=r.IsDBNull(8)?null:r.GetString(8),ActivityPeriod=r.IsDBNull(9)?null:r.GetString(9),ProfileFieldSourcesJson=r.GetString(10)}:null; }
+    private static async Task<dynamic?> ReadActorAsync(SqliteConnection c, long id, System.Data.Common.DbTransaction? tx=null, bool hasExtended = false) { await using var cmd=c.CreateCommand();cmd.Transaction=tx as SqliteTransaction;string ext = hasExtended ? ",Measurements,BloodType,DebutDate,SourceUrl" : ",NULL,NULL,NULL,NULL";cmd.CommandText=$"SELECT Id,Name,Alias,Gender,BirthDate,Description,HeightCm,Cup,BirthPlace,ActivityPeriod,ProfileFieldSourcesJson{ext} FROM Actors WHERE Id=$id";cmd.Parameters.AddWithValue("$id",id);await using var r=await cmd.ExecuteReaderAsync();return await r.ReadAsync()?new {Id=r.GetInt64(0),Name=r.GetString(1),Alias=r.IsDBNull(2)?null:r.GetString(2),Gender=r.IsDBNull(3)?(int?)null:r.GetInt32(3),BirthDate=r.IsDBNull(4)?null:r.GetString(4),Description=r.IsDBNull(5)?null:r.GetString(5),HeightCm=r.IsDBNull(6)?(int?)null:r.GetInt32(6),Cup=r.IsDBNull(7)?null:r.GetString(7),BirthPlace=r.IsDBNull(8)?null:r.GetString(8),ActivityPeriod=r.IsDBNull(9)?null:r.GetString(9),ProfileFieldSourcesJson=r.GetString(10),Measurements=r.IsDBNull(11)?null:r.GetString(11),BloodType=r.IsDBNull(12)?null:r.GetString(12),DebutDate=r.IsDBNull(13)?null:r.GetString(13),SourceUrl=r.IsDBNull(14)?null:r.GetString(14)}:null; }
     private static async Task<long> AuditAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string operation, string entity, long? id, object? before, object? after) { await using var cmd=c.CreateCommand();cmd.Transaction=(SqliteTransaction)tx;cmd.CommandText="INSERT INTO OperationAudit(OperationType,EntityType,EntityId,BeforeJson,AfterJson,CreatedAt) VALUES($op,$entity,$id,$before,$after,$at);SELECT last_insert_rowid();";cmd.Parameters.AddWithValue("$op",operation);cmd.Parameters.AddWithValue("$entity",entity);cmd.Parameters.AddWithValue("$id",(object?)id??DBNull.Value);cmd.Parameters.AddWithValue("$before",before is null?DBNull.Value:JsonSerializer.Serialize(before));cmd.Parameters.AddWithValue("$after",after is null?DBNull.Value:JsonSerializer.Serialize(after));cmd.Parameters.AddWithValue("$at",Now());return Convert.ToInt64(await cmd.ExecuteScalarAsync()); }
     private static async Task<long> RecordTaskAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string type, string status, string result, long completed=0) { await using var cmd=c.CreateCommand();cmd.Transaction=(SqliteTransaction)tx;cmd.CommandText="INSERT INTO Tasks(TaskType,Status,Progress,TotalItems,CompletedItems,ResultJson,CreatedAt,StartedAt,CompletedAt) VALUES($type,$status,100,$total,$completed,$result,$at,$at,$at);SELECT last_insert_rowid();";cmd.Parameters.AddWithValue("$type",type);cmd.Parameters.AddWithValue("$status",status);cmd.Parameters.AddWithValue("$total",completed);cmd.Parameters.AddWithValue("$completed",completed);cmd.Parameters.AddWithValue("$result",JsonSerializer.Serialize(new { message=result }));cmd.Parameters.AddWithValue("$at",Now());return Convert.ToInt64(await cmd.ExecuteScalarAsync()); }
     private static async Task ExecuteAsync(SqliteConnection c, System.Data.Common.DbTransaction? tx, string sql, params (string Name, object? Value)[] args) { await using var cmd=c.CreateCommand();cmd.Transaction=tx as SqliteTransaction;cmd.CommandText=sql;foreach(var a in args)cmd.Parameters.AddWithValue(a.Name,a.Value??DBNull.Value);await cmd.ExecuteNonQueryAsync(); }

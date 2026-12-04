@@ -209,6 +209,51 @@ public sealed class ActorProfileProviderTests
         Assert.Equal(2, submitCount);
     }
 
+    [Fact]
+    public async Task ProvidersExtractMeasurementsBloodTypeDebutDateAndSourceUrl()
+    {
+        var amane = new AmaneActorProfileProvider(Factory(request => request.RequestUri!.PathAndQuery switch {
+            "/api/actors?search=%E6%96%B0%E4%BA%95&limit=100" => Ok("""{"items":[{"id":1,"name":"新井","aliases":[]}],"total":1}""", "application/json"),
+            "/api/actors/1" => Ok("""{"id":1,"name":"新井","aliases":[],"birthday":"2000-10-03","height":157,"cup":"F","measurements":{"bust":85,"waist":56,"hip":86},"blood_type":"A","debut_date":"2021-06-10","image_urls":["/api/resources/a"],"source_urls":{"minnano":"https://www.minnano-av.com/actress1.html"}}""", "application/json"),
+            _ => throw new InvalidOperationException(request.RequestUri.PathAndQuery),
+        }));
+        ActorProfileCandidate amaneRes = Assert.Single(await amane.SearchAsync("新井", [], new(true, 1, "http://amane.test/", 35, 0, "t", true, true), CancellationToken.None));
+        Assert.Equal("B85 / W56 / H86", amaneRes.Profile.Measurements);
+        Assert.Equal("A", amaneRes.Profile.BloodType);
+        Assert.Equal("2021-06-10", amaneRes.Profile.DebutDate);
+        Assert.Equal("https://www.minnano-av.com/actress1.html", amaneRes.Profile.SourceUrl);
+
+        var metaTube = new MetaTubeActorProfileProvider(Factory(request => request.RequestUri!.PathAndQuery switch {
+            "/v1/actors/search?q=%E6%96%B0%E4%BA%95&fallback=True" => Ok("""{"data":[{"id":"1","name":"新井","provider":"XSlist","images":["https://cdn.example/a.jpg"]}]}""", "application/json"),
+            "/v1/actors/XSlist/1?lazy=True" => Ok("""{"data":{"id":"1","name":"新井","provider":"XSlist","homepage":"https://xslist.example/1","height":157,"cup_size":"F","measurements":"B85 W56 H86","blood_type":"B型","debut_date":"2021-06-01T00:00:00Z","images":["https://cdn.example/a.jpg"]}}""", "application/json"),
+            _ => throw new InvalidOperationException(request.RequestUri.PathAndQuery),
+        }));
+        ActorProfileCandidate mtRes = Assert.Single(await metaTube.SearchAsync("新井", [], new(true, 1, "http://mt.test/", 30, 0, "", true, true), CancellationToken.None));
+        Assert.Equal("B85 / W56 / H86", mtRes.Profile.Measurements);
+        Assert.Equal("B", mtRes.Profile.BloodType);
+        Assert.Equal("2021-06-01", mtRes.Profile.DebutDate);
+        Assert.Equal("https://xslist.example/1", mtRes.Profile.SourceUrl);
+
+        var minnano = new MinnanoActorProfileProvider(Factory(request => request.RequestUri!.AbsolutePath.Contains("search_result")
+            ? Ok("""<a href="/actress/profile/99">新井</a>""")
+            : Ok("""<div>生年月日：2000-10-03</div><div>スリーサイズ：B85(F) W56 H86</div><div>血液型：O型</div><div>デビュー：2021年6月</div>""")));
+        ActorProfileCandidate mnRes = Assert.Single(await minnano.SearchAsync("新井", [], SettingsDefaults.Minnano with { Enabled = true }, CancellationToken.None));
+        Assert.Equal("B85 / W56 / H86", mnRes.Profile.Measurements);
+        Assert.Equal("F", mnRes.Profile.Cup);
+        Assert.Equal("O", mnRes.Profile.BloodType);
+        Assert.Equal("2021-06", mnRes.Profile.DebutDate);
+        Assert.Equal("https://www.minnano-av.com/actress/profile/99", mnRes.Profile.SourceUrl);
+
+        var wiki = new WikipediaJpActorProfileProvider(Factory(_ => Ok("""
+            {"query":{"pages":[{"title":"新井","fullurl":"https://ja.wikipedia.org/wiki/%E6%96%B0%E4%BA%95","extract":"新井（2000年10月3日 - ）。2021年6月デビュー。身長 157 cm。スリーサイズ B85・W56・H86。血液型AB型。"}]}}
+            """, "application/json")));
+        ActorProfileCandidate wkRes = Assert.Single(await wiki.SearchAsync("新井", [], SettingsDefaults.WikipediaJp with { Enabled = true }, CancellationToken.None));
+        Assert.Equal("B85 / W56 / H86", wkRes.Profile.Measurements);
+        Assert.Equal("AB", wkRes.Profile.BloodType);
+        Assert.Equal("2021-06", wkRes.Profile.DebutDate);
+        Assert.Equal("https://ja.wikipedia.org/wiki/%E6%96%B0%E4%BA%95", wkRes.Profile.SourceUrl);
+    }
+
     private static FakeFactory Factory(Func<HttpRequestMessage, HttpResponseMessage> handler) => new(handler);
     private static HttpResponseMessage Ok(string value, string mediaType = "text/html") => new(HttpStatusCode.OK) { Content = new StringContent(value, Encoding.UTF8, mediaType) };
     private sealed class FakeFactory(Func<HttpRequestMessage, HttpResponseMessage> handler) : IHttpClientFactory

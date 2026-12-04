@@ -14,7 +14,7 @@ public sealed class ActorProfileServiceTests : IAsyncLifetime
         Directory.CreateDirectory(root);
         await using var connection = new SqliteConnection($"Data Source={Database}");
         await connection.OpenAsync();
-        foreach (string file in new[] { "0001_InitialSchema.sql", "0014_ActorProfileFields.sql" }) {
+        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0014_ActorProfileFields.sql", "0043_ActorProfileExtendedFields.sql" }) {
             await using var command = connection.CreateCommand();
             command.CommandText = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", file));
             await command.ExecuteNonQueryAsync();
@@ -98,6 +98,95 @@ public sealed class ActorProfileServiceTests : IAsyncLifetime
 
         Assert.Equal(24, batch.Checked);
         Assert.Equal(31, all.Checked);
+    }
+
+    [Fact]
+    public async Task MergeNormalizesAndPersistsExtendedProfileFields()
+    {
+        var candidate = new ActorProfileCandidate("Minnano", "Test Actor", "https://www.minnano-av.com/actress123.html", 0.98,
+            new(Measurements: "Ｂ８５(F)／Ｗ５６／Ｈ８６", BloodType: "O型", DebutDate: "2021年6月10日", SourceUrl: "https://www.minnano-av.com/actress123.html"));
+
+        ActorProfileMergeResult result = await new ActorProfileService(Database).MergeAsync(7, candidate, CancellationToken.None);
+
+        Assert.Contains("Measurements", result.UpdatedFields);
+        Assert.Contains("BloodType", result.UpdatedFields);
+        Assert.Contains("DebutDate", result.UpdatedFields);
+        Assert.Contains("SourceUrl", result.UpdatedFields);
+
+        ActorDetailDto? loaded = await ProductReader.ReadActorAsync(Database, 7);
+        Assert.NotNull(loaded);
+        Assert.Equal("B85 / W56 / H86", loaded!.Measurements);
+        Assert.Equal("O", loaded.BloodType);
+        Assert.Equal("2021-06-10", loaded.DebutDate);
+        Assert.Equal("https://www.minnano-av.com/actress123.html", loaded.SourceUrl);
+
+        // Non-HTTP source URLs like amane:// or javascript: are rejected cleanly.
+        Assert.Null(ActorProfileService.NormalizeSourceUrl("amane://actor"));
+        Assert.Null(ActorProfileService.NormalizeSourceUrl("javascript:alert(1)"));
+    }
+
+    [Fact]
+    public async Task MergeAutoHealsStaleUserEditedLockOnEmptyFields()
+    {
+        await using (var connection = await Open()) {
+            string lockedAll = ActorProfileService.MarkUserEdited("{}",
+                ["Gender", "BirthDate", "Description", "HeightCm", "Cup", "Measurements", "BloodType", "DebutDate", "BirthPlace", "ActivityPeriod"],
+                DateTimeOffset.UtcNow.ToString("O"));
+            await Execute(connection,
+                "INSERT INTO Actors(Id,Name,NormalizedName,Alias,Gender,BirthDate,Description,LegacySource,ProfileFieldSourcesJson,CreatedAt,UpdatedAt) VALUES(99,'Empty Locked','EMPTY LOCKED',NULL,NULL,NULL,NULL,'Test',$sources,$at,$at)",
+                ("$sources", lockedAll), ("$at", DateTimeOffset.UtcNow.ToString("O")));
+        }
+
+        ActorProfileMergeResult result = await new ActorProfileService(Database).MergeAsync(99,
+            new("Wikipedia JP", "Empty Locked", "https://ja.wikipedia.org/wiki/test", 0.97,
+                new("1992-05-09", 160, "C", "日本・東京都", "2012-至今", "Bio text", ["OldName"], null, 2, null, "85-58-86", "A型", "2012年5月")),
+            CancellationToken.None);
+
+        Assert.Empty(result.Conflicts);
+        Assert.Contains("Measurements", result.UpdatedFields);
+        Assert.Contains("HeightCm", result.UpdatedFields);
+        Assert.Contains("BirthDate", result.UpdatedFields);
+
+        ActorDetailDto? actor = await ProductReader.ReadActorAsync(Database, 99);
+        Assert.NotNull(actor);
+        Assert.Equal("B85 / W58 / H86", actor!.Measurements);
+        Assert.Equal("A", actor.BloodType);
+        Assert.Equal("2012-05", actor.DebutDate);
+        Assert.Equal(160, actor.HeightCm);
+    }
+
+    [Fact]
+    public async Task ProductWriterUpdateActorSelectivelyLocksOnlyEditedNonEmptyFields()
+    {
+        await using (var connection = await Open()) {
+            await Execute(connection,
+                "INSERT INTO Actors(Id,Name,NormalizedName,LegacySource,CreatedAt,UpdatedAt) VALUES(100,'Morisawa','MORISAWA','User',$at,$at)",
+                ("$at", DateTimeOffset.UtcNow.ToString("O")));
+        }
+
+        var writer = new ProductWriter(Database);
+        // Save with only Name changed: empty fields must NOT be locked!
+        await writer.UpdateActorAsync(100, new ActorCommand("Morisawa Kana", Alias: "", Gender: null, BirthDate: "", Description: ""));
+
+        ActorDetailDto afterNameOnly = (await ProductReader.ReadActorAsync(Database, 100))!;
+        Assert.Empty(afterNameOnly.FieldSources ?? new Dictionary<string, ActorProfileFieldSource>());
+
+        // Edit Measurements: only Measurements gets locked; clearing it unlocks it.
+        await writer.UpdateActorAsync(100, new ActorCommand("Morisawa Kana", Alias: null, Gender: null, BirthDate: null, Description: null,
+            Measurements: "85-58-86", BloodType: "A型", DebutDate: "2012-05"));
+        ActorDetailDto afterMeas = (await ProductReader.ReadActorAsync(Database, 100))!;
+        Assert.Equal("B85 / W58 / H86", afterMeas.Measurements);
+        Assert.True(afterMeas.FieldSources!["Measurements"].UserEdited);
+        Assert.True(afterMeas.FieldSources!["BloodType"].UserEdited);
+        Assert.False(afterMeas.FieldSources!.ContainsKey("HeightCm"));
+
+        // Clear Measurements & explicitly unlock BloodType:
+        await writer.UpdateActorAsync(100, new ActorCommand("Morisawa Kana", Alias: null, Gender: null, BirthDate: null, Description: null,
+            Measurements: "", UnlockedFields: ["BloodType"]));
+        ActorDetailDto afterClearAndUnlock = (await ProductReader.ReadActorAsync(Database, 100))!;
+        Assert.Null(afterClearAndUnlock.Measurements);
+        Assert.False(afterClearAndUnlock.FieldSources!.ContainsKey("Measurements"));
+        Assert.False(afterClearAndUnlock.FieldSources!.ContainsKey("BloodType"));
     }
 
     public Task DisposeAsync() { SqliteConnection.ClearAllPools(); if (Directory.Exists(root)) Directory.Delete(root, true); return Task.CompletedTask; }

@@ -4,7 +4,35 @@ export interface MetaTubeSettings {
   enabled: boolean; baseUrl: string; timeoutSeconds: number; downloadImages: boolean
   writeNfo: boolean; autoExecute: boolean; nonDestructive: boolean; skipRepeatedResourceFailures: boolean
 }
-export interface AmaneSettings { enabled: boolean; baseUrl: string; apiToken: string; timeoutSeconds: number; downloadImages: boolean; fillMissingOnly: boolean; actorProfilePriority: number }
+export interface AmaneSiteCookies {
+  javDb: string
+  javBus: string
+  javLibrary: string
+  dmm: string
+  fc2: string
+}
+export interface AmaneRemoteCookieStatus {
+  reachable: boolean
+  javDb: boolean
+  javBus: boolean
+  javLibrary: boolean
+  dmm: boolean
+  fc2: boolean
+  message?: string | null
+}
+export interface AmaneCookieSyncResult {
+  attempted: boolean
+  succeeded: boolean
+  syncedSites: string[]
+  invalidSites: string[]
+  message?: string | null
+}
+export interface AmaneSettings {
+  enabled: boolean; baseUrl: string; apiToken: string; timeoutSeconds: number
+  downloadImages: boolean; fillMissingOnly: boolean; actorProfilePriority: number
+  siteCookies?: AmaneSiteCookies
+  siteCookiesUpdateRequested?: boolean
+}
 export interface JavBusSettings {
   enabled: boolean; priority: number; baseUrl: string; timeoutSeconds: number; retryCount: number
   cookie: string; downloadImages: boolean; fillMissingOnly: boolean; mirrorUrls?: string[]

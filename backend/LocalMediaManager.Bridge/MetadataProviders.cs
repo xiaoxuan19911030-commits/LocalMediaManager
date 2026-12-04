@@ -145,7 +145,7 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
     public async Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext context, CancellationToken cancellationToken)
     {
         MetaTubeSettingsDto settings = context.MetaTube;
-        using HttpClient client = CreateClient(settings, context.NetworkSettings);
+        using HttpClient client = CreateClient(settings, context.NetworkSettings, context.DeepRetry);
         IReadOnlyList<string> queryCandidates = MovieNumberFallback.QueryCandidates(NormalizeCode(code));
         if (queryCandidates.Count == 0) return [];
 
@@ -204,7 +204,7 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
     public async Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext context, CancellationToken cancellationToken)
     {
         MetaTubeSettingsDto settings = context.MetaTube;
-        using HttpClient client = CreateClient(settings, context.NetworkSettings);
+        using HttpClient client = CreateClient(settings, context.NetworkSettings, context.DeepRetry);
         Uri detailUrl = new(new Uri(settings.BaseUrl), $"v1/movies/{Uri.EscapeDataString(result.Provider)}/{Uri.EscapeDataString(result.ExternalId)}?lazy=True");
         using JsonDocument document = await GetJsonAsync(client, detailUrl, cancellationToken);
         if (context.ResponseCapture is not null)
@@ -287,13 +287,14 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
     internal static bool IsHealthyTrace(string trace) =>
         Regex.IsMatch(trace, @"\bHTTP (?:2\d\d|3\d\d|404)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    private HttpClient CreateClient(MetaTubeSettingsDto settings, ProviderNetworkSettingsDto network)
+    private HttpClient CreateClient(MetaTubeSettingsDto settings, ProviderNetworkSettingsDto network, bool deepRetry = false)
     {
+        int effectiveTimeout = deepRetry ? Math.Max(settings.TimeoutSeconds, 60) : settings.TimeoutSeconds;
         ProviderNetworkSettingsDto effectiveNetwork = ProviderHttpClients.ForEndpoint(settings.BaseUrl, network);
         HttpClient client = network.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
             ? clients.CreateClient("MetaTube")
-            : ProviderHttpClients.Create(settings.TimeoutSeconds, effectiveNetwork);
-        client.Timeout = TimeSpan.FromSeconds(settings.TimeoutSeconds);
+            : ProviderHttpClients.Create(effectiveTimeout, effectiveNetwork);
+        client.Timeout = TimeSpan.FromSeconds(effectiveTimeout);
         client.DefaultRequestHeaders.UserAgent.Clear();
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LocalMediaManager", ProductVersion.Current));
         client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
@@ -461,7 +462,7 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
             primaryError = error;
         }
 
-        if (primary is not null && !NeedsJavBusSupplement(primary))
+        if (primary is not null && !settings.DeepRetry && !NeedsJavBusSupplement(primary))
             return primary;
 
         ProviderMetadata? fallback = await TryJavBusAsync(result.Code, settings, cancellationToken);
@@ -701,6 +702,7 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
                 break;
             }
             if (merged is not null
+                && !settings.DeepRetry
                 && (settings.RequestedFields is null || settings.RequestedFields.Count == 0)
                 && sourceName.Equals("Amane", StringComparison.OrdinalIgnoreCase)
                 && HasSufficientAmaneCoreMetadata(merged)) {
@@ -708,6 +710,7 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
                 break;
             }
             if (merged is not null
+                && !settings.DeepRetry
                 && (settings.RequestedFields is null || settings.RequestedFields.Count == 0)
                 && sourceName.Equals("MetaTube", StringComparison.OrdinalIgnoreCase)
                 && !NeedsJavBusSupplement(merged)) {
@@ -948,7 +951,7 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
                 try {
                     Uri uri = new(new Uri(candidate.BaseUrl), urlCode);
                     triedDetailUris.Add(uri.AbsoluteUri);
-                    using HttpClient client = CreateClient(candidate, context.NetworkSettings);
+                    using HttpClient client = CreateClient(candidate, context.NetworkSettings, context.DeepRetry);
                     string html = await GetHtmlAsync(client, uri, candidate, context.NetworkSettings, hasAlternativeMirrors, cancellationToken);
                     if (context.ResponseCapture is not null && !string.IsNullOrWhiteSpace(html))
                         await context.ResponseCapture(Name, "html", html, cancellationToken);
@@ -984,7 +987,7 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
                 foreach (string searchPath in searchPaths) {
                     try {
                         Uri searchUri = new(new Uri(mirror.BaseUrl), searchPath);
-                        using HttpClient client = CreateClient(mirror, context.NetworkSettings);
+                        using HttpClient client = CreateClient(mirror, context.NetworkSettings, context.DeepRetry);
                         string searchHtml = await GetHtmlAsync(client, searchUri, mirror, context.NetworkSettings, hasAlternativeMirrors: false, cancellationToken);
                         if (string.IsNullOrWhiteSpace(searchHtml)) continue;
                         JavBusPageGuard.EnsureMoviePage(searchHtml, searchUri);
@@ -1055,7 +1058,7 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
             && origin.Host.Equals(uri.Host, StringComparison.OrdinalIgnoreCase)) ?? settings;
         bool cacheHit = TryTakePage(uri, effective, out string html);
         if (!cacheHit) {
-            using HttpClient client = CreateClient(effective, context.NetworkSettings);
+            using HttpClient client = CreateClient(effective, context.NetworkSettings, context.DeepRetry);
             html = await GetHtmlAsync(client, uri, effective, context.NetworkSettings, hasAlternativeMirrors: false, cancellationToken);
         }
         if (string.IsNullOrWhiteSpace(html)) return null;
@@ -1179,13 +1182,14 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
         }
     }
 
-    private HttpClient CreateClient(JavBusSettingsDto settings, ProviderNetworkSettingsDto network)
+    private HttpClient CreateClient(JavBusSettingsDto settings, ProviderNetworkSettingsDto network, bool deepRetry = false)
     {
+        int effectiveTimeout = deepRetry ? Math.Max(settings.TimeoutSeconds, 45) : settings.TimeoutSeconds;
         ProviderNetworkSettingsDto effectiveNetwork = EffectiveNetwork(network);
         HttpClient client = effectiveNetwork.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
             ? clients.CreateClient("JavBus")
-            : ProviderHttpClients.Create(settings.TimeoutSeconds, effectiveNetwork, settings.Cookie);
-        client.Timeout = TimeSpan.FromSeconds(settings.TimeoutSeconds);
+            : ProviderHttpClients.Create(effectiveTimeout, effectiveNetwork, settings.Cookie);
+        client.Timeout = TimeSpan.FromSeconds(effectiveTimeout);
         return client;
     }
 

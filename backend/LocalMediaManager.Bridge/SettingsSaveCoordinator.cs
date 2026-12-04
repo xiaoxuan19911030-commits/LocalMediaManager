@@ -58,7 +58,8 @@ public sealed class SettingsSaveCoordinator(
     MetadataProviderSettingsService metadata,
     NfoService nfo,
     PlaybackSettingsService playback,
-    string? configuredImageRoot = null)
+    string? configuredImageRoot = null,
+    AmaneConfigSyncService? amaneConfigSync = null)
 {
     private static readonly Regex TemplateTokenRegex = new("\\{([^}]+)\\}", RegexOptions.Compiled);
     private readonly SemaphoreSlim legacyMigrationGate = new(1, 1);
@@ -128,8 +129,22 @@ public sealed class SettingsSaveCoordinator(
         // means "leave the saved credential unchanged" during a unified save.
         if (!clean.JavBus.CookieUpdateRequested && string.IsNullOrWhiteSpace(clean.JavBus.Cookie) && !string.IsNullOrWhiteSpace(before.JavBus.Cookie))
             clean = clean with { JavBus = clean.JavBus with { Cookie = before.JavBus.Cookie } };
+        AmaneSettingsDto beforeAmane = MetadataProviderSettingsService.NormalizeAmane(before.Amane ?? SettingsDefaults.Amane);
+        AmaneSettingsDto cleanAmane = MetadataProviderSettingsService.NormalizeAmane(clean.Amane ?? SettingsDefaults.Amane);
+        AmaneSiteCookiesDto beforeCookies = beforeAmane.SiteCookies ?? new AmaneSiteCookiesDto();
+        AmaneSiteCookiesDto cleanCookies = cleanAmane.SiteCookies ?? new AmaneSiteCookiesDto();
+        if (!cleanAmane.SiteCookiesUpdateRequested) {
+            cleanCookies = new AmaneSiteCookiesDto(
+                string.IsNullOrWhiteSpace(cleanCookies.JavDb) ? beforeCookies.JavDb : cleanCookies.JavDb,
+                string.IsNullOrWhiteSpace(cleanCookies.JavBus) ? beforeCookies.JavBus : cleanCookies.JavBus,
+                string.IsNullOrWhiteSpace(cleanCookies.JavLibrary) ? beforeCookies.JavLibrary : cleanCookies.JavLibrary,
+                string.IsNullOrWhiteSpace(cleanCookies.Dmm) ? beforeCookies.Dmm : cleanCookies.Dmm,
+                string.IsNullOrWhiteSpace(cleanCookies.Fc2) ? beforeCookies.Fc2 : cleanCookies.Fc2);
+            cleanAmane = cleanAmane with { SiteCookies = cleanCookies };
+        }
+        clean = clean with { Amane = cleanAmane };
         IReadOnlyList<string> changed = ChangedFields(before, clean);
-        if (changed.Count == 0) return new(clean, [], "设置没有变化。");
+        if (changed.Count == 0) return new(clean with { JavBus = clean.JavBus with { CookieUpdateRequested = false }, Amane = cleanAmane with { SiteCookiesUpdateRequested = false } }, [], "设置没有变化。");
 
         bool mediaStorageRootChanged = !string.Equals(before.MediaStorage.RootPath, clean.MediaStorage.RootPath, StringComparison.OrdinalIgnoreCase);
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
@@ -203,7 +218,32 @@ public sealed class SettingsSaveCoordinator(
             MediaStorageLegacyCleanupService.DeleteLegacyDirectories(clean.MediaStorage.RootPath);
         if (mediaStorageRootChanged || changed.Contains("dataBackup", StringComparer.Ordinal))
             SignalFnOSStorageReconcile();
-        return new(clean with { JavBus = clean.JavBus with { CookieUpdateRequested = false } }, changed, "设置已保存。");
+        string message = "设置已保存。";
+        if (amaneConfigSync is not null) {
+            var sitesToSync = new List<string>();
+            bool connectionChanged = beforeAmane.Enabled != cleanAmane.Enabled
+                || !string.Equals(beforeAmane.BaseUrl, cleanAmane.BaseUrl, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(beforeAmane.ApiToken, cleanAmane.ApiToken, StringComparison.Ordinal);
+            void CollectSite(string key, string prevVal, string nextVal) {
+                if (!string.Equals(prevVal, nextVal, StringComparison.Ordinal) || (connectionChanged && !string.IsNullOrWhiteSpace(nextVal)))
+                    sitesToSync.Add(key);
+            }
+            CollectSite("javdb", beforeCookies.JavDb, cleanCookies.JavDb);
+            CollectSite("javbus", beforeCookies.JavBus, cleanCookies.JavBus);
+            CollectSite("javlibrary", beforeCookies.JavLibrary, cleanCookies.JavLibrary);
+            CollectSite("dmm", beforeCookies.Dmm, cleanCookies.Dmm);
+            CollectSite("fc2", beforeCookies.Fc2, cleanCookies.Fc2);
+            if (sitesToSync.Count > 0) {
+                AmaneCookieSyncResult syncResult = await amaneConfigSync.SyncSiteCookiesAsync(
+                    cleanAmane, clean.ProviderNetwork ?? ProviderNetworkSettingsDto.Default, sitesToSync, token);
+                if (!string.IsNullOrWhiteSpace(syncResult.Message))
+                    message = $"设置已保存；{syncResult.Message}";
+            }
+        }
+        return new(clean with {
+            JavBus = clean.JavBus with { CookieUpdateRequested = false },
+            Amane = cleanAmane with { SiteCookiesUpdateRequested = false },
+        }, changed, message);
     }
 
     private static void SignalFnOSStorageReconcile()
@@ -409,7 +449,7 @@ public sealed class SettingsSaveCoordinator(
             try { backupDirectory = JsonSerializer.Deserialize<string>(rawDirectory) ?? backupDirectory; }
             catch (JsonException) { }
         }
-        return NormalizeDataBackup(new(enabled, frequencyDays, retentionCount, backupDirectory));
+        return NormalizeDataBackup(new(enabled, frequencyDays, retentionCount, backupDirectory), validateFilesystem: false);
     }
 
     private async Task<ScanSettingsDto> ReadScanAsync(CancellationToken token)
@@ -500,13 +540,23 @@ public sealed class SettingsSaveCoordinator(
         return new(sort, "all");
     }
 
-    private static DataBackupSettingsDto NormalizeDataBackup(DataBackupSettingsDto? input)
+    private static DataBackupSettingsDto NormalizeDataBackup(DataBackupSettingsDto? input, bool validateFilesystem = true)
     {
         input ??= SettingsDefaults.Unified.DataBackup;
         int frequency = input.FrequencyDays is 1 or 7 ? input.FrequencyDays : 3;
         int retention = input.RetentionCount is 5 or 20 ? input.RetentionCount : 10;
-        string backupDirectory = NormalizeBackupDirectory(input.BackupDirectory);
+        string backupDirectory = validateFilesystem
+            ? NormalizeBackupDirectory(input.BackupDirectory)
+            : NormalizeStoredBackupDirectory(input.BackupDirectory);
         return new(input.Enabled, frequency, retention, backupDirectory);
+    }
+
+    private static string NormalizeStoredBackupDirectory(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "";
+        string trimmed = value.Trim();
+        string withoutTrailing = trimmed.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return string.IsNullOrEmpty(withoutTrailing) ? trimmed : withoutTrailing;
     }
 
     private static string NormalizeBackupDirectory(string? value)
@@ -672,7 +722,7 @@ public sealed class SettingsSaveCoordinator(
     private static IReadOnlyList<string> ChangedFields(UnifiedSettingsDto before, UnifiedSettingsDto after)
     {
         var changed = new List<string>();
-        if (before.Amane != after.Amane) changed.Add("amane");
+        if (AmaneChanged(before.Amane, after.Amane)) changed.Add("amane");
         if (before.MetaTube != after.MetaTube) changed.Add("metaTube");
         if (JavBusChanged(before.JavBus, after.JavBus)) changed.Add("javBus");
         if (WebProviderChanged(before.Minnano, after.Minnano)) changed.Add("minnano");
@@ -728,6 +778,21 @@ public sealed class SettingsSaveCoordinator(
         {
             return RenameSettingsDto.Default;
         }
+    }
+
+    private static bool AmaneChanged(AmaneSettingsDto? before, AmaneSettingsDto? after)
+    {
+        if (before is null || after is null) return before != after;
+        AmaneSiteCookiesDto bc = MetadataProviderSettingsService.NormalizeAmaneCookies(before.SiteCookies);
+        AmaneSiteCookiesDto ac = MetadataProviderSettingsService.NormalizeAmaneCookies(after.SiteCookies);
+        return before.Enabled != after.Enabled ||
+            before.BaseUrl != after.BaseUrl ||
+            before.ApiToken != after.ApiToken ||
+            before.TimeoutSeconds != after.TimeoutSeconds ||
+            before.DownloadImages != after.DownloadImages ||
+            before.FillMissingOnly != after.FillMissingOnly ||
+            before.ActorProfilePriority != after.ActorProfilePriority ||
+            bc != ac;
     }
 
     private static bool JavBusChanged(JavBusSettingsDto before, JavBusSettingsDto after) =>
@@ -994,7 +1059,7 @@ public sealed class SettingsSaveCoordinator(
 
 public static class SettingsDefaults
 {
-    public static AmaneSettingsDto Amane => new(false, "http://amane:8000/", "", 120, true, true, 3);
+    public static AmaneSettingsDto Amane => new(false, "http://amane:8000/", "", 120, true, true, 3, new AmaneSiteCookiesDto());
     public static JavBusSettingsDto JavBus => new(true, 2, JavBusProvider.DefaultBaseUrl, 30, 1, "", true, true);
     public static WebMetadataSettingsDto Minnano => new(false, 1, MinnanoActorProfileProvider.DefaultBaseUrl, 30, 1, "", true, true);
     public static WebMetadataSettingsDto WikipediaJp => new(false, 2, WikipediaJpActorProfileProvider.DefaultBaseUrl, 30, 1, "", false, true);

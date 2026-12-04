@@ -681,6 +681,32 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
         Assert.Equal(Path.GetFullPath(configuredRoot), Path.GetFullPath(settings.MediaStorage.RootPath));
     }
 
+    [Fact]
+    public async Task ReadAsyncToleratesMissingBackupDirectoryWhileSaveStillValidates()
+    {
+        string missingBackupDir = Path.Combine(root, "unmounted-nas-backup", "sub");
+        await using (var conn = new SqliteConnection($"Data Source={Database}"))
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO AppSettings (Key, ValueJson, ValueType, UpdatedAt)
+                VALUES ('dataBackup.enabled', 'true', 'boolean', CURRENT_TIMESTAMP),
+                       ('dataBackup.backupDirectory', @dir, 'string', CURRENT_TIMESTAMP)
+                ON CONFLICT(Key) DO UPDATE SET ValueJson = excluded.ValueJson, ValueType = excluded.ValueType, UpdatedAt = excluded.UpdatedAt;
+                """;
+            cmd.Parameters.AddWithValue("@dir", JsonSerializer.Serialize(missingBackupDir + Path.DirectorySeparatorChar));
+            await cmd.ExecuteNonQueryAsync();
+        }
+        SqliteConnection.ClearAllPools();
+
+        UnifiedSettingsDto read = await coordinator.ReadAsync();
+        Assert.True(read.DataBackup.Enabled);
+        Assert.Equal(missingBackupDir, read.DataBackup.BackupDirectory);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => coordinator.SaveAsync(read));
+    }
+
     public Task DisposeAsync()
     {
         try { Directory.Delete(root, true); } catch { }

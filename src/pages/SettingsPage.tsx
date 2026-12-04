@@ -7,6 +7,7 @@ import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import DarkModeRoundedIcon from '@mui/icons-material/DarkModeRounded'
 import DnsRoundedIcon from '@mui/icons-material/DnsRounded'
 import DriveFileRenameOutlineRoundedIcon from '@mui/icons-material/DriveFileRenameOutlineRounded'
+import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
 import ExtensionRoundedIcon from '@mui/icons-material/ExtensionRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
@@ -17,13 +18,14 @@ import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
 import PaletteRoundedIcon from '@mui/icons-material/PaletteRounded'
 import PermMediaRoundedIcon from '@mui/icons-material/PermMediaRounded'
 import PlayCircleOutlineRoundedIcon from '@mui/icons-material/PlayCircleOutlineRounded'
+import PublishedWithChangesRoundedIcon from '@mui/icons-material/PublishedWithChangesRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import RestoreRoundedIcon from '@mui/icons-material/RestoreRounded'
 import ScheduleRoundedIcon from '@mui/icons-material/ScheduleRounded'
 import TuneRoundedIcon from '@mui/icons-material/TuneRounded'
 import VisibilityOffRoundedIcon from '@mui/icons-material/VisibilityOffRounded'
 import VisibilityRoundedIcon from '@mui/icons-material/VisibilityRounded'
-import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, InputAdornment, LinearProgress, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, type SwitchProps } from '@mui/material'
+import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, InputAdornment, LinearProgress, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, type SwitchProps } from '@mui/material'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { copyTextToClipboard } from '@/utils/clipboard'
 import { scrollMainTo } from '@/utils/mainScroll'
@@ -90,7 +92,7 @@ import { serialPoll } from '@/services/serialPoll'
 import { getCachedUpdateCheckResult, LMM_UPDATE_CHECK_EVENT, openExternalUrl, publishUpdateCheckResult } from '@/services/updateCheck'
 import { buildScraperComposeYaml } from '@/utils/scraperComposeTemplate'
 import type { BridgeHealth } from '@/types/media'
-import type { AmaneSettings, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, FnosScraperDeployAction, FnosScraperDeployStatus, JavBusMirrorBatchTestResult, JavBusSettings, LocalDockerScrapersStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, ScraperServiceVersion, ScraperVersionsOverview, SearchSettings, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
+import type { AmaneRemoteCookieStatus, AmaneSettings, AmaneSiteCookies, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, FnosScraperDeployAction, FnosScraperDeployStatus, JavBusMirrorBatchTestResult, JavBusSettings, LocalDockerScrapersStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, ScraperServiceVersion, ScraperVersionsOverview, SearchSettings, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
 import type { MediaDirectoryListing } from '@/types/settings'
 
@@ -738,7 +740,7 @@ export default function SettingsPage() {
         setMode(nextSettings.appearance.themeMode)
       }
       setCreateMediaRootOpen(false)
-      setNotice('设置已保存')
+      setNotice(result.message || '设置已保存')
       setSaveState('saved')
       return true
     } catch (reason) {
@@ -859,7 +861,7 @@ export default function SettingsPage() {
   const activeCategorySection = <>
     {category === 'general' && <GeneralSection system={draft.system} setSystem={(value) => updateDraft('system', value)} search={draft.search} setSearch={(value) => updateDraft('search', value)}/>}
     {category === 'dataServer' && <DataServerSection onRuntimeReady={() => void load()}/>}
-    {category === 'plugins' && <PluginsSection amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3 }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} setNotice={setNotice} onSave={() => saveAll()} onApplyScraperPreset={(nextAmane, nextMetaTube) => saveAll(false, { amane: nextAmane, metaTube: nextMetaTube })} initialConfigureKey={pendingPluginTarget} onInitialConfigureHandled={() => setPendingPluginTarget('')}/>}
+    {category === 'plugins' && <PluginsSection amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3, siteCookies: { javDb: '', javBus: '', javLibrary: '', dmm: '', fc2: '' } }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} setNotice={setNotice} onSave={() => saveAll()} onSaveAmane={(nextAmane) => saveAll(false, { amane: nextAmane })} onApplyScraperPreset={(nextAmane, nextMetaTube) => saveAll(false, { amane: nextAmane, metaTube: nextMetaTube })} initialConfigureKey={pendingPluginTarget} onInitialConfigureHandled={() => setPendingPluginTarget('')}/>}
     {category === 'rename' && <RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/>}
     {category === 'mediaStorage' && <Stack spacing={2}>
       <MediaStorageSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} runtimeStorage={runtimeStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/>
@@ -1093,7 +1095,17 @@ function MetadataSection({ metaTube, setMetaTube }: { metaTube: MetaTubeSettings
   </Stack>
 }
 
-function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwork, setProviderNetwork, javBus, setJavBus, setNotice, onSave, onApplyScraperPreset, initialConfigureKey, onInitialConfigureHandled }: {
+function normalizeAmaneCookiesDraft(value?: Partial<AmaneSiteCookies>): AmaneSiteCookies {
+  return {
+    javDb: value?.javDb ?? '',
+    javBus: value?.javBus ?? '',
+    javLibrary: value?.javLibrary ?? '',
+    dmm: value?.dmm ?? '',
+    fc2: value?.fc2 ?? '',
+  }
+}
+
+function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwork, setProviderNetwork, javBus, setJavBus, setNotice, onSave, onSaveAmane, onApplyScraperPreset, initialConfigureKey, onInitialConfigureHandled }: {
   amane: AmaneSettings
   setAmane: (value: AmaneSettings) => void
   metaTube: MetaTubeSettings
@@ -1104,6 +1116,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   setJavBus: (value: JavBusSettings) => void
   setNotice: (value: string) => void
   onSave: () => Promise<boolean>
+  onSaveAmane: (nextAmane: AmaneSettings) => Promise<boolean>
   onApplyScraperPreset: (nextAmane: AmaneSettings, nextMetaTube: MetaTubeSettings) => Promise<boolean>
   initialConfigureKey?: string
   onInitialConfigureHandled?: () => void
@@ -1151,7 +1164,67 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   const [scraperVersions, setScraperVersions] = useState<ScraperVersionsOverview>()
   const [amaneWebOpening, setAmaneWebOpening] = useState(false)
   const [showAmaneToken, setShowAmaneToken] = useState(false)
+  const [amaneCookieDraft, setAmaneCookieDraft] = useState<AmaneSiteCookies>(() => normalizeAmaneCookiesDraft(amane.siteCookies))
+  const [amaneCookieDirty, setAmaneCookieDirty] = useState(false)
+  const [amaneMoreCookiesOpen, setAmaneMoreCookiesOpen] = useState(false)
+  const [showAmaneCookies, setShowAmaneCookies] = useState<Record<keyof AmaneSiteCookies, boolean>>({
+    javDb: false,
+    javBus: false,
+    javLibrary: false,
+    dmm: false,
+    fc2: false,
+  })
+  const [amaneRemoteCookieStatus, setAmaneRemoteCookieStatus] = useState<AmaneRemoteCookieStatus>()
+  const [amaneCookieSyncBusy, setAmaneCookieSyncBusy] = useState(false)
   const network = providerNetwork ?? { proxyMode: 'System', proxyUrl: '', username: '', password: '' }
+  const refreshAmaneCookieStatus = useCallback(() => {
+    if (!amane.enabled || !amane.baseUrl.trim() || !amane.apiToken.trim()) {
+      setAmaneRemoteCookieStatus(undefined)
+      return
+    }
+    bridge.amaneCookieStatus().then(setAmaneRemoteCookieStatus).catch(() => undefined)
+  }, [amane.apiToken, amane.baseUrl, amane.enabled])
+  useEffect(() => {
+    if (expandedPlugin !== 'amane') return
+    setAmaneCookieDraft(normalizeAmaneCookiesDraft(amane.siteCookies))
+    setAmaneCookieDirty(false)
+    refreshAmaneCookieStatus()
+  }, [expandedPlugin])
+  const updateAmaneCookieField = (key: keyof AmaneSiteCookies, value: string) => {
+    setAmaneCookieDraft(current => ({ ...current, [key]: value }))
+    setAmaneCookieDirty(true)
+  }
+  const saveAmaneDialog = async () => {
+    const nextAmane: AmaneSettings = amaneCookieDirty
+      ? { ...amane, siteCookies: amaneCookieDraft, siteCookiesUpdateRequested: true }
+      : amane
+    const saved = await onSaveAmane(nextAmane)
+    if (saved) {
+      setAmaneCookieDirty(false)
+      refreshAmaneCookieStatus()
+    }
+    return saved
+  }
+  const syncAmaneCookiesNow = async () => {
+    setAmaneCookieSyncBusy(true)
+    try {
+      if (amaneCookieDirty) {
+        await onSaveAmane({ ...amane, siteCookies: amaneCookieDraft, siteCookiesUpdateRequested: true })
+        setAmaneCookieDirty(false)
+      } else {
+        const result = await bridge.syncAmaneCookies()
+        setNotice(result.message || (result.succeeded ? '已同步 Cookie 到 Amane。' : '同步 Cookie 到 Amane 失败。'))
+      }
+      refreshAmaneCookieStatus()
+    } catch (reason) {
+      setNotice(reason instanceof Error ? reason.message : '同步 Cookie 到 Amane 失败。')
+    } finally {
+      setAmaneCookieSyncBusy(false)
+    }
+  }
+  const extraCookieConfiguredCount = (['javBus', 'javLibrary', 'dmm', 'fc2'] as const)
+    .filter(key => Boolean(amaneCookieDraft[key]?.trim()) || Boolean(amaneRemoteCookieStatus?.[key]))
+    .length
   const refreshScraperVersions = useCallback((force = false) => {
     bridge.scraperVersions(force).then(setScraperVersions).catch(() => undefined)
   }, [])
@@ -1990,7 +2063,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     )}
     <SurfaceSection title="外部同步服务" description="Amane / MetaTube 支持上方一键部署自动接入；JavBus 为内置直连来源，连接检测按需触发。" action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshScraperVersions(true); refreshDiagnostics() }}>{diagnosticsBusy ? '检测中…' : '检测全部来源'}</Button>}>
       <Stack spacing={1}>
-        <PluginRow title="Amane 增强同步" description="多源影片元数据、演员和图片资料补充。" status={amaneStatusLabel} tone={amaneStatusTone} versionBadge={renderVersionBadge(scraperVersions?.amane)} enabled={amane.enabled} onEnabledChange={enabled => setAmane({ ...amane, enabled })} expanded={expandedPlugin === 'amane'} onToggle={() => setExpandedPlugin(expandedPlugin === 'amane' ? '' : 'amane')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshScraperVersions(true); refreshDiagnostics() }}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('Amane', bridge.testAmane(amane))}>测试同步</Button></>}>
+        <PluginRow title="Amane 增强同步" description="多源影片元数据、演员和图片资料补充。" status={amaneStatusLabel} tone={amaneStatusTone} versionBadge={renderVersionBadge(scraperVersions?.amane)} enabled={amane.enabled} onEnabledChange={enabled => setAmane({ ...amane, enabled })} expanded={expandedPlugin === 'amane'} onToggle={() => setExpandedPlugin(expandedPlugin === 'amane' ? '' : 'amane')} onSave={saveAmaneDialog} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshScraperVersions(true); refreshDiagnostics() }}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('Amane', bridge.testAmane(amane))}>测试同步</Button></>}>
           <TextField size="small" fullWidth label="Amane 服务地址" placeholder="http://127.0.0.1:18086/" value={amane.baseUrl} onChange={event => setAmane({ ...amane, baseUrl: event.target.value })}/>
           <TextField
             size="small"
@@ -2036,6 +2109,127 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
               },
             }}
           />
+          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
+            <Stack spacing={1.1}>
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                <Box>
+                  <Typography variant="body2" sx={{ fontWeight: 700 }}>站点 Cookie（自动同步到 Amane）</Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    直接粘贴浏览器请求头中的 Cookie 整行（如 key1=val1; key2=val2），点击保存或立即同步后自动写入 Amane。
+                  </Typography>
+                </Box>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<PublishedWithChangesRoundedIcon/>}
+                  disabled={amaneCookieSyncBusy || !amane.enabled || !amane.baseUrl.trim() || !amane.apiToken.trim()}
+                  onClick={() => void syncAmaneCookiesNow()}
+                >
+                  {amaneCookieSyncBusy ? '同步中…' : '立即同步 Cookie 到 Amane'}
+                </Button>
+              </Stack>
+              <Stack spacing={0.5}>
+                <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                  <Typography variant="caption" sx={{ fontWeight: 700 }}>JavDB Cookie（FC2 与绝版老片核心）</Typography>
+                  {amaneRemoteCookieStatus?.reachable && amaneRemoteCookieStatus.javDb && (
+                    <Chip size="small" color="success" variant="outlined" label="Amane 已配置" sx={{ height: 20, fontSize: '0.7rem' }}/>
+                  )}
+                </Stack>
+                <TextField
+                  size="small"
+                  fullWidth
+                  type={showAmaneCookies.javDb ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  placeholder="例如：_jdb_session=xxx; over18=1（留空保存不覆盖已有值）"
+                  value={amaneCookieDraft.javDb}
+                  onChange={event => updateAmaneCookieField('javDb', event.target.value)}
+                  slotProps={{
+                    input: {
+                      endAdornment: (
+                        <InputAdornment position="end">
+                          <Tooltip title={showAmaneCookies.javDb ? '隐藏 Cookie' : '查看明文'}>
+                            <IconButton size="small" aria-label="显示或隐藏 JavDB Cookie" onClick={() => setShowAmaneCookies(s => ({ ...s, javDb: !s.javDb }))}>
+                              {showAmaneCookies.javDb ? <VisibilityOffRoundedIcon fontSize="small"/> : <VisibilityRoundedIcon fontSize="small"/>}
+                            </IconButton>
+                          </Tooltip>
+                          {amaneCookieDraft.javDb && (
+                            <Button size="small" color="warning" sx={{ minWidth: 'auto', px: 0.75 }} onClick={() => updateAmaneCookieField('javDb', '')}>
+                              清空
+                            </Button>
+                          )}
+                        </InputAdornment>
+                      ),
+                    },
+                  }}
+                />
+              </Stack>
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                <Button
+                  size="small"
+                  color="inherit"
+                  onClick={() => setAmaneMoreCookiesOpen(open => !open)}
+                  endIcon={<ExpandMoreRoundedIcon sx={{ transform: amaneMoreCookiesOpen ? 'rotate(180deg)' : 'none', transition: 'transform 150ms ease' }}/>}
+                  sx={{ px: 0.5 }}
+                >
+                  更多站点 Cookie（JavBus / JavLibrary / DMM / FC2）
+                </Button>
+                {extraCookieConfiguredCount > 0 && (
+                  <Chip size="small" variant="outlined" label={`已配置 ${extraCookieConfiguredCount}/4`} sx={{ height: 20, fontSize: '0.7rem' }}/>
+                )}
+              </Stack>
+              <Collapse in={amaneMoreCookiesOpen} unmountOnExit={false}>
+                <Stack spacing={1} sx={{ pt: 0.5 }}>
+                  {([
+                    { key: 'javBus', label: 'JavBus Cookie', remoteKey: 'javBus' },
+                    { key: 'javLibrary', label: 'JavLibrary Cookie', remoteKey: 'javLibrary' },
+                    { key: 'dmm', label: 'DMM Cookie', remoteKey: 'dmm' },
+                    { key: 'fc2', label: 'FC2 Cookie', remoteKey: 'fc2' },
+                  ] as const).map(site => (
+                    <Stack key={site.key} spacing={0.4}>
+                      <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                        <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                          <Typography variant="caption" sx={{ fontWeight: 700 }}>{site.label}</Typography>
+                          {amaneRemoteCookieStatus?.reachable && amaneRemoteCookieStatus[site.remoteKey] && (
+                            <Chip size="small" color="success" variant="outlined" label="Amane 已配置" sx={{ height: 20, fontSize: '0.7rem' }}/>
+                          )}
+                        </Stack>
+                        {site.key === 'javBus' && Boolean(javBus.cookie?.trim()) && (
+                          <Button size="small" variant="text" sx={{ py: 0, minHeight: 22 }} onClick={() => updateAmaneCookieField('javBus', javBus.cookie.trim())}>
+                            复用 JavBus 插件 Cookie
+                          </Button>
+                        )}
+                      </Stack>
+                      <TextField
+                        size="small"
+                        fullWidth
+                        type={showAmaneCookies[site.key] ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        placeholder="key1=val1; key2=val2"
+                        value={amaneCookieDraft[site.key]}
+                        onChange={event => updateAmaneCookieField(site.key, event.target.value)}
+                        slotProps={{
+                          input: {
+                            endAdornment: (
+                              <InputAdornment position="end">
+                                <IconButton size="small" aria-label={`显示或隐藏 ${site.label}`} onClick={() => setShowAmaneCookies(s => ({ ...s, [site.key]: !s[site.key] }))}>
+                                  {showAmaneCookies[site.key] ? <VisibilityOffRoundedIcon fontSize="small"/> : <VisibilityRoundedIcon fontSize="small"/>}
+                                </IconButton>
+                                {amaneCookieDraft[site.key] && (
+                                  <Button size="small" color="warning" sx={{ minWidth: 'auto', px: 0.75 }} onClick={() => updateAmaneCookieField(site.key, '')}>
+                                    清空
+                                  </Button>
+                                )}
+                              </InputAdornment>
+                            ),
+                          },
+                        }}
+                      />
+                    </Stack>
+                  ))}
+                </Stack>
+              </Collapse>
+            </Stack>
+          </Paper>
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
             <Button size="small" variant="outlined" startIcon={<OpenInNewRoundedIcon/>} disabled={amaneWebOpening || !amane.baseUrl.trim()} onClick={() => void openAmaneWebConsole()}>
               {amaneWebOpening ? '打开中…' : '打开 Amane 网页'}

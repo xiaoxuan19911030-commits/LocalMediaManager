@@ -7,7 +7,7 @@ import { createAbortableResponseCache, isSingleMovieUserStatePath, isUserStateOr
 import type { ActorAvatarRefreshResult, ActorCategory, ActorDetail, ActorDuplicateGroup, ActorLinkAllMatchedResult, ActorLinkMatchedResult, ActorMergeResult, ActorProfileCandidate, ActorProfileCompleteLaunchResult, ActorProfilePreview, ActorRecommendation, ActorRecommendationAdoptItem, ActorRecommendationAdoptResult, ActorRepairPreview, AdvancedSearchFilters, AllEntitiesPageResult, ApplyMetadataCandidateCommand, BridgeHealth, CoverCrop, DashboardResponse, DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateResults, EntityPageResult, FilteredMovieSyncPreview, FilteredMovieSyncResult, GlobalSearchResult, ImageAsset, ImageCacheCleanupResult, ImageCachePreview, ImageCacheRebuildLaunchResult, ImageDisplaySelectionResult, ImageMutationResult, ImageTaskLaunchResult, ImpactPreview, LibraryDeletePreview, LibraryInput, LibraryMissingCleanupPreview, LibraryMissingCleanupResult, LibraryMutationResult, MaintenanceReport, MediaItem, MediaLibrary, MediaPageResult, MetadataCandidateSearchResult, MetadataCompletionExportResult, MetadataCompletionLaunchResult, MetadataCompletionPreview, MetadataCompletionScanCommand, MetadataOverview, MetadataRepairExportResult, MetadataRepairLaunchResult, MetadataRepairPreview, MetadataRepairScanCommand, MovieDetail, MovieMetadataEditorSaveCommand, MovieMetadataEditorSaveResult, MovieMetadataEditorState, MovieMetadataFilenameParseResult, MovieMetadataNfoImportDraft, MovieMetadataNfoPreview, MovieNumberUpdateResult, MutationResult, NeighborResult, NfoMutationResult, NfoPreview, OrganizerLaunchResult, OrganizerLearnRule, OrganizerPreview, PlatformOpenResult, PlaybackRecordCommand, PlaybackSource, RandomMovieResult, SafeDeleteLaunchResult, SafeDeletePreview, SafeDeletePreviewCommand, ScanLaunchResult, SeekPreviewInfo, ServerInfo, SmartOrganizationCategoryKey, SmartOrganizationReport, TaskCleanupResult, TaskItem, TaskLogItem, TaskMutationResult, VideoSubtitleList, VisualDuplicateStatus } from '@/types/media'
 import type { SyncBatchLaunchResult, SyncBatchProgress } from '@/types/media'
 import type { JavBusSettings, ProviderNetworkSettings } from '@/types/settings'
-import type { AmaneSettings, AmaneToolStatus, AmaneWebSessionResult, AutomationCleanupItem, AutomationPlan, AutomationPlanRun, AutomationScheduleUpdate, BackupCreateCommand, BackupResult, BackupValidation, ClientPlaybackSettings, CustomAutomationPlan, CustomAutomationPlanRequest, DataSafetyOverview, DiagnosticsOverview, FfmpegPluginSettings, FfmpegToolStatus, FnosMediaPathSelection, FnosPathDisplayMappings, FnosScraperDeployCommand, FnosScraperDeployStatus, HealthCheckSnapshot, JavBusMirrorBatchTestResult, LogCleanupPreview, LogCleanupResult, MetaTubeSettings, MediaDirectoryListing, MirrorHealthItem, PerformanceDiagnosticsStart, PerformanceDiagnosticsStatus, PersonDetectionStatus, ProviderConnectionResult, ProviderDiagnosticResult, RenameSettings, RestorePlan, RuntimeStorageInfo, ScraperVersionsOverview, SystemDiagnostic, UnifiedSettings, UnifiedSettingsSaveResult, UpdateCheckResult } from '@/types/settings'
+import type { AmaneCookieSyncResult, AmaneRemoteCookieStatus, AmaneSettings, AmaneToolStatus, AmaneWebSessionResult, AutomationCleanupItem, AutomationPlan, AutomationPlanRun, AutomationScheduleUpdate, BackupCreateCommand, BackupResult, BackupValidation, ClientPlaybackSettings, CustomAutomationPlan, CustomAutomationPlanRequest, DataSafetyOverview, DiagnosticsOverview, FfmpegPluginSettings, FfmpegToolStatus, FnosMediaPathSelection, FnosPathDisplayMappings, FnosScraperDeployCommand, FnosScraperDeployStatus, HealthCheckSnapshot, JavBusMirrorBatchTestResult, LogCleanupPreview, LogCleanupResult, MetaTubeSettings, MediaDirectoryListing, MirrorHealthItem, PerformanceDiagnosticsStart, PerformanceDiagnosticsStatus, PersonDetectionStatus, ProviderConnectionResult, ProviderDiagnosticResult, RenameSettings, RestorePlan, RuntimeStorageInfo, ScraperVersionsOverview, SystemDiagnostic, UnifiedSettings, UnifiedSettingsSaveResult, UpdateCheckResult } from '@/types/settings'
 import type { ProviderDashboardItem, ProviderPlaygroundResult } from '@/types/providerEngine'
 
 const DEFAULT_SERVER_ORIGIN = 'http://127.0.0.1:47831'
@@ -380,6 +380,8 @@ export const bridge = {
   checkUpdates: () => request<UpdateCheckResult>('/api/system/update/check', { method: 'POST' }),
   scraperVersions: (force = false) => request<ScraperVersionsOverview>(`/api/settings/providers/versions${force ? '?force=true' : ''}`, undefined, true, 30_000, undefined, false),
   prepareAmaneWebSession: (baseUrl: string, apiToken: string) => request<AmaneWebSessionResult>('/api/settings/providers/amane/web-session', { method: 'POST', body: JSON.stringify({ baseUrl, apiToken }) }, true, bridgeRequestTimeoutMs, undefined, false),
+  amaneCookieStatus: () => request<AmaneRemoteCookieStatus>('/api/settings/providers/amane/cookie-status', undefined, true, 15_000, undefined, false),
+  syncAmaneCookies: () => request<AmaneCookieSyncResult>('/api/settings/providers/amane/sync-cookies', { method: 'POST' }, true, 20_000),
   testAmane: (value: AmaneSettings) => request<ProviderConnectionResult>('/api/settings/providers/amane/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   testMetaTube: (value: MetaTubeSettings) => request<ProviderConnectionResult>('/api/settings/providers/metatube/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   testJavBus: (value: JavBusSettings) => request<ProviderConnectionResult>('/api/settings/providers/javbus/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
@@ -526,7 +528,13 @@ export const bridge = {
   executeSidecarImport: (confirmationToken: string) => request<import('@/types/media').SidecarImportLaunchResult>('/api/metadata/sidecar-import/execute', { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
   sidecarImportStatus: (taskId: number, signal?: AbortSignal) => request<import('@/types/media').SidecarImportTaskStatus>(`/api/metadata/sidecar-import/${taskId}`, undefined, true, bridgeRequestTimeoutMs, signal),
   cancelSidecarImport: (taskId: number) => request<TaskMutationResult>(`/api/metadata/sidecar-import/${taskId}/cancel`, { method: 'POST' }),
-  syncMovie: (id: number, source?: 'Amane' | 'MetaTube' | 'JavBus') => request<ScanLaunchResult>(`/api/videos/${id}/sync${source ? `?${new URLSearchParams({ source })}` : ''}`, { method: 'POST' }),
+  syncMovie: (id: number, source?: 'Amane' | 'MetaTube' | 'JavBus', deepRetry = false) => {
+    const query = new URLSearchParams()
+    if (source) query.set('source', source)
+    if (deepRetry) query.set('deepRetry', 'true')
+    const suffix = query.toString()
+    return request<ScanLaunchResult>(`/api/videos/${id}/sync${suffix ? `?${suffix}` : ''}`, { method: 'POST' })
+  },
   rescrapeMovie: (id: number) => request<ScanLaunchResult>(`/api/videos/${id}/rescrape`, { method: 'POST' }),
   neighbors: (id: number, filters: AdvancedSearchFilters = { query: '' }, signal?: AbortSignal) => request<NeighborResult>(`/api/videos/${id}/neighbors?${searchParams(filters, false)}`, undefined, true, bridgeRequestTimeoutMs, signal),
   search: (query: string, limit = 12, entitiesOnly = false, signal?: AbortSignal) => {
@@ -715,7 +723,12 @@ export const bridge = {
   setUserState: (movieId: number, value: { favorite?: boolean; rating?: number; clearRating?: boolean }) =>
     request<MutationResult>(`/api/videos/${movieId}/state`, { method: 'PATCH', body: JSON.stringify(value) }),
   setBatchRating: (movieIds: number[], rating?: number, clearRating = false) => request<MutationResult>('/api/videos/batch/rating', { method: 'POST', body: JSON.stringify({ movieIds, rating: rating ?? null, clearRating }) }, true, movieIds.length > 200 ? 60_000 : bridgeRequestTimeoutMs),
-  createBatchSync: (movieIds: number[]) => request<SyncBatchLaunchResult>('/api/videos/batch/sync', { method: 'POST', body: JSON.stringify(movieIds) }, true, movieIds.length > 200 ? 60_000 : bridgeRequestTimeoutMs),
+  createBatchSync: (movieIds: number[], deepRetry = false) => request<SyncBatchLaunchResult>(
+    `/api/videos/batch/sync${deepRetry ? '?deepRetry=true' : ''}`,
+    { method: 'POST', body: JSON.stringify(movieIds) },
+    true,
+    movieIds.length > 200 ? 60_000 : bridgeRequestTimeoutMs,
+  ),
   syncBatchProgress: (taskIds: number[], signal?: AbortSignal) => request<SyncBatchProgress>('/api/videos/batch/sync-progress', { method: 'POST', body: JSON.stringify({ taskIds }) }, true, bridgeRequestTimeoutMs, signal, false),
   previewFilteredSync: (filters: AdvancedSearchFilters) => request<FilteredMovieSyncPreview>('/api/videos/filter-sync/preview', { method: 'POST', body: JSON.stringify(filters) }),
   createFilteredSync: (filters: AdvancedSearchFilters) => request<FilteredMovieSyncResult>('/api/videos/filter-sync', { method: 'POST', body: JSON.stringify(filters) }),
@@ -762,7 +775,25 @@ export const bridge = {
   deleteActorCategory: (id: number) => request<MutationResult>(`/api/actor-categories/${id}`, { method: 'DELETE' }),
   createActor: (value: { name: string; alias?: string; gender?: number; birthDate?: string; description?: string; categoryId?: number; linkMovieIds?: number[]; autoLinkMatchedMovies?: boolean }) =>
     request<MutationResult & { id: number; promoted: boolean; linkedMovies: number }>('/api/actors', { method: 'POST', body: JSON.stringify(value) }),
-  updateActor: (actorId: number, value: { name: string; alias?: string; gender?: number; birthDate?: string; description?: string }) => request<MutationResult>(`/api/actors/${actorId}`, { method: 'PUT', body: JSON.stringify(value) }),
+  updateActor: (actorId: number, value: {
+    name: string
+    alias?: string
+    gender?: number
+    birthDate?: string
+    description?: string
+    heightCm?: number
+    cup?: string
+    birthPlace?: string
+    activityPeriod?: string
+    measurements?: string
+    bloodType?: string
+    debutDate?: string
+    sourceUrl?: string
+    unlockedFields?: string[]
+    lockedFields?: string[]
+    clearGender?: boolean
+    clearHeightCm?: boolean
+  }) => request<MutationResult>(`/api/actors/${actorId}`, { method: 'PUT', body: JSON.stringify(value) }),
   moveActorCategory: (actorId: number, categoryId: number) => request<MutationResult>(`/api/actors/${actorId}/category`, { method: 'PUT', body: JSON.stringify({ categoryId }) }),
   mergeActors: (sourceActorIds: number[], targetName: string, categoryId?: number) => request<ActorMergeResult>('/api/actors/merge', { method: 'POST', body: JSON.stringify({ sourceActorIds, targetName, categoryId }) }),
   actorDuplicates: () => request<ActorDuplicateGroup[]>('/api/actors/duplicates'),

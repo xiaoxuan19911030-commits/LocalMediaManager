@@ -53,6 +53,9 @@ class FakeController(m.Controller):
     def current_paths(self):
         return self.paths
 
+    def filter_existing_paths(self, paths):
+        return paths
+
     def container(self, service):
         return copy.deepcopy(self.server if service == m.SERVER else self.gateway)
 
@@ -80,7 +83,8 @@ class FakeController(m.Controller):
             ]
             roots = []
             mapping = {}
-            for path in self.paths:
+            filtered_paths = self.filter_existing_paths(self.paths)
+            for path in filtered_paths:
                 target = m.MEDIA_CONTAINER_ROOT + '/' + m.hashlib.sha256(path.encode()).hexdigest()[:12]
                 roots.append(target)
                 mapping[path] = target
@@ -104,7 +108,7 @@ class FakeController(m.Controller):
                     image_root = image_match.group(1).strip()
                 if backup_match:
                     backup_root = backup_match.group(1).strip()
-            self.server['Config']['Env'] = ['LMM_MEDIA_AUTHORIZED=' + ('1' if self.paths else '0'),
+            self.server['Config']['Env'] = ['LMM_MEDIA_AUTHORIZED=' + ('1' if filtered_paths else '0'),
                                             'LMM_LIBRARY_ROOTS=' + ','.join(roots),
                                             'LMM_FNOS_MEDIA_MOUNTS=' + (json.dumps(mapping, separators=(',', ':')) if mapping else ''),
                                             'LMM_FNOS_STORAGE_MOUNTS=' + (json.dumps(storage_mapping, separators=(',', ':')) if storage_mapping else ''),
@@ -996,6 +1000,7 @@ class ControllerTests(unittest.TestCase):
 
     def test_tokenless_refresh_and_start_preserve_running_worker_and_request_wake(self):
         (self.root / 'enabled').write_text('live-generation')
+        (self.root / 'worker-image').write_text(self.c.image)
         self.c.env['TRIM_API_TOKEN'] = ''
         with (patch.object(m, 'CONTROL', str(self.root)),
               patch.object(m, 'Controller', return_value=self.c),
@@ -1102,6 +1107,96 @@ class ControllerTests(unittest.TestCase):
                 self.assertTrue(m.dispatch_scraper_deploy(self.c.var))
                 self.assertEqual(popen.call_count, 1)
                 self.assertEqual(popen.call_args[0][0], ['/usr/bin/python3', '-I', str(helper), 'process'])
+
+    def test_reconcile_skips_missing_host_paths_as_root_without_leaking_paths(self):
+        valid_dir = self.root / 'valid_media'
+        valid_dir.mkdir(parents=True, exist_ok=True)
+        missing_dir = self.root / 'secret_deleted_folder'
+
+        class RealFilterController(FakeController):
+            def filter_existing_paths(self, paths):
+                return m.Controller.filter_existing_paths(self, paths)
+
+        controller = RealFilterController(self.root)
+        controller.paths = [str(valid_dir), str(missing_dir)]
+        diag_log = self.root / 'diag.log'
+        with (patch.object(m.os, 'geteuid', return_value=0),
+              patch.object(m, 'LOG_PATH', str(diag_log))):
+            controller.reconcile()
+            self.assertEqual(controller.sync_state(), 'synchronized')
+            compose_text = (self.root / 'app/docker/docker-compose.yaml').read_text(encoding='utf-8')
+            self.assertIn(str(valid_dir), compose_text)
+            self.assertNotIn('secret_deleted_folder', compose_text)
+            self.assertTrue(controller.matches(controller.server, [str(valid_dir)]))
+            diag_text = diag_log.read_text(encoding='utf-8')
+            self.assertIn('skipping-missing-authorized-paths count=1 remaining=1', diag_text)
+            self.assertNotIn('secret_deleted_folder', diag_text)
+
+        with patch.object(m.os, 'geteuid', return_value=984):
+            self.assertEqual(
+                m.Controller.filter_existing_paths(controller, [str(valid_dir), str(missing_dir)]),
+                [str(valid_dir), str(missing_dir)],
+            )
+
+    def test_promote_auth_change_recovers_from_failed_state_only_with_explicit_marker(self):
+        self.c.paths = ['/one']
+        self.c.reconcile()
+        self.c.status('synchronization-failed-restart-required')
+        run_dir = Path(self.c.var) / 'run'
+        run_dir.mkdir(parents=True, exist_ok=True)
+        marker = run_dir / m.MEDIA_AUTH_CHANGE_MARKER
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.object(m.os, 'geteuid', return_value=0),
+              patch.dict(os.environ, {'TRIM_PKGVAR': self.c.var})):
+            with patch.object(m.time, 'time', return_value=1000.0):
+                self.assertFalse(m.promote_auth_change(self.c))
+                self.assertEqual(self.c.sync_state(), 'synchronization-failed-restart-required')
+                marker.write_text('2026-12-04T00:00:00Z', encoding='utf-8')
+                self.assertTrue(m.promote_auth_change(self.c))
+                self.assertEqual(self.c.sync_state(), 'staged-awaiting-platform-start')
+                self.assertFalse(marker.exists())
+
+    def test_refresh_replaces_stale_or_dead_worker_and_applies_env_paths(self):
+        (self.root / 'enabled').write_text('old-generation')
+        (self.root / 'worker-image').write_text('ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:3.3.3')
+        self.c.env['TRIM_API_TOKEN'] = ''
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.object(m, 'Controller', return_value=self.c),
+              patch.object(m, 'trusted_file', return_value=TEMPLATE),
+              patch.object(m, 'worker_running', return_value=True),
+              patch.object(m.subprocess, 'Popen') as spawn):
+            self.assertEqual(m.run('start'), 0)
+            self.assertEqual(spawn.call_count, 1)
+            self.assertNotEqual(m.generation(), 'old-generation')
+            self.assertEqual((self.root / 'worker-image').read_text(encoding='utf-8').strip(), self.c.image)
+
+        (self.root / 'worker-image').unlink()
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.object(m, 'Controller', return_value=self.c),
+              patch.object(m, 'trusted_file', return_value=TEMPLATE),
+              patch.object(m, 'worker_running', return_value=False),
+              patch.object(self.c, 'reconcile') as reconcile_call,
+              patch.object(m.subprocess, 'Popen') as spawn,
+              patch.dict(m.os.environ, {'TRIM_DATA_ACCESSIBLE_PATHS': '/vol1/1000/Media'}, clear=False)):
+            self.assertEqual(m.run('refresh'), 0)
+            reconcile_call.assert_called_once()
+            self.assertTrue(reconcile_call.call_args.kwargs.get('allow_env_paths'))
+            self.assertEqual(spawn.call_count, 1)
+            self.assertEqual((self.root / 'worker-image').read_text(encoding='utf-8').strip(), self.c.image)
+
+    def test_daemon_exits_cleanly_when_on_disk_release_template_changes(self):
+        (self.root / 'enabled').write_text('generation-old')
+        newer_template = TEMPLATE.replace(
+            self.c.image,
+            'ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:9.9.9',
+        )
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.dict(os.environ, {'LMM_MEDIA_GENERATION': 'generation-old'}),
+              patch.object(m, 'Controller', return_value=self.c),
+              patch.object(m, 'trusted_file', return_value=newer_template),
+              patch.object(self.c, 'reconcile') as reconcile_call):
+            self.assertEqual(m.run('daemon'), 0)
+            self.assertEqual(reconcile_call.call_count, 0)
 
 
 class NoProjectOwnershipTests(unittest.TestCase):

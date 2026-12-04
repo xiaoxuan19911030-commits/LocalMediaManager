@@ -792,7 +792,19 @@ export default function CustomActorsPage() {
                             const memberAlias = cleanAliasesForDisplay(member.name, member.alias)
                             return (
                               <Tooltip key={member.id} title={memberAlias ? `别名：${memberAlias}` : '无别名'}>
-                                <Box sx={{ px: 1, py: 0.35, borderRadius: 1.5, border: 1, borderColor: 'divider', bgcolor: 'action.hover', fontSize: '.82rem' }}>
+                                <Box sx={{
+                                  px: 1,
+                                  py: 0.35,
+                                  borderRadius: 1.5,
+                                  border: 1,
+                                  borderColor: 'divider',
+                                  bgcolor: 'action.hover',
+                                  fontSize: '.82rem',
+                                  maxWidth: 'min(100%, 360px)',
+                                  whiteSpace: 'nowrap',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                }}>
                                   <strong>{member.name}</strong> · {member.movieCount} 部
                                   {memberAlias ? ` (${memberAlias})` : ''}
                                 </Box>

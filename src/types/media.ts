@@ -440,7 +440,8 @@ export interface MovieNumberUpdateResult { changed: boolean; message: string; re
 
 export interface EntityCard { id: number; name: string; movieCount: number; imageUrl?: string }
 export interface TypedEntityCard extends EntityCard { entityType: string }
-export interface ActorDetail { id: number; name: string; alias?: string; gender?: number; birthDate?: string; description?: string; heightCm?: number; cup?: string; birthPlace?: string; activityPeriod?: string; source?: string; categoryId?: number; avatarFetchStatus?: string; avatarFetchReason?: string }
+export interface ActorProfileFieldSource { source: string; updatedAt: string; userEdited: boolean }
+export interface ActorDetail { id: number; name: string; alias?: string; gender?: number; birthDate?: string; description?: string; heightCm?: number; cup?: string; birthPlace?: string; activityPeriod?: string; source?: string; categoryId?: number; avatarFetchStatus?: string; avatarFetchReason?: string; measurements?: string; bloodType?: string; debutDate?: string; sourceUrl?: string; fieldSources?: Record<string, ActorProfileFieldSource> }
 export interface CustomActorOption { id: number; name: string; alias?: string; movieCount: number; categoryId: number; imageUrl?: string }
 export interface ActorCategory { id: number; name: string; sortOrder: number; isSystem: boolean; actors: CustomActorOption[] }
 export interface ActorRecommendation {
@@ -615,7 +616,7 @@ export interface MaintenanceStats {
   cacheProblems: number
 }
 export interface MaintenanceIssue { category: string; severity: string; title: string; detail: string; movieId?: number; path?: string; actorId?: number }
-export interface ActorProfileData { birthDate?: string; heightCm?: number; cup?: string; birthPlace?: string; activityPeriod?: string; description?: string; aliases?: string[]; avatarUrl?: string }
+export interface ActorProfileData { birthDate?: string; heightCm?: number; cup?: string; birthPlace?: string; activityPeriod?: string; description?: string; aliases?: string[]; avatarUrl?: string; measurements?: string; bloodType?: string; debutDate?: string; sourceUrl?: string }
 export interface ActorProfileCandidate { source: string; matchedName: string; sourceUrl: string; confidence: number; profile: ActorProfileData }
 export interface ActorProfilePreview { actorId: number; candidates: ActorProfileCandidate[]; warnings: string[] }
 export interface ActorProfileCompleteLaunchResult { taskId: number; status: string; totalItems: number; message: string }

@@ -840,7 +840,8 @@ public sealed partial class MetadataSyncExecutor(
     IHttpClientFactory? httpClients = null,
     AdaptiveMetadataConcurrency? adaptiveConcurrency = null,
     MovieImageImporter? actorImageImporter = null,
-    CandidateCoverPreviewStore? coverPreviews = null) : BackgroundService
+    CandidateCoverPreviewStore? coverPreviews = null,
+    AmaneConfigSyncService? amaneConfigSync = null) : BackgroundService
 {
     private readonly IHttpClientFactory? httpClientFactory = httpClients;
     // The worker pool is only the upper bound for whole movie workflows. Actual
@@ -865,6 +866,11 @@ public sealed partial class MetadataSyncExecutor(
         try { await RecoverInterruptedAsync(stoppingToken); }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
         catch (Exception error) { Console.Error.WriteLine($"Metadata sync recovery skipped: {error}"); }
+        if (amaneConfigSync is not null) {
+            try { await amaneConfigSync.RestorePendingSnapshotIfAnyAsync(stoppingToken); }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+            catch (Exception error) { Console.Error.WriteLine($"Amane deep-sync startup restore skipped: {error}"); }
+        }
         var running = new List<Task>();
         while (!stoppingToken.IsCancellationRequested) {
             try {
@@ -895,7 +901,12 @@ public sealed partial class MetadataSyncExecutor(
                     waveSettings ??= await ReadProviderContextAsync(stoppingToken);
                     running.Add(RunClaimedAsync(taskId.Value, waveSettings, stoppingToken));
                 }
-                if (running.Count == 0) { await TaskQueueWakeup.WaitAsync(TaskQueueWakeup.MetadataSync, wakeVersion, TimeSpan.FromSeconds(3), stoppingToken); continue; }
+                if (running.Count == 0) {
+                    if (amaneConfigSync is not null)
+                        await amaneConfigSync.RestorePendingSnapshotIfAnyAsync(stoppingToken);
+                    await TaskQueueWakeup.WaitAsync(TaskQueueWakeup.MetadataSync, wakeVersion, TimeSpan.FromSeconds(3), stoppingToken);
+                    continue;
+                }
                 Task finished = await Task.WhenAny(running.Append(Task.Delay(750, stoppingToken)));
                 if (finished.IsFaulted) await finished;
             } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
@@ -941,6 +952,7 @@ public sealed partial class MetadataSyncExecutor(
             try { source.Cancel(); } catch (ObjectDisposedException) { }
         }
         await logs.EnqueueDetachedAsync(taskId, "Info", "同步任务已暂停；工作槽位已释放，继续后将从断点恢复。");
+        _ = amaneConfigSync?.RestorePendingSnapshotIfAnyAsync(CancellationToken.None);
         return new(taskId, "Paused", "同步任务已暂停。");
     }
     public async Task<TaskMutationResult> ResumeAsync(long taskId) {
@@ -956,6 +968,7 @@ public sealed partial class MetadataSyncExecutor(
             try { source.Cancel(); } catch (ObjectDisposedException) { }
         }
         await logs.EnqueueDetachedAsync(taskId, "Warning", "同步任务已由用户取消。");
+        _ = amaneConfigSync?.RestorePendingSnapshotIfAnyAsync(CancellationToken.None);
         return new(taskId, "Cancelled", "同步任务已取消；已有有效数据未被覆盖。");
     }
     public async Task<MetadataSyncLaunchResult> RetryAsync(long taskId) {
@@ -1115,7 +1128,7 @@ public sealed partial class MetadataSyncExecutor(
         }
         return movie with { PrimaryFile = primaryFile };
     }
-    public async Task<MetadataSyncLaunchResult> EnqueueAsync(long movieId, string trigger, bool overwrite = false, string? source = null, IReadOnlyList<string>? targetFields = null) {
+    public async Task<MetadataSyncLaunchResult> EnqueueAsync(long movieId, string trigger, bool overwrite = false, string? source = null, IReadOnlyList<string>? targetFields = null, bool deepRetry = false) {
         await using var connection = await OpenAsync();
         if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$id", ("$id", movieId)) == 0) throw new KeyNotFoundException("影片不存在。");
         bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
@@ -1128,7 +1141,7 @@ public sealed partial class MetadataSyncExecutor(
                 || string.Equals(trigger, "Batch", StringComparison.OrdinalIgnoreCase))
             && await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$id AND NULLIF(TRIM(COALESCE(Code,'')),'') IS NULL", ("$id", movieId)) > 0)
             return new(0, "Skipped", "该影片没有番号，未创建无法执行的同步任务。");
-        if (IsAutomaticTrigger(trigger) && autoSyncFailures is not null && await autoSyncFailures.ShouldSkipAsync(movieId))
+        if (!deepRetry && IsAutomaticTrigger(trigger) && autoSyncFailures is not null && await autoSyncFailures.ShouldSkipAsync(movieId))
             return new(0, "Skipped", "该影片已连续 3 次因相同番号或资源问题自动同步失败，已跳过；手动同步仍可执行。");
         await using var transaction = connection.BeginTransaction(deferred: false);
         long existing = await ScalarLongAsync(connection, "SELECT COALESCE(MAX(Id),0) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=$movie AND Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')", transaction, ("$movie", movieId));
@@ -1136,32 +1149,32 @@ public sealed partial class MetadataSyncExecutor(
         long id = await InsertIdAsync(connection, transaction, """
             INSERT INTO Tasks(TaskType,Status,Stage,Provider,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId)
             VALUES('Sync','Pending','Pending',$provider,0,1,0,$payload,$at,$at,$movie); SELECT last_insert_rowid();
-            """, ("$provider", NormalizeSource(source) ?? "Auto"), ("$payload", JsonSerializer.Serialize(new { MovieId=movieId, Trigger=trigger, Overwrite=overwrite, Source=NormalizeSource(source), TargetFields=targetFields })), ("$at", Now()), ("$movie", movieId));
+            """, ("$provider", NormalizeSource(source) ?? "Auto"), ("$payload", JsonSerializer.Serialize(new { MovieId=movieId, Trigger=trigger, Overwrite=overwrite, Source=NormalizeSource(source), TargetFields=targetFields, DeepRetry=deepRetry })), ("$at", Now()), ("$movie", movieId));
         await transaction.CommitAsync();
         TaskQueueWakeup.Signal(TaskQueueWakeup.MetadataSync);
-        await logs.WriteAsync(id, "Info", $"同步任务已创建（{trigger}）。");
-        return new(id, "Pending", "同步任务已创建。", true);
+        await logs.WriteAsync(id, "Info", deepRetry ? $"同步任务已创建（{trigger}，全站深度重试）。" : $"同步任务已创建（{trigger}）。");
+        return new(id, "Pending", deepRetry ? "全站深度重试任务已创建。" : "同步任务已创建。", true);
     }
 
-    public async Task<SyncBatchLaunchResult> EnqueueBatchAsync(IReadOnlyList<long> movieIds) {
+    public async Task<SyncBatchLaunchResult> EnqueueBatchAsync(IReadOnlyList<long> movieIds, bool deepRetry = false) {
         long[] ids = movieIds.Distinct().Where(id => id > 0).ToArray();
         if (ids.Length is 0 or > 10000) throw new ArgumentException("Select 1 to 10000 movies.");
         (int created, int reused, int skipped, List<long> taskIds, List<SyncBatchItemIssue> issues) =
-            await EnqueueManyAsync(ids, "Batch", null, CancellationToken.None);
+            await EnqueueManyAsync(ids, deepRetry ? "ProblemDeepRetry" : "Batch", null, CancellationToken.None, deepRetry);
         int failed = issues.Count - skipped;
         return new(created, reused, skipped, failed, taskIds.Distinct().ToArray(), issues,
             $"新建 {created} 项，已有任务 {reused} 项，跳过 {skipped} 项，未创建 {failed} 项；任务完成后才会更新刮削状态。");
     }
 
     private async Task<(int Created, int Reused, int Skipped, List<long> TaskIds, List<SyncBatchItemIssue> Issues)> EnqueueManyAsync(
-        IReadOnlyList<long> ids, string trigger, IReadOnlyList<string>? targetFields, CancellationToken token)
+        IReadOnlyList<long> ids, string trigger, IReadOnlyList<string>? targetFields, CancellationToken token, bool deepRetry = false)
     {
         int created = 0, reused = 0, skipped = 0;
         var taskIds = new List<long>(ids.Count);
         var batchCandidates = new List<(long LocalTaskId, long MovieId, string Code)>();
         var issues = new List<SyncBatchItemIssue>();
         var skippedAutoSyncIds = new HashSet<long>();
-        if (IsAutomaticTrigger(trigger) && autoSyncFailures is not null) {
+        if (!deepRetry && IsAutomaticTrigger(trigger) && autoSyncFailures is not null) {
             foreach (long id in ids) {
                 token.ThrowIfCancellationRequested();
                 if (await autoSyncFailures.ShouldSkipAsync(id, token))
@@ -1208,7 +1221,7 @@ public sealed partial class MetadataSyncExecutor(
                     skipped++; issues.Add(new(movieId, "该影片已连续 3 次因相同番号或资源问题自动同步失败，已跳过；手动同步仍可执行。"));
                     continue;
                 }
-                long taskId = await InsertIdAsync(connection, transaction, "INSERT INTO Tasks(TaskType,Status,Stage,Provider,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId) VALUES('Sync','Pending','Pending',$provider,0,1,0,$payload,$at,$at,$movie); SELECT last_insert_rowid();", ("$provider", "Auto"), ("$payload", JsonSerializer.Serialize(new { MovieId=movieId, Trigger=trigger, Overwrite=false, Source=(string?)null, TargetFields=targetFields })), ("$at", Now()), ("$movie", movieId));
+                long taskId = await InsertIdAsync(connection, transaction, "INSERT INTO Tasks(TaskType,Status,Stage,Provider,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId) VALUES('Sync','Pending','Pending',$provider,0,1,0,$payload,$at,$at,$movie); SELECT last_insert_rowid();", ("$provider", "Auto"), ("$payload", JsonSerializer.Serialize(new { MovieId=movieId, Trigger=trigger, Overwrite=false, Source=(string?)null, TargetFields=targetFields, DeepRetry=deepRetry })), ("$at", Now()), ("$movie", movieId));
                 created++; taskIds.Add(taskId); batchCandidates.Add((taskId, movieId, facts.Code));
             } catch (Exception error) when (error is KeyNotFoundException or InvalidOperationException or ArgumentException) {
                 issues.Add(new(movieId, error.Message));
@@ -1218,11 +1231,11 @@ public sealed partial class MetadataSyncExecutor(
         if (created > 0) TaskQueueWakeup.Signal(TaskQueueWakeup.MetadataSync);
         // Log only newly created tasks (skipping reused) to avoid flooding TaskLogs on huge batches.
         foreach (var item in batchCandidates.Take(200))
-            await logs.EnqueueDetachedAsync(item.LocalTaskId, "Info", $"同步任务已创建（{trigger}，批量）。", token);
-        // Amane batch prefetch is a remote network operation. Do not hold the
-        // foreground request open for it; the per-movie submission path remains
-        // the fallback and the helper already reports failures to task logs.
-        _ = TryPrefetchAmaneBatchAsync(batchCandidates, CancellationToken.None);
+            await logs.EnqueueDetachedAsync(item.LocalTaskId, "Info", deepRetry ? $"同步任务已创建（{trigger}，批量深度重试）。" : $"同步任务已创建（{trigger}，批量）。", token);
+        // In deep-retry mode, Amane's global route/timeout expansion must take effect
+        // inside ExecuteOneAsync before any scrape jobs are submitted to Amane.
+        if (!deepRetry)
+            _ = TryPrefetchAmaneBatchAsync(batchCandidates, CancellationToken.None);
         return (created, reused, skipped, taskIds, issues);
     }
 
@@ -1399,7 +1412,8 @@ public sealed partial class MetadataSyncExecutor(
             }
             movieId = movie.Id;
             automatic = taskPayload.Automatic;
-            if (automatic && autoSyncFailures is not null) {
+            bool deepRetry = taskPayload.DeepRetry;
+            if (!deepRetry && automatic && autoSyncFailures is not null) {
                 if (await autoSyncFailures.ShouldSkipAsync(movie.Id, cancellationToken)) {
                     await FinishWithoutWriteAsync(taskId, "Blocked", "已跳过重复资源失败的自动同步",
                         "该影片已连续 3 次因相同番号或资源问题自动同步失败；手动同步仍可执行。");
@@ -1423,13 +1437,16 @@ public sealed partial class MetadataSyncExecutor(
             movie = movie with { Code = normalizedCode };
             if (extraction is not null)
                 await logs.EnqueueDetachedAsync(taskId, "Info", $"影片番号识别：原始文件名：{extraction.OriginalFileName}；匹配规则：{extraction.MatchedRule ?? "无"}；识别结果：{extraction.DetectedNumber ?? "无"}；标准番号：{extraction.NormalizedNumber ?? "无"}；置信度：{extraction.Confidence:0.00}；分集：{extraction.PartIndex?.ToString() ?? "无"}", cancellationToken);
-            await StageAsync(taskId, "Preparing", 8, $"准备影片 {movie.Code}", cancellationToken);
+            await StageAsync(taskId, "Preparing", 8, deepRetry ? $"深度准备影片 {movie.Code}" : $"准备影片 {movie.Code}", cancellationToken);
 
+            var diagnosticHints = new ConcurrentQueue<string>();
             settings = settings with {
                 PreferredSource = taskPayload.Source,
                 CurrentMoviePath = movie.PrimaryFile,
                 RequestedFields = targets,
-                ForceRefresh = overwrite,
+                ForceRefresh = overwrite || deepRetry,
+                DeepRetry = deepRetry,
+                RecordDiagnosticHint = hint => { if (!string.IsNullOrWhiteSpace(hint)) diagnosticHints.Enqueue(hint); },
                 ProviderLog = (source, message, token) => logs.EnqueueDetachedAsync(taskId, "Info", $"【{source}】{message}", token),
                 ProviderDebugLog = (source, message, token) => logs.EnqueueDetachedAsync(taskId, "Debug", $"【{source}】{message}", token),
                 ProviderFailure = diagnostics.ReportRuntimeFailureAsync,
@@ -1450,61 +1467,74 @@ public sealed partial class MetadataSyncExecutor(
                 if (skippedSources.Count > 0)
                     await logs.EnqueueDetachedAsync(taskId, "Warning", $"已配置来源 {string.Join("、", skippedSources)} 未通过当前健康或路径检查，本次不会把剩余来源查空认定为全部来源无结果。", cancellationToken);
             }
-            IReadOnlyList<MetadataSearchResult> results;
-            if (isManualCandidate) {
-                await StageAsync(taskId, "FetchingMetadata", 22, $"按选定候选拉取详情：{taskPayload.Source}/{taskPayload.SelectedProvider}", cancellationToken);
-                string candidateCode = !string.IsNullOrWhiteSpace(taskPayload.SelectedCode) ? taskPayload.SelectedCode! : movie.Code;
-                results = [new MetadataSearchResult(taskPayload.SelectedProvider!, taskPayload.SelectedExternalId!, candidateCode, null, Source: taskPayload.Source)];
-                await logs.EnqueueDetachedAsync(taskId, "Info", $"按用户选定候选拉取详情：来源={taskPayload.Source}/{taskPayload.SelectedProvider}；外部编号={taskPayload.SelectedExternalId}", cancellationToken);
-            } else {
-                await StageAsync(taskId, "FetchingMetadata", 22, $"{settings.PreferredSource ?? "自动数据源"} 搜索：{movie.Code}", cancellationToken);
-                results = provider is CompositeMetadataProvider
-                    ? await provider.SearchAsync(movie.Code, settings, cancellationToken)
-                    : await RunProviderCallAsync(() => provider.SearchAsync(movie.Code, settings, cancellationToken), cancellationToken);
-                await logs.EnqueueDetachedAsync(taskId, "Info", $"数据源搜索完成：找到 {results.Count} 个候选结果。", cancellationToken);
-            }
-            if (results.Count == 0) {
-                if (skippedSources.Count > 0)
-                    throw new MetadataProviderBlockedException($"已配置来源 {string.Join("、", skippedSources)} 未完成核查，不能认定 {movie.Code} 在全部来源均无结果。");
-                throw new MetadataNoResultException($"{settings.PreferredSource ?? "元数据源"} 未找到 {movie.Code} 的结果。");
-            }
             ProviderMetadata? metadata = null;
-            var attemptErrors = new List<string>();
-            bool detailRequestFailed = false;
-            foreach (MetadataSearchResult candidateResult in results) {
-                await SetProviderAsync(taskId, candidateResult.Provider, cancellationToken);
-                await logs.EnqueueDetachedAsync(taskId, "Info", $"请求数据源详情：数据源={candidateResult.Provider}；外部编号={candidateResult.ExternalId}", cancellationToken);
-                try {
-                    ProviderMetadata? candidate;
-                    candidate = provider is CompositeMetadataProvider
-                        ? await provider.GetMetadataAsync(candidateResult, settings, cancellationToken)
-                        : await RunProviderCallAsync(() => provider.GetMetadataAsync(candidateResult, settings, cancellationToken), cancellationToken);
-                    if (candidate is null) {
-                        attemptErrors.Add($"{candidateResult.Provider}: empty metadata");
-                        await logs.EnqueueDetachedAsync(taskId, "Warning", $"{candidateResult.Provider} 返回结果缺少可用元数据，继续尝试下一个候选。", cancellationToken);
-                        continue;
-                    }
-                    if (!isManualCandidate && !(movieNumberExtractor?.AreEquivalent(movie.Code, candidate.Code, candidate.ExternalId)
-                        ?? Comparable(candidate.Code).Equals(Comparable(movie.Code), StringComparison.OrdinalIgnoreCase))) {
-                        attemptErrors.Add($"{candidateResult.Provider}: expected {movie.Code}, got {candidate.Code}");
-                        await logs.EnqueueDetachedAsync(taskId, "Warning", $"{candidateResult.Provider} 结果番号不匹配：期望 {movie.Code}，实际 {candidate.Code}，继续尝试下一个候选。", cancellationToken);
-                        continue;
-                    }
-                    metadata = candidate;
-                    break;
-                } catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
-                    detailRequestFailed = true;
-                    attemptErrors.Add($"{candidateResult.Provider}: {error.Message}");
-                    await logs.EnqueueDetachedAsync(taskId, "Warning", $"{candidateResult.Provider} 详情获取失败，继续尝试下一个候选：{error.Message}", cancellationToken);
+            bool useAmaneDeepScope = deepRetry
+                && !isManualCandidate
+                && amaneConfigSync is not null
+                && settings.Amane.Enabled
+                && (string.IsNullOrWhiteSpace(settings.PreferredSource) || settings.PreferredSource.Equals("Amane", StringComparison.OrdinalIgnoreCase));
+            {
+                await using IAsyncDisposable? amaneDeepScope = useAmaneDeepScope
+                    ? await amaneConfigSync!.EnterDeepSyncAsync(settings.Amane, settings.NetworkSettings,
+                        (msg, ct) => logs.EnqueueDetachedAsync(taskId, "Info", $"【Amane 深度模式】{msg}", ct), cancellationToken)
+                    : null;
+                IReadOnlyList<MetadataSearchResult> results;
+                if (isManualCandidate) {
+                    await StageAsync(taskId, "FetchingMetadata", 22, $"按选定候选拉取详情：{taskPayload.Source}/{taskPayload.SelectedProvider}", cancellationToken);
+                    string candidateCode = !string.IsNullOrWhiteSpace(taskPayload.SelectedCode) ? taskPayload.SelectedCode! : movie.Code;
+                    results = [new MetadataSearchResult(taskPayload.SelectedProvider!, taskPayload.SelectedExternalId!, candidateCode, null, Source: taskPayload.Source)];
+                    await logs.EnqueueDetachedAsync(taskId, "Info", $"按用户选定候选拉取详情：来源={taskPayload.Source}/{taskPayload.SelectedProvider}；外部编号={taskPayload.SelectedExternalId}", cancellationToken);
+                } else {
+                    await StageAsync(taskId, "FetchingMetadata", 22, $"{settings.PreferredSource ?? "自动数据源"} 搜索：{movie.Code}", cancellationToken);
+                    results = provider is CompositeMetadataProvider
+                        ? await provider.SearchAsync(movie.Code, settings, cancellationToken)
+                        : await RunProviderCallAsync(() => provider.SearchAsync(movie.Code, settings, cancellationToken), cancellationToken);
+                    await logs.EnqueueDetachedAsync(taskId, "Info", $"数据源搜索完成：找到 {results.Count} 个候选结果。", cancellationToken);
                 }
-            }
-            if (metadata is null) {
-                string attempts = string.Join(" | ", attemptErrors);
-                if (detailRequestFailed)
-                    throw new HttpRequestException($"部分来源的详情请求失败，尚不能认定 {movie.Code} 在全部来源均无结果。尝试记录：{attempts}");
-                if (skippedSources.Count > 0)
-                    throw new MetadataProviderBlockedException($"已配置来源 {string.Join("、", skippedSources)} 未完成核查，不能认定 {movie.Code} 在全部来源均无结果。尝试记录：{attempts}");
-                throw new MetadataNoResultException($"{settings.PreferredSource ?? "元数据源"} 未找到 {movie.Code} 的可用详情。尝试记录：{attempts}");
+                if (results.Count == 0) {
+                    if (skippedSources.Count > 0)
+                        throw new MetadataProviderBlockedException($"已配置来源 {string.Join("、", skippedSources)} 未完成核查，不能认定 {movie.Code} 在全部来源均无结果。");
+                    string hintSuffix = diagnosticHints.IsEmpty ? "" : $"；诊断：{string.Join("；", diagnosticHints.Distinct(StringComparer.Ordinal))}";
+                    throw new MetadataNoResultException($"{settings.PreferredSource ?? "元数据源"} 未找到 {movie.Code} 的结果{hintSuffix}。");
+                }
+                var attemptErrors = new List<string>();
+                bool detailRequestFailed = false;
+                foreach (MetadataSearchResult candidateResult in results) {
+                    await SetProviderAsync(taskId, candidateResult.Provider, cancellationToken);
+                    await logs.EnqueueDetachedAsync(taskId, "Info", $"请求数据源详情：数据源={candidateResult.Provider}；外部编号={candidateResult.ExternalId}", cancellationToken);
+                    try {
+                        ProviderMetadata? candidate;
+                        candidate = provider is CompositeMetadataProvider
+                            ? await provider.GetMetadataAsync(candidateResult, settings, cancellationToken)
+                            : await RunProviderCallAsync(() => provider.GetMetadataAsync(candidateResult, settings, cancellationToken), cancellationToken);
+                        if (candidate is null) {
+                            attemptErrors.Add($"{candidateResult.Provider}: empty metadata");
+                            await logs.EnqueueDetachedAsync(taskId, "Warning", $"{candidateResult.Provider} 返回结果缺少可用元数据，继续尝试下一个候选。", cancellationToken);
+                            continue;
+                        }
+                        if (!isManualCandidate && !(movieNumberExtractor?.AreEquivalent(movie.Code, candidate.Code, candidate.ExternalId)
+                            ?? Comparable(candidate.Code).Equals(Comparable(movie.Code), StringComparison.OrdinalIgnoreCase))) {
+                            attemptErrors.Add($"{candidateResult.Provider}: expected {movie.Code}, got {candidate.Code}");
+                            await logs.EnqueueDetachedAsync(taskId, "Warning", $"{candidateResult.Provider} 结果番号不匹配：期望 {movie.Code}，实际 {candidate.Code}，继续尝试下一个候选。", cancellationToken);
+                            continue;
+                        }
+                        metadata = candidate;
+                        break;
+                    } catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
+                        detailRequestFailed = true;
+                        attemptErrors.Add($"{candidateResult.Provider}: {error.Message}");
+                        await logs.EnqueueDetachedAsync(taskId, "Warning", $"{candidateResult.Provider} 详情获取失败，继续尝试下一个候选：{error.Message}", cancellationToken);
+                    }
+                }
+                if (metadata is null) {
+                    string attempts = string.Join(" | ", attemptErrors);
+                    string hintSuffix = diagnosticHints.IsEmpty ? "" : $" 诊断：{string.Join("；", diagnosticHints.Distinct(StringComparer.Ordinal))}。";
+                    if (detailRequestFailed)
+                        throw new HttpRequestException($"部分来源的详情请求失败，尚不能认定 {movie.Code} 在全部来源均无结果。尝试记录：{attempts}{hintSuffix}");
+                    if (skippedSources.Count > 0)
+                        throw new MetadataProviderBlockedException($"已配置来源 {string.Join("、", skippedSources)} 未完成核查，不能认定 {movie.Code} 在全部来源均无结果。尝试记录：{attempts}{hintSuffix}");
+                    throw new MetadataNoResultException($"{settings.PreferredSource ?? "元数据源"} 未找到 {movie.Code} 的可用详情。尝试记录：{attempts}{hintSuffix}");
+                }
             }
             if (targets is not null) {
                 metadata = RestrictToTargets(metadata, movie, targets);
@@ -1798,7 +1828,8 @@ public sealed partial class MetadataSyncExecutor(
         return claimed.Value.Id;
     }
     private sealed record SyncTaskPayload(bool Automatic, bool Overwrite, HashSet<string>? TargetFields, string? Source,
-        bool IsImageRepair = false, string? SelectedProvider = null, string? SelectedExternalId = null, string? SelectedCode = null)
+        bool IsImageRepair = false, string? SelectedProvider = null, string? SelectedExternalId = null, string? SelectedCode = null,
+        bool DeepRetry = false)
     {
         public bool IsManualCandidate => !string.IsNullOrWhiteSpace(SelectedProvider) && !string.IsNullOrWhiteSpace(SelectedExternalId);
     }
@@ -1834,6 +1865,7 @@ public sealed partial class MetadataSyncExecutor(
             bool automatic = IsAutomaticTrigger(triggerText);
             bool isImageRepair = string.Equals(triggerText, "ImageRepair", StringComparison.OrdinalIgnoreCase);
             bool overwrite = root.TryGetProperty("Overwrite", out JsonElement ow) && ow.ValueKind is JsonValueKind.True;
+            bool deepRetry = root.TryGetProperty("DeepRetry", out JsonElement dr) && dr.ValueKind is JsonValueKind.True;
             string? source = root.TryGetProperty("Source", out JsonElement src) && src.ValueKind == JsonValueKind.String ? NormalizeSource(src.GetString()) : null;
             string? selectedProvider = root.TryGetProperty("SelectedProvider", out JsonElement sp) && sp.ValueKind == JsonValueKind.String ? sp.GetString()?.Trim() : null;
             string? selectedExternalId = root.TryGetProperty("SelectedExternalId", out JsonElement se) && se.ValueKind == JsonValueKind.String ? se.GetString()?.Trim() : null;
@@ -1843,7 +1875,7 @@ public sealed partial class MetadataSyncExecutor(
                 var set = tf.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).Where(s => !string.IsNullOrWhiteSpace(s)).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 if (set.Count > 0) targets = set;
             }
-            return new(automatic, overwrite, targets, source, isImageRepair, selectedProvider, selectedExternalId, selectedCode);
+            return new(automatic, overwrite, targets, source, isImageRepair, selectedProvider, selectedExternalId, selectedCode, deepRetry);
         } catch (JsonException) { return new(false, false, null, null); }
     }
 

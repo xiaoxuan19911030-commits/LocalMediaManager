@@ -597,6 +597,26 @@ class Controller:
         # Validate the child result again across the privilege boundary.
         return parse_paths(200, json.dumps({'code': 0, 'data': {'paths': json.loads(result.stdout)}}))
 
+    def filter_existing_paths(self, paths):
+        """Skip authorized host paths that no longer exist on disk when running as root.
+
+        Non-root package identities may lack traverse permissions on authorized
+        shares prior to ACL application, so path filtering is restricted to root
+        where ``os.path.isdir`` reflects true host directory existence.
+        """
+        if os.geteuid() != 0:
+            return paths
+        existing = []
+        missing = 0
+        for path in paths:
+            if os.path.isdir(path):
+                existing.append(path)
+            else:
+                missing += 1
+        if missing:
+            diagnostic('skipping-missing-authorized-paths count=%d remaining=%d' % (missing, len(existing)))
+        return existing
+
     def storage_settings(self):
         database = self.var + '/data/data/LocalMediaManager.db'
         try:
@@ -833,6 +853,7 @@ class Controller:
             self.status('authorization-query-failed')
             return
         stage('RESOLVE_PATHS')
+        paths = self.filter_existing_paths(paths)
         pending_storage_change = os.path.exists(os.path.join(self.var, 'run', STORAGE_SETTINGS_CHANGE_MARKER))
         pending_auth_change = os.path.exists(os.path.join(self.var, 'run', MEDIA_AUTH_CHANGE_MARKER))
         if (steady_poll and own_running and allowed()
@@ -950,6 +971,25 @@ def generation():
         return ''
 
 
+def worker_image():
+    try:
+        return pathlib.Path(CONTROL + '/worker-image').read_text(encoding='utf-8').strip()
+    except (FileNotFoundError, OSError):
+        return ''
+
+
+def release_template_matches(controller):
+    """Return False when the packaged Compose template on disk declares a different release image."""
+    template_path = SCRIPT.with_name('media-auth.compose.yaml')
+    if not template_path.is_file():
+        return True
+    try:
+        disk_image = template_service_image(trusted_file(template_path), SERVER)
+    except (OSError, SyncError):
+        return True
+    return (not disk_image) or (disk_image == controller.image)
+
+
 def worker_running():
     lock_path = CONTROL + '/worker.lock'
     try:
@@ -995,11 +1035,14 @@ def promote_storage_change(controller):
 
 def promote_auth_change(controller):
     """Detect authorization drift in root status polls when synchronized."""
-    if os.geteuid() != 0 or controller.sync_state() != 'synchronized':
+    if os.geteuid() != 0:
         return False
     pkgvar = os.environ.get('TRIM_PKGVAR', '/var/packages/localmediamanager')
     auth_marker = os.path.join(pkgvar, 'run', MEDIA_AUTH_CHANGE_MARKER)
     forced_wake = os.path.exists(auth_marker)
+    state = controller.sync_state()
+    if state != 'synchronized' and not (forced_wake and state.startswith('synchronization-failed-')):
+        return False
     check_marker = CONTROL + '/last-status-auth-check'
     now = time.time()
     if not forced_wake:
@@ -1011,7 +1054,8 @@ def promote_auth_change(controller):
             pass
     try:
         with controller._reconcile_lock(timeout=0):
-            if controller.sync_state() != 'synchronized':
+            state = controller.sync_state()
+            if state != 'synchronized' and not (forced_wake and state.startswith('synchronization-failed-')):
                 return False
             atomic(check_marker, '%.3f' % now, 0o600)
             try:
@@ -1023,7 +1067,7 @@ def promote_auth_change(controller):
                 return False
             controller._adopt_container_token(server)
             try:
-                paths = controller.current_paths()
+                paths = controller.filter_existing_paths(controller.current_paths())
             except (SyncError, subprocess.TimeoutExpired, ValueError):
                 return False
             if forced_wake:
@@ -1033,7 +1077,7 @@ def promote_auth_change(controller):
                     pass
             actual_mounts = _container_media_mounts(server)
             expected_mounts = _expected_media_mounts(paths)
-            if actual_mounts == expected_mounts:
+            if state == 'synchronized' and actual_mounts == expected_mounts:
                 return False
             controller.status('staged-awaiting-platform-start')
             diagnostic('auth-paths-change=staged forced=%s actual=%d desired=%d' % (
@@ -1145,6 +1189,9 @@ def run(mode):
             poll_index = 0
             pending_wake = False
             while not stop_requested and generation() == current:
+                if not release_template_matches(controller):
+                    diagnostic('daemon-exiting-release-changed')
+                    return 0
                 woken = consume_worker_wake() or pending_wake
                 pending_wake = False
                 try:
@@ -1174,7 +1221,8 @@ def run(mode):
         return 0
     with lock('lifecycle.lock'):
         active = bool(generation())
-        if mode in {'start', 'refresh'} and not controller.env.get('TRIM_API_TOKEN') and active and worker_running():
+        same_release = worker_image() == controller.image
+        if mode in {'start', 'refresh'} and not controller.env.get('TRIM_API_TOKEN') and active and worker_running() and same_release:
             if mode == 'refresh' and os.environ.get('TRIM_DATA_ACCESSIBLE_PATHS', '').strip():
                 controller.reconcile(lambda: not os.path.exists(CONTROL + '/stopped'), allow_env_paths=True)
             request_worker_wake()
@@ -1184,6 +1232,7 @@ def run(mode):
         with lock('worker.lock'):
             if mode == 'stop':
                 remove(CONTROL + '/wake')
+                remove(CONTROL + '/worker-image')
                 atomic(CONTROL + '/stopped', '1', 0o600)
                 return 0
             if mode == 'start' or active:
@@ -1194,8 +1243,11 @@ def run(mode):
                         controller._adopt_container_token(controller.container(SERVER))
                     except (OSError, subprocess.TimeoutExpired, SyncError):
                         pass
+                if mode == 'refresh' and os.environ.get('TRIM_DATA_ACCESSIBLE_PATHS', '').strip():
+                    controller.reconcile(lambda: not os.path.exists(CONTROL + '/stopped'), allow_env_paths=True)
                 current = uuid.uuid4().hex
                 atomic(CONTROL + '/enabled', current, 0o600)
+                atomic(CONTROL + '/worker-image', controller.image, 0o600)
                 env = dict(controller.env, LMM_MEDIA_GENERATION=current)
                 subprocess.Popen(['/usr/bin/python3', '-I', str(SCRIPT), 'daemon'], env=env, cwd='/',
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

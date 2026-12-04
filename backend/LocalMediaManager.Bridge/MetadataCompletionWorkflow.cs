@@ -225,6 +225,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
     private readonly TaskLogService logs;
     private readonly ProviderDiagnosticsService? diagnostics;
     private readonly CoverCropService? coverCrops;
+    private readonly AmaneConfigSyncService? amaneConfigSync;
     private readonly Func<TimeSpan, CancellationToken, Task> delay;
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
     internal bool IsExecuting(long id) => cancellations.ContainsKey(id);
@@ -245,7 +246,8 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         Func<TimeSpan, CancellationToken, Task>? delay = null,
         ProviderDiagnosticsService? diagnostics = null,
         MovieImageImporter? actorImageImporter = null,
-        CoverCropService? coverCrops = null)
+        CoverCropService? coverCrops = null,
+        AmaneConfigSyncService? amaneConfigSync = null)
     {
         this.databasePath = databasePath;
         this.pathResolver = pathResolver;
@@ -261,6 +263,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         this.delay = delay ?? Task.Delay;
         this.diagnostics = diagnostics;
         this.coverCrops = coverCrops;
+        this.amaneConfigSync = amaneConfigSync;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -560,7 +563,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
             || initial.Items.Count != Math.Min(initial.Selection.MaxMovies, checked((int)initial.Counts.EligibleMovies))
             || initial.Items.Select(item => item.MovieId).Distinct().Count() != initial.Items.Count)
             throw new InvalidDataException("P1 补全计划超出 20 部安全边界或包含重复影片，已拒绝执行。");
-        MetadataProviderContext context = await ReadProviderContextAsync();
+        MetadataProviderContext context = (await ReadProviderContextAsync()) with { DeepRetry = true, ForceRefresh = true };
         MetadataCompletionItem[] items = initial.Items.ToArray();
         Dictionary<string, int> indexes = items.Select((item, index) => (item.ItemId, index))
             .ToDictionary(value => value.ItemId, value => value.index, StringComparer.Ordinal);
@@ -600,19 +603,24 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
             finally { persistenceGate.Release(); }
         }
 
-        await Parallel.ForEachAsync(pending,
-            new ParallelOptions { MaxDegreeOfParallelism = initial.Options.Concurrency, CancellationToken = token },
-            async (item, itemToken) => {
-                MetadataCompletionItem running = item with { Status = "Running", Reason = "正在按 Provider 能力补全缺失字段。" };
-                await PersistAsync(running);
-                await logs.WriteAsync(taskId, "Info",
-                    $"[MovieId {item.MovieId} {item.Number}] P1 completion start; missing={string.Join(',', item.MissingFields)}", itemToken);
-                MetadataCompletionItem result = await ProcessItemAsync(taskId, running, initial.Options, context,
-                    rollbackToken, writeGate, itemToken);
-                await PersistAsync(result);
-                await logs.WriteAsync(taskId, result.Status == "Failed" ? "Error" : result.Status == "Completed" ? "Info" : "Warning",
-                    $"[MovieId {item.MovieId} {item.Number}] P1 completion {result.Status}; attempts={result.Attempts}; elapsed={result.ElapsedMilliseconds}ms; added={string.Join(',', result.AddedFields)}", itemToken);
-            });
+        await using (amaneConfigSync is not null && context.Amane.Enabled
+            ? await amaneConfigSync.EnterDeepSyncAsync(context.Amane, context.NetworkSettings,
+                (msg, ct) => logs.WriteAsync(taskId, "Info", $"【Amane 深度模式】{msg}", ct), token)
+            : null) {
+            await Parallel.ForEachAsync(pending,
+                new ParallelOptions { MaxDegreeOfParallelism = initial.Options.Concurrency, CancellationToken = token },
+                async (item, itemToken) => {
+                    MetadataCompletionItem running = item with { Status = "Running", Reason = "正在按 Provider 能力补全缺失字段。" };
+                    await PersistAsync(running);
+                    await logs.WriteAsync(taskId, "Info",
+                        $"[MovieId {item.MovieId} {item.Number}] P1 completion start; missing={string.Join(',', item.MissingFields)}", itemToken);
+                    MetadataCompletionItem result = await ProcessItemAsync(taskId, running, initial.Options, context,
+                        rollbackToken, writeGate, itemToken);
+                    await PersistAsync(result);
+                    await logs.WriteAsync(taskId, result.Status == "Failed" ? "Error" : result.Status == "Completed" ? "Info" : "Warning",
+                        $"[MovieId {item.MovieId} {item.Number}] P1 completion {result.Status}; attempts={result.Attempts}; elapsed={result.ElapsedMilliseconds}ms; added={string.Join(',', result.AddedFields)}", itemToken);
+                });
+        }
 
         health.Invalidate();
         SmartOrganizationReader.Invalidate(databasePath);

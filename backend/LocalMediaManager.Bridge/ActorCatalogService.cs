@@ -392,11 +392,20 @@ public sealed class ActorCatalogService(string databasePath)
             "SELECT COUNT(*) FROM Images WHERE MovieId IS NULL AND ActorId=$target AND ImageType='ActorAvatar' AND IsPrimary=1",
             ("$target", targetId)) > 0;
         bool hasExtendedActorProfile = await SqlitePriority.ColumnExistsAsync(connection, "Actors", "HeightCm", transaction: tx as SqliteTransaction);
+        bool hasExtended0043 = await SqlitePriority.ColumnExistsAsync(connection, "Actors", "Measurements", transaction: tx as SqliteTransaction);
         foreach (long sourceId in sources) {
             if (sourceId == targetId) continue;
             // Coalesce non-empty bio fields from source actor into blank target fields before deletion.
-            string bioSql = hasExtendedActorProfile
+            string extra0043Sql = hasExtended0043
                 ? """
+                         , Measurements = COALESCE(NULLIF(trim(Measurements),''), (SELECT NULLIF(trim(Measurements),'') FROM Actors WHERE Id=$source)),
+                         BloodType = COALESCE(NULLIF(trim(BloodType),''), (SELECT NULLIF(trim(BloodType),'') FROM Actors WHERE Id=$source)),
+                         DebutDate = COALESCE(NULLIF(trim(DebutDate),''), (SELECT NULLIF(trim(DebutDate),'') FROM Actors WHERE Id=$source)),
+                         SourceUrl = COALESCE(NULLIF(trim(SourceUrl),''), (SELECT NULLIF(trim(SourceUrl),'') FROM Actors WHERE Id=$source))
+                  """
+                : "";
+            string bioSql = hasExtendedActorProfile
+                ? $"""
                   UPDATE Actors
                      SET Gender = COALESCE(Gender, (SELECT Gender FROM Actors WHERE Id=$source)),
                          BirthDate = COALESCE(NULLIF(trim(BirthDate),''), (SELECT NULLIF(trim(BirthDate),'') FROM Actors WHERE Id=$source)),
@@ -406,7 +415,7 @@ public sealed class ActorCatalogService(string databasePath)
                          ActivityPeriod = COALESCE(NULLIF(trim(ActivityPeriod),''), (SELECT NULLIF(trim(ActivityPeriod),'') FROM Actors WHERE Id=$source)),
                          Description = COALESCE(NULLIF(trim(Description),''), (SELECT NULLIF(trim(Description),'') FROM Actors WHERE Id=$source)),
                          ProfileFieldSourcesJson = COALESCE(NULLIF(trim(ProfileFieldSourcesJson),''), (SELECT NULLIF(trim(ProfileFieldSourcesJson),'') FROM Actors WHERE Id=$source)),
-                         UpdatedAt = $at
+                         UpdatedAt = $at{extra0043Sql}
                    WHERE Id=$target
                   """
                 : """

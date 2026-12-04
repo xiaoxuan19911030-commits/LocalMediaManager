@@ -2,36 +2,95 @@ import AddAPhotoRoundedIcon from '@mui/icons-material/AddAPhotoRounded'
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
 import AutoFixHighRoundedIcon from '@mui/icons-material/AutoFixHighRounded'
 import BadgeRoundedIcon from '@mui/icons-material/BadgeRounded'
+import BloodtypeRoundedIcon from '@mui/icons-material/BloodtypeRounded'
 import CakeRoundedIcon from '@mui/icons-material/CakeRounded'
+import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import CollectionsRoundedIcon from '@mui/icons-material/CollectionsRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
+import EventAvailableRoundedIcon from '@mui/icons-material/EventAvailableRounded'
 import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded'
 import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
 import FitnessCenterRoundedIcon from '@mui/icons-material/FitnessCenterRounded'
 import LinkRoundedIcon from '@mui/icons-material/LinkRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
+import LockOpenRoundedIcon from '@mui/icons-material/LockOpenRounded'
+import LockRoundedIcon from '@mui/icons-material/LockRounded'
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
+import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
 import PlaceRoundedIcon from '@mui/icons-material/PlaceRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
-import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, IconButton, List, ListItemButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Snackbar, Stack, TextField, Tooltip, Typography } from '@mui/material'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import RestoreRoundedIcon from '@mui/icons-material/RestoreRounded'
+import StraightenRoundedIcon from '@mui/icons-material/StraightenRounded'
+import {
+  Alert,
+  Box,
+  Button,
+  Card,
+  CardActionArea,
+  CardContent,
+  Checkbox,
+  Chip,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Divider,
+  FormControlLabel,
+  IconButton,
+  InputAdornment,
+  Link as MuiLink,
+  List,
+  ListItemButton,
+  ListItemIcon,
+  ListItemText,
+  Menu,
+  MenuItem,
+  Paper,
+  Snackbar,
+  Stack,
+  TextField,
+  Tooltip,
+  Typography,
+} from '@mui/material'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import { MovieWall } from '@/components/workspace/MovieWall'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { SmartImage } from '@/components/SmartImage'
+import { MovieWall } from '@/components/workspace/MovieWall'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { bridge } from '@/services/bridge'
 import { chooseAndReplaceActorAvatar } from '@/services/imageReplacement'
 import { actorAvatarUrl, invalidateActorAvatar, invalidateImageResource, prefetchMovieImageTickets } from '@/services/imageResources'
-import type { ActorDetail, ActorProfileCandidate, MediaItem } from '@/types/media'
+import type { ActorCategory, ActorDetail, ActorProfileCandidate, ActorProfileFieldSource, MediaItem } from '@/types/media'
 import { copyTextToClipboard } from '@/utils/clipboard'
 
-const genderText = (value?: number) => value === 1 ? '男' : value === 2 ? '女' : value === 0 ? '未知' : '暂无'
+const CUP_OPTIONS = ['', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N'] as const
+const BLOOD_OPTIONS = ['', 'A', 'B', 'O', 'AB'] as const
+
+const FIELD_LABELS: Record<string, string> = {
+  Alias: '别名',
+  Gender: '性别',
+  BirthDate: '生日',
+  HeightCm: '身高',
+  Cup: '罩杯',
+  Measurements: '三围',
+  BloodType: '血型',
+  DebutDate: '出道日期',
+  BirthPlace: '出生地',
+  ActivityPeriod: '活动时期',
+  Description: '简介',
+  SourceUrl: '来源页',
+  Avatar: '头像',
+}
+
+const genderText = (value?: number) => value === 1 ? '男' : value === 2 ? '女' : value === 0 ? '未知' : ''
 const normalizeActorKey = (value: string) => value.normalize('NFKC').trim().toLocaleLowerCase().replace(/[\s_.\-·'’]+/g, '')
-const cleanAliasesForDisplay = (name?: string, alias?: string) => {
-  if (!alias?.trim()) return ''
+
+const splitAliases = (name?: string, alias?: string): string[] => {
+  if (!alias?.trim()) return []
   const primaryKey = name ? normalizeActorKey(name) : ''
   const seen = new Set<string>()
   const result: string[] = []
@@ -41,53 +100,380 @@ const cleanAliasesForDisplay = (name?: string, alias?: string) => {
     seen.add(key)
     result.push(part)
   }
-  return result.join(', ')
+  return result
 }
+
+const formatAgeLabel = (birthDate?: string): string | null => {
+  if (!birthDate?.trim()) return null
+  const match = birthDate.trim().match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (!match) return null
+  const y = Number(match[1])
+  const m = Number(match[2])
+  const d = Number(match[3])
+  const now = new Date()
+  let age = now.getFullYear() - y
+  if (now.getMonth() + 1 < m || (now.getMonth() + 1 === m && now.getDate() < d)) age -= 1
+  return age >= 0 && age <= 110 ? `${age}岁` : null
+}
+
+const parseMeasurementsTriplet = (raw?: string): { bust: string; waist: string; hip: string } => {
+  if (!raw?.trim()) return { bust: '', waist: '', hip: '' }
+  const bMatch = raw.match(/B\s*[:=]?\s*(\d{2,3})/i)
+  const wMatch = raw.match(/W\s*[:=]?\s*(\d{2,3})/i)
+  const hMatch = raw.match(/H\s*[:=]?\s*(\d{2,3})/i)
+  if (bMatch || wMatch || hMatch) {
+    return {
+      bust: bMatch?.[1] ?? '',
+      waist: wMatch?.[1] ?? '',
+      hip: hMatch?.[1] ?? '',
+    }
+  }
+  const nums = raw.match(/\d{2,3}/g)
+  if (nums && nums.length >= 3) {
+    return { bust: nums[0], waist: nums[1], hip: nums[2] }
+  }
+  return { bust: '', waist: '', hip: '' }
+}
+
+const formatMeasurementsString = (bust: string, waist: string, hip: string): string => {
+  const parts: string[] = []
+  if (bust.trim()) parts.push(`B${bust.trim()}`)
+  if (waist.trim()) parts.push(`W${waist.trim()}`)
+  if (hip.trim()) parts.push(`H${hip.trim()}`)
+  return parts.join(' / ')
+}
+
+const isSafeHttpUrl = (value?: string): boolean => {
+  if (!value?.trim()) return false
+  try {
+    const parsed = new URL(value.trim())
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+const translateFieldList = (items: string[]): string[] => {
+  const seen = new Set<string>()
+  const labels: string[] = []
+  for (const raw of items) {
+    const key = raw.split(':')[0]
+    const label = FIELD_LABELS[key] ?? key
+    if (!seen.has(label)) {
+      seen.add(label)
+      labels.push(label)
+    }
+  }
+  return labels
+}
+
+const fieldSourceEntry = (
+  sources: Record<string, ActorProfileFieldSource> | undefined,
+  field: string,
+): ActorProfileFieldSource | undefined => {
+  if (!sources) return undefined
+  if (sources[field]) return sources[field]
+  const target = field.toLowerCase()
+  for (const [k, v] of Object.entries(sources)) {
+    if (k.toLowerCase() === target) return v
+  }
+  return undefined
+}
+
+function FieldLockBadge({
+  field,
+  isEmpty,
+  sources,
+  lockOverrides,
+  onToggle,
+}: {
+  field: string
+  isEmpty: boolean
+  sources?: Record<string, ActorProfileFieldSource>
+  lockOverrides: Record<string, boolean>
+  onToggle: (field: string, nextLocked: boolean) => void
+}) {
+  if (isEmpty) {
+    return <Chip size="small" variant="outlined" label="空字段 · 允许补全" sx={{ height: 22, fontSize: '0.72rem', color: 'text.secondary' }}/>
+  }
+  const existing = fieldSourceEntry(sources, field)
+  const locked = field in lockOverrides ? lockOverrides[field] : Boolean(existing?.userEdited)
+  const sourceName = existing?.source && !existing.userEdited ? existing.source : (existing?.userEdited ? '手动锁定' : '已填写')
+
+  if (locked) {
+    return (
+      <Tooltip title="点击解除保护锁（允许下次联网补全更新此字段）">
+        <Chip
+          size="small"
+          color="primary"
+          variant="outlined"
+          icon={<LockRoundedIcon sx={{ fontSize: '14px !important' }}/>}
+          label="已手动锁定"
+          onClick={() => onToggle(field, false)}
+          sx={{ height: 22, fontSize: '0.72rem', cursor: 'pointer' }}
+        />
+      </Tooltip>
+    )
+  }
+
+  return (
+    <Tooltip title="点击锁定此字段以防刮削来源覆盖">
+      <Chip
+        size="small"
+        variant="outlined"
+        icon={<LockOpenRoundedIcon sx={{ fontSize: '14px !important' }}/>}
+        label={`来自 ${sourceName} · 可更新`}
+        onClick={() => onToggle(field, true)}
+        sx={{ height: 22, fontSize: '0.72rem', color: 'text.secondary', cursor: 'pointer' }}
+      />
+    </Tooltip>
+  )
+}
+
+const EDIT_ALIAS_COLLAPSE_LIMIT = 10
 
 function ActorEditDialog({
   actor,
   open,
+  avatarUrl,
+  avatarVersion,
+  uploadingAvatar,
+  completing,
+  linkingMatched,
+  onUploadAvatar,
+  onOpenCoverPicker,
+  onRefreshAvatar,
+  onScanMatched,
   onClose,
   onSaved,
   onError,
 }: {
   actor?: ActorDetail
   open: boolean
+  avatarUrl: string
+  avatarVersion: number
+  uploadingAvatar: boolean
+  completing: boolean
+  linkingMatched: boolean
+  onUploadAvatar: () => Promise<void>
+  onOpenCoverPicker: () => Promise<void>
+  onRefreshAvatar: () => Promise<void>
+  onScanMatched: () => Promise<void>
   onClose: () => void
   onSaved: (updated: ActorDetail, linkedMessage?: string, linkedCount?: number) => void
   onError: (message: string) => void
 }) {
   const [editName, setEditName] = useState('')
-  const [editAlias, setEditAlias] = useState('')
+  const [editAliases, setEditAliases] = useState<string[]>([])
+  const [editAliasesExpanded, setEditAliasesExpanded] = useState(false)
+  const [aliasDraft, setAliasDraft] = useState('')
   const [editGender, setEditGender] = useState('')
   const [editBirthDate, setEditBirthDate] = useState('')
+  const [editHeightCm, setEditHeightCm] = useState('')
+  const [editCup, setEditCup] = useState('')
+  const [editBust, setEditBust] = useState('')
+  const [editWaist, setEditWaist] = useState('')
+  const [editHip, setEditHip] = useState('')
+  const [editBloodType, setEditBloodType] = useState('')
+  const [editDebutDate, setEditDebutDate] = useState('')
+  const [editBirthPlace, setEditBirthPlace] = useState('')
+  const [editActivityPeriod, setEditActivityPeriod] = useState('')
+  const [editSourceUrl, setEditSourceUrl] = useState('')
   const [editDescription, setEditDescription] = useState('')
+  const [editCategoryId, setEditCategoryId] = useState('')
+  const [categories, setCategories] = useState<ActorCategory[]>([])
+  const [lockOverrides, setLockOverrides] = useState<Record<string, boolean>>({})
   const [autoLinkMatched, setAutoLinkMatched] = useState(false)
   const [savingEdit, setSavingEdit] = useState(false)
+  const [localError, setLocalError] = useState('')
+  const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false)
+
+  const populateFromActor = (source: ActorDetail) => {
+    setEditName(source.name)
+    setEditAliases(splitAliases(source.name, source.alias))
+    setEditAliasesExpanded(false)
+    setAliasDraft('')
+    setEditGender(source.gender === undefined || source.gender === null ? '' : String(source.gender))
+    setEditBirthDate(source.birthDate?.slice(0, 10) || '')
+    setEditHeightCm(source.heightCm ? String(source.heightCm) : '')
+    setEditCup(source.cup?.trim().toUpperCase() || '')
+    const bwh = parseMeasurementsTriplet(source.measurements)
+    setEditBust(bwh.bust)
+    setEditWaist(bwh.waist)
+    setEditHip(bwh.hip)
+    setEditBloodType(source.bloodType?.trim().toUpperCase() || '')
+    setEditDebutDate(source.debutDate?.trim() || '')
+    setEditBirthPlace(source.birthPlace?.trim() || '')
+    setEditActivityPeriod(source.activityPeriod?.trim() || '')
+    setEditSourceUrl(source.sourceUrl?.trim() || '')
+    setEditDescription(source.description || '')
+    setEditCategoryId(source.categoryId ? String(source.categoryId) : '')
+    setLockOverrides({})
+    setAutoLinkMatched(false)
+    setLocalError('')
+  }
 
   useEffect(() => {
     if (!open || !actor) return
-    setEditName(actor.name)
-    setEditAlias(cleanAliasesForDisplay(actor.name, actor.alias))
-    setEditGender(actor.gender === undefined || actor.gender === null ? '' : String(actor.gender))
-    setEditBirthDate(actor.birthDate || '')
-    setEditDescription(actor.description || '')
-    setAutoLinkMatched(false)
+    populateFromActor(actor)
+    setLeaveConfirmOpen(false)
+    let active = true
+    bridge.actorGroups()
+      .then((groups) => { if (active) setCategories(groups) })
+      .catch(() => { /* Category move stays optional if groups fail to load */ })
+    return () => { active = false }
   }, [actor, open])
 
+  const composedMeasurements = useMemo(
+    () => formatMeasurementsString(editBust, editWaist, editHip),
+    [editBust, editWaist, editHip],
+  )
+
+  const dirtyFields = useMemo(() => {
+    if (!actor) return [] as string[]
+    const changed: string[] = []
+    if (editName.trim() !== actor.name.trim()) changed.push('姓名')
+    if (editAliases.join(', ') !== splitAliases(actor.name, actor.alias).join(', ')) changed.push('别名')
+    if (editGender !== (actor.gender === undefined || actor.gender === null ? '' : String(actor.gender))) changed.push('性别')
+    if (editBirthDate.trim() !== (actor.birthDate?.slice(0, 10) || '')) changed.push('生日')
+    if (editHeightCm.trim() !== (actor.heightCm ? String(actor.heightCm) : '')) changed.push('身高')
+    if (editCup !== (actor.cup?.trim().toUpperCase() || '')) changed.push('罩杯')
+    const origBwh = parseMeasurementsTriplet(actor.measurements)
+    if (composedMeasurements !== formatMeasurementsString(origBwh.bust, origBwh.waist, origBwh.hip)) changed.push('三围')
+    if (editBloodType !== (actor.bloodType?.trim().toUpperCase() || '')) changed.push('血型')
+    if (editDebutDate.trim() !== (actor.debutDate?.trim() || '')) changed.push('出道日期')
+    if (editBirthPlace.trim() !== (actor.birthPlace?.trim() || '')) changed.push('出生地')
+    if (editActivityPeriod.trim() !== (actor.activityPeriod?.trim() || '')) changed.push('活动时期')
+    if (editSourceUrl.trim() !== (actor.sourceUrl?.trim() || '')) changed.push('来源页')
+    if (editDescription.trim() !== (actor.description?.trim() || '')) changed.push('简介')
+    if (editCategoryId !== (actor.categoryId ? String(actor.categoryId) : '')) changed.push('所属分类')
+    if (Object.keys(lockOverrides).length > 0) changed.push('字段保护锁')
+    return changed
+  }, [
+    actor,
+    composedMeasurements,
+    editActivityPeriod,
+    editAliases,
+    editBirthDate,
+    editBirthPlace,
+    editBloodType,
+    editCategoryId,
+    editCup,
+    editDebutDate,
+    editDescription,
+    editGender,
+    editHeightCm,
+    editName,
+    editSourceUrl,
+    lockOverrides,
+  ])
+
+  const markEditedField = (field: string, isNowEmpty: boolean) => {
+    setLockOverrides(prev => {
+      if (isNowEmpty) {
+        return { ...prev, [field]: false }
+      }
+      return { ...prev, [field]: true }
+    })
+  }
+
+  const toggleLockOverride = (field: string, nextLocked: boolean) => {
+    setLockOverrides(prev => ({ ...prev, [field]: nextLocked }))
+  }
+
+  const addAliasFromDraft = () => {
+    const candidate = aliasDraft.trim()
+    if (!candidate) return
+    const next = splitAliases(editName, [...editAliases, candidate].join(', '))
+    setEditAliases(next)
+    if (next.length > EDIT_ALIAS_COLLAPSE_LIMIT) setEditAliasesExpanded(true)
+    setAliasDraft('')
+    markEditedField('Alias', next.length === 0)
+  }
+
+  const removeAliasAt = (index: number) => {
+    const next = editAliases.filter((_, idx) => idx !== index)
+    setEditAliases(next)
+    markEditedField('Alias', next.length === 0)
+  }
+
+  const handleCloseAttempt = () => {
+    if (savingEdit) return
+    if (dirtyFields.length > 0) {
+      setLeaveConfirmOpen(true)
+      return
+    }
+    onClose()
+  }
+
   const saveEdit = async () => {
-    if (!actor) return
+    if (!actor || savingEdit) return
     const name = editName.trim()
-    if (!name || savingEdit) return
+    if (!name) {
+      setLocalError('演员姓名不能为空。')
+      return
+    }
+    let parsedHeight: number | undefined
+    let clearHeightCm = false
+    if (editHeightCm.trim()) {
+      const h = Number(editHeightCm.trim())
+      if (!Number.isInteger(h) || h < 100 || h > 250) {
+        setLocalError('身高请填写 100 至 250 之间的整数 (cm)。')
+        return
+      }
+      parsedHeight = h
+    } else if (actor.heightCm) {
+      clearHeightCm = true
+    }
+
+    const anyBwh = Boolean(editBust.trim() || editWaist.trim() || editHip.trim())
+    if (anyBwh) {
+      for (const [label, raw] of [['胸围', editBust], ['腰围', editWaist], ['臀围', editHip]] as const) {
+        if (!raw.trim()) continue
+        const n = Number(raw.trim())
+        if (!Number.isInteger(n) || n < 40 || n > 200) {
+          setLocalError(`${label}请填写 40 至 200 之间的整数 (cm)。`)
+          return
+        }
+      }
+    }
+
+    if (editSourceUrl.trim() && !isSafeHttpUrl(editSourceUrl)) {
+      setLocalError('来源主页链接必须是有效的 http:// 或 https:// 网址。')
+      return
+    }
+
+    setLocalError('')
     setSavingEdit(true)
     try {
+      const unlockedFields = Object.entries(lockOverrides).filter(([, locked]) => !locked).map(([k]) => k)
+      const lockedFields = Object.entries(lockOverrides).filter(([, locked]) => locked).map(([k]) => k)
+
       await bridge.updateActor(actor.id, {
         name,
-        alias: editAlias,
+        alias: editAliases.join(', '),
         gender: editGender === '' ? undefined : Number(editGender),
-        birthDate: editBirthDate,
-        description: editDescription,
+        clearGender: editGender === '' && actor.gender !== undefined && actor.gender !== null,
+        birthDate: editBirthDate.trim(),
+        heightCm: parsedHeight,
+        clearHeightCm,
+        cup: editCup,
+        measurements: composedMeasurements,
+        bloodType: editBloodType,
+        debutDate: editDebutDate.trim(),
+        birthPlace: editBirthPlace.trim(),
+        activityPeriod: editActivityPeriod.trim(),
+        sourceUrl: editSourceUrl.trim(),
+        description: editDescription.trim(),
+        unlockedFields: unlockedFields.length > 0 ? unlockedFields : undefined,
+        lockedFields: lockedFields.length > 0 ? lockedFields : undefined,
       })
+
+      const origCat = actor.categoryId ? String(actor.categoryId) : ''
+      if (editCategoryId && editCategoryId !== origCat) {
+        await bridge.moveActorCategory(actor.id, Number(editCategoryId))
+      }
+
       let linkedMessage: string | undefined
       let linkedCount = 0
       if (autoLinkMatched) {
@@ -99,39 +485,544 @@ function ActorEditDialog({
       onClose()
       onSaved(refreshed, linkedMessage, linkedCount)
     } catch (reason) {
-      onError((reason as Error).message)
+      const msg = (reason as Error).message
+      setLocalError(msg)
+      onError(msg)
     } finally {
       setSavingEdit(false)
     }
   }
 
-  return <Dialog open={open} onClose={() => !savingEdit && onClose()} fullWidth maxWidth="sm">
-    <DialogTitle>编辑演员资料</DialogTitle>
-    <DialogContent dividers>
-      <Stack spacing={1.5} sx={{ pt: .5 }}>
-        <TextField autoFocus fullWidth label="名称" value={editName} onChange={(e) => setEditName(e.target.value)} />
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 130px 160px' }, gap: 1.5 }}>
-          <TextField label="别名" value={editAlias} onChange={(e) => setEditAlias(e.target.value)} />
-          <TextField select label="性别" value={editGender} onChange={(e) => setEditGender(e.target.value)}>
-            <MenuItem value="">未设置</MenuItem>
-            <MenuItem value="0">未知</MenuItem>
-            <MenuItem value="1">男</MenuItem>
-            <MenuItem value="2">女</MenuItem>
-          </TextField>
-          <TextField label="生日" type="date" value={editBirthDate.slice(0, 10)} onChange={(e) => setEditBirthDate(e.target.value)} slotProps={{ inputLabel: { shrink: true } }} />
-        </Box>
-        <TextField label="简介" multiline minRows={3} value={editDescription} onChange={(e) => setEditDescription(e.target.value)} />
-        <FormControlLabel
-          control={<Checkbox size="small" checked={autoLinkMatched} onChange={(e) => setAutoLinkMatched(e.target.checked)} />}
-          label={<Typography variant="body2">保存后自动扫描并关联库内匹配影片</Typography>}
-        />
-      </Stack>
-    </DialogContent>
-    <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}>
-      <Button onClick={onClose} disabled={savingEdit}>取消</Button>
-      <Button variant="contained" disabled={!editName.trim() || savingEdit} onClick={() => void saveEdit()}>{savingEdit ? '保存中…' : '保存'}</Button>
-    </DialogActions>
-  </Dialog>
+  const ageLabel = formatAgeLabel(editBirthDate)
+  const sources = actor?.fieldSources
+
+  return (
+    <>
+      <Dialog
+        open={open}
+        onClose={handleCloseAttempt}
+        fullWidth
+        maxWidth="lg"
+        slotProps={{
+          paper: {
+            sx: {
+              maxWidth: 1120,
+              width: { xs: 'calc(100% - 16px)', sm: 'calc(100% - 32px)' },
+              maxHeight: '90vh',
+            },
+          },
+        }}
+      >
+        <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1.5, py: 1.5 }}>
+          <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', minWidth: 0, flexWrap: 'wrap' }}>
+            <Typography variant="h6" noWrap sx={{ fontWeight: 750 }}>
+              编辑演员资料{actor ? ` · ${actor.name}` : ''}
+            </Typography>
+            <Chip
+              size="small"
+              color={dirtyFields.length > 0 ? 'primary' : 'default'}
+              variant={dirtyFields.length > 0 ? 'filled' : 'outlined'}
+              label={dirtyFields.length > 0 ? `${dirtyFields.length} 项未保存更改` : '无未保存更改'}
+            />
+          </Stack>
+          <IconButton size="small" aria-label="关闭编辑弹窗" disabled={savingEdit} onClick={handleCloseAttempt}>
+            <CloseRoundedIcon fontSize="small"/>
+          </IconButton>
+        </DialogTitle>
+
+        <DialogContent dividers sx={{ p: { xs: 1.75, sm: 2.5 } }}>
+          {localError && <Alert severity="error" onClose={() => setLocalError('')} sx={{ mb: 2 }}>{localError}</Alert>}
+
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '264px minmax(0, 1fr)' }, gap: 2.5, alignItems: 'start' }}>
+            {/* Left Column: Portrait Card + Avatar Actions + Category & Link */}
+            <Stack spacing={2}>
+              <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5 }}>
+                <Stack spacing={1.5} sx={{ alignItems: 'center' }}>
+                  <ResourceAvatar
+                    key={avatarVersion}
+                    variant="rounded"
+                    src={avatarUrl}
+                    alt={actor?.name || ''}
+                    sx={{
+                      width: 152,
+                      height: 194,
+                      borderRadius: 2.5,
+                      bgcolor: 'action.selected',
+                      color: 'text.secondary',
+                      border: 1,
+                      borderColor: 'divider',
+                      fontSize: 44,
+                      fontWeight: 800,
+                    }}
+                  >
+                    {(editName || actor?.name || '?').slice(0, 1)}
+                  </ResourceAvatar>
+                  {actor?.avatarFetchReason && (
+                    <Typography variant="caption" color="text.secondary" sx={{ textAlign: 'center', lineHeight: 1.45 }}>
+                      {actor.avatarFetchReason}
+                    </Typography>
+                  )}
+                  <Stack spacing={0.85} sx={{ width: '100%' }}>
+                    <Button fullWidth size="small" variant="outlined" startIcon={<AddAPhotoRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void onUploadAvatar()}>
+                      {uploadingAvatar ? '上传中…' : '上传本地图片…'}
+                    </Button>
+                    <Button fullWidth size="small" variant="outlined" startIcon={<CollectionsRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void onOpenCoverPicker()}>
+                      从关联作品选封面
+                    </Button>
+                    <Button fullWidth size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={uploadingAvatar || completing || !actor} onClick={() => void onRefreshAvatar()}>
+                      重新联网拉取头像
+                    </Button>
+                  </Stack>
+                </Stack>
+              </Paper>
+
+              <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5 }}>
+                <Stack spacing={1.25}>
+                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
+                    分类与影片关联
+                  </Typography>
+                  <TextField
+                    select
+                    size="small"
+                    fullWidth
+                    label="所属演员分类"
+                    value={editCategoryId}
+                    onChange={(e) => setEditCategoryId(e.target.value)}
+                    disabled={categories.length === 0}
+                  >
+                    {!actor?.categoryId && <MenuItem value="">保持当前默认来源</MenuItem>}
+                    {categories.map((cat) => (
+                      <MenuItem key={cat.id} value={String(cat.id)}>
+                        {cat.name}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                  <FormControlLabel
+                    control={<Checkbox size="small" checked={autoLinkMatched} onChange={(e) => setAutoLinkMatched(e.target.checked)}/>}
+                    label={<Typography variant="caption" color="text.secondary">保存后自动扫描并关联库内匹配影片</Typography>}
+                    sx={{ m: 0 }}
+                  />
+                  <Button fullWidth size="small" variant="outlined" startIcon={<LinkRoundedIcon/>} disabled={linkingMatched || !actor} onClick={() => void onScanMatched()}>
+                    {linkingMatched ? '扫描关联中…' : '立即扫描关联影片'}
+                  </Button>
+                </Stack>
+              </Paper>
+            </Stack>
+
+            {/* Right Column: Sectioned Full Profile Form */}
+            <Stack spacing={2}>
+              {/* Section 1: Basic Identity */}
+              <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5 }}>
+                <Stack spacing={1.75}>
+                  <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 750 }}>1. 基础身份</Typography>
+                    <Typography variant="caption" color="text.secondary">仅实际改动的非空字段会锁定；清空即自动解锁</Typography>
+                  </Stack>
+
+                  <TextField
+                    autoFocus
+                    fullWidth
+                    size="small"
+                    required
+                    label="演员姓名"
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                  />
+
+                  <Stack spacing={0.75}>
+                    <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
+                        {`别名 / 曾用名${editAliases.length > 0 ? ` (${editAliases.length})` : ''}`}
+                      </Typography>
+                      <FieldLockBadge field="Alias" isEmpty={editAliases.length === 0} sources={sources} lockOverrides={lockOverrides} onToggle={toggleLockOverride}/>
+                    </Stack>
+                    <Paper variant="outlined" sx={{ p: 1, borderRadius: 2 }}>
+                      {editAliases.length > 0 && (
+                        <Box sx={editAliasesExpanded ? { maxHeight: 220, overflowY: 'auto', mb: 0.75, pr: 0.5 } : { mb: 0.75 }}>
+                          <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                            {(editAliasesExpanded || editAliases.length <= EDIT_ALIAS_COLLAPSE_LIMIT ? editAliases : editAliases.slice(0, EDIT_ALIAS_COLLAPSE_LIMIT)).map((tag, index) => (
+                              <Tooltip key={`${tag}-${index}`} title={tag} enterDelay={300}>
+                                <Chip
+                                  size="small"
+                                  label={tag}
+                                  onDelete={() => removeAliasAt(index)}
+                                  sx={{
+                                    maxWidth: 240,
+                                    '& .MuiChip-label': {
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                      whiteSpace: 'nowrap',
+                                    },
+                                  }}
+                                />
+                              </Tooltip>
+                            ))}
+                            {editAliases.length > EDIT_ALIAS_COLLAPSE_LIMIT && (
+                              <Tooltip title={editAliasesExpanded ? '收起别名列表' : `展开全部 ${editAliases.length} 个别名`}>
+                                <Chip
+                                  clickable
+                                  size="small"
+                                  color="primary"
+                                  variant="outlined"
+                                  icon={editAliasesExpanded ? <ExpandLessRoundedIcon sx={{ fontSize: 16 }}/> : <ExpandMoreRoundedIcon sx={{ fontSize: 16 }}/>}
+                                  label={editAliasesExpanded ? '收起' : `+${editAliases.length - EDIT_ALIAS_COLLAPSE_LIMIT} 展开全部`}
+                                  onClick={() => setEditAliasesExpanded(value => !value)}
+                                  sx={{ fontWeight: 700 }}
+                                />
+                              </Tooltip>
+                            )}
+                          </Stack>
+                        </Box>
+                      )}
+                      <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                        <TextField
+                          variant="standard"
+                          size="small"
+                          placeholder="输入别名按 Enter 添加…"
+                          value={aliasDraft}
+                          onChange={(e) => setAliasDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              addAliasFromDraft()
+                            }
+                          }}
+                          slotProps={{ input: { disableUnderline: true } }}
+                          sx={{ flex: '1 1 160px', minWidth: 140, px: 0.5 }}
+                        />
+                        {aliasDraft.trim() && (
+                          <Button size="small" variant="outlined" onClick={addAliasFromDraft}>添加</Button>
+                        )}
+                      </Stack>
+                    </Paper>
+                  </Stack>
+
+                  <Stack spacing={0.75}>
+                    <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>性别</Typography>
+                      <FieldLockBadge field="Gender" isEmpty={!editGender} sources={sources} lockOverrides={lockOverrides} onToggle={toggleLockOverride}/>
+                    </Stack>
+                    <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 1 }}>
+                      {[
+                        { value: '', label: '未设置' },
+                        { value: '2', label: '女' },
+                        { value: '1', label: '男' },
+                        { value: '0', label: '未知' },
+                      ].map((opt) => (
+                        <Button
+                          key={opt.label}
+                          size="small"
+                          variant={editGender === opt.value ? 'contained' : 'outlined'}
+                          color={editGender === opt.value ? 'primary' : 'inherit'}
+                          onClick={() => {
+                            setEditGender(opt.value)
+                            markEditedField('Gender', !opt.value)
+                          }}
+                        >
+                          {opt.label}
+                        </Button>
+                      ))}
+                    </Box>
+                  </Stack>
+                </Stack>
+              </Paper>
+
+              {/* Section 2: Personal Archive (All Extended Fields) */}
+              <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5 }}>
+                <Stack spacing={1.75}>
+                  <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 750 }}>2. 个人档案与身材参数</Typography>
+                    <Typography variant="caption" color="text.secondary">点击字段右上角锁徽章可单独锁定或解锁</Typography>
+                  </Stack>
+
+                  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1.75 }}>
+                    <Stack spacing={0.75}>
+                      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>出生日期</Typography>
+                        <FieldLockBadge field="BirthDate" isEmpty={!editBirthDate.trim()} sources={sources} lockOverrides={lockOverrides} onToggle={toggleLockOverride}/>
+                      </Stack>
+                      <TextField
+                        size="small"
+                        type="date"
+                        value={editBirthDate.slice(0, 10)}
+                        onChange={(e) => {
+                          setEditBirthDate(e.target.value)
+                          markEditedField('BirthDate', !e.target.value.trim())
+                        }}
+                        helperText={ageLabel ? `当前约 ${ageLabel}` : '可选，支持手动清空'}
+                      />
+                    </Stack>
+
+                    <Stack spacing={0.75}>
+                      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>出道日期</Typography>
+                        <FieldLockBadge field="DebutDate" isEmpty={!editDebutDate.trim()} sources={sources} lockOverrides={lockOverrides} onToggle={toggleLockOverride}/>
+                      </Stack>
+                      <TextField
+                        size="small"
+                        placeholder="如 2021-06-10 或 2021-06"
+                        value={editDebutDate}
+                        onChange={(e) => {
+                          setEditDebutDate(e.target.value)
+                          markEditedField('DebutDate', !e.target.value.trim())
+                        }}
+                        helperText="支持 YYYY、YYYY-MM 或 YYYY-MM-DD"
+                      />
+                    </Stack>
+
+                    <Stack spacing={0.75}>
+                      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>身高 (cm)</Typography>
+                        <FieldLockBadge field="HeightCm" isEmpty={!editHeightCm.trim()} sources={sources} lockOverrides={lockOverrides} onToggle={toggleLockOverride}/>
+                      </Stack>
+                      <TextField
+                        size="small"
+                        type="number"
+                        placeholder="例如 157"
+                        value={editHeightCm}
+                        onChange={(e) => {
+                          setEditHeightCm(e.target.value)
+                          markEditedField('HeightCm', !e.target.value.trim())
+                        }}
+                        slotProps={{ htmlInput: { min: 100, max: 250 } }}
+                      />
+                    </Stack>
+
+                    <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 1.25 }}>
+                      <Stack spacing={0.75}>
+                        <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                          <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>罩杯</Typography>
+                          <FieldLockBadge field="Cup" isEmpty={!editCup} sources={sources} lockOverrides={lockOverrides} onToggle={toggleLockOverride}/>
+                        </Stack>
+                        <TextField
+                          select
+                          size="small"
+                          value={editCup}
+                          onChange={(e) => {
+                            setEditCup(e.target.value)
+                            markEditedField('Cup', !e.target.value)
+                          }}
+                        >
+                          {CUP_OPTIONS.map((cup) => (
+                            <MenuItem key={cup || 'empty'} value={cup}>{cup ? `${cup} 罩杯` : '未设置'}</MenuItem>
+                          ))}
+                        </TextField>
+                      </Stack>
+
+                      <Stack spacing={0.75}>
+                        <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                          <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>血型</Typography>
+                          <FieldLockBadge field="BloodType" isEmpty={!editBloodType} sources={sources} lockOverrides={lockOverrides} onToggle={toggleLockOverride}/>
+                        </Stack>
+                        <TextField
+                          select
+                          size="small"
+                          value={editBloodType}
+                          onChange={(e) => {
+                            setEditBloodType(e.target.value)
+                            markEditedField('BloodType', !e.target.value)
+                          }}
+                        >
+                          {BLOOD_OPTIONS.map((blood) => (
+                            <MenuItem key={blood || 'empty'} value={blood}>{blood ? `${blood}型` : '未设置'}</MenuItem>
+                          ))}
+                        </TextField>
+                      </Stack>
+                    </Box>
+
+                    {/* Three Measurements B / W / H */}
+                    <Stack spacing={0.75} sx={{ gridColumn: { sm: '1 / -1' } }}>
+                      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>三围 (cm)</Typography>
+                        <FieldLockBadge field="Measurements" isEmpty={!composedMeasurements} sources={sources} lockOverrides={lockOverrides} onToggle={toggleLockOverride}/>
+                      </Stack>
+                      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 1.25 }}>
+                        <TextField
+                          size="small"
+                          type="number"
+                          placeholder="胸围"
+                          value={editBust}
+                          onChange={(e) => {
+                            setEditBust(e.target.value)
+                            markEditedField('Measurements', !(e.target.value.trim() || editWaist.trim() || editHip.trim()))
+                          }}
+                          slotProps={{
+                            htmlInput: { min: 40, max: 200 },
+                            input: { startAdornment: <InputAdornment position="start"><Typography variant="caption" color="primary" sx={{ fontWeight: 800 }}>B</Typography></InputAdornment> },
+                          }}
+                        />
+                        <TextField
+                          size="small"
+                          type="number"
+                          placeholder="腰围"
+                          value={editWaist}
+                          onChange={(e) => {
+                            setEditWaist(e.target.value)
+                            markEditedField('Measurements', !(editBust.trim() || e.target.value.trim() || editHip.trim()))
+                          }}
+                          slotProps={{
+                            htmlInput: { min: 40, max: 200 },
+                            input: { startAdornment: <InputAdornment position="start"><Typography variant="caption" color="primary" sx={{ fontWeight: 800 }}>W</Typography></InputAdornment> },
+                          }}
+                        />
+                        <TextField
+                          size="small"
+                          type="number"
+                          placeholder="臀围"
+                          value={editHip}
+                          onChange={(e) => {
+                            setEditHip(e.target.value)
+                            markEditedField('Measurements', !(editBust.trim() || editWaist.trim() || e.target.value.trim()))
+                          }}
+                          slotProps={{
+                            htmlInput: { min: 40, max: 200 },
+                            input: { startAdornment: <InputAdornment position="start"><Typography variant="caption" color="primary" sx={{ fontWeight: 800 }}>H</Typography></InputAdornment> },
+                          }}
+                        />
+                      </Box>
+                      <Typography variant="caption" color="text.secondary">
+                        {composedMeasurements ? `将保存为：${composedMeasurements}` : '三项留空时不显示三围标签'}
+                      </Typography>
+                    </Stack>
+
+                    <Stack spacing={0.75}>
+                      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>出生地</Typography>
+                        <FieldLockBadge field="BirthPlace" isEmpty={!editBirthPlace.trim()} sources={sources} lockOverrides={lockOverrides} onToggle={toggleLockOverride}/>
+                      </Stack>
+                      <TextField
+                        size="small"
+                        placeholder="如 日本・兵庫県"
+                        value={editBirthPlace}
+                        onChange={(e) => {
+                          setEditBirthPlace(e.target.value)
+                          markEditedField('BirthPlace', !e.target.value.trim())
+                        }}
+                      />
+                    </Stack>
+
+                    <Stack spacing={0.75}>
+                      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>活动时期</Typography>
+                        <FieldLockBadge field="ActivityPeriod" isEmpty={!editActivityPeriod.trim()} sources={sources} lockOverrides={lockOverrides} onToggle={toggleLockOverride}/>
+                      </Stack>
+                      <TextField
+                        size="small"
+                        placeholder="如 2021–至今"
+                        value={editActivityPeriod}
+                        onChange={(e) => {
+                          setEditActivityPeriod(e.target.value)
+                          markEditedField('ActivityPeriod', !e.target.value.trim())
+                        }}
+                      />
+                    </Stack>
+
+                    <Stack spacing={0.75} sx={{ gridColumn: { sm: '1 / -1' } }}>
+                      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>来源主页链接</Typography>
+                        <FieldLockBadge field="SourceUrl" isEmpty={!editSourceUrl.trim()} sources={sources} lockOverrides={lockOverrides} onToggle={toggleLockOverride}/>
+                      </Stack>
+                      <TextField
+                        size="small"
+                        placeholder="https://..."
+                        value={editSourceUrl}
+                        onChange={(e) => {
+                          setEditSourceUrl(e.target.value)
+                          markEditedField('SourceUrl', !e.target.value.trim())
+                        }}
+                        slotProps={{
+                          input: {
+                            endAdornment: isSafeHttpUrl(editSourceUrl) ? (
+                              <InputAdornment position="end">
+                                <IconButton
+                                  size="small"
+                                  component="a"
+                                  href={editSourceUrl.trim()}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  aria-label="打开来源主页"
+                                >
+                                  <OpenInNewRoundedIcon fontSize="small"/>
+                                </IconButton>
+                              </InputAdornment>
+                            ) : undefined,
+                          },
+                        }}
+                      />
+                    </Stack>
+                  </Box>
+                </Stack>
+              </Paper>
+
+              {/* Section 3: Biography */}
+              <Paper variant="outlined" sx={{ p: 2, borderRadius: 2.5 }}>
+                <Stack spacing={1.25}>
+                  <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                    <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 750 }}>3. 演员简介</Typography>
+                      <Typography variant="caption" color="text.secondary">{editDescription.length} 字</Typography>
+                    </Stack>
+                    <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                      <FieldLockBadge field="Description" isEmpty={!editDescription.trim()} sources={sources} lockOverrides={lockOverrides} onToggle={toggleLockOverride}/>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        disabled={!editDescription.trim()}
+                        onClick={() => setEditDescription(v => v.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim())}
+                      >
+                        清理多余空行
+                      </Button>
+                    </Stack>
+                  </Stack>
+                  <TextField
+                    fullWidth
+                    multiline
+                    minRows={5}
+                    placeholder="输入或粘贴演员简介…"
+                    value={editDescription}
+                    onChange={(e) => {
+                      setEditDescription(e.target.value)
+                      markEditedField('Description', !e.target.value.trim())
+                    }}
+                  />
+                </Stack>
+              </Paper>
+            </Stack>
+          </Box>
+        </DialogContent>
+
+        <DialogActions sx={{ px: 2.5, py: 1.5, justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
+          <Typography variant="caption" color="text.secondary">
+            {dirtyFields.length > 0 ? `已修改 ${dirtyFields.length} 项：${dirtyFields.join('、')}` : '提示：空白字段不会锁定，联网补全可自动补充'}
+          </Typography>
+          <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap' }}>
+            {dirtyFields.length > 0 && actor && (
+              <Button startIcon={<RestoreRoundedIcon/>} disabled={savingEdit} onClick={() => populateFromActor(actor)}>
+                还原
+              </Button>
+            )}
+            <Button onClick={handleCloseAttempt} disabled={savingEdit}>取消</Button>
+            <Button variant="contained" disabled={!editName.trim() || savingEdit} onClick={() => void saveEdit()}>
+              {savingEdit ? '保存中…' : '保存资料'}
+            </Button>
+          </Stack>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={leaveConfirmOpen} onClose={() => setLeaveConfirmOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle>有未保存的编辑内容</DialogTitle>
+        <DialogContent>
+          <Typography variant="body2" color="text.secondary">
+            当前还有 {dirtyFields.length} 项修改未保存（{dirtyFields.join('、')}），确认放弃改动并关闭吗？
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setLeaveConfirmOpen(false)}>继续编辑</Button>
+          <Button color="error" variant="contained" onClick={() => { setLeaveConfirmOpen(false); onClose() }}>放弃改动并关闭</Button>
+        </DialogActions>
+      </Dialog>
+    </>
+  )
 }
 
 export default function ActorDetailPage() {
@@ -145,6 +1036,7 @@ export default function ActorDetailPage() {
   const [completing, setCompleting] = useState(false)
   const [completionMessage, setCompletionMessage] = useState('')
   const [completionTone, setCompletionTone] = useState<'info' | 'warning' | 'error'>('info')
+  const [hasActionableConflict, setHasActionableConflict] = useState(false)
   const [avatarVersion, setAvatarVersion] = useState(0)
   const [candidateDialog, setCandidateDialog] = useState<ActorProfileCandidate[]>()
   const [editOpen, setEditOpen] = useState(false)
@@ -155,8 +1047,12 @@ export default function ActorDetailPage() {
   const [coverPickerLoading, setCoverPickerLoading] = useState(false)
   const [coverCandidates, setCoverCandidates] = useState<MediaItem[]>([])
   const { isMobile } = useMobileLayout()
-  const [mobileMoreAnchor, setMobileMoreAnchor] = useState<HTMLElement | null>(null)
-  const [mobileInfoOpen, setMobileInfoOpen] = useState(false)
+  const [moreMenuAnchor, setMoreMenuAnchor] = useState<HTMLElement | null>(null)
+  const [avatarMenuAnchor, setAvatarMenuAnchor] = useState<HTMLElement | null>(null)
+  const [aliasesExpanded, setAliasesExpanded] = useState(false)
+  const [bioExpanded, setBioExpanded] = useState(false)
+  const [bioOverflowing, setBioOverflowing] = useState(false)
+  const bioRef = useRef<HTMLDivElement | null>(null)
   const [wallReloadSignal, setWallReloadSignal] = useState(0)
   const loadSeq = useRef(0)
 
@@ -183,9 +1079,14 @@ export default function ActorDetailPage() {
 
   useEffect(() => {
     setEditOpen(false)
-    setMobileInfoOpen(false)
+    setAliasesExpanded(false)
+    setBioExpanded(false)
+    setBioOverflowing(false)
     setCandidateDialog(undefined)
     setCoverPickerOpen(false)
+    setMoreMenuAnchor(null)
+    setAvatarMenuAnchor(null)
+    setHasActionableConflict(false)
     if (!validActorId) {
       setError('演员不存在。')
       setLoading(false)
@@ -201,17 +1102,47 @@ export default function ActorDetailPage() {
     return () => { loadSeq.current += 1 }
   }, [actorId, validActorId])
 
-  const fields = useMemo(() => {
+  useLayoutEffect(() => {
+    const el = bioRef.current
+    if (!el) {
+      setBioOverflowing(false)
+      return
+    }
+    const checkOverflow = () => {
+      if (bioExpanded) {
+        setBioOverflowing(true)
+        return
+      }
+      setBioOverflowing(el.scrollHeight > el.clientHeight + 2)
+    }
+    checkOverflow()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(checkOverflow)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [actor?.description, bioExpanded, isMobile])
+
+  const aliases = useMemo(() => (actor ? splitAliases(actor.name, actor.alias) : []), [actor])
+  const aliasCollapseLimit = isMobile ? 4 : 6
+  const hasHiddenAliases = aliases.length > aliasCollapseLimit
+  const visibleAliases = aliasesExpanded || !hasHiddenAliases ? aliases : aliases.slice(0, aliasCollapseLimit)
+  const hiddenAliasCount = aliases.length - visibleAliases.length
+
+  const attributes = useMemo(() => {
     if (!actor) return []
-    const displayAlias = cleanAliasesForDisplay(actor.name, actor.alias)
+    const birthRaw = actor.birthDate?.slice(0, 10) || ''
+    const ageLabel = formatAgeLabel(birthRaw)
+    const birthValue = birthRaw ? (ageLabel ? `${birthRaw} (${ageLabel})` : birthRaw) : ''
     const all = [
-      { label: '别名', value: displayAlias, icon: <BadgeRoundedIcon fontSize="small"/>, hasValue: Boolean(displayAlias) },
-      { label: '生日', value: actor.birthDate?.slice(0, 10) || '', icon: <CakeRoundedIcon fontSize="small"/>, hasValue: Boolean(actor.birthDate?.trim()) },
-      { label: '身高', value: actor.heightCm ? `${actor.heightCm} cm` : '', icon: <FitnessCenterRoundedIcon fontSize="small"/>, hasValue: Boolean(actor.heightCm) },
-      { label: '罩杯', value: actor.cup?.trim() || '', icon: <LocalOfferRoundedIcon fontSize="small"/>, hasValue: Boolean(actor.cup?.trim()) },
-      { label: '出生地', value: actor.birthPlace?.trim() || '', icon: <PlaceRoundedIcon fontSize="small"/>, hasValue: Boolean(actor.birthPlace?.trim()) },
-      { label: '性别', value: genderText(actor.gender), icon: <BadgeRoundedIcon fontSize="small"/>, hasValue: actor.gender === 1 || actor.gender === 2 },
-      { label: '活动时期', value: actor.activityPeriod?.trim() || '', icon: <BadgeRoundedIcon fontSize="small"/>, hasValue: Boolean(actor.activityPeriod?.trim()) },
+      { label: '生日', value: birthValue, icon: <CakeRoundedIcon sx={{ fontSize: 16 }}/>, hasValue: Boolean(birthRaw) },
+      { label: '身高', value: actor.heightCm ? `${actor.heightCm} cm` : '', icon: <FitnessCenterRoundedIcon sx={{ fontSize: 16 }}/>, hasValue: Boolean(actor.heightCm) },
+      { label: '罩杯', value: actor.cup?.trim() || '', icon: <LocalOfferRoundedIcon sx={{ fontSize: 16 }}/>, hasValue: Boolean(actor.cup?.trim()) },
+      { label: '三围', value: actor.measurements?.trim() || '', icon: <StraightenRoundedIcon sx={{ fontSize: 16 }}/>, hasValue: Boolean(actor.measurements?.trim()) },
+      { label: '血型', value: actor.bloodType?.trim() ? `${actor.bloodType.trim()}型` : '', icon: <BloodtypeRoundedIcon sx={{ fontSize: 16 }}/>, hasValue: Boolean(actor.bloodType?.trim()) },
+      { label: '出道', value: actor.debutDate?.trim() || '', icon: <EventAvailableRoundedIcon sx={{ fontSize: 16 }}/>, hasValue: Boolean(actor.debutDate?.trim()) },
+      { label: '出生地', value: actor.birthPlace?.trim() || '', icon: <PlaceRoundedIcon sx={{ fontSize: 16 }}/>, hasValue: Boolean(actor.birthPlace?.trim()) },
+      { label: '性别', value: genderText(actor.gender), icon: <BadgeRoundedIcon sx={{ fontSize: 16 }}/>, hasValue: actor.gender === 1 || actor.gender === 2 },
+      { label: '活动时期', value: actor.activityPeriod?.trim() || '', icon: <BadgeRoundedIcon sx={{ fontSize: 16 }}/>, hasValue: Boolean(actor.activityPeriod?.trim()) },
     ]
     return all.filter(item => item.hasValue)
   }, [actor])
@@ -239,6 +1170,7 @@ export default function ActorDetailPage() {
     if (!actor || uploadingAvatar) return
     setUploadingAvatar(true)
     setCompletionMessage('')
+    setHasActionableConflict(false)
     try {
       const result = await chooseAndReplaceActorAvatar(actor.id)
       if (!result) return
@@ -287,6 +1219,7 @@ export default function ActorDetailPage() {
       invalidateActorAvatar(actor.id)
       setAvatarVersion(value => value + 1)
       setCoverPickerOpen(false)
+      setHasActionableConflict(false)
       setCompletionTone('info')
       setCompletionMessage(result.message)
       setNotice('已将所选作品封面设为头像')
@@ -302,6 +1235,7 @@ export default function ActorDetailPage() {
     if (!actor || linkingMatched) return
     setLinkingMatched(true)
     setCompletionMessage('')
+    setHasActionableConflict(false)
     setCompletionTone('info')
     try {
       const result = await bridge.linkActorMatchedMovies(actor.id)
@@ -320,14 +1254,26 @@ export default function ActorDetailPage() {
     if (!actor) return
     setCandidateDialog(undefined)
     setCompleting(true)
+    setHasActionableConflict(false)
     try {
       const result = await bridge.applyActorProfile(actor.id, candidate)
       invalidateImageResource({ type: 'actor', id: actor.id, path: `/api/actors/${actor.id}/image?variant=thumbnail` })
       invalidateActorAvatar(actor.id)
       setAvatarVersion(value => value + 1)
-      const message = result.updatedFields.length
-        ? `已补充：${result.updatedFields.join('、')}`
-        : result.conflicts.length ? '已有资料受到保护，检测到来源冲突。' : '没有需要补充的字段。'
+      const updatedLabels = translateFieldList(result.updatedFields)
+      const conflictLabels = translateFieldList(result.conflicts)
+      let message: string
+      if (updatedLabels.length > 0 && conflictLabels.length > 0) {
+        message = `已补充：${updatedLabels.join('、')}；以下已有字段检测到来源值不同（已保留原值）：${conflictLabels.join('、')}。`
+        setHasActionableConflict(true)
+      } else if (updatedLabels.length > 0) {
+        message = `已补充：${updatedLabels.join('、')}`
+      } else if (conflictLabels.length > 0) {
+        message = `已有资料受到保护，检测到来源值不同：${conflictLabels.join('、')}。`
+        setHasActionableConflict(true)
+      } else {
+        message = '没有需要补充的字段。'
+      }
       setCompletionTone('info')
       setCompletionMessage(message)
       try { setActor(await bridge.actor(actor.id)) }
@@ -344,6 +1290,7 @@ export default function ActorDetailPage() {
     if (!actor || completing) return
     setCompleting(true)
     setCompletionMessage('')
+    setHasActionableConflict(false)
     setCompletionTone('info')
     try {
       const preview = await bridge.actorProfilePreview(actor.id)
@@ -369,6 +1316,7 @@ export default function ActorDetailPage() {
     if (!actor || uploadingAvatar || completing) return
     setUploadingAvatar(true)
     setCompletionMessage('')
+    setHasActionableConflict(false)
     try {
       const result = await bridge.refreshActorAvatar(actor.id)
       if (result.downloaded) {
@@ -389,249 +1337,378 @@ export default function ActorDetailPage() {
     }
   }
 
-  return <Stack spacing={isMobile ? 1 : 2.25}>
-    {isMobile ? (
-      <>
-        <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0 }}>
-          <Button size="small" variant="text" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)} sx={{ minWidth: 0, px: 0.5 }}>返回</Button>
-          <Box sx={{ flex: 1 }}/>
-          <IconButton size="small" aria-label="演员更多操作" onClick={(event) => setMobileMoreAnchor(event.currentTarget)}>
-            <MoreVertRoundedIcon/>
-          </IconButton>
-        </Stack>
-        <Menu anchorEl={mobileMoreAnchor} open={Boolean(mobileMoreAnchor)} onClose={() => setMobileMoreAnchor(null)}>
-          <MenuItem disabled={completing || !actor} onClick={() => { setMobileMoreAnchor(null); void completeProfile() }}>
-            <ListItemIcon sx={{ minWidth: 32 }}><AutoFixHighRoundedIcon fontSize="small"/></ListItemIcon>
-            <ListItemText primary={completing ? '正在检查来源…' : (isCustomActor ? '联网补全日系资料' : '补全缺失资料与头像')}/>
-          </MenuItem>
-          <MenuItem disabled={uploadingAvatar || !actor} onClick={() => { setMobileMoreAnchor(null); void uploadAvatar() }}>
-            <ListItemIcon sx={{ minWidth: 32 }}><AddAPhotoRoundedIcon fontSize="small"/></ListItemIcon>
-            <ListItemText primary={uploadingAvatar ? '上传中…' : '上传头像'}/>
-          </MenuItem>
-          <MenuItem disabled={uploadingAvatar || !actor} onClick={() => { setMobileMoreAnchor(null); void openCoverAvatarPicker() }}>
-            <ListItemIcon sx={{ minWidth: 32 }}><CollectionsRoundedIcon fontSize="small"/></ListItemIcon>
-            <ListItemText primary="从作品选头像"/>
-          </MenuItem>
-          <MenuItem disabled={uploadingAvatar || completing || !actor} onClick={() => { setMobileMoreAnchor(null); void refreshAvatar() }}>
-            <ListItemIcon sx={{ minWidth: 32 }}><RefreshRoundedIcon fontSize="small"/></ListItemIcon>
-            <ListItemText primary="重新拉取头像"/>
-          </MenuItem>
-          <MenuItem disabled={linkingMatched || !actor} onClick={() => { setMobileMoreAnchor(null); void scanAndLinkMatched() }}>
-            <ListItemIcon sx={{ minWidth: 32 }}><LinkRoundedIcon fontSize="small"/></ListItemIcon>
-            <ListItemText primary={linkingMatched ? '扫描关联中…' : '扫描关联匹配影片'}/>
-          </MenuItem>
-          <Divider/>
-          <MenuItem disabled={!actor} onClick={() => { setMobileMoreAnchor(null); setEditOpen(true) }}>
-            <ListItemIcon sx={{ minWidth: 32 }}><EditRoundedIcon fontSize="small"/></ListItemIcon>
-            <ListItemText primary="编辑资料"/>
-          </MenuItem>
-        </Menu>
-      </>
-    ) : (
-      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-        <Tooltip title="返回 (Esc)"><Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)}>返回</Button></Tooltip>
-        {isCustomActor ? (
-          <>
-            <Button variant="contained" startIcon={<AddAPhotoRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void uploadAvatar()}>
-              {uploadingAvatar ? '上传中…' : '上传头像'}
-            </Button>
-            <Button variant="outlined" startIcon={<CollectionsRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void openCoverAvatarPicker()}>
-              从作品选头像
-            </Button>
-            <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={uploadingAvatar || completing || !actor} onClick={() => void refreshAvatar()}>
-              重新拉取头像
-            </Button>
-            <Button variant="outlined" startIcon={<LinkRoundedIcon/>} disabled={linkingMatched || !actor} onClick={() => void scanAndLinkMatched()}>
-              {linkingMatched ? '扫描关联中…' : '扫描关联匹配影片'}
-            </Button>
-            <Button variant="outlined" startIcon={<EditRoundedIcon/>} disabled={!actor} onClick={() => setEditOpen(true)}>编辑资料</Button>
-            <Button variant="outlined" color="inherit" startIcon={<AutoFixHighRoundedIcon/>} disabled={completing || !actor} onClick={() => void completeProfile()}>
-              {completing ? '正在检查来源…' : '联网补全日系资料'}
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button variant="contained" startIcon={<AutoFixHighRoundedIcon/>} disabled={completing || !actor} onClick={() => void completeProfile()}>
-              {completing ? '正在检查来源…' : '补全缺失资料与头像'}
-            </Button>
-            <Button variant="outlined" startIcon={<AddAPhotoRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void uploadAvatar()}>
-              {uploadingAvatar ? '上传中…' : '上传头像'}
-            </Button>
-            <Button variant="outlined" startIcon={<CollectionsRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void openCoverAvatarPicker()}>
-              从作品选头像
-            </Button>
-            <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={uploadingAvatar || completing || !actor} onClick={() => void refreshAvatar()}>
-              重新拉取头像
-            </Button>
-            <Button variant="outlined" startIcon={<LinkRoundedIcon/>} disabled={linkingMatched || !actor} onClick={() => void scanAndLinkMatched()}>
-              {linkingMatched ? '扫描关联中…' : '扫描关联匹配影片'}
-            </Button>
-            <Button variant="outlined" startIcon={<EditRoundedIcon/>} disabled={!actor} onClick={() => setEditOpen(true)}>编辑资料</Button>
-          </>
+  const portraitWidth = isMobile ? 84 : 136
+  const portraitHeight = isMobile ? 108 : 172
+
+  return <Stack spacing={isMobile ? 1.25 : 2}>
+    {/* Converged Top Action Bar */}
+    <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0 }}>
+        <Tooltip title="返回 (Esc)">
+          <Button
+            size={isMobile ? 'small' : 'medium'}
+            variant="outlined"
+            startIcon={<ArrowBackRoundedIcon/>}
+            onClick={() => navigate(-1)}
+          >
+            返回
+          </Button>
+        </Tooltip>
+        {!isMobile && actor && (
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', color: 'text.secondary', minWidth: 0 }}>
+            <MuiLink component="button" underline="hover" variant="body2" color="text.secondary" onClick={() => navigate('/actors')}>
+              演员库
+            </MuiLink>
+            <Typography variant="body2" color="text.secondary">/</Typography>
+            <Typography variant="body2" noWrap sx={{ fontWeight: 700, color: 'text.primary', maxWidth: 260 }}>
+              {actor.name}
+            </Typography>
+          </Stack>
         )}
       </Stack>
+
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+        {isCustomActor ? (
+          <Button
+            size={isMobile ? 'small' : 'medium'}
+            variant="contained"
+            startIcon={<AddAPhotoRoundedIcon/>}
+            disabled={uploadingAvatar || !actor}
+            onClick={() => void uploadAvatar()}
+          >
+            {uploadingAvatar ? '上传中…' : '上传头像'}
+          </Button>
+        ) : (
+          <Button
+            size={isMobile ? 'small' : 'medium'}
+            variant="contained"
+            startIcon={<AutoFixHighRoundedIcon/>}
+            disabled={completing || !actor}
+            onClick={() => void completeProfile()}
+          >
+            {completing ? '检查来源中…' : '补全缺失资料与头像'}
+          </Button>
+        )}
+        {!isMobile && (
+          <Button
+            variant="outlined"
+            startIcon={<EditRoundedIcon/>}
+            disabled={!actor}
+            onClick={() => setEditOpen(true)}
+          >
+            编辑资料
+          </Button>
+        )}
+        <Tooltip title="更多操作">
+          <IconButton
+            size={isMobile ? 'small' : 'medium'}
+            aria-label="演员更多操作"
+            onClick={(event) => setMoreMenuAnchor(event.currentTarget)}
+            sx={{ border: 1, borderColor: 'divider', borderRadius: 2 }}
+          >
+            <MoreVertRoundedIcon fontSize="small"/>
+          </IconButton>
+        </Tooltip>
+      </Stack>
+    </Stack>
+
+    <Menu anchorEl={moreMenuAnchor} open={Boolean(moreMenuAnchor)} onClose={() => setMoreMenuAnchor(null)}>
+      {isMobile && (
+        <MenuItem disabled={!actor} onClick={() => { setMoreMenuAnchor(null); setEditOpen(true) }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><EditRoundedIcon fontSize="small"/></ListItemIcon>
+          <ListItemText primary="编辑资料"/>
+        </MenuItem>
+      )}
+      {isCustomActor && (
+        <MenuItem disabled={completing || !actor} onClick={() => { setMoreMenuAnchor(null); void completeProfile() }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><AutoFixHighRoundedIcon fontSize="small"/></ListItemIcon>
+          <ListItemText primary={completing ? '正在检查来源…' : '联网补全日系资料'}/>
+        </MenuItem>
+      )}
+      {!isCustomActor && (
+        <MenuItem disabled={uploadingAvatar || !actor} onClick={() => { setMoreMenuAnchor(null); void uploadAvatar() }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><AddAPhotoRoundedIcon fontSize="small"/></ListItemIcon>
+          <ListItemText primary={uploadingAvatar ? '上传中…' : '上传头像'}/>
+        </MenuItem>
+      )}
+      <MenuItem disabled={uploadingAvatar || !actor} onClick={() => { setMoreMenuAnchor(null); void openCoverAvatarPicker() }}>
+        <ListItemIcon sx={{ minWidth: 32 }}><CollectionsRoundedIcon fontSize="small"/></ListItemIcon>
+        <ListItemText primary="从作品选头像"/>
+      </MenuItem>
+      <MenuItem disabled={uploadingAvatar || completing || !actor} onClick={() => { setMoreMenuAnchor(null); void refreshAvatar() }}>
+        <ListItemIcon sx={{ minWidth: 32 }}><RefreshRoundedIcon fontSize="small"/></ListItemIcon>
+        <ListItemText primary="重新拉取头像"/>
+      </MenuItem>
+      <Divider/>
+      <MenuItem disabled={linkingMatched || !actor} onClick={() => { setMoreMenuAnchor(null); void scanAndLinkMatched() }}>
+        <ListItemIcon sx={{ minWidth: 32 }}><LinkRoundedIcon fontSize="small"/></ListItemIcon>
+        <ListItemText primary={linkingMatched ? '扫描关联中…' : '扫描关联匹配影片'}/>
+      </MenuItem>
+    </Menu>
+
+    {completionMessage && (
+      <Alert
+        severity={completionTone}
+        onClose={() => { setCompletionMessage(''); setHasActionableConflict(false) }}
+        action={hasActionableConflict && actor ? (
+          <Button color="inherit" size="small" onClick={() => setEditOpen(true)}>
+            编辑核对
+          </Button>
+        ) : undefined}
+      >
+        {completionMessage}
+      </Alert>
     )}
 
-    {completionMessage && <Alert severity={completionTone} onClose={() => setCompletionMessage('')}>{completionMessage}</Alert>}
-
-    <Paper variant="outlined" sx={isMobile ? { p: 1.1, borderRadius: 2, position: 'relative', overflow: 'hidden' } : { p: 2.5, borderRadius: 2.5, position: 'relative', overflow: 'hidden' }}>
+    {/* Compact Portrait Hero Card */}
+    <Paper variant="outlined" sx={isMobile ? { p: 1.5, borderRadius: 2.5, position: 'relative', overflow: 'hidden' } : { p: 2.5, borderRadius: 3, position: 'relative', overflow: 'hidden' }}>
       {!isMobile && actor && (
         <Box aria-hidden="true" sx={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 0, overflow: 'hidden' }}>
-          <Box sx={{ position: 'absolute', inset: -24, filter: 'blur(42px) saturate(140%)', transform: 'scale(1.12)', opacity: (theme) => theme.palette.mode === 'dark' ? 0.22 : 0.1 }}>
+          <Box sx={{ position: 'absolute', inset: -24, filter: 'blur(42px) saturate(140%)', transform: 'scale(1.12)', opacity: (theme) => theme.palette.mode === 'dark' ? 0.18 : 0.08 }}>
             <SmartImage src={avatarUrl} alt="" eager fit="cover" bgcolor="transparent"/>
           </Box>
-          <Box sx={(theme) => ({ position: 'absolute', inset: 0, background: theme.palette.mode === 'dark' ? 'linear-gradient(180deg, rgba(19,24,35,.55) 0%, #131823 85%)' : 'linear-gradient(180deg, rgba(255,255,255,.65) 0%, #ffffff 85%)' })}/>
+          <Box sx={(theme) => ({
+            position: 'absolute',
+            inset: 0,
+            background: theme.palette.mode === 'dark'
+              ? 'linear-gradient(180deg, rgba(19,24,35,.6) 0%, #131823 85%)'
+              : 'linear-gradient(180deg, rgba(255,255,255,.7) 0%, #ffffff 85%)',
+          })}/>
         </Box>
       )}
+
       <Box sx={{ position: 'relative', zIndex: 1 }}>
-      {actor ? (isMobile ? (
-        <Stack spacing={0.75}>
-          <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', minWidth: 0 }}>
-            <Box
-              role="button"
-              tabIndex={0}
-              aria-label="点击上传自定义头像"
-              onClick={() => void uploadAvatar()}
-              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void uploadAvatar() } }}
-              sx={{ width: 56, height: 56, flexShrink: 0, borderRadius: '50%', cursor: uploadingAvatar ? 'progress' : 'pointer' }}
-            >
+        {actor ? (
+          <Box sx={{
+            display: 'grid',
+            gridTemplateColumns: isMobile ? `${portraitWidth}px minmax(0, 1fr)` : { xs: '1fr', md: `${portraitWidth}px minmax(0, 1fr)` },
+            gap: isMobile ? 1.5 : 2.5,
+            alignItems: 'start',
+          }}>
+            {/* Portrait Vertical Card Avatar with Camera Menu */}
+            <Box sx={{ position: 'relative', width: portraitWidth, height: portraitHeight, mx: isMobile ? 0 : { xs: 'auto', md: 0 } }}>
               <ResourceAvatar
                 key={avatarVersion}
+                variant="rounded"
                 src={avatarUrl}
                 alt={actor.name}
-                sx={{ width: 56, height: 56, bgcolor: 'action.selected', color: 'text.secondary', border: 1, borderColor: 'divider', fontSize: 22, fontWeight: 750 }}
-              >
-                {actor.name.slice(0, 1)}
-              </ResourceAvatar>
-            </Box>
-            <Box sx={{ flex: 1, minWidth: 0 }}>
-              <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0 }}>
-                <Typography variant="h6" noWrap sx={{ fontWeight: 750, minWidth: 0 }}>{actor.name}</Typography>
-                <IconButton size="small" aria-label="复制姓名" onClick={() => copyActorName(actor.name)} sx={{ color: 'text.secondary', p: 0.35 }}>
-                  <ContentCopyRoundedIcon sx={{ fontSize: 15 }}/>
-                </IconButton>
-              </Stack>
-              <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>
-                {fields.slice(0, 3).map(item => `${item.label}: ${item.value}`).join(' · ') || '暂无更多资料'}
-              </Typography>
-              {(fields.length > 0 || Boolean(actor.description)) && (
-                <Button
-                  size="small"
-                  variant="text"
-                  endIcon={mobileInfoOpen ? <ExpandLessRoundedIcon fontSize="small"/> : <ExpandMoreRoundedIcon fontSize="small"/>}
-                  onClick={() => setMobileInfoOpen(value => !value)}
-                  sx={{ mt: 0.25, px: 0.5, py: 0, minHeight: 22, fontSize: '0.72rem' }}
-                >
-                  {mobileInfoOpen ? '收起资料' : '查看资料'}
-                </Button>
-              )}
-            </Box>
-          </Stack>
-          <Collapse in={mobileInfoOpen}>
-            <Stack spacing={0.75} sx={{ pt: 0.5, borderTop: 1, borderColor: 'divider' }}>
-              {actor.avatarFetchStatus === 'NoSource' && <StatusBadge tone="neutral" label="无可用头像源（批量已跳过）"/>}
-              {actor.avatarFetchStatus === 'InvalidPlaceholder' && <StatusBadge tone="warning" label="已拦截占位图（批量已跳过）"/>}
-              {actor.avatarFetchReason && (actor.avatarFetchStatus === 'NoSource' || actor.avatarFetchStatus === 'InvalidPlaceholder') && (
-                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{actor.avatarFetchReason}</Typography>
-              )}
-              {actor.description && <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: 1.5 }}>{actor.description}</Typography>}
-              {fields.length > 0 && (
-                <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 0.65 }}>
-                  {fields.map((item) => (
-                    <Paper key={item.label} variant="outlined" sx={{ px: 0.85, py: 0.6, borderRadius: 1.5, minWidth: 0 }}>
-                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, display: 'block', fontSize: '0.68rem' }}>{item.label}</Typography>
-                      <Typography variant="body2" sx={{ overflowWrap: 'anywhere', fontSize: '0.76rem' }}>{item.value}</Typography>
-                    </Paper>
-                  ))}
-                </Box>
-              )}
-            </Stack>
-          </Collapse>
-        </Stack>
-      ) : (
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '132px minmax(0,1fr)' }, gap: 2.25, alignItems: 'start' }}>
-          <Tooltip title="点击上传自定义头像">
-            <Box
-              role="button"
-              tabIndex={0}
-              aria-label="点击上传自定义头像"
-              onClick={() => void uploadAvatar()}
-              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void uploadAvatar() } }}
-              sx={{
-                position: 'relative',
-                width: 116,
-                height: 116,
-                mx: { xs: 'auto', md: 0 },
-                borderRadius: '50%',
-                cursor: uploadingAvatar ? 'progress' : 'pointer',
-                '&:hover .avatar-upload-badge, &:focus-visible .avatar-upload-badge': { opacity: 1 },
-              }}
-            >
-              <ResourceAvatar
-                key={avatarVersion}
-                src={avatarUrl}
-                alt={actor.name}
-                sx={{ width: 116, height: 116, bgcolor: 'action.selected', color: 'text.secondary', border: 2, borderColor: 'background.paper', boxShadow: '0 8px 24px rgba(0,0,0,.22)', fontSize: 42, fontWeight: 850 }}
-              >
-                {actor.name.slice(0, 1)}
-              </ResourceAvatar>
-              <Box
-                className="avatar-upload-badge"
+                onClick={(event) => setAvatarMenuAnchor(event.currentTarget)}
                 sx={{
-                  position: 'absolute',
-                  inset: 0,
-                  borderRadius: '50%',
-                  bgcolor: 'rgba(0,0,0,.45)',
-                  color: '#fff',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: .25,
-                  opacity: 0,
-                  transition: 'opacity .15s',
+                  width: portraitWidth,
+                  height: portraitHeight,
+                  borderRadius: isMobile ? 2 : 2.5,
+                  bgcolor: 'action.selected',
+                  color: 'text.secondary',
+                  border: 1,
+                  borderColor: 'divider',
+                  boxShadow: (theme) => theme.palette.mode === 'dark' ? '0 10px 26px rgba(0,0,0,.35)' : '0 6px 20px rgba(15,23,42,.1)',
+                  fontSize: isMobile ? 28 : 42,
+                  fontWeight: 800,
+                  cursor: uploadingAvatar ? 'progress' : 'pointer',
                 }}
               >
-                <AddAPhotoRoundedIcon fontSize="small"/>
-                <Typography variant="caption" sx={{ fontWeight: 700, fontSize: '.7rem' }}>更换头像</Typography>
-              </Box>
+                {actor.name.slice(0, 1)}
+              </ResourceAvatar>
+              <Tooltip title="更换头像">
+                <IconButton
+                  size="small"
+                  aria-label="更换头像"
+                  disabled={uploadingAvatar}
+                  onClick={(event) => setAvatarMenuAnchor(event.currentTarget)}
+                  sx={{
+                    position: 'absolute',
+                    right: -6,
+                    bottom: -6,
+                    bgcolor: 'background.paper',
+                    border: 1,
+                    borderColor: 'divider',
+                    boxShadow: 2,
+                    '&:hover': { bgcolor: 'background.paper', borderColor: 'primary.main', color: 'primary.main' },
+                  }}
+                >
+                  <AddAPhotoRoundedIcon sx={{ fontSize: 16 }}/>
+                </IconButton>
+              </Tooltip>
+              <Menu anchorEl={avatarMenuAnchor} open={Boolean(avatarMenuAnchor)} onClose={() => setAvatarMenuAnchor(null)}>
+                <MenuItem disabled={uploadingAvatar} onClick={() => { setAvatarMenuAnchor(null); void uploadAvatar() }}>
+                  <ListItemIcon sx={{ minWidth: 32 }}><AddAPhotoRoundedIcon fontSize="small"/></ListItemIcon>
+                  <ListItemText primary="上传本地图片…"/>
+                </MenuItem>
+                <MenuItem disabled={uploadingAvatar} onClick={() => { setAvatarMenuAnchor(null); void openCoverAvatarPicker() }}>
+                  <ListItemIcon sx={{ minWidth: 32 }}><CollectionsRoundedIcon fontSize="small"/></ListItemIcon>
+                  <ListItemText primary="从关联作品选封面"/>
+                </MenuItem>
+                <MenuItem disabled={uploadingAvatar || completing} onClick={() => { setAvatarMenuAnchor(null); void refreshAvatar() }}>
+                  <ListItemIcon sx={{ minWidth: 32 }}><RefreshRoundedIcon fontSize="small"/></ListItemIcon>
+                  <ListItemText primary="重新联网拉取"/>
+                </MenuItem>
+              </Menu>
             </Box>
-          </Tooltip>
-          <Stack spacing={1.5} sx={{ minWidth: 0 }}>
-            <Box sx={{ minWidth: 0 }}>
-              <Stack direction="row" spacing={.75} sx={{ alignItems: 'center', minWidth: 0 }}>
-                <Typography variant="h5" sx={{ fontWeight: 850, minWidth: 0, overflowWrap: 'anywhere' }}>{actor.name}</Typography>
+
+            {/* Right Identity + Dense Attributes + Overflow-Aware Bio */}
+            <Stack spacing={1.25} sx={{ minWidth: 0 }}>
+              {/* Name + Copy + SourceUrl + Status */}
+              <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
+                <Typography variant={isMobile ? 'h6' : 'h5'} sx={{ fontWeight: 850, overflowWrap: 'anywhere' }}>
+                  {actor.name}
+                </Typography>
                 <Tooltip title="复制姓名">
                   <IconButton size="small" aria-label="复制姓名" onClick={() => copyActorName(actor.name)} sx={{ color: 'text.secondary' }}>
                     <ContentCopyRoundedIcon sx={{ fontSize: 16 }}/>
                   </IconButton>
                 </Tooltip>
+                {isSafeHttpUrl(actor.sourceUrl) && (
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    component="a"
+                    href={actor.sourceUrl!.trim()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    endIcon={<OpenInNewRoundedIcon sx={{ fontSize: '14px !important' }}/>}
+                    sx={{ py: 0.25, px: 1, minHeight: 26, fontSize: '0.75rem' }}
+                  >
+                    来源页
+                  </Button>
+                )}
                 {actor.avatarFetchStatus === 'NoSource' && <StatusBadge tone="neutral" label="无可用头像源（批量已跳过）"/>}
                 {actor.avatarFetchStatus === 'InvalidPlaceholder' && <StatusBadge tone="warning" label="已拦截占位图（批量已跳过）"/>}
               </Stack>
+
+              {/* Capped + Expandable Alias Chips */}
+              {aliases.length > 0 && (
+                <Box sx={aliasesExpanded ? { maxHeight: 220, overflowY: 'auto', pr: 0.5 } : undefined}>
+                  <Stack direction="row" spacing={0.6} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
+                    <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, flexShrink: 0 }}>
+                      别名
+                    </Typography>
+                    {visibleAliases.map((alias) => (
+                      <Tooltip key={alias} title={alias} enterDelay={300}>
+                        <Chip
+                          size="small"
+                          variant="outlined"
+                          label={alias}
+                          sx={{
+                            color: 'text.secondary',
+                            maxWidth: isMobile ? 160 : 220,
+                            '& .MuiChip-label': {
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            },
+                          }}
+                        />
+                      </Tooltip>
+                    ))}
+                    {hasHiddenAliases && (
+                      <Tooltip title={aliasesExpanded ? '收起别名列表' : `展开全部 ${aliases.length} 个别名`}>
+                        <Chip
+                          clickable
+                          size="small"
+                          color="primary"
+                          variant="outlined"
+                          icon={aliasesExpanded ? <ExpandLessRoundedIcon sx={{ fontSize: 16 }}/> : <ExpandMoreRoundedIcon sx={{ fontSize: 16 }}/>}
+                          label={aliasesExpanded ? '收起' : `+${hiddenAliasCount} 展开`}
+                          onClick={() => setAliasesExpanded(value => !value)}
+                          sx={{ fontWeight: 700 }}
+                        />
+                      </Tooltip>
+                    )}
+                  </Stack>
+                </Box>
+              )}
+
               {actor.avatarFetchReason && (actor.avatarFetchStatus === 'NoSource' || actor.avatarFetchStatus === 'InvalidPlaceholder') && (
-                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.25 }}>
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
                   {actor.avatarFetchReason}
                 </Typography>
               )}
-              {actor.description && <Typography variant="body2" color="text.secondary" sx={{ mt: .75, lineHeight: 1.7, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{actor.description}</Typography>}
-            </Box>
-            {fields.length ? (
-              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(auto-fit, minmax(170px, 1fr))' }, gap: 1 }}>
-                {fields.map((item) => <Paper key={item.label} variant="outlined" sx={{ p: 1.25, borderRadius: 2, minWidth: 0 }}>
-                  <Stack direction="row" spacing={.75} sx={{ alignItems: 'center', color: 'primary.main', mb: .5 }}>
-                    {item.icon}
-                    <Typography variant="caption" sx={{ fontWeight: 800 }}>{item.label}</Typography>
+
+              {/* Structured Attribute Pills */}
+              {attributes.length > 0 ? (
+                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.85 }}>
+                  {attributes.map((item) => (
+                    <Paper
+                      key={item.label}
+                      variant="outlined"
+                      sx={{
+                        px: 1.15,
+                        py: 0.6,
+                        borderRadius: 1.75,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 0.75,
+                        maxWidth: '100%',
+                        bgcolor: 'action.hover',
+                      }}
+                    >
+                      <Box sx={{ color: 'primary.main', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>{item.icon}</Box>
+                      <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>{item.label}</Typography>
+                      <Tooltip title={item.value} enterDelay={300}>
+                        <Typography noWrap variant="body2" sx={{ fontWeight: 700, fontSize: '0.8rem', maxWidth: isMobile ? 180 : 240 }}>
+                          {item.value}
+                        </Typography>
+                      </Tooltip>
+                    </Paper>
+                  ))}
+                </Box>
+              ) : !actor.description?.trim() ? (
+                <Paper variant="outlined" sx={{ px: 1.5, py: 1, borderRadius: 2, borderStyle: 'dashed', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+                  <Typography variant="body2" color="text.secondary">
+                    暂无出生日期、身高、三围或简介等档案资料。
+                  </Typography>
+                  <Stack direction="row" spacing={1}>
+                    {!isCustomActor && (
+                      <Button size="small" variant="contained" disabled={completing} onClick={() => void completeProfile()}>
+                        立即联网补全
+                      </Button>
+                    )}
+                    <Button size="small" variant="outlined" onClick={() => setEditOpen(true)}>
+                      手动填写
+                    </Button>
                   </Stack>
-                  <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{item.value}</Typography>
-                </Paper>)}
-              </Box>
-            ) : (
-              <Typography variant="body2" color="text.secondary">暂无更多资料，可点击上方“补全缺失资料与头像”或“编辑资料”补充。</Typography>
-            )}
-          </Stack>
-        </Box>
-      )) : <Box sx={{ minHeight: isMobile ? 72 : 132, display: 'grid', placeItems: 'center' }}><CircularProgress size={28}/></Box>}
+                </Paper>
+              ) : null}
+
+              {/* 3-Line Fixed-Height Bio with Overflow-Only Expand */}
+              {actor.description?.trim() && (
+                <Box sx={{ maxWidth: 780 }}>
+                  <Typography
+                    ref={bioRef}
+                    variant="body2"
+                    color="text.secondary"
+                    sx={{
+                      lineHeight: 1.65,
+                      whiteSpace: 'pre-wrap',
+                      overflowWrap: 'anywhere',
+                      ...(bioExpanded ? {} : {
+                        display: '-webkit-box',
+                        WebkitLineClamp: 3,
+                        WebkitBoxOrient: 'vertical',
+                        overflow: 'hidden',
+                      }),
+                    }}
+                  >
+                    {actor.description}
+                  </Typography>
+                  {bioOverflowing && (
+                    <Button
+                      size="small"
+                      variant="text"
+                      endIcon={bioExpanded ? <ExpandLessRoundedIcon fontSize="small"/> : <ExpandMoreRoundedIcon fontSize="small"/>}
+                      onClick={() => setBioExpanded(value => !value)}
+                      sx={{ mt: 0.25, px: 0.5, py: 0, minHeight: 24, fontSize: '0.78rem', fontWeight: 700 }}
+                    >
+                      {bioExpanded ? '收起' : '展开'}
+                    </Button>
+                  )}
+                </Box>
+              )}
+            </Stack>
+          </Box>
+        ) : (
+          <Box sx={{ minHeight: isMobile ? 96 : 160, display: 'grid', placeItems: 'center' }}><CircularProgress size={28}/></Box>
+        )}
       </Box>
     </Paper>
 
@@ -643,7 +1720,7 @@ export default function ActorDetailPage() {
       defaults={movieWallDefaults}
       defaultLabel={actor ? <StatusBadge tone="info" label={`演员：${actor.name}`}/> : undefined}
       emptyTitle="暂无关联影片"
-      emptyDescription="当前没有关联到该演员的影片，可点击上方“扫描关联匹配影片”自动从库内匹配。"
+      emptyDescription="当前没有关联到该演员的影片，可点击右上角更多菜单中的“扫描关联匹配影片”自动从库内匹配。"
       reloadSignal={wallReloadSignal}
     />
 
@@ -656,7 +1733,15 @@ export default function ActorDetailPage() {
             <ListItemButton key={`${candidate.source}-${candidate.matchedName}-${index}`} onClick={() => void applyCandidate(candidate)} sx={{ borderRadius: 1, mb: .5, border: 1, borderColor: 'divider' }}>
               <ListItemText
                 primary={`${candidate.matchedName} · ${candidate.source}`}
-                secondary={[candidate.profile.aliases?.length && `别名：${candidate.profile.aliases.join(' / ')}`, candidate.profile.birthDate && `生日：${candidate.profile.birthDate.slice(0, 10)}`, candidate.profile.heightCm && `身高：${candidate.profile.heightCm}cm`, candidate.profile.cup && `罩杯：${candidate.profile.cup}`].filter(Boolean).join(' · ') || '点击应用该来源资料'}
+                secondary={[
+                  candidate.profile.aliases?.length && `别名：${candidate.profile.aliases.slice(0, 5).join(' / ')}${candidate.profile.aliases.length > 5 ? ` 等 ${candidate.profile.aliases.length} 个` : ''}`,
+                  candidate.profile.birthDate && `生日：${candidate.profile.birthDate.slice(0, 10)}`,
+                  candidate.profile.heightCm && `身高：${candidate.profile.heightCm}cm`,
+                  candidate.profile.cup && `罩杯：${candidate.profile.cup}`,
+                  candidate.profile.measurements && `三围：${candidate.profile.measurements}`,
+                  candidate.profile.bloodType && `血型：${candidate.profile.bloodType}型`,
+                  candidate.profile.debutDate && `出道：${candidate.profile.debutDate}`,
+                ].filter(Boolean).join(' · ') || '点击应用该来源资料'}
               />
             </ListItemButton>
           ))}
@@ -671,7 +1756,7 @@ export default function ActorDetailPage() {
         {coverPickerLoading ? (
           <Box sx={{ minHeight: 160, display: 'grid', placeItems: 'center' }}><CircularProgress size={28}/></Box>
         ) : coverCandidates.length === 0 ? (
-          <Alert severity="info">该演员关联的影片暂无可用封面或截图，请直接点击“上传头像”选择本地图片。</Alert>
+          <Alert severity="info">该演员关联的影片暂无可用封面或截图，请直接点击“上传本地图片”选择图片。</Alert>
         ) : (
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 1.25 }}>
             {coverCandidates.map((item) => (
@@ -697,9 +1782,19 @@ export default function ActorDetailPage() {
     <ActorEditDialog
       actor={actor}
       open={editOpen}
+      avatarUrl={avatarUrl}
+      avatarVersion={avatarVersion}
+      uploadingAvatar={uploadingAvatar}
+      completing={completing}
+      linkingMatched={linkingMatched}
+      onUploadAvatar={uploadAvatar}
+      onOpenCoverPicker={openCoverAvatarPicker}
+      onRefreshAvatar={refreshAvatar}
+      onScanMatched={scanAndLinkMatched}
       onClose={() => setEditOpen(false)}
       onSaved={(updated, linkedMessage, linkedCount) => {
         setActor(updated)
+        setHasActionableConflict(false)
         setCompletionTone('info')
         setCompletionMessage(linkedMessage ? `演员资料已保存；${linkedMessage}` : '演员资料已保存。')
         if ((linkedCount ?? 0) > 0) setWallReloadSignal(value => value + 1)

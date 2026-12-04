@@ -13,6 +13,13 @@ public sealed record MetaTubeSettingsDto(
     bool NonDestructive,
     bool SkipRepeatedResourceFailures = true);
 
+public sealed record AmaneSiteCookiesDto(
+    string JavDb = "",
+    string JavBus = "",
+    string JavLibrary = "",
+    string Dmm = "",
+    string Fc2 = "");
+
 public sealed record AmaneSettingsDto(
     bool Enabled,
     string BaseUrl,
@@ -20,7 +27,9 @@ public sealed record AmaneSettingsDto(
     int TimeoutSeconds = 120,
     bool DownloadImages = true,
     bool FillMissingOnly = true,
-    int ActorProfilePriority = 3);
+    int ActorProfilePriority = 3,
+    AmaneSiteCookiesDto? SiteCookies = null,
+    bool SiteCookiesUpdateRequested = false);
 
 public sealed record JavBusSettingsDto(
     bool Enabled,
@@ -58,6 +67,8 @@ public sealed record MetadataProviderContext(MetaTubeSettingsDto MetaTube, JavBu
     public Func<string, CancellationToken, Task<long?>>? ReadAmaneRemoteTaskId { get; init; }
     public Func<string, long, CancellationToken, Task>? SaveAmaneRemoteTaskId { get; init; }
     public Func<CancellationToken, Task>? ClearAmaneRemoteTaskId { get; init; }
+    public bool DeepRetry { get; init; }
+    public Action<string>? RecordDiagnosticHint { get; init; }
     public ProviderNetworkSettingsDto NetworkSettings => Network ?? ProviderNetworkSettingsDto.Default;
 
     public int TimeoutSeconds(string provider) =>
@@ -167,7 +178,14 @@ public sealed class MetadataProviderSettingsService(string databasePath)
             Int(values, "metadata.amane.timeoutSeconds", defaults.TimeoutSeconds),
             Bool(values, "metadata.amane.downloadImages", defaults.DownloadImages),
             Bool(values, "metadata.amane.fillMissingOnly", defaults.FillMissingOnly),
-            Int(values, "metadata.amane.actorProfilePriority", defaults.ActorProfilePriority)));
+            Int(values, "metadata.amane.actorProfilePriority", defaults.ActorProfilePriority),
+            new AmaneSiteCookiesDto(
+                Text(values, "metadata.amane.cookie.javdb", ""),
+                Text(values, "metadata.amane.cookie.javbus", ""),
+                Text(values, "metadata.amane.cookie.javlibrary", ""),
+                Text(values, "metadata.amane.cookie.dmm", ""),
+                Text(values, "metadata.amane.cookie.fc2", "")),
+            SiteCookiesUpdateRequested: false));
     }
 
     private static ProviderNetworkSettingsDto BuildNetwork(IReadOnlyDictionary<string, string> values) =>
@@ -261,15 +279,29 @@ public sealed class MetadataProviderSettingsService(string databasePath)
         };
     }
 
+    public static AmaneSiteCookiesDto NormalizeAmaneCookies(AmaneSiteCookiesDto? input) => new(
+        input?.JavDb?.Trim() ?? "",
+        input?.JavBus?.Trim() ?? "",
+        input?.JavLibrary?.Trim() ?? "",
+        input?.Dmm?.Trim() ?? "",
+        input?.Fc2?.Trim() ?? "");
+
     public static AmaneSettingsDto NormalizeAmane(AmaneSettingsDto input)
     {
         string url = NormalizeOptionalHttpUrl(input.BaseUrl, SettingsDefaults.Amane.BaseUrl, "Amane 服务地址");
-        return input with { BaseUrl = url, ApiToken = input.ApiToken?.Trim() ?? "", TimeoutSeconds = Math.Clamp(input.TimeoutSeconds, 10, 600),
-            FillMissingOnly = true, ActorProfilePriority = Math.Clamp(input.ActorProfilePriority, 1, 99) };
+        return input with {
+            BaseUrl = url,
+            ApiToken = input.ApiToken?.Trim() ?? "",
+            TimeoutSeconds = Math.Clamp(input.TimeoutSeconds, 10, 600),
+            FillMissingOnly = true,
+            ActorProfilePriority = Math.Clamp(input.ActorProfilePriority, 1, 99),
+            SiteCookies = NormalizeAmaneCookies(input.SiteCookies),
+        };
     }
 
     public static async Task StoreAmaneAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, AmaneSettingsDto clean)
     {
+        AmaneSiteCookiesDto cookies = NormalizeAmaneCookies(clean.SiteCookies);
         await StoreAsync(connection, transaction, "metadata.amane.enabled", clean.Enabled, "boolean");
         await StoreAsync(connection, transaction, "metadata.amane.baseUrl", clean.BaseUrl, "string");
         await StoreAsync(connection, transaction, "metadata.amane.apiToken", clean.ApiToken, "secret");
@@ -277,6 +309,11 @@ public sealed class MetadataProviderSettingsService(string databasePath)
         await StoreAsync(connection, transaction, "metadata.amane.downloadImages", clean.DownloadImages, "boolean");
         await StoreAsync(connection, transaction, "metadata.amane.fillMissingOnly", true, "boolean");
         await StoreAsync(connection, transaction, "metadata.amane.actorProfilePriority", clean.ActorProfilePriority, "integer");
+        await StoreAsync(connection, transaction, "metadata.amane.cookie.javdb", cookies.JavDb, "secret");
+        await StoreAsync(connection, transaction, "metadata.amane.cookie.javbus", cookies.JavBus, "secret");
+        await StoreAsync(connection, transaction, "metadata.amane.cookie.javlibrary", cookies.JavLibrary, "secret");
+        await StoreAsync(connection, transaction, "metadata.amane.cookie.dmm", cookies.Dmm, "secret");
+        await StoreAsync(connection, transaction, "metadata.amane.cookie.fc2", cookies.Fc2, "secret");
     }
 
     private static string NormalizeOptionalHttpUrl(string? value, string fallback, string label)
