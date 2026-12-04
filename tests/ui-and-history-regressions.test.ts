@@ -28,7 +28,7 @@ test('Recent playback limits to 30 days and exposes manual clear action', () => 
   assert.ok(collectionSrc.includes('playedWithinDays: 30'))
   assert.ok(collectionSrc.includes("label: clearingHistory ? '清理中…' : '清空播放记录'"))
   assert.ok(collectionSrc.includes('bridge.clearPlaybackHistory()'))
-  assert.ok(wallSrc.includes("value: 'played', label: '最近播放'"))
+  assert.ok(wallSrc.includes("played: '最近播放'"))
   assert.ok(wallSrc.includes("defaults.playedWithinDays ? 'played'"))
   assert.ok(bridgeSrc.includes("if (filters.playedWithinDays && filters.playedWithinDays > 0) query.set('playedWithinDays', String(filters.playedWithinDays))"))
   assert.ok(bridgeSrc.includes("request<import('@/types/media').PlaybackHistoryClearResult>('/api/collections/history', { method: 'DELETE' })"))

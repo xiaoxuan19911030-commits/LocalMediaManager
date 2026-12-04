@@ -37,7 +37,7 @@ test('movie wall cards and workspace chrome support mobile 3-column grid, touch 
 test('movie wall provides recent 7-day sort option, missing-media status option, and bridge forwards recentDays', () => {
   const movieWall = readFileSync(resolve(root, 'src/components/workspace/MovieWall.tsx'), 'utf8')
   const bridge = readFileSync(resolve(root, 'src/services/bridge.ts'), 'utf8')
-  assert.match(movieWall, /value:\s*'recent7',\s*label:\s*'最近 7 天新增'/)
+  assert.match(movieWall, /recent7:\s*'最近 7 天新增'/)
   assert.match(movieWall, /value:\s*'missing-media',\s*label:\s*'仅看缺失文件'/)
   assert.match(bridge, /query\.set\('recentDays', String\(filters\.recentDays\)\)/)
 })

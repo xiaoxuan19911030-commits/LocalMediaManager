@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
@@ -18,6 +21,27 @@ public sealed record AmaneRemoteCookieStatusDto(
     bool JavLibrary,
     bool Dmm,
     bool Fc2,
+    string? Message = null);
+
+public sealed record AmaneCookieTestCommand(
+    AmaneSiteCookiesDto? SiteCookies = null,
+    IReadOnlyList<string>? Sites = null,
+    AmaneSettingsDto? Amane = null);
+
+public sealed record AmaneSiteCookieTestItemDto(
+    string Site,
+    string Label,
+    string Status,
+    bool Configured,
+    bool SyncedToAmane,
+    int? HttpStatus,
+    long ElapsedMs,
+    string Message);
+
+public sealed record AmaneCookieTestResultDto(
+    bool AmaneReachable,
+    string ProxySummary,
+    IReadOnlyList<AmaneSiteCookieTestItemDto> Items,
     string? Message = null);
 
 public sealed record AmaneDeepSyncSnapshot(
@@ -59,7 +83,8 @@ public static class AmaneCookieParser
 public sealed class AmaneConfigSyncService(
     string databasePath,
     IHttpClientFactory httpClients,
-    MetadataProviderSettingsService settingsService)
+    MetadataProviderSettingsService settingsService,
+    Func<ProviderNetworkSettingsDto, string?, int, HttpClient>? siteProbeClientFactory = null)
 {
     internal const string SnapshotAppSettingKey = "metadata.amane.deepSyncRestoreSnapshot";
     private const double DeepSyncRequestTimeoutSeconds = 25;
@@ -125,6 +150,398 @@ public sealed class AmaneConfigSyncService(
         } catch (Exception error) {
             return new(false, false, false, false, false, false, SafeErrorSummary(error, amane.ApiToken, []));
         }
+    }
+
+    public async Task<AmaneCookieTestResultDto> TestSiteCookiesAsync(
+        AmaneSettingsDto savedAmane,
+        ProviderNetworkSettingsDto network,
+        AmaneCookieTestCommand? command,
+        CancellationToken token = default)
+    {
+        AmaneSettingsDto mergedAmane = command?.Amane is { } incomingAmane
+            ? savedAmane with {
+                Enabled = incomingAmane.Enabled,
+                BaseUrl = string.IsNullOrWhiteSpace(incomingAmane.BaseUrl) ? savedAmane.BaseUrl : incomingAmane.BaseUrl,
+                ApiToken = string.IsNullOrWhiteSpace(incomingAmane.ApiToken) ? savedAmane.ApiToken : incomingAmane.ApiToken,
+            }
+            : savedAmane;
+        AmaneSettingsDto cleanAmane = MetadataProviderSettingsService.NormalizeAmane(mergedAmane);
+        ProviderNetworkSettingsDto cleanNetwork = MetadataProviderSettingsService.NormalizeNetwork(network);
+
+        HashSet<string>? requestedSites = command?.Sites is { Count: > 0 }
+            ? command.Sites.Where(static s => !string.IsNullOrWhiteSpace(s)).Select(static s => s.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : null;
+        var targets = SupportedSites
+            .Where(s => requestedSites is null || requestedSites.Contains(s.Key))
+            .ToArray();
+        if (targets.Length == 0)
+            targets = SupportedSites.ToArray();
+
+        bool amaneReachable = false;
+        string? amaneProxyUrl = null;
+        var remoteCustomBaseUrls = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var remoteCookieMaps = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+
+        if (cleanAmane.Enabled && !string.IsNullOrWhiteSpace(cleanAmane.BaseUrl) && !string.IsNullOrWhiteSpace(cleanAmane.ApiToken)) {
+            try {
+                using var cfgCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                cfgCts.CancelAfter(TimeSpan.FromSeconds(10));
+                using HttpClient amaneClient = CreateClient(cleanAmane, cleanNetwork, 10);
+                var api = new AmaneApiClient(amaneClient, cleanAmane.BaseUrl, cleanAmane.ApiToken);
+                JsonElement config = await api.GetConfigAsync(cfgCts.Token);
+                amaneReachable = true;
+                if (TryGetProperty(config, "network", out JsonElement netEl)
+                    && TryGetProperty(netEl, "proxy", out JsonElement proxyEl)
+                    && proxyEl.ValueKind == JsonValueKind.String) {
+                    string? rawProxy = proxyEl.GetString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(rawProxy))
+                        amaneProxyUrl = rawProxy;
+                }
+                if (TryGetProperty(config, "scraping", out JsonElement scraping)
+                    && TryGetProperty(scraping, "site_config", out JsonElement siteConfig)
+                    && siteConfig.ValueKind == JsonValueKind.Object) {
+                    foreach (JsonProperty entry in siteConfig.EnumerateObject()) {
+                        if (entry.Value.ValueKind != JsonValueKind.Object) continue;
+                        if (TryGetProperty(entry.Value, "base_url", out JsonElement baseUrlEl)
+                            && baseUrlEl.ValueKind == JsonValueKind.String
+                            && Uri.TryCreate(baseUrlEl.GetString()?.Trim(), UriKind.Absolute, out Uri? siteUri)
+                            && (siteUri.Scheme == Uri.UriSchemeHttp || siteUri.Scheme == Uri.UriSchemeHttps)) {
+                            remoteCustomBaseUrls[entry.Name] = baseUrlEl.GetString()!.Trim();
+                        }
+                        if (TryGetProperty(entry.Value, "cookie", out JsonElement cookieEl)
+                            && cookieEl.ValueKind == JsonValueKind.Object) {
+                            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+                            foreach (JsonProperty prop in cookieEl.EnumerateObject()) {
+                                if (prop.Value.ValueKind == JsonValueKind.String)
+                                    map[prop.Name] = prop.Value.GetString() ?? "";
+                                else if (prop.Value.ValueKind is JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False)
+                                    map[prop.Name] = prop.Value.GetRawText();
+                            }
+                            if (map.Count > 0)
+                                remoteCookieMaps[entry.Name] = map;
+                        }
+                    }
+                }
+            } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+                throw;
+            } catch {
+                amaneReachable = false;
+            }
+        }
+
+        (string proxySummary, ProviderNetworkSettingsDto effectiveNetwork, string? effectiveAmaneProxy) =
+            ResolveSiteProbeProxy(cleanNetwork, amaneProxyUrl);
+
+        AmaneSiteCookiesDto? draftCookies = command?.SiteCookies is not null
+            ? MetadataProviderSettingsService.NormalizeAmaneCookies(command.SiteCookies)
+            : null;
+        AmaneSiteCookiesDto savedCookies = MetadataProviderSettingsService.NormalizeAmaneCookies(cleanAmane.SiteCookies);
+
+        var orderedResults = new AmaneSiteCookieTestItemDto[targets.Length];
+        await Parallel.ForEachAsync(
+            Enumerable.Range(0, targets.Length),
+            new ParallelOptions { MaxDegreeOfParallelism = Math.Min(3, targets.Length), CancellationToken = token },
+            async (index, ct) => {
+                (string key, string label, Func<AmaneSiteCookiesDto, string> read) = targets[index];
+                orderedResults[index] = await ProbeSingleSiteCookieAsync(
+                    key, label, read, draftCookies, savedCookies,
+                    amaneReachable, remoteCookieMaps, remoteCustomBaseUrls,
+                    cleanAmane.ApiToken, effectiveNetwork, effectiveAmaneProxy, ct);
+            });
+
+        int validCount = orderedResults.Count(static item => item.Status == "valid");
+        int issueCount = orderedResults.Count(static item => item.Status is "expired" or "blocked" or "geo_restricted" or "invalid_format" or "network_error");
+        string summaryMessage = issueCount == 0 && validCount > 0
+            ? $"站点 Cookie 检测完成：{validCount} 个站点有效。"
+            : issueCount > 0
+                ? $"站点 Cookie 检测完成：{validCount} 个有效，{issueCount} 个存在失效/拦截或网络异常。"
+                : "暂无可检测的已配置 Cookie。";
+        return new(amaneReachable, proxySummary, orderedResults, summaryMessage);
+    }
+
+    private async Task<AmaneSiteCookieTestItemDto> ProbeSingleSiteCookieAsync(
+        string key,
+        string label,
+        Func<AmaneSiteCookiesDto, string> read,
+        AmaneSiteCookiesDto? draftCookies,
+        AmaneSiteCookiesDto savedCookies,
+        bool amaneReachable,
+        IReadOnlyDictionary<string, Dictionary<string, string>> remoteCookieMaps,
+        IReadOnlyDictionary<string, string> remoteCustomBaseUrls,
+        string apiToken,
+        ProviderNetworkSettingsDto probeNetwork,
+        string? probeProxyUri,
+        CancellationToken token)
+    {
+        Dictionary<string, string>? remoteMap = null;
+        bool syncedToAmane = amaneReachable && remoteCookieMaps.TryGetValue(key, out remoteMap) && remoteMap.Count > 0;
+        remoteMap ??= [];
+
+        string? rawInput = draftCookies is not null ? read(draftCookies) : read(savedCookies);
+        bool usingRemoteFallback = string.IsNullOrWhiteSpace(rawInput) && syncedToAmane;
+        bool usingDraft = draftCookies is not null && !string.IsNullOrWhiteSpace(rawInput);
+
+        if (string.IsNullOrWhiteSpace(rawInput) && !usingRemoteFallback)
+            return new(key, label, "unconfigured", false, syncedToAmane, null, 0, "未配置 Cookie");
+
+        var secrets = new List<string>();
+        Dictionary<string, string> parsedCookies;
+        if (!usingRemoteFallback) {
+            secrets.Add(rawInput!);
+            (bool valid, parsedCookies) = AmaneCookieParser.Parse(rawInput);
+            if (!valid || parsedCookies.Count == 0) {
+                return new(key, label, "invalid_format", true, syncedToAmane, null, 0,
+                    "Cookie 格式无效，请粘贴浏览器请求头中的 key1=val1; key2=val2 格式。");
+            }
+        } else {
+            parsedCookies = new Dictionary<string, string>(remoteMap, StringComparer.Ordinal);
+        }
+
+        foreach ((string ck, string cv) in parsedCookies) {
+            secrets.Add($"{ck}={cv}");
+            if (cv.Length >= 4) secrets.Add(cv);
+        }
+
+        string cookieHeader = string.Join("; ", parsedCookies.Select(static kv => $"{kv.Key}={kv.Value}"));
+        Uri probeUri = BuildSiteProbeUri(key, remoteCustomBaseUrls.GetValueOrDefault(key));
+        Stopwatch sw = Stopwatch.StartNew();
+
+        try {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
+            using HttpClient client = CreateSiteProbeClient(probeNetwork, probeProxyUri, 12);
+
+            (HttpResponseMessage response, Uri finalUri) = await SendSiteProbeWithSingleRedirectAsync(
+                client, probeUri, cookieHeader, timeoutCts.Token);
+            using (response) {
+                int statusCode = (int)response.StatusCode;
+                string? location = response.Headers.Location?.ToString();
+                bool hasCfMitigated = response.Headers.TryGetValues("cf-mitigated", out _);
+                string bodySample = await ReadBodySampleAsync(response.Content, 32 * 1024, timeoutCts.Token);
+                sw.Stop();
+
+                return ClassifySiteProbeResponse(
+                    key, label, statusCode, location, finalUri, hasCfMitigated, bodySample,
+                    sw.ElapsedMilliseconds, syncedToAmane, usingDraft, parsedCookies, remoteMap);
+            }
+        } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+            throw;
+        } catch (Exception error) {
+            sw.Stop();
+            return new(key, label, "network_error", true, syncedToAmane, null, sw.ElapsedMilliseconds,
+                SafeErrorSummary(error, apiToken, secrets));
+        }
+    }
+
+    private async Task<(HttpResponseMessage Response, Uri FinalUri)> SendSiteProbeWithSingleRedirectAsync(
+        HttpClient client, Uri uri, string cookieHeader, CancellationToken token)
+    {
+        HttpResponseMessage first = await SendOneSiteProbeGetAsync(client, uri, cookieHeader, token);
+        int code = (int)first.StatusCode;
+        if (code is >= 300 and < 400 && first.Headers.Location is { } location) {
+            Uri nextUri = location.IsAbsoluteUri ? location : new Uri(uri, location);
+            string locLower = nextUri.ToString().ToLowerInvariant();
+            bool authOrGeoRedirect =
+                locLower.Contains("login", StringComparison.Ordinal)
+                || locLower.Contains("sign_in", StringComparison.Ordinal)
+                || locLower.Contains("age_check", StringComparison.Ordinal)
+                || locLower.Contains("verify", StringComparison.Ordinal)
+                || locLower.Contains("sorry.dmm.co.jp", StringComparison.Ordinal)
+                || locLower.Contains("not-available", StringComparison.Ordinal);
+            if (!authOrGeoRedirect && nextUri.Host.Equals(uri.Host, StringComparison.OrdinalIgnoreCase)) {
+                first.Dispose();
+                HttpResponseMessage second = await SendOneSiteProbeGetAsync(client, nextUri, cookieHeader, token);
+                return (second, nextUri);
+            }
+        }
+        return (first, uri);
+    }
+
+    private static Task<HttpResponseMessage> SendOneSiteProbeGetAsync(
+        HttpClient client, Uri uri, string cookieHeader, CancellationToken token)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Get, uri);
+        req.Headers.TryAddWithoutValidation("User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        req.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+        req.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9,ja;q=0.8,en;q=0.7");
+        req.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
+        return client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, token);
+    }
+
+    internal static AmaneSiteCookieTestItemDto ClassifySiteProbeResponse(
+        string key,
+        string label,
+        int statusCode,
+        string? location,
+        Uri requestUri,
+        bool hasCfMitigated,
+        string body,
+        long elapsedMs,
+        bool syncedToAmane,
+        bool usingDraft,
+        IReadOnlyDictionary<string, string> probedCookies,
+        IReadOnlyDictionary<string, string> remoteCookies)
+    {
+        string locLower = (location ?? "").ToLowerInvariant();
+        string bodyLower = body.ToLowerInvariant();
+
+        if (locLower.Contains("sorry.dmm.co.jp", StringComparison.Ordinal)
+            || locLower.Contains("not-available", StringComparison.Ordinal)
+            || bodyLower.Contains("not available in your region", StringComparison.Ordinal)
+            || bodyLower.Contains("not available in your area", StringComparison.Ordinal)
+            || body.Contains("申し訳ございません", StringComparison.Ordinal)
+            || body.Contains("海外から", StringComparison.Ordinal)
+            || body.Contains("地域外", StringComparison.Ordinal)
+            || body.Contains("禁止当前地区", StringComparison.Ordinal)) {
+            return new(key, label, "geo_restricted", true, syncedToAmane, statusCode, elapsedMs,
+                $"目标站点返回地区限制（HTTP {statusCode}），请切换出口节点（例如 DMM 需日本节点、JavDB 避免被屏蔽节点）。");
+        }
+
+        if (hasCfMitigated
+            || ((statusCode is 403 or 429 or 503)
+                && (bodyLower.Contains("just a moment", StringComparison.Ordinal)
+                    || bodyLower.Contains("attention required", StringComparison.Ordinal)
+                    || bodyLower.Contains("challenges.cloudflare.com", StringComparison.Ordinal)
+                    || bodyLower.Contains("cf-chl-", StringComparison.Ordinal)
+                    || bodyLower.Contains("access denied", StringComparison.Ordinal)
+                    || bodyLower.Contains("captcha", StringComparison.Ordinal)
+                    || bodyLower.Contains("robot", StringComparison.Ordinal)))) {
+            return new(key, label, "blocked", true, syncedToAmane, statusCode, elapsedMs,
+                $"触发站点反爬或 Cloudflare 验证（HTTP {statusCode}），需在当前出口 IP 下重新获取 Cookie。");
+        }
+
+        if (statusCode == 401
+            || locLower.Contains("/login", StringComparison.Ordinal)
+            || locLower.Contains("sign_in", StringComparison.Ordinal)
+            || locLower.Contains("age_check", StringComparison.Ordinal)
+            || locLower.Contains("verify", StringComparison.Ordinal)) {
+            return new(key, label, "expired", true, syncedToAmane, statusCode, elapsedMs,
+                $"Cookie 已失效或需要重新登录验证（HTTP {statusCode}）。");
+        }
+
+        if (statusCode is >= 200 and < 300) {
+            if (key.Equals("javdb", StringComparison.OrdinalIgnoreCase)
+                && (bodyLower.Contains("/users/sign_in", StringComparison.Ordinal)
+                    || body.Contains("請先登入", StringComparison.Ordinal)
+                    || body.Contains("请先登录", StringComparison.Ordinal))
+                && !bodyLower.Contains("sign_out", StringComparison.Ordinal)) {
+                return new(key, label, "expired", true, syncedToAmane, statusCode, elapsedMs,
+                    "JavDB 返回登录页，当前会话 Cookie 已失效，请重新登录后粘贴新 Cookie。");
+            }
+
+            if (key.Equals("dmm", StringComparison.OrdinalIgnoreCase)
+                && (bodyLower.Contains("age_check", StringComparison.Ordinal)
+                    || body.Contains("年齢認証", StringComparison.Ordinal))) {
+                return new(key, label, "expired", true, syncedToAmane, statusCode, elapsedMs,
+                    "DMM 返回年龄验证页，请确认 Cookie 包含有效的 age_check_done=1 等字段。");
+            }
+
+            bool draftMatchesRemote = syncedToAmane
+                && remoteCookies.Count == probedCookies.Count
+                && probedCookies.All(kv => remoteCookies.TryGetValue(kv.Key, out string? rv) && rv == kv.Value);
+            string syncNote = draftMatchesRemote || (!usingDraft && syncedToAmane)
+                ? "已同步至 Amane"
+                : amaneReachableNote(syncedToAmane);
+            return new(key, label, "valid", true, syncedToAmane, statusCode, elapsedMs,
+                $"HTTP {statusCode}，站点访问正常（{syncNote}）。");
+        }
+
+        if (statusCode is 403 or 429 or 503) {
+            return new(key, label, "blocked", true, syncedToAmane, statusCode, elapsedMs,
+                $"访问被目标站点拦截或限流（HTTP {statusCode}）。");
+        }
+
+        return new(key, label, "network_error", true, syncedToAmane, statusCode, elapsedMs,
+            $"站点返回 HTTP {statusCode}（{requestUri.Host}）。");
+
+        static string amaneReachableNote(bool remoteHasCookie) =>
+            remoteHasCookie ? "草稿与 Amane 已保存值不同，建议点击同步或保存" : "草稿有效，请点击同步到 Amane";
+    }
+
+    internal static Uri BuildSiteProbeUri(string key, string? customBaseUrl)
+    {
+        string defaultBase = key.ToLowerInvariant() switch {
+            "javdb" => "https://javdb.com",
+            "javbus" => "https://www.javbus.com",
+            "javlibrary" => "https://www.javlibrary.com",
+            "dmm" => "https://www.dmm.co.jp",
+            "fc2" => "https://adult.contents.fc2.com",
+            _ => "https://javdb.com",
+        };
+        string baseStr = Uri.TryCreate(customBaseUrl?.Trim(), UriKind.Absolute, out Uri? customUri)
+            && (customUri.Scheme == Uri.UriSchemeHttp || customUri.Scheme == Uri.UriSchemeHttps)
+            ? customUri.ToString().TrimEnd('/')
+            : defaultBase;
+        string suffix = key.ToLowerInvariant() switch {
+            "javdb" => "/users/profile",
+            "javlibrary" => "/cn/",
+            "dmm" => "/digital/videoa/-/list/=/sort=date/",
+            _ => "/",
+        };
+        return new Uri($"{baseStr}{suffix}", UriKind.Absolute);
+    }
+
+    private static (string Summary, ProviderNetworkSettingsDto Network, string? ExplicitProxyUri) ResolveSiteProbeProxy(
+        ProviderNetworkSettingsDto cleanNetwork, string? amaneProxyUrl)
+    {
+        if (cleanNetwork.ProxyMode.Equals("Manual", StringComparison.OrdinalIgnoreCase)
+            && Uri.TryCreate(cleanNetwork.ProxyUrl, UriKind.Absolute, out Uri? manualUri)
+            && manualUri.Scheme is "http" or "https") {
+            return ("LMM 手动代理", cleanNetwork, null);
+        }
+        if (cleanNetwork.ProxyMode.Equals("Direct", StringComparison.OrdinalIgnoreCase))
+            return ("直连（无代理）", cleanNetwork, null);
+
+        if (ProviderHttpClients.ResolveProxyUri(includeImageEnvFallbacks: true) is not null)
+            return ("容器/系统代理", cleanNetwork, null);
+
+        if (!string.IsNullOrWhiteSpace(amaneProxyUrl)) {
+            string normalized = amaneProxyUrl.StartsWith("socks5h://", StringComparison.OrdinalIgnoreCase)
+                ? $"socks5://{amaneProxyUrl["socks5h://".Length..]}"
+                : amaneProxyUrl;
+            if (Uri.TryCreate(normalized, UriKind.Absolute, out Uri? amaneUri)
+                && amaneUri.Scheme is "http" or "https" or "socks5") {
+                return ("复用 Amane 代理", cleanNetwork, amaneUri.ToString());
+            }
+        }
+        return ("直连（无代理）", cleanNetwork, null);
+    }
+
+    private HttpClient CreateSiteProbeClient(ProviderNetworkSettingsDto network, string? explicitProxyUri, int timeoutSeconds)
+    {
+        if (siteProbeClientFactory is not null)
+            return siteProbeClientFactory(network, explicitProxyUri, timeoutSeconds);
+
+        var handler = new SocketsHttpHandler {
+            AllowAutoRedirect = false,
+            AutomaticDecompression = DecompressionMethods.All,
+            UseCookies = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(1),
+            ConnectTimeout = TimeSpan.FromSeconds(10),
+        };
+        if (!string.IsNullOrWhiteSpace(explicitProxyUri)
+            && Uri.TryCreate(explicitProxyUri, UriKind.Absolute, out Uri? proxyUri)) {
+            handler.UseProxy = true;
+            handler.Proxy = new WebProxy(proxyUri);
+        } else {
+            ProviderHttpClients.ApplyProxy(handler, network, includeImageEnvFallbacks: true);
+        }
+        return new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(timeoutSeconds) };
+    }
+
+    private static async Task<string> ReadBodySampleAsync(HttpContent content, int maxBytes, CancellationToken token)
+    {
+        await using Stream stream = await content.ReadAsStreamAsync(token);
+        byte[] buffer = new byte[Math.Min(4096, maxBytes)];
+        using var ms = new MemoryStream();
+        while (ms.Length < maxBytes) {
+            int remaining = maxBytes - (int)ms.Length;
+            int read = await stream.ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, remaining)), token);
+            if (read <= 0) break;
+            ms.Write(buffer, 0, read);
+        }
+        return Encoding.UTF8.GetString(ms.ToArray());
     }
 
     public async Task<AmaneCookieSyncResult> SyncSiteCookiesAsync(

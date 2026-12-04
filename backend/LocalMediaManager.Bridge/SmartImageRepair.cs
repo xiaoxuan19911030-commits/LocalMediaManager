@@ -31,6 +31,8 @@ public sealed partial class MetadataSyncExecutor
         update.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(command.TaskIds)); update.Parameters.AddWithValue("$from", JsonSerializer.Serialize(from));
         int affected = await update.ExecuteNonQueryAsync(token);
         if (status == "Pending" && affected > 0) TaskQueueWakeup.Signal(TaskQueueWakeup.MetadataSync);
+        if (status is "Paused" or "Cancelled" && affected > 0)
+            _ = amaneConfigSync?.RestorePendingSnapshotIfAnyAsync(CancellationToken.None);
         return new(affected, message);
     }
 
@@ -46,7 +48,7 @@ public sealed partial class MetadataSyncExecutor
         await using var insert = db.CreateCommand(); insert.Transaction = tx;
         insert.CommandText = $"""
             INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId)
-            SELECT 'Sync','Pending','Pending',0,1,0,json_object('MovieId',m.Id,'Trigger','ImageRepair','Overwrite',json('false'),'TargetFields',json('["Poster","Fanart"]')),$at,$at,m.Id
+            SELECT 'Sync','Pending','Pending',0,1,0,json_object('MovieId',m.Id,'Trigger','ImageRepair','DeepRetry',json('true'),'Overwrite',json('false'),'TargetFields',json('["Poster","Fanart"]')),$at,$at,m.Id
             FROM Movies m WHERE m.Id IN (SELECT value FROM json_each($ids))
             AND NULLIF(TRIM(COALESCE(m.Code,'')),'') IS NOT NULL
             AND EXISTS(
@@ -116,7 +118,7 @@ public sealed partial class MetadataSyncExecutor
             SyncMovie movie = await ReadMovieAsync(taskId, token);
             using var permit = await MediaMutationGuard.EnterAsync(databasePath, movie.Id, [movie.PrimaryFile], token);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(180));
+            deadline.CancelAfter(TimeSpan.FromSeconds(240));
             var operation = deadline.Token;
             var storage = await pathResolver.GetSettingsAsync(operation);
             var assets = new ImageWorkflowService(databasePath, storage.RootPath, pathResolver);
@@ -149,6 +151,8 @@ public sealed partial class MetadataSyncExecutor
                     else {
                         settings = settings with {
                             CurrentMoviePath = movie.PrimaryFile,
+                            ForceRefresh = true,
+                            DeepRetry = true,
                             RequestedFields = requested,
                             ProviderLog = (source, message, logToken) => logs.WriteAsync(taskId, "Info", $"【{source}】{message}", logToken),
                             ProviderFailure = diagnostics.ReportRuntimeFailureAsync,
@@ -162,7 +166,14 @@ public sealed partial class MetadataSyncExecutor
                         if (selectedSource("Amane") && configuredSettings.Amane.Enabled && !settings.Amane.Enabled) uncheckedSources.Add("Amane");
                         if (selectedSource("MetaTube") && configuredSettings.MetaTube.Enabled && !settings.MetaTube.Enabled) uncheckedSources.Add("MetaTube");
                         if (selectedSource("JavBus") && configuredSettings.JavBus.Enabled && !settings.JavBus.Enabled) uncheckedSources.Add("JavBus");
-                        await StageAsync(taskId, "FetchingMetadata", 30, "仅请求缺失图片", operation);
+                        bool useAmaneDeepScope = amaneConfigSync is not null
+                            && settings.Amane.Enabled
+                            && (string.IsNullOrWhiteSpace(settings.PreferredSource) || settings.PreferredSource.Equals("Amane", StringComparison.OrdinalIgnoreCase));
+                        await using IAsyncDisposable? amaneDeepScope = useAmaneDeepScope
+                            ? await amaneConfigSync!.EnterDeepSyncAsync(settings.Amane, settings.NetworkSettings,
+                                (msg, ct) => logs.WriteAsync(taskId, "Info", $"【Amane 深度模式】{msg}", ct), operation)
+                            : null;
+                        await StageAsync(taskId, "FetchingMetadata", 30, "全站深度查找缺失图片", operation);
                         IReadOnlyList<MetadataSearchResult> matches;
                         matches = provider is CompositeMetadataProvider
                             ? await provider.SearchAsync(code, settings, operation)

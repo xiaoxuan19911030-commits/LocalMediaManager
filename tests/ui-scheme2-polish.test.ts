@@ -338,4 +338,29 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(folderDetail, /subfoldersExpanded/)
   const customActorsPage = read('src/pages/CustomActorsPage.tsx')
   assert.match(customActorsPage, /maxWidth:\s*'min\(100%, 360px\)'/)
+
+  // 3.3.6: Amane cookie probe UI, deep smart organization repairs, Scheme C 16px badges, library-aware MovieWall sort, compact Automation table
+  assert.match(settings, /testAmaneCookies/)
+  assert.match(settings, /测试站点 Cookie/)
+  assert.match(settings, /formatCompactNextRun/)
+  assert.match(settings, /whiteSpace:\s*'nowrap'/)
+
+  const smartOrgSource = read('src/pages/SmartOrganizationPage.tsx')
+  assert.match(smartOrgSource, /bridge\.syncMovie\(movieId,\s*undefined,\s*true\)/)
+  assert.match(smartOrgSource, /bridge\.createBatchSync\(selectedMeta,\s*true\)/)
+  assert.doesNotMatch(smartOrgSource, /MetadataCompletionPage/)
+  assert.match(smartOrgSource, /一键深度补全缺图/)
+  assert.doesNotMatch(smartOrgSource, /补全全部标准库缺图/)
+
+  const dataCenterSource = read('src/pages/DataCenterPage.tsx')
+  assert.doesNotMatch(dataCenterSource, /MetadataCompletionPage/)
+  assert.doesNotMatch(dataCenterSource, /定向元数据补全/)
+
+  const mediaCardSource = read('src/components/MediaCard.tsx')
+  assert.doesNotMatch(mediaCardSource, /borderTop:\s*3/)
+  assert.match(mediaCardSource, /height:\s*16/)
+
+  const movieWallSource = read('src/components/workspace/MovieWall.tsx')
+  assert.match(movieWallSource, /buildVisibleSortOptions/)
+  assert.match(movieWallSource, /收藏评分/)
 })

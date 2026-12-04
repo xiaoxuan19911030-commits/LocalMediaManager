@@ -29,7 +29,9 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         PreviewCoreAsync(actorId, source, stopWhenComplete: false, cancellationToken);
 
     private sealed record ActorExistingState(string Name, IReadOnlyList<string> Aliases, bool HasBirth, bool HasHeight, bool HasCup, bool HasDesc, bool HasAvatar,
-        string AvatarFetchStatus = "Unknown");
+        string AvatarFetchStatus = "Unknown",
+        bool HasMeasurements = false, bool HasBloodType = false, bool HasDebutDate = false, bool HasSourceUrl = false,
+        bool HasExtendedChecked0043 = false);
 
     private async Task<ActorProfilePreview> PreviewCoreAsync(long actorId, string? source, bool stopWhenComplete, CancellationToken cancellationToken, ActorExistingState? existing = null)
     {
@@ -59,7 +61,11 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         bool hasCup = existing.HasCup || candidates.Any(c => !string.IsNullOrWhiteSpace(c.Profile.Cup));
         bool hasDesc = existing.HasDesc || candidates.Any(c => !string.IsNullOrWhiteSpace(c.Profile.Description));
         bool hasAvatar = existing.HasAvatar || candidates.Any(c => c.Confidence >= 0.9 && !string.IsNullOrWhiteSpace(c.Profile.AvatarUrl));
-        return hasBirth && hasHeight && hasCup && hasDesc && hasAvatar;
+        bool hasMeasurements = existing.HasMeasurements || candidates.Any(c => !string.IsNullOrWhiteSpace(c.Profile.Measurements));
+        bool hasBloodType = existing.HasBloodType || candidates.Any(c => !string.IsNullOrWhiteSpace(c.Profile.BloodType));
+        bool hasDebutDate = existing.HasDebutDate || candidates.Any(c => !string.IsNullOrWhiteSpace(c.Profile.DebutDate));
+        bool hasSourceUrl = existing.HasSourceUrl || candidates.Any(c => !string.IsNullOrWhiteSpace(c.Profile.SourceUrl) || !string.IsNullOrWhiteSpace(c.SourceUrl));
+        return hasBirth && hasHeight && hasCup && hasDesc && hasAvatar && hasMeasurements && hasBloodType && hasDebutDate && hasSourceUrl;
     }
 
     public async Task<ActorProfileMergeResult> ApplyAsync(long actorId, ActorProfileCandidate candidate, CancellationToken cancellationToken)
@@ -151,6 +157,8 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
                             string message = preview.Warnings.FirstOrDefault() ?? $"{actor.Name}: 未找到可自动确认的资料候选。";
                             warnings.Enqueue(message);
                             if (onActorLog is not null) await onActorLog(actor, message);
+                            if (preview.Warnings.Count == 0 && !existingState.HasExtendedChecked0043)
+                                await profiles.MarkExtendedProfileCheckedAsync(actor.Id, actorToken);
                             if (skipAvatarInBatch) {
                                 if (onActorLog is not null) await onActorLog(actor, $"演员头像已记忆为「{existingState.AvatarFetchStatus}」，本次批量补全跳过重试。");
                                 Interlocked.Increment(ref skipped);
@@ -182,6 +190,8 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
                             if (onActorLog is not null && item.Diagnostic is not null)
                                 await onActorLog(actor, $"{item.Source} 演员资料诊断：{item.Diagnostic}；本来源保存字段：{string.Join(", ", merge.UpdatedFields)}。");
                         }
+                        if (preview.Warnings.Count == 0 && !existingState.HasExtendedChecked0043)
+                            await profiles.MarkExtendedProfileCheckedAsync(actor.Id, actorToken);
                         if (updatedFields.Count > 0) Interlocked.Increment(ref updatedProfiles);
                         if (onActorLog is not null)
                             await onActorLog(actor, updatedFields.Count > 0
@@ -439,13 +449,17 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         await using var connection = await OpenReadOnlyAsync(cancellationToken);
         bool hasValidationCol = await HasImageValidationColumnAsync(connection, cancellationToken);
         bool hasAvatarStatusCol = await SqlitePriority.ColumnExistsAsync(connection, "Actors", "AvatarFetchStatus", cancellationToken);
+        bool hasExtendedCols = await SqlitePriority.ColumnExistsAsync(connection, "Actors", "Measurements", cancellationToken);
+        bool hasSourcesCol = await SqlitePriority.ColumnExistsAsync(connection, "Actors", "ProfileFieldSourcesJson", cancellationToken);
         string validClause = hasValidationCol ? " AND COALESCE(ValidationStatus,'Valid')<>'Invalid'" : "";
         string avatarStatusExpr = hasAvatarStatusCol ? "COALESCE(AvatarFetchStatus,'Unknown')" : "'Unknown'";
+        string extendedExpr = hasExtendedCols ? ",Measurements,BloodType,DebutDate,SourceUrl" : ",NULL,NULL,NULL,NULL";
+        string sourcesExpr = hasSourcesCol ? ",ProfileFieldSourcesJson" : ",NULL";
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT Name, Alias, BirthDate, HeightCm, Cup, Description,
                    (SELECT FilePath FROM Images WHERE ActorId=Actors.Id AND ImageType='ActorAvatar' AND trim(COALESCE(FilePath,''))<>''{validClause} ORDER BY IsLocked DESC, IsPrimary DESC, Id LIMIT 1),
-                   {avatarStatusExpr}
+                   {avatarStatusExpr}{extendedExpr}{sourcesExpr}
               FROM Actors WHERE Id=$id AND Id>0
             """;
         command.Parameters.AddWithValue("$id", actorId);
@@ -460,7 +474,15 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         string? avatarPath = reader.IsDBNull(6) ? null : reader.GetString(6);
         bool hasAvatar = !string.IsNullOrWhiteSpace(avatarPath) && MediaStoragePathCompatibility.ResolveExistingPath(avatarPath, imageImporter?.ImageRoot) is not null;
         string avatarFetchStatus = reader.IsDBNull(7) ? "Unknown" : reader.GetString(7);
-        return new(name, aliases, hasBirth, hasHeight, hasCup, hasDesc, hasAvatar, avatarFetchStatus);
+        bool hasMeasurements = !reader.IsDBNull(8) && !string.IsNullOrWhiteSpace(reader.GetString(8));
+        bool hasBloodType = !reader.IsDBNull(9) && !string.IsNullOrWhiteSpace(reader.GetString(9));
+        bool hasDebutDate = !reader.IsDBNull(10) && !string.IsNullOrWhiteSpace(reader.GetString(10));
+        bool hasSourceUrl = !reader.IsDBNull(11) && !string.IsNullOrWhiteSpace(reader.GetString(11));
+        string? sourcesJson = reader.IsDBNull(12) ? null : reader.GetString(12);
+        bool hasExtendedChecked = !string.IsNullOrWhiteSpace(sourcesJson)
+            && sourcesJson.Contains($"\"{ActorProfileService.ExtendedProfileChecked0043Marker}\"", StringComparison.Ordinal);
+        return new(name, aliases, hasBirth, hasHeight, hasCup, hasDesc, hasAvatar, avatarFetchStatus,
+            hasMeasurements, hasBloodType, hasDebutDate, hasSourceUrl, hasExtendedChecked);
     }
 
     internal Task<IReadOnlyList<ActorProfileTarget>> ReadTargetsAsync(ActorProfileCompleteCommand command, CancellationToken cancellationToken)
@@ -476,6 +498,8 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         await using var connection = await OpenReadOnlyAsync(cancellationToken);
         bool hasValidationCol = await HasImageValidationColumnAsync(connection, cancellationToken);
         bool hasAvatarStatusCol = await SqlitePriority.ColumnExistsAsync(connection, "Actors", "AvatarFetchStatus", cancellationToken);
+        bool hasExtended0043 = await SqlitePriority.ColumnExistsAsync(connection, "Actors", "Measurements", cancellationToken)
+            && await SqlitePriority.ColumnExistsAsync(connection, "Actors", "ProfileFieldSourcesJson", cancellationToken);
         var existsMemo = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         string? knownImageRoot = imageImporter?.ImageRoot;
         connection.CreateFunction("lmm_file_exists", (string? path) => {
@@ -484,7 +508,7 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
             return exists ? 1L : 0L;
         });
         await using var count = connection.CreateCommand();
-        count.CommandText = $"SELECT COUNT(*) FROM Actors a WHERE {BuildMissingActorPredicate(hasValidationCol, hasAvatarStatusCol)}";
+        count.CommandText = $"SELECT COUNT(*) FROM Actors a WHERE {BuildMissingActorPredicate(hasValidationCol, hasAvatarStatusCol, hasExtended0043)}";
         count.Parameters.AddWithValue("$search", search);
         count.Parameters.AddWithValue("$like", $"%{EscapeLike(search)}%");
         int total = Convert.ToInt32(await count.ExecuteScalarAsync(cancellationToken));
@@ -493,11 +517,17 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
 
     internal static readonly string MissingActorPredicate = BuildMissingActorPredicate(hasValidationStatus: true);
 
-    internal static string BuildMissingActorPredicate(bool hasValidationStatus, bool hasAvatarFetchStatus = false)
+    internal static string BuildMissingActorPredicate(bool hasValidationStatus, bool hasAvatarFetchStatus = false, bool hasExtended0043 = false)
     {
         string validClause = hasValidationStatus ? " AND COALESCE(i.ValidationStatus,'Valid')<>'Invalid'" : "";
         string avatarSkipClause = hasAvatarFetchStatus
             ? "COALESCE(a.AvatarFetchStatus,'Unknown') NOT IN ('NoSource','InvalidPlaceholder') AND "
+            : "";
+        string extendedMissingClause = hasExtended0043
+            ? $"""
+                OR (COALESCE(a.ProfileFieldSourcesJson,'') NOT LIKE '%"{ActorProfileService.ExtendedProfileChecked0043Marker}"%'
+                    AND (trim(COALESCE(a.Measurements,''))='' OR trim(COALESCE(a.BloodType,''))='' OR trim(COALESCE(a.DebutDate,''))='' OR trim(COALESCE(a.SourceUrl,''))=''))
+               """
             : "";
         return $"""
         a.Id>0
@@ -505,6 +535,7 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         AND (
              a.BirthDate IS NULL OR a.HeightCm IS NULL OR a.Cup IS NULL OR trim(COALESCE(a.Description,''))=''
              OR ({avatarSkipClause}NOT EXISTS(SELECT 1 FROM Images i WHERE i.ActorId=a.Id AND i.ImageType='ActorAvatar' AND trim(COALESCE(i.FilePath,''))<>''{validClause} AND lmm_file_exists(i.FilePath)=1))
+             {extendedMissingClause}
         )
         """;
     }
@@ -514,6 +545,8 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         await using var connection = await OpenReadOnlyAsync(cancellationToken);
         bool hasValidationCol = await HasImageValidationColumnAsync(connection, cancellationToken);
         bool hasAvatarStatusCol = await SqlitePriority.ColumnExistsAsync(connection, "Actors", "AvatarFetchStatus", cancellationToken);
+        bool hasExtended0043 = await SqlitePriority.ColumnExistsAsync(connection, "Actors", "Measurements", cancellationToken)
+            && await SqlitePriority.ColumnExistsAsync(connection, "Actors", "ProfileFieldSourcesJson", cancellationToken);
         var existsMemo = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         string? knownImageRoot = imageImporter?.ImageRoot;
         connection.CreateFunction("lmm_file_exists", (string? path) => {
@@ -525,7 +558,7 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         command.CommandText = $"""
             SELECT a.Id,a.Name
               FROM Actors a
-             WHERE {BuildMissingActorPredicate(hasValidationCol, hasAvatarStatusCol)}
+             WHERE {BuildMissingActorPredicate(hasValidationCol, hasAvatarStatusCol, hasExtended0043)}
              ORDER BY (
                     SELECT COUNT(*) FROM MovieActors ma WHERE ma.ActorId=a.Id
                ) DESC,a.Name

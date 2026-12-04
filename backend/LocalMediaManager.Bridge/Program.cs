@@ -782,6 +782,8 @@ app.MapGet("/api/settings/providers/amane/cookie-status", async (MetadataProvide
     Results.Ok(await configSync.ReadRemoteCookieStatusAsync(await settingsService.ReadAmaneAsync(), await settingsService.ReadNetworkAsync(), token)));
 app.MapPost("/api/settings/providers/amane/sync-cookies", async (MetadataProviderSettingsService settingsService, AmaneConfigSyncService configSync, CancellationToken token) =>
     Results.Ok(await configSync.SyncSiteCookiesAsync(await settingsService.ReadAmaneAsync(), await settingsService.ReadNetworkAsync(), AmaneConfigSyncService.SupportedSiteKeys, token)));
+app.MapPost("/api/settings/providers/amane/test-cookies", async (AmaneCookieTestCommand? command, MetadataProviderSettingsService settingsService, AmaneConfigSyncService configSync, CancellationToken token) =>
+    Results.Ok(await configSync.TestSiteCookiesAsync(await settingsService.ReadAmaneAsync(), await settingsService.ReadNetworkAsync(), command, token)));
 app.MapPost("/api/settings/providers/diagnostics", async (ProviderDiagnosticsService service, CancellationToken token) =>
     Results.Ok(await service.ProbeAsync(token)));
 app.MapGet("/api/settings/diagnostics/overview", async (ProviderDiagnosticsService service, CancellationToken token) =>

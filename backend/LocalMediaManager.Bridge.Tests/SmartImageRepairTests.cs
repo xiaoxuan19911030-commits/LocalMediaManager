@@ -610,4 +610,86 @@ public sealed partial class MetadataSyncWorkflowTests
         public Task<ProviderConnectionResult> TestConnectionAsync(MetadataProviderContext settings, CancellationToken token) =>
             Task.FromResult(new ProviderConnectionResult(true, Name, "ok", 0));
     }
+
+    [Fact]
+    public async Task ImageRepairUsesDeepRetryAndAmaneDeepScopeAndRestoresConfig()
+    {
+        await SeedRepairMovie(id: 1, code: "FC2-PPV-3122325");
+        var settings = new MetadataProviderSettingsService(Database);
+        await using (var db = await Open()) {
+            await using var tx = await db.BeginTransactionAsync();
+            await MetadataProviderSettingsService.StoreAmaneAsync(db, tx, new AmaneSettingsDto(true, "http://amane.local:18086/", "tok"));
+            await MetadataProviderSettingsService.StoreAsync(db, tx, "metadata.metatube.enabled", false, "boolean");
+            await MetadataProviderSettingsService.StoreAsync(db, tx, "metadata.javbus.enabled", false, "boolean");
+            await tx.CommitAsync();
+        }
+
+        var patchBodies = new List<string>();
+        bool sawUseCacheEmpty = false;
+        var factory = new FakeHttpClientFactory(request => {
+            if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath == "/api/config") {
+                return new(HttpStatusCode.OK) {
+                    Content = new StringContent("""{"network":{"timeout":10,"max_retries":2},"scraping":{"content_routes":{"fc2":["javdb","fc2"]},"site_config":{"javdb":{},"fc2":{},"fc2club":{}}}}""", System.Text.Encoding.UTF8, "application/json"),
+                };
+            }
+            if (request.Method == HttpMethod.Patch && request.RequestUri!.AbsolutePath == "/api/config") {
+                patchBodies.Add(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+                return new(HttpStatusCode.OK) { Content = new StringContent("{}", System.Text.Encoding.UTF8, "application/json") };
+            }
+            if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath == "/api/tasks") {
+                string body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                sawUseCacheEmpty = body.Contains("\"use_cache\":[]", StringComparison.Ordinal);
+                return new(HttpStatusCode.OK) {
+                    Content = new StringContent("""{"id":501,"type":"scrape","status":"done","payload":{"number":"FC2-PPV-3122325"},"result":{"type":"scrape","metadata_id":801}}""", System.Text.Encoding.UTF8, "application/json"),
+                };
+            }
+            if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath == "/api/metadata/801") {
+                return new(HttpStatusCode.OK) {
+                    Content = new StringContent("""{"metadata":{"id":801,"number":"FC2-PPV-3122325","title":"FC2 Image Repair"}}""", System.Text.Encoding.UTF8, "application/json"),
+                };
+            }
+            if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath == "/")
+                return new(HttpStatusCode.OK) { Content = new StringContent("""{"version":"0.32.0"}""", System.Text.Encoding.UTF8, "application/json") };
+            if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath == "/api/health")
+                return new(HttpStatusCode.OK) { Content = new StringContent("""{"status":"ok","version":"0.32.0"}""", System.Text.Encoding.UTF8, "application/json") };
+            if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath == "/openapi.json")
+                return new(HttpStatusCode.OK) { Content = new StringContent("""{"info":{"title":"Amane API"}}""", System.Text.Encoding.UTF8, "application/json") };
+            if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath == "/api/tasks/schema")
+                return new(HttpStatusCode.OK) { Content = new StringContent("""{"$defs":{"ScrapeSubmission":{"properties":{"number":{},"use_cache":{}}}}}""", System.Text.Encoding.UTF8, "application/json") };
+            return new(HttpStatusCode.NotFound);
+        });
+
+        var resolver = new MediaStoragePathResolver(Database, root);
+        var amaneConfigSync = new AmaneConfigSyncService(Database, factory, settings);
+        var amaneProvider = new AmaneProvider(factory);
+        var metaTube = new MetaTubeProvider(factory);
+        var javBus = new JavBusProvider(factory);
+        var extractor = new MovieNumberExtractor(FindRepairNumberRules());
+        var manager = new ProviderManager([amaneProvider, metaTube, javBus], extractor);
+        var composite = new CompositeMetadataProvider(manager, amaneProvider, metaTube, javBus, extractor);
+        var diagnostics = new ProviderDiagnosticsService(settings, metaTube, javBus, enableNetworkFiltering: false, providerManager: manager, amaneMovie: amaneProvider);
+
+        using var executor = new MetadataSyncExecutor(
+            Database, resolver, settings, diagnostics, composite,
+            new MetadataWriteService(Database), new ImageDownloadService(factory), new NfoService(Database, resolver), new TaskLogService(Database),
+            movieNumberExtractor: extractor, amaneConfigSync: amaneConfigSync);
+
+        var tasks = await executor.EnqueueImageRepairAsync(new([1]));
+        long taskId = Assert.Single(tasks).TaskId;
+
+        await using (var db = await Open()) {
+            string payload = await Text(db, $"SELECT PayloadJson FROM Tasks WHERE Id={taskId}") ?? "";
+            Assert.Contains("\"DeepRetry\":true", payload);
+        }
+
+        await executor.StartAsync(default);
+        try {
+            Assert.Equal("Failed", await AwaitRepair(taskId));
+        } finally { await executor.StopAsync(default); }
+
+        Assert.True(sawUseCacheEmpty);
+        Assert.Equal(2, patchBodies.Count);
+        Assert.Contains("fc2club", patchBodies[0]);
+        Assert.DoesNotContain("fc2club", patchBodies[1]);
+    }
 }

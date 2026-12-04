@@ -9,6 +9,7 @@ import DnsRoundedIcon from '@mui/icons-material/DnsRounded'
 import DriveFileRenameOutlineRoundedIcon from '@mui/icons-material/DriveFileRenameOutlineRounded'
 import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
 import ExtensionRoundedIcon from '@mui/icons-material/ExtensionRounded'
+import FactCheckRoundedIcon from '@mui/icons-material/FactCheckRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
 import KeyboardRoundedIcon from '@mui/icons-material/KeyboardRounded'
@@ -92,7 +93,7 @@ import { serialPoll } from '@/services/serialPoll'
 import { getCachedUpdateCheckResult, LMM_UPDATE_CHECK_EVENT, openExternalUrl, publishUpdateCheckResult } from '@/services/updateCheck'
 import { buildScraperComposeYaml } from '@/utils/scraperComposeTemplate'
 import type { BridgeHealth } from '@/types/media'
-import type { AmaneRemoteCookieStatus, AmaneSettings, AmaneSiteCookies, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, FnosScraperDeployAction, FnosScraperDeployStatus, JavBusMirrorBatchTestResult, JavBusSettings, LocalDockerScrapersStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, ScraperServiceVersion, ScraperVersionsOverview, SearchSettings, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
+import type { AmaneCookieTestStatus, AmaneRemoteCookieStatus, AmaneSettings, AmaneSiteCookies, AmaneSiteCookieTestItem, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, FnosScraperDeployAction, FnosScraperDeployStatus, JavBusMirrorBatchTestResult, JavBusSettings, LocalDockerScrapersStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, ScraperServiceVersion, ScraperVersionsOverview, SearchSettings, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
 import type { MediaDirectoryListing } from '@/types/settings'
 
@@ -185,7 +186,14 @@ const automationScheduleLabel = (schedule: { scheduleKind: string; intervalMinut
     const day = automationDays.find(item => item.value === (schedule.daysOfWeekMask & 127))
     return `${day?.label || '每周'} ${schedule.runAt || '未设置'}`
   }
-  return schedule.scheduleKind === 'daily' ? `每天 ${schedule.runAt || '未设置'}` : '手动'
+  return schedule.scheduleKind === 'daily' ? `${schedule.runAt || '未设置'}` : '手动'
+}
+function formatCompactNextRun(value?: string | null) {
+  if (!value) return '未安排'
+  const d = new Date(value)
+  if (!Number.isFinite(d.getTime())) return '未安排'
+  const pad2 = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
 }
 const automationStatusLabel = (status?: string | null) => ({ Completed: '本周期完成', CompletedWithWarnings: '完成（有提示）', Success: '本周期完成', Running: '正在执行', Preparing: '准备中', Failed: '执行失败', Blocked: '已阻塞', Cancelled: '已取消', Skipped: '已跳过', Pending: '等待执行', Paused: '已暂停' }[status || ''] || '尚未执行')
 const automationRunStatusLabel = (status?: string | null) => ({ Completed: '完成', CompletedWithWarnings: '完成（有提示）', Success: '完成', Running: '正在执行', Preparing: '准备中', Failed: '失败', Blocked: '已阻塞', Cancelled: '已取消', Skipped: '已跳过', Pending: '等待执行', Paused: '已暂停' }[status || ''] || (status || '未知'))
@@ -348,21 +356,21 @@ function AutomationSection() {
   const visibleRuns = filteredRuns.slice(safeRunPage * RUNS_PAGE_SIZE, (safeRunPage + 1) * RUNS_PAGE_SIZE)
   const row = (plan: (typeof plans)[number]) => {
     const scheduleRows = plan.schedules.map(schedule => <TableRow key={schedule.id}>
-      <TableCell sx={{ pl: plan.schedules.length > 1 ? 4 : 2, fontWeight: 700 }}>{plan.schedules.length > 1 ? `${plan.name} · ${schedule.name || (schedule.scheduleKey === 'incremental' ? '增量' : schedule.scheduleKey === 'full' ? '全量' : schedule.scheduleKey)}` : plan.name}</TableCell>
+      <TableCell sx={{ pl: plan.schedules.length > 1 ? 3 : 1.5, fontWeight: 700 }}>{plan.schedules.length > 1 ? `${plan.name} · ${schedule.name || (schedule.scheduleKey === 'incremental' ? '增量' : schedule.scheduleKey === 'full' ? '全量' : schedule.scheduleKey)}` : plan.name}</TableCell>
       <TableCell>{automationKindLabel(schedule.scheduleKind)}</TableCell><TableCell>{automationScheduleLabel(schedule)}</TableCell><TableCell>{automationStatusLabel(schedule.lastStatus)}</TableCell>
       <TableCell><SettingSwitch size="small" checked={plan.isEnabled && schedule.isEnabled} disabled={busyKeys.length > 0} onChange={(_, value) => void toggleBuiltInSchedule(plan, schedule, value)}/></TableCell>
-      <TableCell>{plan.isEnabled && schedule.isEnabled && schedule.nextRunAt ? new Date(schedule.nextRunAt).toLocaleString() : '未安排'}</TableCell>
+      <TableCell sx={{ fontVariantNumeric: 'tabular-nums' }}>{plan.isEnabled && schedule.isEnabled ? formatCompactNextRun(schedule.nextRunAt) : '未安排'}</TableCell>
       <TableCell>
-        <Stack direction="row" spacing={0.5}>
-          <Button size="small" disabled={busyKeys.length > 0} onClick={() => void runNow(plan, schedule)}>
+        <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'nowrap' }}>
+          <Button size="small" disabled={busyKeys.length > 0} onClick={() => void runNow(plan, schedule)} sx={{ minWidth: 'auto', px: 0.75, py: 0.25 }}>
             {busyKeys.includes(`run-${schedule.id}`) ? '触发中…' : '立即执行'}
           </Button>
-          <Button size="small" disabled={busyKeys.length > 0} onClick={() => openSchedule(plan, schedule)}>配置</Button>
+          <Button size="small" disabled={busyKeys.length > 0} onClick={() => openSchedule(plan, schedule)} sx={{ minWidth: 'auto', px: 0.75, py: 0.25 }}>配置</Button>
         </Stack>
       </TableCell>
     </TableRow>)
     if (plan.schedules.length <= 1) return scheduleRows
-    return [<TableRow key={`${plan.id}-parent`}><TableCell sx={{ fontWeight: 700 }}>{plan.name}</TableCell><TableCell colSpan={2}>包含 {plan.schedules.length} 个子调度</TableCell><TableCell>{automationStatusLabel(plan.schedules.find(schedule => schedule.lastStatus)?.lastStatus)}</TableCell><TableCell><SettingSwitch size="small" checked={plan.isEnabled} disabled={busyKeys.length > 0} onChange={(_, value) => void toggle(plan.id, value)}/></TableCell><TableCell>{plan.isEnabled ? '按子调度执行' : '未安排'}</TableCell><TableCell /></TableRow>, ...scheduleRows]
+    return [<TableRow key={`${plan.id}-parent`}><TableCell sx={{ pl: 1.5, fontWeight: 700 }}>{plan.name}</TableCell><TableCell colSpan={2}>包含 {plan.schedules.length} 个子调度</TableCell><TableCell>{automationStatusLabel(plan.schedules.find(schedule => schedule.lastStatus)?.lastStatus)}</TableCell><TableCell><SettingSwitch size="small" checked={plan.isEnabled} disabled={busyKeys.length > 0} onChange={(_, value) => void toggle(plan.id, value)}/></TableCell><TableCell>{plan.isEnabled ? '按子调度执行' : '未安排'}</TableCell><TableCell /></TableRow>, ...scheduleRows]
   }
   return <Stack spacing={1.5} sx={{ minWidth: 0 }}>
     {message && <Alert severity={message.startsWith('保存失败') || message.startsWith('触发失败') ? 'error' : 'info'} onClose={() => setMessage('')}>{message}</Alert>}
@@ -384,7 +392,7 @@ function AutomationSection() {
               </Stack>
               <Typography variant="caption" color="text.secondary">{automationKindLabel(schedule.scheduleKind)} · {automationScheduleLabel(schedule)} · {automationStatusLabel(schedule.lastStatus)}</Typography>
               <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
-                <Typography variant="caption" color="text.secondary">下次：{plan.isEnabled && schedule.isEnabled && schedule.nextRunAt ? new Date(schedule.nextRunAt).toLocaleString() : '未安排'}</Typography>
+                <Typography variant="caption" color="text.secondary">下次：{plan.isEnabled && schedule.isEnabled ? formatCompactNextRun(schedule.nextRunAt) : '未安排'}</Typography>
                 <Stack direction="row" spacing={0.5}>
                   <Button size="small" disabled={busyKeys.length > 0} onClick={() => void runNow(plan, schedule)}>
                     {busyKeys.includes(`run-${schedule.id}`) ? '触发中…' : '立即执行'}
@@ -396,7 +404,7 @@ function AutomationSection() {
           </Paper>)}
         </Stack>
       </Paper>)}
-    </Stack> : <TableContainer component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow>{['计划名称', '周期', '时间／间隔', '本周期', '自动执行', '下次执行', '操作'].map(label => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>{plans.flatMap(row)}</TableBody></Table></TableContainer>)}
+    </Stack> : <TableContainer component={Paper} variant="outlined" sx={{ overflowX: 'auto' }}><Table size="small" sx={{ '& th, & td': { whiteSpace: 'nowrap', px: 1.25, py: 0.85 } }}><TableHead><TableRow>{['计划名称', '周期', '时间／间隔', '本周期', '自动执行', '下次执行', '操作'].map(label => <TableCell key={label} sx={{ fontWeight: 700 }}>{label}</TableCell>)}</TableRow></TableHead><TableBody>{plans.flatMap(row)}</TableBody></Table></TableContainer>)}
     {tab === 'runs' && <Stack spacing={1.25}>
       <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
         <TextField select size="small" label="计划" value={runPlanFilter} onChange={e => { setRunPlanFilter(e.target.value); setRunPage(0) }} sx={{ minWidth: { xs: 0, sm: 180 }, flex: { xs: '1 1 calc(50% - 4px)', sm: '0 0 auto' } }}>
@@ -1176,6 +1184,9 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   })
   const [amaneRemoteCookieStatus, setAmaneRemoteCookieStatus] = useState<AmaneRemoteCookieStatus>()
   const [amaneCookieSyncBusy, setAmaneCookieSyncBusy] = useState(false)
+  const [amaneCookieTestBusy, setAmaneCookieTestBusy] = useState<Record<string, boolean>>({})
+  const [amaneCookieTestResults, setAmaneCookieTestResults] = useState<Record<string, AmaneSiteCookieTestItem>>({})
+  const [amaneCookieProxySummary, setAmaneCookieProxySummary] = useState('')
   const network = providerNetwork ?? { proxyMode: 'System', proxyUrl: '', username: '', password: '' }
   const refreshAmaneCookieStatus = useCallback(() => {
     if (!amane.enabled || !amane.baseUrl.trim() || !amane.apiToken.trim()) {
@@ -1188,11 +1199,66 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     if (expandedPlugin !== 'amane') return
     setAmaneCookieDraft(normalizeAmaneCookiesDraft(amane.siteCookies))
     setAmaneCookieDirty(false)
+    setAmaneCookieTestResults({})
+    setAmaneCookieProxySummary('')
     refreshAmaneCookieStatus()
   }, [expandedPlugin])
+  const amaneSiteApiKey: Record<keyof AmaneSiteCookies, 'javdb' | 'javbus' | 'javlibrary' | 'dmm' | 'fc2'> = {
+    javDb: 'javdb',
+    javBus: 'javbus',
+    javLibrary: 'javlibrary',
+    dmm: 'dmm',
+    fc2: 'fc2',
+  }
   const updateAmaneCookieField = (key: keyof AmaneSiteCookies, value: string) => {
     setAmaneCookieDraft(current => ({ ...current, [key]: value }))
     setAmaneCookieDirty(true)
+    const apiKey = amaneSiteApiKey[key]
+    setAmaneCookieTestResults(current => {
+      if (!(apiKey in current)) return current
+      const next = { ...current }
+      delete next[apiKey]
+      return next
+    })
+  }
+  const cookieTestStatusMeta = (status: AmaneCookieTestStatus): { label: string; color: 'success' | 'error' | 'warning' | 'default' } => {
+    const map: Record<AmaneCookieTestStatus, { label: string; color: 'success' | 'error' | 'warning' | 'default' }> = {
+      valid: { label: 'Cookie 有效', color: 'success' },
+      expired: { label: '已失效', color: 'error' },
+      blocked: { label: '被反爬拦截', color: 'warning' },
+      geo_restricted: { label: '地区受限', color: 'warning' },
+      invalid_format: { label: '格式无效', color: 'error' },
+      network_error: { label: '网络异常', color: 'error' },
+      unconfigured: { label: '未配置', color: 'default' },
+    }
+    return map[status]
+  }
+  const testAmaneCookiesNow = async (siteKey?: 'javdb' | 'javbus' | 'javlibrary' | 'dmm' | 'fc2') => {
+    const busyKey = siteKey ?? 'all'
+    setAmaneCookieTestBusy(current => ({ ...current, [busyKey]: true }))
+    try {
+      const result = await bridge.testAmaneCookies({
+        siteCookies: amaneCookieDraft,
+        sites: siteKey ? [siteKey] : undefined,
+        amane,
+      })
+      setAmaneCookieProxySummary(result.proxySummary || '')
+      setAmaneCookieTestResults(current => {
+        const next = { ...current }
+        for (const item of result.items) next[item.site] = item
+        return next
+      })
+      if (siteKey && result.items.length === 1) {
+        const single = result.items[0]
+        setNotice(`${single.label}：${single.message}`)
+      } else if (result.message) {
+        setNotice(result.message)
+      }
+    } catch (reason) {
+      setNotice(reason instanceof Error ? reason.message : '站点 Cookie 检测失败。')
+    } finally {
+      setAmaneCookieTestBusy(current => ({ ...current, [busyKey]: false }))
+    }
   }
   const saveAmaneDialog = async () => {
     const nextAmane: AmaneSettings = amaneCookieDirty
@@ -2115,25 +2181,61 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
                 <Box>
                   <Typography variant="body2" sx={{ fontWeight: 700 }}>站点 Cookie（自动同步到 Amane）</Typography>
                   <Typography variant="caption" color="text.secondary">
-                    直接粘贴浏览器请求头中的 Cookie 整行（如 key1=val1; key2=val2），点击保存或立即同步后自动写入 Amane。
+                    直接粘贴浏览器请求头中的 Cookie 整行（如 key1=val1; key2=val2），可先测试有效性，点击保存或立即同步后自动写入 Amane。
                   </Typography>
+                  {amaneCookieProxySummary && (
+                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                      最近检测通道：{amaneCookieProxySummary}
+                    </Typography>
+                  )}
                 </Box>
-                <Button
-                  size="small"
-                  variant="outlined"
-                  startIcon={<PublishedWithChangesRoundedIcon/>}
-                  disabled={amaneCookieSyncBusy || !amane.enabled || !amane.baseUrl.trim() || !amane.apiToken.trim()}
-                  onClick={() => void syncAmaneCookiesNow()}
-                >
-                  {amaneCookieSyncBusy ? '同步中…' : '立即同步 Cookie 到 Amane'}
-                </Button>
+                <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<FactCheckRoundedIcon/>}
+                    disabled={Boolean(amaneCookieTestBusy.all) || amaneCookieSyncBusy}
+                    onClick={() => void testAmaneCookiesNow()}
+                  >
+                    {amaneCookieTestBusy.all ? '测试中…' : '测试站点 Cookie'}
+                  </Button>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<PublishedWithChangesRoundedIcon/>}
+                    disabled={amaneCookieSyncBusy || !amane.enabled || !amane.baseUrl.trim() || !amane.apiToken.trim()}
+                    onClick={() => void syncAmaneCookiesNow()}
+                  >
+                    {amaneCookieSyncBusy ? '同步中…' : '立即同步 Cookie 到 Amane'}
+                  </Button>
+                </Stack>
               </Stack>
               <Stack spacing={0.5}>
-                <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-                  <Typography variant="caption" sx={{ fontWeight: 700 }}>JavDB Cookie（FC2 与绝版老片核心）</Typography>
-                  {amaneRemoteCookieStatus?.reachable && amaneRemoteCookieStatus.javDb && (
-                    <Chip size="small" color="success" variant="outlined" label="Amane 已配置" sx={{ height: 20, fontSize: '0.7rem' }}/>
-                  )}
+                <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                  <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                    <Typography variant="caption" sx={{ fontWeight: 700 }}>JavDB Cookie（FC2 与绝版老片核心）</Typography>
+                    {amaneRemoteCookieStatus?.reachable && amaneRemoteCookieStatus.javDb && (
+                      <Chip size="small" color="success" variant="outlined" label="Amane 已配置" sx={{ height: 20, fontSize: '0.7rem' }}/>
+                    )}
+                    {amaneCookieTestResults.javdb && (
+                      <Chip
+                        size="small"
+                        color={cookieTestStatusMeta(amaneCookieTestResults.javdb.status).color}
+                        variant="outlined"
+                        label={cookieTestStatusMeta(amaneCookieTestResults.javdb.status).label}
+                        sx={{ height: 20, fontSize: '0.7rem' }}
+                      />
+                    )}
+                  </Stack>
+                  <Button
+                    size="small"
+                    variant="text"
+                    disabled={Boolean(amaneCookieTestBusy.javdb) || Boolean(amaneCookieTestBusy.all) || (!amaneCookieDraft.javDb.trim() && !(amaneRemoteCookieStatus?.reachable && amaneRemoteCookieStatus.javDb))}
+                    onClick={() => void testAmaneCookiesNow('javdb')}
+                    sx={{ py: 0, minHeight: 22, minWidth: 'auto', px: 0.75 }}
+                  >
+                    {amaneCookieTestBusy.javdb ? '测试中…' : '测试'}
+                  </Button>
                 </Stack>
                 <TextField
                   size="small"
@@ -2162,6 +2264,11 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
                     },
                   }}
                 />
+                {amaneCookieTestResults.javdb && (
+                  <Typography variant="caption" color={amaneCookieTestResults.javdb.status === 'valid' ? 'success.main' : 'text.secondary'}>
+                    {amaneCookieTestResults.javdb.message}{amaneCookieTestResults.javdb.elapsedMs > 0 ? ` (${amaneCookieTestResults.javdb.elapsedMs}ms)` : ''}
+                  </Typography>
+                )}
               </Stack>
               <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
                 <Button
@@ -2180,24 +2287,47 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
               <Collapse in={amaneMoreCookiesOpen} unmountOnExit={false}>
                 <Stack spacing={1} sx={{ pt: 0.5 }}>
                   {([
-                    { key: 'javBus', label: 'JavBus Cookie', remoteKey: 'javBus' },
-                    { key: 'javLibrary', label: 'JavLibrary Cookie', remoteKey: 'javLibrary' },
-                    { key: 'dmm', label: 'DMM Cookie', remoteKey: 'dmm' },
-                    { key: 'fc2', label: 'FC2 Cookie', remoteKey: 'fc2' },
-                  ] as const).map(site => (
+                    { key: 'javBus', apiKey: 'javbus', label: 'JavBus Cookie', remoteKey: 'javBus' },
+                    { key: 'javLibrary', apiKey: 'javlibrary', label: 'JavLibrary Cookie', remoteKey: 'javLibrary' },
+                    { key: 'dmm', apiKey: 'dmm', label: 'DMM Cookie', remoteKey: 'dmm' },
+                    { key: 'fc2', apiKey: 'fc2', label: 'FC2 Cookie', remoteKey: 'fc2' },
+                  ] as const).map(site => {
+                    const siteResult = amaneCookieTestResults[site.apiKey]
+                    const canTestSite = Boolean(amaneCookieDraft[site.key].trim()) || Boolean(amaneRemoteCookieStatus?.reachable && amaneRemoteCookieStatus[site.remoteKey])
+                    return (
                     <Stack key={site.key} spacing={0.4}>
                       <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-                        <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                        <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
                           <Typography variant="caption" sx={{ fontWeight: 700 }}>{site.label}</Typography>
                           {amaneRemoteCookieStatus?.reachable && amaneRemoteCookieStatus[site.remoteKey] && (
                             <Chip size="small" color="success" variant="outlined" label="Amane 已配置" sx={{ height: 20, fontSize: '0.7rem' }}/>
                           )}
+                          {siteResult && (
+                            <Chip
+                              size="small"
+                              color={cookieTestStatusMeta(siteResult.status).color}
+                              variant="outlined"
+                              label={cookieTestStatusMeta(siteResult.status).label}
+                              sx={{ height: 20, fontSize: '0.7rem' }}
+                            />
+                          )}
                         </Stack>
-                        {site.key === 'javBus' && Boolean(javBus.cookie?.trim()) && (
-                          <Button size="small" variant="text" sx={{ py: 0, minHeight: 22 }} onClick={() => updateAmaneCookieField('javBus', javBus.cookie.trim())}>
-                            复用 JavBus 插件 Cookie
+                        <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+                          {site.key === 'javBus' && Boolean(javBus.cookie?.trim()) && (
+                            <Button size="small" variant="text" sx={{ py: 0, minHeight: 22 }} onClick={() => updateAmaneCookieField('javBus', javBus.cookie.trim())}>
+                              复用 JavBus 插件 Cookie
+                            </Button>
+                          )}
+                          <Button
+                            size="small"
+                            variant="text"
+                            disabled={Boolean(amaneCookieTestBusy[site.apiKey]) || Boolean(amaneCookieTestBusy.all) || !canTestSite}
+                            onClick={() => void testAmaneCookiesNow(site.apiKey)}
+                            sx={{ py: 0, minHeight: 22, minWidth: 'auto', px: 0.75 }}
+                          >
+                            {amaneCookieTestBusy[site.apiKey] ? '测试中…' : '测试'}
                           </Button>
-                        )}
+                        </Stack>
                       </Stack>
                       <TextField
                         size="small"
@@ -2224,8 +2354,14 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
                           },
                         }}
                       />
+                      {siteResult && (
+                        <Typography variant="caption" color={siteResult.status === 'valid' ? 'success.main' : 'text.secondary'}>
+                          {siteResult.message}{siteResult.elapsedMs > 0 ? ` (${siteResult.elapsedMs}ms)` : ''}
+                        </Typography>
+                      )}
                     </Stack>
-                  ))}
+                    )
+                  })}
                 </Stack>
               </Collapse>
             </Stack>

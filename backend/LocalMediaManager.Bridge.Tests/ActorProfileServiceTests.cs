@@ -1,3 +1,5 @@
+using System.Net;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -187,6 +189,75 @@ public sealed class ActorProfileServiceTests : IAsyncLifetime
         Assert.Null(afterClearAndUnlock.Measurements);
         Assert.False(afterClearAndUnlock.FieldSources!.ContainsKey("Measurements"));
         Assert.False(afterClearAndUnlock.FieldSources!.ContainsKey("BloodType"));
+    }
+
+    [Fact]
+    public async Task BatchCompletionBackfillsExtended0043FieldsForClassicCompleteActorAndMarksChecked()
+    {
+        string avatarFile = Path.Combine(root, "actor7.jpg");
+        await File.WriteAllBytesAsync(avatarFile, [1, 2, 3, 4]);
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var conn = await Open()) {
+            foreach (string file in new[] { "0004_LibraryScanWorkflow.sql", "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0012_MediaStorageSettings.sql", "0015_LibraryTypesAndLocalMedia.sql", "0041_ActorAvatarFetchState.sql" }) {
+                string sql = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", file));
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = sql;
+                try { await cmd.ExecuteNonQueryAsync(); } catch (SqliteException) { }
+            }
+            await Execute(conn,
+                "UPDATE Actors SET HeightCm=160,Cup='C',Description='Classic bio',AvatarFetchStatus='Ready' WHERE Id=7");
+            await Execute(conn,
+                "INSERT INTO Images(ActorId,ImageType,FilePath,IsPrimary,IsLocked,Ownership,CreatedAt,UpdatedAt) VALUES(7,'ActorAvatar',$path,1,0,'Provider',$at,$at)",
+                ("$path", avatarFile), ("$at", at));
+            await using var tx = await conn.BeginTransactionAsync();
+            await MetadataProviderSettingsService.StoreAsync(conn, tx, "metadata.minnano.enabled", false, "boolean");
+            await MetadataProviderSettingsService.StoreAsync(conn, tx, "metadata.wikipediaJp.enabled", true, "boolean");
+            await tx.CommitAsync();
+        }
+
+        var settings = new MetadataProviderSettingsService(Database);
+        var minnano = new MinnanoActorProfileProvider(new StubHttpFactory(_ => new(HttpStatusCode.NotFound)));
+        var wiki = new WikipediaJpActorProfileProvider(new StubHttpFactory(_ => new(HttpStatusCode.OK) {
+            Content = new StringContent("""
+                {"query":{"pages":[{"title":"Test Actor","fullurl":"https://ja.wikipedia.org/wiki/Test_Actor","extract":"Test Actor（1990年1月1日 - ）。2015年3月デビュー。身長 160 cm。スリーサイズ B84・W58・H85。"}]}}
+                """, Encoding.UTF8, "application/json")
+        }));
+        var profiles = new ActorProfileService(Database);
+        var providerService = new ActorProfileProviderService(Database, settings, minnano, wiki, profiles);
+
+        var targetsBefore = await providerService.ReadTargetsAsync(new(AllActors: true), CancellationToken.None);
+        Assert.Single(targetsBefore);
+        Assert.Equal(7, targetsBefore[0].Id);
+
+        ActorProfileCompleteResult result = await providerService.CompleteMissingAsync(new(AllActors: true), CancellationToken.None);
+        Assert.Equal(1, result.Checked);
+        Assert.Equal(1, result.UpdatedProfiles);
+
+        ActorDetailDto? updated = await ProductReader.ReadActorAsync(Database, 7);
+        Assert.NotNull(updated);
+        Assert.Equal("B84 / W58 / H85", updated!.Measurements);
+        Assert.Equal("2015-03", updated.DebutDate);
+        Assert.Equal("https://ja.wikipedia.org/wiki/Test_Actor", updated.SourceUrl);
+        Assert.Null(updated.BloodType); // Not present in stub wiki extract.
+        Assert.False(updated.FieldSources?.ContainsKey("_extendedChecked0043") ?? false);
+
+        // Even though BloodType is still NULL, clean warning-free check stamped the internal marker so actor won't loop endlessly.
+        var targetsAfter = await providerService.ReadTargetsAsync(new(AllActors: true), CancellationToken.None);
+        Assert.Empty(targetsAfter);
+    }
+
+    private sealed class StubHttpFactory(Func<HttpRequestMessage, HttpResponseMessage> respond) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(new StubHandler(respond));
+        private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+        {
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                HttpResponseMessage response = respond(request);
+                response.RequestMessage = request;
+                return Task.FromResult(response);
+            }
+        }
     }
 
     public Task DisposeAsync() { SqliteConnection.ClearAllPools(); if (Directory.Exists(root)) Directory.Delete(root, true); return Task.CompletedTask; }

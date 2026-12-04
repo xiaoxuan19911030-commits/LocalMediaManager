@@ -1,7 +1,5 @@
-import CollectionsBookmarkRoundedIcon from '@mui/icons-material/CollectionsBookmarkRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
-import NewReleasesRoundedIcon from '@mui/icons-material/NewReleasesRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import { Box, Card, CardContent, Checkbox, Chip, IconButton, Rating, Tooltip, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
@@ -21,6 +19,14 @@ const isRecent = (value: string) => {
   const time = new Date(value).getTime()
   return Number.isFinite(time) && Date.now() - time < 30 * 24 * 60 * 60 * 1000
 }
+
+const overlayBadgeSx = {
+  height: 16,
+  fontSize: '0.625rem',
+  fontWeight: 700,
+  borderRadius: 1,
+  '& .MuiChip-label': { px: 0.625, lineHeight: 1 },
+} as const
 
 function originalPosterUrl(url: string) {
   try {
@@ -175,7 +181,6 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
         if (startedOnControl || event.defaultPrevented || isInteractiveCardControl(event.target)) return
         if (onOpen) onOpen(item)
       }} sx={{ overflow: 'hidden', minWidth: 0, cursor: onOpen ? 'pointer' : 'default', position: 'relative', borderRadius: 2.25, borderColor: selected && !isCollection ? 'primary.main' : undefined,
-        ...(isCollection ? { borderTop: 3, borderTopColor: 'primary.main' } : {}),
         transition: 'transform .24s cubic-bezier(.2,.8,.2,1), border-color .22s ease, box-shadow .24s ease',
         '&:hover': onOpen ? { transform: isMobile ? 'none' : 'translateY(-6px) scale(1.01)', borderColor: 'primary.main', boxShadow: (theme) => `0 20px 42px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? .52 : .16)}` } : undefined,
         '&:hover .media-play': { opacity: 1 },
@@ -194,7 +199,7 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
           </Box>
         )}
         {!isMobile && <Box className="media-vignette" aria-hidden="true" sx={{ position: 'absolute', inset: 0, pointerEvents: 'none', opacity: 0, transition: 'opacity .24s ease', background: 'linear-gradient(180deg, rgba(6,8,14,.14) 0%, rgba(6,8,14,0) 42%, rgba(6,8,14,.58) 100%)' }}/>}
-        <Box sx={{ position: 'absolute', top: isMobile ? 4 : 8, left: isMobile ? 4 : 8, right: isMobile ? (onContextMenu && !isCollection ? 28 : 4) : 8, display: 'flex', gap: isMobile ? .35 : .5, alignItems: 'start', flexWrap: 'wrap' }}>
+        <Box sx={{ position: 'absolute', top: isMobile ? 4 : 5, left: isMobile ? 4 : 5, right: isMobile ? (onContextMenu && !isCollection ? 28 : 4) : 5, display: 'flex', gap: isMobile ? .3 : .375, alignItems: 'center', flexWrap: 'wrap' }}>
           {onSelect && !isCollection && (
             <Checkbox checked={Boolean(selected)} onClick={(event) => event.stopPropagation()} onChange={(_, checked) => onSelect(item, checked)} slotProps={{ input: { 'aria-label': `选择 ${primaryText}` } }} sx={{ p: isMobile ? .25 : .5, bgcolor: 'rgba(10,13,20,.78)', borderRadius: 1.5, color: 'common.white', '&.Mui-checked': { color: 'primary.light' } }}/>
           )}
@@ -202,25 +207,50 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
             <Chip
               size="small"
               color="primary"
-              icon={isMobile ? undefined : <CollectionsBookmarkRoundedIcon/>}
               label={isMobile ? `${episodeCount}集` : `合集 · ${episodeCount} 集`}
               sx={{
-                fontWeight: 750,
-                bgcolor: (theme) => alpha(theme.palette.primary.main, .94),
+                ...overlayBadgeSx,
+                bgcolor: (theme) => alpha(theme.palette.primary.main, .92),
                 color: 'primary.contrastText',
-                '& .MuiChip-icon': { color: 'inherit' },
-                ...(isMobile ? { height: 18, fontSize: '0.62rem', '& .MuiChip-label': { px: 0.6 } } : {}),
               }}
             />
           )}
           {!isCollection && recent && (
-            <Chip size="small" color="success" icon={isMobile ? undefined : <NewReleasesRoundedIcon/>} label={isMobile ? '新' : '新加入'} sx={{ fontWeight: 750, display: (isMobile && ((item.fileCount ?? 1) > 1 || (item.segmentCount ?? 0) > 1)) ? 'none' : 'inline-flex', ...(isMobile ? { height: 18, fontSize: '0.62rem', '& .MuiChip-label': { px: 0.6 } } : {}) }}/>
+            <Chip
+              size="small"
+              color="success"
+              label={isMobile ? '新' : '新加入'}
+              sx={{
+                ...overlayBadgeSx,
+                display: (isMobile && ((item.fileCount ?? 1) > 1 || (item.segmentCount ?? 0) > 1)) ? 'none' : 'inline-flex',
+              }}
+            />
           )}
           {!isCollection && ((item.fileCount ?? 1) > 1 || (item.segmentCount ?? 0) > 1) && (
-            <Chip size="small" color="info" label={(item.segmentCount ?? 0) > 1 ? (isMobile ? `${item.segmentCount}段` : `${item.segmentCount} 个分段`) : (isMobile ? `${item.fileCount ?? 0}文件` : `${item.fileCount ?? 0} 个文件`)} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.78)', color: 'common.white', ...(isMobile ? { height: 18, fontSize: '0.62rem', '& .MuiChip-label': { px: 0.6 } } : {}) }}/>
+            <Chip
+              size="small"
+              color="info"
+              label={(item.segmentCount ?? 0) > 1 ? (isMobile ? `${item.segmentCount}段` : `${item.segmentCount} 个分段`) : (isMobile ? `${item.fileCount ?? 0}文件` : `${item.fileCount ?? 0} 个文件`)}
+              sx={{
+                ...overlayBadgeSx,
+                bgcolor: 'rgba(10,13,20,.78)',
+                color: 'common.white',
+              }}
+            />
           )}
           {!isCollection && !isMobile && metadataStatus.state !== 'complete' && <Tooltip title={metadataStatusTooltip}>
-            <Chip size="small" variant="outlined" color={metadataStatus.state === 'partial' ? 'warning' : 'default'} label={metadataStatus.label} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.78)', color: 'common.white', borderColor: 'rgba(255,255,255,.36)' }}/>
+            <Chip
+              size="small"
+              variant="outlined"
+              color={metadataStatus.state === 'partial' ? 'warning' : 'default'}
+              label={metadataStatus.label}
+              sx={{
+                ...overlayBadgeSx,
+                bgcolor: 'rgba(10,13,20,.78)',
+                color: 'common.white',
+                borderColor: 'rgba(255,255,255,.32)',
+              }}
+            />
           </Tooltip>}
         </Box>
         {onContextMenu && isMobile && !isCollection && (

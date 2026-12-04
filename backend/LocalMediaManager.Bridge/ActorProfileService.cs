@@ -16,6 +16,7 @@ public sealed record ActorProfileMergeResult(long ActorId, IReadOnlyList<string>
 
 public sealed class ActorProfileService(string databasePath)
 {
+    internal const string ExtendedProfileChecked0043Marker = "_extendedChecked0043";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public async Task<ActorProfileMergeResult> MergeAsync(long actorId, ActorProfileCandidate candidate, CancellationToken cancellationToken)
@@ -109,7 +110,35 @@ public sealed class ActorProfileService(string databasePath)
     }
 
     public static IReadOnlyDictionary<string, ActorProfileFieldSource> ParseFieldSources(string? json) =>
-        ParseSources(json);
+        ParseSources(json)
+            .Where(static entry => !entry.Key.StartsWith('_'))
+            .ToDictionary(static entry => entry.Key, static entry => entry.Value, StringComparer.OrdinalIgnoreCase);
+
+    public async Task MarkExtendedProfileCheckedAsync(long actorId, CancellationToken cancellationToken)
+    {
+        if (actorId <= 0) return;
+        await SqliteBusyRetry.ExecuteAsync(async ct => {
+            await using var connection = await OpenAsync();
+            await using var transaction = await connection.BeginTransactionAsync(ct);
+            if (!await SqlitePriority.ColumnExistsAsync(connection, "Actors", "ProfileFieldSourcesJson", ct, (SqliteTransaction)transaction))
+                return;
+            await using var read = connection.CreateCommand();
+            read.Transaction = (SqliteTransaction)transaction;
+            read.CommandText = "SELECT ProfileFieldSourcesJson FROM Actors WHERE Id=$id AND Id>0";
+            read.Parameters.AddWithValue("$id", actorId);
+            object? raw = await read.ExecuteScalarAsync(ct);
+            if (raw is null) return;
+            Dictionary<string, ActorProfileFieldSource> sources = ParseSources(raw is DBNull ? null : Convert.ToString(raw));
+            if (sources.ContainsKey(ExtendedProfileChecked0043Marker)) return;
+            string now = DateTimeOffset.UtcNow.ToString("O");
+            sources[ExtendedProfileChecked0043Marker] = new("System", now, false);
+            await UpdateAsync(connection, (SqliteTransaction)transaction, actorId, new Dictionary<string, object?> {
+                ["ProfileFieldSourcesJson"] = JsonSerializer.Serialize(sources, JsonOptions),
+                ["UpdatedAt"] = now,
+            }, ct);
+            await transaction.CommitAsync(ct);
+        }, cancellationToken, maxAttempts: 4);
+    }
 
     private static async Task UpdateAsync(SqliteConnection connection, SqliteTransaction transaction, long actorId,
         IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken)

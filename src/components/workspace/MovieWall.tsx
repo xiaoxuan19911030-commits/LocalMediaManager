@@ -117,17 +117,28 @@ export interface MovieWallRenderContext {
 
 type MenuKind = 'sort' | 'rating' | 'metadata' | 'image' | 'library'
 
-const sortOptions = [
-  { value: 'newest', label: '导入时间' },
-  { value: 'played', label: '最近播放' },
-  { value: 'recent7', label: '最近 7 天新增' },
-  { value: 'code', label: '番号' },
-  { value: 'title', label: '标题' },
-  { value: 'release', label: '发行日期' },
-  { value: 'rating', label: '个人评分' },
-  { value: 'size', label: '文件大小' },
-  { value: 'files', label: '文件数量' },
-]
+const sortLabelMap: Record<string, string> = {
+  newest: '导入时间',
+  played: '最近播放',
+  recent7: '最近 7 天新增',
+  code: '番号',
+  title: '标题',
+  release: '发行日期',
+  rating: '收藏评分',
+  size: '文件大小',
+  files: '文件数量',
+}
+
+function buildVisibleSortOptions(libraryType?: string) {
+  return [
+    { value: 'newest', label: '导入时间' },
+    libraryType === 'Standard' ? { value: 'code', label: '番号' } : { value: 'title', label: '标题' },
+    { value: 'release', label: '发行日期' },
+    { value: 'rating', label: '收藏评分' },
+    { value: 'size', label: '文件大小' },
+    { value: 'files', label: '文件数量' },
+  ]
+}
 
 const ratingOptions = [
   { value: 'all', label: '全部评分' },
@@ -169,7 +180,7 @@ function libraryOptions(libraries: MediaLibrary[]) {
 
 function labelForSort(value: string) {
   const base = sortBase(value)
-  const label = sortOptions.find((item) => item.value === base)?.label ?? '导入时间'
+  const label = sortLabelMap[base] ?? '导入时间'
   if (base === 'recent7') return label
   const direction = value.startsWith('oldest')
     ? (value.endsWith(':desc') ? '倒序' : '正序')
@@ -344,6 +355,8 @@ export function MovieWall({
   const savedStateSnapshotRef = useRef<SavedMovieWallState>({ page, adaptivePageSize, search, query, sort, rating, metadataStatus, imageStatus, libraryId, view, defaultsSignature })
   savedStateSnapshotRef.current = { page, adaptivePageSize, search, query, sort, rating, metadataStatus, imageStatus, libraryId, view, defaultsSignature }
   const buildSavedState = useCallback((): SavedMovieWallState => savedStateSnapshotRef.current, [])
+  const activeLibrary = useMemo(() => libraries.find((item) => item.id === libraryId), [libraries, libraryId])
+  const visibleSortOptions = useMemo(() => buildVisibleSortOptions(activeLibrary?.libraryType), [activeLibrary?.libraryType])
   const effectiveDefaultSort = defaults.playedWithinDays ? 'played' : defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort
   const filterDirty = rating !== 'all' || metadataStatus !== (defaults.metadataStatus ?? 'all') || imageStatus !== 'all' || libraryId !== (defaults.libraryId ?? 0)
   const activeFilterCount = (query ? 1 : 0) + (sort !== effectiveDefaultSort ? 1 : 0) + (filterDirty ? 1 : 0)
@@ -352,10 +365,18 @@ export function MovieWall({
 
   useEffect(() => {
     if (libraries.length === 0) return
-    if (!sortOptions.some(item => item.value === sortBase(sort))) {
+    const base = sortBase(sort)
+    if (!(base in sortLabelMap)) {
       setSort(defaults.playedWithinDays ? 'played' : defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort)
+      return
     }
-  }, [libraries.length, sort, defaults.playedWithinDays, defaults.recentDays, configuredDefaultSort])
+    const isStandardLibrary = activeLibrary?.libraryType === 'Standard'
+    if (isStandardLibrary && base === 'title') {
+      setSort(`code:${sortDirection(sort)}`)
+    } else if (!isStandardLibrary && base === 'code') {
+      setSort(`title:${sortDirection(sort)}`)
+    }
+  }, [libraries.length, activeLibrary?.libraryType, sort, defaults.playedWithinDays, defaults.recentDays, configuredDefaultSort])
 
   const buildSearchFilters = useCallback((nextLimit = effectivePageSize, nextOffset = (page - 1) * effectivePageSize): AdvancedSearchFilters => {
     const querySort = sortBase(sort) === 'recent7' ? (sort.includes(':') ? `newest:${sortDirection(sort)}` : 'newest') : sort
@@ -947,7 +968,7 @@ export function MovieWall({
     ] : []),
   ]
   const menuOptions = menuKind === 'sort'
-    ? sortOptions
+    ? visibleSortOptions
     : menuKind === 'rating'
       ? ratingOptions
       : menuKind === 'metadata'
@@ -986,8 +1007,15 @@ export function MovieWall({
     else {
       const nextLibraryId = Number(value)
       setLibraryId(nextLibraryId)
-      if (!sortOptions.some(item => item.value === sortBase(sort))) {
-        setSort(defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort)
+      const nextLibrary = libraries.find(item => item.id === nextLibraryId)
+      const isStandardLibrary = nextLibrary?.libraryType === 'Standard'
+      const base = sortBase(sort)
+      if (!(base in sortLabelMap)) {
+        setSort(defaults.playedWithinDays ? 'played' : defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort)
+      } else if (isStandardLibrary && base === 'title') {
+        setSort(`code:${sortDirection(sort)}`)
+      } else if (!isStandardLibrary && base === 'code') {
+        setSort(`title:${sortDirection(sort)}`)
       }
     }
     closeMenu()
@@ -1070,6 +1098,11 @@ export function MovieWall({
       <DialogActions><Button onClick={() => setFileChoice(undefined)}>取消</Button></DialogActions>
     </Dialog>
   </>
+
+  const mobileSortBase = sortBase(sort)
+  const mobileSortOptions = visibleSortOptions.some((item) => item.value === mobileSortBase)
+    ? visibleSortOptions
+    : [{ value: mobileSortBase, label: sortLabelMap[mobileSortBase] ?? '导入时间' }, ...visibleSortOptions]
 
   if (isMobile) {
     const mobileFilterCount = (rating !== 'all' ? 1 : 0) + (metadataStatus !== (defaults.metadataStatus ?? 'all') ? 1 : 0) + (imageStatus !== 'all' ? 1 : 0) + (libraryId !== (defaults.libraryId ?? 0) ? 1 : 0) + (sort !== effectiveDefaultSort ? 1 : 0)
@@ -1155,7 +1188,7 @@ export function MovieWall({
                 setSort(value === 'recent7' ? 'recent7' : `${value}:${defaultSortDirection(value)}`)
               }}
             >
-              {sortOptions.map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}
+              {mobileSortOptions.map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}
             </TextField>
             <Button
               variant="outlined"

@@ -6,7 +6,6 @@ import DescriptionRoundedIcon from '@mui/icons-material/DescriptionRounded'
 import FolderOffRoundedIcon from '@mui/icons-material/FolderOffRounded'
 import ImageRoundedIcon from '@mui/icons-material/ImageRounded'
 import PersonRoundedIcon from '@mui/icons-material/PersonRounded'
-import PublishedWithChangesRoundedIcon from '@mui/icons-material/PublishedWithChangesRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SellRoundedIcon from '@mui/icons-material/SellRounded'
 import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
@@ -23,7 +22,6 @@ import { StatusBadge, type StatusTone } from '@/components/workspace/StatusBadge
 import { WorkspacePage } from '@/components/workspace/Workspace'
 import { SidecarImportDialog } from '@/components/workspace/SidecarImportDialog'
 import OrganizerPage from '@/pages/OrganizerPage'
-import MetadataCompletionPage from '@/pages/MetadataCompletionPage'
 import { bridge } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
@@ -78,7 +76,6 @@ export default function DataCenterPage() {
   const [orphanSummary, setOrphanSummary] = useState<OrphanResourceSummary>()
   const [quickHealthError, setQuickHealthError] = useState(false)
   const [orphanError, setOrphanError] = useState(false)
-  const [metadataCompletionOpen, setMetadataCompletionOpen] = useState(false)
   const [sidecarImportOpen, setSidecarImportOpen] = useState(false)
   const setTab = (next: DataCenterTab) => {
     const value = new URLSearchParams(params)
@@ -132,10 +129,8 @@ export default function DataCenterPage() {
     primaryActions={[
       { key: 'sidecar-import', label: '导入 MDCX/Emby 资料', icon: <FolderCopyRoundedIcon/>, variant: 'outlined', onClick: () => setSidecarImportOpen(true) },
       { key: 'metadata-repair', label: '关联已有图片/NFO', icon: <AutoFixHighRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/metadata-repair') },
-      { key: 'metadata-completion', label: metadataCompletionOpen ? '收起定向补全' : '定向元数据补全', icon: <PublishedWithChangesRoundedIcon/>, variant: 'outlined', onClick: () => setMetadataCompletionOpen(value => !value) },
     ]}>
     <SidecarImportDialog open={sidecarImportOpen} onClose={() => setSidecarImportOpen(false)}/>
-    {metadataCompletionOpen && <Paper variant="outlined" sx={{ borderRadius: 2.5, mb: 1.5, p: { xs: 1, md: 1.5 } }}><MetadataCompletionPage embedded/></Paper>}
     <Paper variant="outlined" sx={{ borderRadius: 2.5, mb: 1.5, overflow: 'hidden' }}>
       <Box sx={{ p: 1.25, display: 'flex', gap: 1.25, alignItems: 'center', flexWrap: 'wrap' }}>
         <Tabs value={tab} onChange={(_, value) => setTab(value)} variant="scrollable" scrollButtons="auto" sx={{ minHeight: 40, flex: '0 1 auto', maxWidth: '100%' }}>

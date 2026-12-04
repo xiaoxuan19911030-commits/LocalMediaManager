@@ -22,7 +22,6 @@ import type { BatchNumberRepairPreview, MetadataRepairPreview, MetadataRepairSca
 
 const OrphanResourcePanel = lazy(() => import('@/components/workspace/OrphanResourcePanel'))
 const DuplicateOrganizerView = lazy(() => import('@/pages/OrganizerPage').then(module => ({ default: module.DuplicateOrganizerView })))
-const MetadataCompletionPage = lazy(() => import('@/pages/MetadataCompletionPage'))
 const embeddedFallback = <Box sx={{ display: 'grid', placeItems: 'center', minHeight: 160 }}><CircularProgress size={28}/></Box>
 
 type OrganizationViewCategoryKey = SmartOrganizationCategoryKey | 'orphans'
@@ -61,7 +60,6 @@ export default function SmartOrganizationPage() {
   const [error, setError] = useState('')
   const [repairNotice, setRepairNotice] = useState('')
   const [inlineRepairOpen, setInlineRepairOpen] = useState(false)
-  const [inlineCompletionOpen, setInlineCompletionOpen] = useState(false)
   const [missingCleanupOpen, setMissingCleanupOpen] = useState(false)
   const [selected, setSelected] = useState<number[]>([])
   const [selectedMeta, setSelectedMeta] = useState<number[]>([])
@@ -86,7 +84,6 @@ export default function SmartOrganizationPage() {
 
   useEffect(() => {
     setInlineRepairOpen(false)
-    setInlineCompletionOpen(false)
     setSelected([])
     setSelectedMeta([])
     setMetadataSubFilter('all')
@@ -131,7 +128,7 @@ export default function SmartOrganizationPage() {
       setRepairs(states); setSelected([]); applyRepairResults(states)
       const linked = states.filter(item => item.taskId > 0).length
       const skipped = states.length - linked
-      setRepairNotice(`本次检查 ${states.length} 部：${linked} 部已创建或复用图片修复任务，${skipped} 部未入队${skipped ? '（请查看逐部原因）' : ''}。`)
+      setRepairNotice(`本次检查 ${states.length} 部：${linked} 部已创建或复用全站深度图片修复任务，${skipped} 部未入队${skipped ? '（请查看逐部原因）' : ''}。`)
     } catch (reason) { setError((reason as Error).message) }
     finally { setSubmitting(false) }
   }
@@ -290,8 +287,8 @@ export default function SmartOrganizationPage() {
   const syncSingleMovie = async (movieId: number) => {
     setSyncingMovieId(movieId); setError(''); setToolNotice('')
     try {
-      const launched = await bridge.syncMovie(movieId)
-      setToolNotice(launched.message || `已将影片 #${movieId} 提交同步。`)
+      const launched = await bridge.syncMovie(movieId, undefined, true)
+      setToolNotice(launched.message || `已将影片 #${movieId} 提交全站深度同步。`)
     } catch (reason) {
       setError((reason as Error).message)
     } finally {
@@ -303,9 +300,9 @@ export default function SmartOrganizationPage() {
     if (selectedMeta.length === 0) return
     setBatchSyncing(true); setError(''); setToolNotice('')
     try {
-      const result = await bridge.createBatchSync(selectedMeta)
+      const result = await bridge.createBatchSync(selectedMeta, true)
       setSelectedMeta([])
-      setToolNotice(result.message || `已将 ${result.count} 部影片加入元数据同步队列。`)
+      setToolNotice(result.message || `已将 ${result.count} 部影片加入全站深度同步队列。`)
     } catch (reason) {
       setError((reason as Error).message)
     } finally {
@@ -372,6 +369,10 @@ export default function SmartOrganizationPage() {
   const completed = repairs.filter(item => repairTerminal.has(item.status)).length
   const repairing = repairs.some(item => !repairTerminal.has(item.status))
   const hasBatchIssues = category === 'missing-media' || category === 'metadata' || category === 'images'
+  const repairableStandardCount = data?.imageRepairBreakdown ? data.imageRepairBreakdown.withNumber : imageStandardCount
+  const hasRepairableStandardImages = data?.imageRepairBreakdown
+    ? (data.imageRepairBreakdown.missingPoster + data.imageRepairBreakdown.missingFanart > 0 && data.imageRepairBreakdown.withNumber > 0)
+    : imageStandardCount > 0
 
   return <WorkspacePage title="数据问题处理" description="按分类一站式排查并直接修复重复影片、缺失文件、资料缺项、图片异常与孤立资源。" primaryActions={[{ key: 'scan', label: healthRunning ? '扫描中…' : '一键扫描所有问题', variant: 'contained', disabled: healthRunning, onClick: () => void runHealthCheck() }, refreshAction(() => { void load(true); loadOrphanSummary() }, '刷新')]}
     error={error} loading={!data}>
@@ -390,7 +391,7 @@ export default function SmartOrganizationPage() {
                 <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
                   {data.categories.find(item => item.key === category)?.label}
                 </Typography>
-                <HelpTip title="「资料不完整」仅统计标准媒体库中缺少核心资料的影片；「图片异常」对标准媒体库检查 Poster/Fanart，对普通与文件夹媒体库只要有有效截图或封面即视为正常；每类列表最多展示前 500 项。" />
+                <HelpTip title="「资料不完整」仅统计标准媒体库中缺少核心资料的影片；「图片异常」对标准媒体库检查 Poster/Fanart，对普通与文件夹媒体库只要有有效截图或封面即视为正常；资料同步与缺图修复均默认开启全站深度重试。每类列表最多展示前 500 项。" />
                 {health && health.status !== 'Failed' && (
                   <Typography variant="caption" color="text.secondary" sx={{ ml: { sm: 0.75 } }}>
                     · 最近检查：{health.status === 'Running' ? `检查中 (${health.completedChecks}/${health.totalChecks})` : (health.finishedAtUtc ? new Date(health.finishedAtUtc).toLocaleString() : '尚未完成')}
@@ -403,10 +404,9 @@ export default function SmartOrganizationPage() {
                   <Button variant="outlined" size="small" onClick={() => navigate('/media?health=missing-media')}>在影片墙查看</Button>
                 </>}
                 {category === 'metadata' && <>
-                  <Button variant="contained" size="small" startIcon={<SyncRoundedIcon/>} disabled={selectedMeta.length === 0 || batchSyncing} onClick={() => void syncSelectedMovies()}>{batchSyncing ? '同步入队中…' : `同步选中 (${selectedMeta.length})`}</Button>
+                  <Button variant="contained" size="small" startIcon={<SyncRoundedIcon/>} disabled={selectedMeta.length === 0 || batchSyncing} onClick={() => void syncSelectedMovies()}>{batchSyncing ? '同步入队中…' : `深度同步选中 (${selectedMeta.length})`}</Button>
                   <Button variant="outlined" size="small" disabled={numberRepairBusy} onClick={() => void openNumberRepairPreview()}>{numberRepairBusy ? '扫描番号中…' : '批量修复番号'}</Button>
                   <Button variant="outlined" size="small" disabled={suffixTagBusy} onClick={() => setAutoTagPromptOpen(true)}>{suffixTagBusy ? '补全标签中…' : '补全后缀自定义标签'}</Button>
-                  <Button variant={inlineCompletionOpen ? 'contained' : 'outlined'} size="small" onClick={() => setInlineCompletionOpen(current => !current)}>{inlineCompletionOpen ? '收起高级补全' : '高级补全 / CSV'}</Button>
                   <Button variant="text" size="small" onClick={() => navigate('/media?health=incomplete-all')}>影片墙</Button>
                 </>}
                 {category === 'images' && <>
@@ -415,11 +415,17 @@ export default function SmartOrganizationPage() {
                       {screenshotBackfilling ? '创建截图任务中…' : `一键补抽缺失截图 (${localMissingShotIds.length})`}
                     </Button>
                   )}
-                  <Button variant={localMissingShotIds.length === 0 ? 'contained' : 'outlined'} size="small" disabled={!selectableImageIds.length || submitting} onClick={() => setSelected(selected.length ? [] : selectableImageIds)}>
-                    {selected.length ? `取消全选 (${selected.length})` : `全选可刮削项 (${selectableImageIds.length})`}
+                  <Button
+                    variant={localMissingShotIds.length === 0 ? 'contained' : 'outlined'}
+                    size="small"
+                    startIcon={<SyncRoundedIcon/>}
+                    disabled={submitting || repairing || (selected.length === 0 && !hasRepairableStandardImages)}
+                    onClick={() => void (selected.length > 0 ? repair(selected) : repair([], true))}
+                  >
+                    {selected.length > 0
+                      ? `深度修复选中缺图 (${selected.length})`
+                      : (repairableStandardCount > 0 ? `一键深度补全缺图 (${repairableStandardCount})` : '一键深度补全缺图')}
                   </Button>
-                  <Button variant="outlined" size="small" disabled={!selected.length || submitting || repairing} onClick={() => void repair(selected)}>修复选中 ({selected.length})</Button>
-                  <Button variant="outlined" size="small" disabled={submitting || repairing || !(data.imageRepairBreakdown ? (data.imageRepairBreakdown.missingPoster + data.imageRepairBreakdown.missingFanart > 0) : Boolean(data.categories.find(item => item.key === 'images')?.count))} onClick={() => void repair([], true)}>补全全部标准库缺图</Button>
                   <Button variant={inlineRepairOpen ? 'contained' : 'outlined'} size="small" onClick={() => setInlineRepairOpen(current => !current)}>{inlineRepairOpen ? '收起磁盘关联' : '关联磁盘图片/NFO'}</Button>
                 </>}
               </Stack>
@@ -443,6 +449,11 @@ export default function SmartOrganizationPage() {
                     <Chip clickable size="small" color={imageSubFilter === 'standard' ? 'primary' : 'default'} variant={imageSubFilter === 'standard' ? 'filled' : 'outlined'} label={`标准库缺海报/背景 (${imageStandardCount})`} onClick={() => setImageSubFilter('standard')}/>
                     <Chip clickable size="small" color={imageSubFilter === 'local-shot' ? 'primary' : 'default'} variant={imageSubFilter === 'local-shot' ? 'filled' : 'outlined'} label={`普通/文件夹库缺截图 (${localMissingShotIds.length})`} onClick={() => setImageSubFilter('local-shot')}/>
                     <Chip clickable size="small" color={imageSubFilter === 'no-number' ? 'primary' : 'default'} variant={imageSubFilter === 'no-number' ? 'filled' : 'outlined'} label={`无番号需核对 (${imageNoNumberCount})`} onClick={() => setImageSubFilter('no-number')}/>
+                    {selectableImageIds.length > 0 && (
+                      <Button size="small" variant="text" disabled={submitting} onClick={() => setSelected(current => current.length === selectableImageIds.length ? [] : selectableImageIds)} sx={{ minWidth: 0, px: 0.75 }}>
+                        {selected.length === selectableImageIds.length && selectableImageIds.length > 0 ? '取消全选' : `全选当前 (${selectableImageIds.length})`}
+                      </Button>
+                    )}
                   </>}
                   {category === 'missing-media' && (
                     <Typography variant="caption" color="text.secondary">可安全批量移除失效数据库记录（默认自动跳过已评分、已收藏影片，清理前自动备份数据库并可同步清理关联的受控图片/缓存）。</Typography>
@@ -467,7 +478,6 @@ export default function SmartOrganizationPage() {
       )}
 
       {inlineRepairOpen && category === 'images' && <InlineMetadataRepairPanel onClose={() => setInlineRepairOpen(false)}/>}
-      {inlineCompletionOpen && category === 'metadata' && <Suspense fallback={embeddedFallback}><MetadataCompletionPage embedded/></Suspense>}
       {repairNotice && <Alert severity="info" onClose={() => setRepairNotice('')}>{repairNotice}</Alert>}
       {repairs.length > 0 && <Stack spacing={1}>
         <Typography>处理进度 {completed}/{repairs.length} · 成功 {repairs.filter(item => item.status === 'Completed').length} · 部分修复 {repairs.filter(item => item.status === 'CompletedWithErrors').length} · 失败 {repairs.filter(item => repairTerminal.has(item.status) && !['Completed', 'CompletedWithErrors'].includes(item.status)).length}</Typography>
@@ -726,8 +736,8 @@ function IssueList({
           {canSelectMetadata && <Checkbox size="small" checked={selectedMetadataSet.has(item.movieId!)} onChange={() => onSelectMetadata(item.movieId!)} slotProps={{ input: { 'aria-label': '选择同步影片' } }}/>}
           <Chip size="small" color={item.severity === 'error' ? 'error' : 'warning'} label={item.title}/>
           {item.movieId && <Button size="small" onClick={() => onMovie(item.movieId!)}>查看影片</Button>}
-          {canSelectMetadata && <Button size="small" disabled={busy || syncingMovieId === item.movieId} onClick={() => onSyncMovie(item.movieId!)}>{syncingMovieId === item.movieId ? '同步中…' : '立即同步'}</Button>}
-          {canSelectImage && <Button size="small" disabled={busy} onClick={() => onRepair(item.movieId!)}>修复图片</Button>}
+          {canSelectMetadata && <Button size="small" disabled={busy || syncingMovieId === item.movieId} onClick={() => onSyncMovie(item.movieId!)}>{syncingMovieId === item.movieId ? '同步中…' : '深度同步'}</Button>}
+          {canSelectImage && <Button size="small" disabled={busy} onClick={() => onRepair(item.movieId!)}>深度修复图片</Button>}
           {isLocalShot && <Button size="small" disabled={busy || screenshotMovieId === item.movieId} onClick={() => onScreenshot(item.movieId!)}>{screenshotMovieId === item.movieId ? '生成中…' : '生成截图'}</Button>}
           {repairState && <Chip size="small" label={repairLabel(repairState.status)}/>}
           {item.taskId && <Button size="small" onClick={onTask}>查看任务 #{item.taskId}</Button>}

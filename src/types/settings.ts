@@ -27,6 +27,28 @@ export interface AmaneCookieSyncResult {
   invalidSites: string[]
   message?: string | null
 }
+export type AmaneCookieTestStatus = 'valid' | 'expired' | 'blocked' | 'geo_restricted' | 'invalid_format' | 'network_error' | 'unconfigured'
+export interface AmaneSiteCookieTestItem {
+  site: string
+  label: string
+  status: AmaneCookieTestStatus
+  configured: boolean
+  syncedToAmane: boolean
+  httpStatus?: number | null
+  elapsedMs: number
+  message: string
+}
+export interface AmaneCookieTestCommand {
+  siteCookies?: AmaneSiteCookies
+  sites?: string[]
+  amane?: AmaneSettings
+}
+export interface AmaneCookieTestResult {
+  amaneReachable: boolean
+  proxySummary: string
+  items: AmaneSiteCookieTestItem[]
+  message?: string | null
+}
 export interface AmaneSettings {
   enabled: boolean; baseUrl: string; apiToken: string; timeoutSeconds: number
   downloadImages: boolean; fillMissingOnly: boolean; actorProfilePriority: number

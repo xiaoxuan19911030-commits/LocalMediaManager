@@ -523,6 +523,118 @@ public sealed class AmaneConfigSyncTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task TestSiteCookiesClassifiesOutcomesPrefersDraftAndRedactsSecrets()
+    {
+        var amaneFactory = new TestHttpClientFactory(request => {
+            if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath == "/api/config") {
+                return Task.FromResult(Json("""
+                    {
+                      "network": { "proxy": "socks5h://127.0.0.1:17890" },
+                      "scraping": {
+                        "site_config": {
+                          "javdb": { "cookie": { "_jdb_session": "saved-session" } },
+                          "javbus": { "base_url": "https://www.busmirror.example", "cookie": {} },
+                          "javlibrary": { "cookie": {} },
+                          "dmm": { "cookie": { "age_check_done": "1" } },
+                          "fc2": { "cookie": {} }
+                        }
+                      }
+                    }
+                    """));
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+
+        string? capturedProxyUri = null;
+        var settingsService = new MetadataProviderSettingsService(Database);
+        var syncService = new AmaneConfigSyncService(
+            Database,
+            amaneFactory,
+            settingsService,
+            siteProbeClientFactory: (_, proxyUri, _) => {
+                capturedProxyUri = proxyUri;
+                return new HttpClient(new SiteProbeStubHandler(request => {
+                    string host = request.RequestUri!.Host;
+                    string cookie = request.Headers.TryGetValues("Cookie", out var vals) ? string.Join("; ", vals) : "";
+                    if (host == "javdb.com") {
+                        Assert.Contains("draft-jdb-secret", cookie);
+                        return new HttpResponseMessage(HttpStatusCode.OK) {
+                            Content = new StringContent("<html><body>Profile <a href=\"/users/sign_out\">Logout</a></body></html>", Encoding.UTF8, "text/html"),
+                        };
+                    }
+                    if (host == "www.busmirror.example") {
+                        var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                        redirect.Headers.Location = new Uri("https://www.busmirror.example/login");
+                        return redirect;
+                    }
+                    if (host == "www.javlibrary.com") {
+                        var blocked = new HttpResponseMessage(HttpStatusCode.Forbidden) {
+                            Content = new StringContent("<html><title>Just a moment...</title></html>", Encoding.UTF8, "text/html"),
+                        };
+                        blocked.Headers.TryAddWithoutValidation("cf-mitigated", "challenge");
+                        return blocked;
+                    }
+                    if (host == "www.dmm.co.jp") {
+                        return new HttpResponseMessage(HttpStatusCode.OK) {
+                            Content = new StringContent("<html><body>Sorry, this content is not available in your region.</body></html>", Encoding.UTF8, "text/html"),
+                        };
+                    }
+                    throw new HttpRequestException($"boom tok-secret-999 fc2secret=abc123");
+                }), disposeHandler: true);
+            });
+
+        var amane = new AmaneSettingsDto(true, "http://amane.local:18086/", "tok-secret-999", 120);
+        var result = await syncService.TestSiteCookiesAsync(
+            amane,
+            ProviderNetworkSettingsDto.Default,
+            new AmaneCookieTestCommand(
+                SiteCookies: new AmaneSiteCookiesDto(
+                    JavDb: "_jdb_session=draft-jdb-secret; over18=1",
+                    JavBus: "exist=1",
+                    JavLibrary: "cf_clearance=xyz",
+                    Dmm: "",
+                    Fc2: "bad-no-equals")));
+
+        Assert.True(result.AmaneReachable);
+        Assert.Equal("复用 Amane 代理", result.ProxySummary);
+        Assert.Equal("socks5://127.0.0.1:17890/", capturedProxyUri);
+        Assert.Equal(5, result.Items.Count);
+
+        var javDb = result.Items.Single(x => x.Site == "javdb");
+        Assert.Equal("valid", javDb.Status);
+        Assert.True(javDb.Configured);
+        Assert.True(javDb.SyncedToAmane);
+        Assert.DoesNotContain("draft-jdb-secret", javDb.Message);
+
+        var javBus = result.Items.Single(x => x.Site == "javbus");
+        Assert.Equal("expired", javBus.Status);
+        Assert.Equal(302, javBus.HttpStatus);
+
+        var javLib = result.Items.Single(x => x.Site == "javlibrary");
+        Assert.Equal("blocked", javLib.Status);
+
+        var dmm = result.Items.Single(x => x.Site == "dmm");
+        Assert.Equal("geo_restricted", dmm.Status);
+        Assert.True(dmm.Configured);
+        Assert.True(dmm.SyncedToAmane);
+
+        var fc2 = result.Items.Single(x => x.Site == "fc2");
+        Assert.Equal("invalid_format", fc2.Status);
+        Assert.False(fc2.Configured && !fc2.Status.Equals("invalid_format", StringComparison.Ordinal));
+        Assert.DoesNotContain("tok-secret-999", fc2.Message);
+    }
+
+    private sealed class SiteProbeStubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            HttpResponseMessage response = respond(request);
+            response.RequestMessage = request;
+            return Task.FromResult(response);
+        }
+    }
+
     private static string FindMovieNumberRules()
     {
         for (DirectoryInfo? current = new(AppContext.BaseDirectory); current is not null; current = current.Parent) {
