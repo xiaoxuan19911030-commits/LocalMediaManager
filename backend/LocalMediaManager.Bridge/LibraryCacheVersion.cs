@@ -10,21 +10,33 @@ namespace LocalMediaManager.Bridge;
 public static class LibraryCacheVersion
 {
     private static long metadataVersion;
+    private static long globalMetadataVersion;
     private static long userStateVersion;
+    private static readonly ConcurrentDictionary<string, long> MetadataVersionsByDatabase = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, string> UserStateOnlyDashboardRevisions = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, long> UserStateOnlyHealthStamps = new(StringComparer.OrdinalIgnoreCase);
 
     public static long MetadataVersion => Volatile.Read(ref metadataVersion);
     public static long UserStateVersion => Volatile.Read(ref userStateVersion);
 
+    public static long MetadataVersionFor(string databasePath)
+    {
+        long global = Volatile.Read(ref globalMetadataVersion);
+        if (string.IsNullOrWhiteSpace(databasePath)) return global;
+        string key = Path.GetFullPath(databasePath);
+        return global + (MetadataVersionsByDatabase.TryGetValue(key, out long dbVersion) ? dbVersion : 0);
+    }
+
     public static void BumpMetadata(string? databasePath = null)
     {
         Interlocked.Increment(ref metadataVersion);
         if (!string.IsNullOrWhiteSpace(databasePath)) {
             string key = Path.GetFullPath(databasePath);
+            MetadataVersionsByDatabase.AddOrUpdate(key, 1, static (_, current) => current + 1);
             UserStateOnlyDashboardRevisions.TryRemove(key, out _);
             UserStateOnlyHealthStamps.TryRemove(key, out _);
         } else {
+            Interlocked.Increment(ref globalMetadataVersion);
             UserStateOnlyDashboardRevisions.Clear();
             UserStateOnlyHealthStamps.Clear();
         }

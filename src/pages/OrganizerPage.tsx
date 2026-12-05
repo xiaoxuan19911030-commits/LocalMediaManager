@@ -1,9 +1,11 @@
 import CheckCircleRoundedIcon from '@mui/icons-material/CheckCircleRounded'
+import CleaningServicesRoundedIcon from '@mui/icons-material/CleaningServicesRounded'
 import CompareRoundedIcon from '@mui/icons-material/CompareRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded'
 import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
+import LayersRoundedIcon from '@mui/icons-material/LayersRounded'
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import StopRoundedIcon from '@mui/icons-material/StopRounded'
@@ -11,17 +13,22 @@ import { Alert, Box, Button, Card, CardContent, Checkbox, Chip, Collapse, Dialog
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 import { EmptyState, StatCard, SurfaceSection } from '@/components/ProductComponents'
+import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
 import { SmartImage } from '@/components/SmartImage'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { bridge, isUserStateOrPlaybackPath, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
+import { clientCapabilities } from '@/services/clientPlatform'
 import { movieThumbnailUrl, prefetchMovieImageTickets } from '@/services/imageResources'
 import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import { formatBytes, pathBaseName } from '@/utils/format'
-import type { DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateGroup, DuplicateMovie, DuplicateResults, VisualDuplicateGroup, VisualDuplicateItem, VisualDuplicateStatus } from '@/types/media'
+import type { DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateGroup, DuplicateMovie, DuplicateResults, MediaLibrary, MultiFileDuplicateFile, MultiFileDuplicateGroup, MultiFileDuplicateResults, SafeDeletePreviewCommand, VisualDuplicateGroup, VisualDuplicateItem, VisualDuplicateStatus } from '@/types/media'
 
 type DuplicateRule = 'all' | 'code' | 'path' | 'hash'
-type DuplicateTabMode = 'rules' | 'visual'
+type DuplicateTabMode = 'rules' | 'multiFile' | 'visual'
+type MultiFileBucketFilter = 'all' | 'same_edition_dup' | 'cross_edition' | 'suspect_part' | 'normal_parts'
+type MultiFileEditionFilter = 'all' | 'censored' | 'uncensored' | 'cracked' | 'other'
+type MultiFileKeepStrategy = 'quality' | 'earliest'
 
 export default function OrganizerPage({ search = '', embedded = false }: { search?: string; embedded?: boolean }) {
   const location = useLocation()
@@ -51,6 +58,23 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
   const [visualExpanded, setVisualExpanded] = useState<Record<string, boolean>>({})
   const [visualSelectedGroups, setVisualSelectedGroups] = useState<string[]>([])
   const [visualKeepByGroup, setVisualKeepByGroup] = useState<Record<string, number>>({})
+
+  const [multiBucket, setMultiBucket] = useState<MultiFileBucketFilter>('all')
+  const [multiEdition, setMultiEdition] = useState<MultiFileEditionFilter>('all')
+  const [multiLibraryId, setMultiLibraryId] = useState<number | 'all'>('all')
+  const [multiKeepStrategy, setMultiKeepStrategy] = useState<MultiFileKeepStrategy>('quality')
+  const [multiData, setMultiData] = useState<MultiFileDuplicateResults>()
+  const [multiError, setMultiError] = useState('')
+  const [multiLibraries, setMultiLibraries] = useState<MediaLibrary[]>([])
+  const [multiExpanded, setMultiExpanded] = useState<Record<number, boolean>>({})
+  const [multiDeleteIdsByMovie, setMultiDeleteIdsByMovie] = useState<Record<number, number[]>>({})
+  const [multiDeleteCommand, setMultiDeleteCommand] = useState<SafeDeletePreviewCommand>()
+  const [multiClearPartsOpen, setMultiClearPartsOpen] = useState(false)
+  const [multiTrackedTaskId, setMultiTrackedTaskId] = useState<number>()
+  const [serverDeleteCaps, setServerDeleteCaps] = useState<{ permanentDelete: boolean; recycleBin: boolean }>(() => {
+    const caps = clientCapabilities()
+    return { permanentDelete: !caps.canRevealLocalFile, recycleBin: caps.canRevealLocalFile }
+  })
 
   const syncVisualGroupDefaults = useCallback((status: VisualDuplicateStatus) => {
     void prefetchMovieImageTickets(status.groups.flatMap((group) => group.items.map((item) => item.movieId)))
@@ -111,6 +135,84 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     load()
     return () => { loadSeqRef.current += 1 }
   }, [load])
+  const multiLoadSeqRef = useRef(0)
+  const loadMultiFileDuplicates = useCallback((signal?: AbortSignal) => {
+    const seq = ++multiLoadSeqRef.current
+    setMultiData(undefined)
+    setMultiError('')
+    return bridge.multiFileDuplicates({
+      bucket: multiBucket,
+      edition: multiEdition,
+      libraryId: multiLibraryId === 'all' ? undefined : multiLibraryId,
+      keepStrategy: multiKeepStrategy,
+      limit: 200,
+    }, signal).then((result) => {
+      if (signal?.aborted || seq !== multiLoadSeqRef.current) return result
+      void prefetchMovieImageTickets(result.groups.map((group) => group.movieId))
+      setMultiData(result)
+      setMultiExpanded((current) => {
+        const next = { ...current }
+        for (const group of result.groups) next[group.movieId] ??= true
+        return next
+      })
+      const initialDeletes: Record<number, number[]> = {}
+      for (const group of result.groups) {
+        const autoIds = group.files.filter((file) => file.autoSelectForDelete && !file.isReadOnlyLibrary).map((file) => file.mediaFileId)
+        if (autoIds.length > 0 && autoIds.length < group.files.length) {
+          initialDeletes[group.movieId] = autoIds
+        }
+      }
+      setMultiDeleteIdsByMovie(initialDeletes)
+      return result
+    }).catch((reason: Error) => {
+      if (!signal?.aborted && seq === multiLoadSeqRef.current) setMultiError(reason.message)
+      return undefined
+    })
+  }, [multiBucket, multiEdition, multiKeepStrategy, multiLibraryId])
+
+  useEffect(() => {
+    bridge.serverInfo().then((info) => {
+      setServerDeleteCaps({
+        permanentDelete: Boolean(info.capabilities?.permanentDelete),
+        recycleBin: Boolean(info.capabilities?.recycleBin),
+      })
+    }).catch(() => undefined)
+  }, [])
+
+  useEffect(() => {
+    if (mode !== 'multiFile') return
+    const controller = new AbortController()
+    void loadMultiFileDuplicates(controller.signal)
+    if (multiLibraries.length === 0) {
+      bridge.libraries().then((items) => {
+        if (!controller.signal.aborted) setMultiLibraries(items.filter((lib) => lib.enabled))
+      }).catch(() => undefined)
+    }
+    return () => controller.abort()
+  }, [loadMultiFileDuplicates, mode, multiLibraries.length])
+
+  useEffect(() => {
+    if (!multiTrackedTaskId) return
+    let stopped = false
+    const timer = window.setInterval(() => {
+      void bridge.deleteTaskState(multiTrackedTaskId).then((state) => {
+        if (stopped) return
+        if (state && ['Completed', 'Failed', 'Cancelled', 'CompletedWithErrors'].includes(state.status)) {
+          stopped = true
+          window.clearInterval(timer)
+          setMultiTrackedTaskId(undefined)
+          setNotice(state.status === 'Completed' ? '多文件清理完成，正在刷新列表…' : `多文件清理结束（${state.status}）`)
+          void loadMultiFileDuplicates()
+          window.dispatchEvent(new CustomEvent(LMM_DELETION_CHANGED_EVENT, { detail: { taskId: multiTrackedTaskId } }))
+        }
+      }).catch(() => undefined)
+    }, 1200)
+    return () => {
+      stopped = true
+      window.clearInterval(timer)
+    }
+  }, [loadMultiFileDuplicates, multiTrackedTaskId])
+
   useEffect(() => {
     if (mode !== 'visual') return
     const controller = new AbortController()
@@ -132,6 +234,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     const refresh = () => {
       load()
       if (mode === 'visual') void loadVisualStatus()
+      if (mode === 'multiFile') void loadMultiFileDuplicates()
     }
     const onDataChanged = (event: Event) => {
       const path = (event as CustomEvent<{ path?: string }>).detail?.path ?? ''
@@ -144,12 +247,107 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
       window.removeEventListener(LMM_DELETION_CHANGED_EVENT, refresh)
       window.removeEventListener(LMM_DATA_CHANGED_EVENT, onDataChanged)
     }
-  }, [load, loadVisualStatus, mode])
+  }, [load, loadMultiFileDuplicates, loadVisualStatus, mode])
 
   const groupsByKey = useMemo(() => new Map((data?.groups ?? []).map((group) => [groupKey(group), group])), [data])
   const visibleGroups = useMemo(() => filterDuplicateGroups(data?.groups ?? [], search), [data, search])
   const visualGroupsByKey = useMemo(() => new Map((visualStatus?.groups ?? []).map((group) => [group.groupKey, group])), [visualStatus])
   const visibleVisualGroups = useMemo(() => filterVisualDuplicateGroups(visualStatus?.groups ?? [], search), [visualStatus, search])
+  const visibleMultiGroups = useMemo(() => filterMultiFileGroups(multiData?.groups ?? [], search), [multiData, search])
+
+  const multiCheckedPairs = useMemo(() => {
+    const movieIds: number[] = []
+    const mediaFileIds: number[] = []
+    let bytes = 0
+    for (const group of visibleMultiGroups) {
+      const ids = multiDeleteIdsByMovie[group.movieId] ?? []
+      const writableSet = new Set(group.files.filter((file) => !file.isReadOnlyLibrary).map((file) => file.mediaFileId))
+      const validIds = ids.filter((id) => writableSet.has(id))
+      if (validIds.length > 0 && validIds.length < group.files.length) {
+        movieIds.push(group.movieId)
+        for (const id of validIds) {
+          mediaFileIds.push(id)
+          const match = group.files.find((f) => f.mediaFileId === id)
+          if (match) bytes += match.fileSize
+        }
+      }
+    }
+    return { movieIds, mediaFileIds, bytes }
+  }, [multiDeleteIdsByMovie, visibleMultiGroups])
+
+  const visibleSuspectPartMovieIds = useMemo(
+    () => visibleMultiGroups.filter((g) => g.hasSuspectPart && g.files.some((f) => (f.partIndex ?? 0) > 0)).map((g) => g.movieId),
+    [visibleMultiGroups],
+  )
+
+  const toggleMultiDeleteFile = (group: MultiFileDuplicateGroup, file: MultiFileDuplicateFile, checked: boolean) => {
+    if (file.isReadOnlyLibrary) return
+    setMultiDeleteIdsByMovie((current) => {
+      const existing = current[group.movieId] ?? []
+      if (!checked) {
+        const nextIds = existing.filter((id) => id !== file.mediaFileId)
+        if (nextIds.length === 0) {
+          const copy = { ...current }
+          delete copy[group.movieId]
+          return copy
+        }
+        return { ...current, [group.movieId]: nextIds }
+      }
+      const nextIds = [...new Set([...existing, file.mediaFileId])]
+      if (nextIds.length >= group.files.length) {
+        setNotice('每部影片至少需保留 1 个视频文件，无法同时删除该片所有文件')
+        return current
+      }
+      return { ...current, [group.movieId]: nextIds }
+    })
+  }
+
+  const previewMultiDelete = (movieIds = multiCheckedPairs.movieIds, mediaFileIds = multiCheckedPairs.mediaFileIds) => {
+    if (movieIds.length === 0 || mediaFileIds.length === 0) {
+      setNotice('请先勾选需要清理的多余视频文件（每部影片至少保留 1 个）')
+      return
+    }
+    const deleteMode = serverDeleteCaps.permanentDelete || !serverDeleteCaps.recycleBin ? 'permanent' : 'media'
+    setMultiDeleteCommand({
+      movieIds,
+      mode: deleteMode,
+      deleteDatabaseInfo: true,
+      preserveMovies: true,
+      mediaFileIds,
+    })
+  }
+
+  const selectAndPreviewOldCensoredInCrossEdition = () => {
+    const nextMap = { ...multiDeleteIdsByMovie }
+    const targetMovieIds: number[] = []
+    const targetFileIds: number[] = []
+    for (const group of visibleMultiGroups) {
+      if (group.bucket !== 'cross_edition') continue
+      const hasUncensoredOrCracked = group.files.some((f) => f.editionKey === 'uncensored' || f.editionKey === 'cracked')
+      if (!hasUncensoredOrCracked) continue
+      const censoredWritable = group.files.filter((f) => f.editionKey === 'censored' && !f.isReadOnlyLibrary).map((f) => f.mediaFileId)
+      if (censoredWritable.length === 0 || censoredWritable.length >= group.files.length) continue
+      nextMap[group.movieId] = [...new Set([...(nextMap[group.movieId] ?? []), ...censoredWritable])].slice(0, group.files.length - 1)
+      targetMovieIds.push(group.movieId)
+      for (const id of censoredWritable) targetFileIds.push(id)
+    }
+    if (targetFileIds.length === 0) {
+      setNotice('当前筛选下没有可自动选中的「跨版本共存 · 旧有码」可删文件')
+      return
+    }
+    setMultiDeleteIdsByMovie(nextMap)
+    previewMultiDelete(targetMovieIds, targetFileIds)
+  }
+
+  const confirmClearSuspectPartIndex = () => {
+    if (visibleSuspectPartMovieIds.length === 0 || busy) return
+    setBusy('multi-clear-parts')
+    bridge.clearSuspectPartIndex(visibleSuspectPartMovieIds).then((res) => {
+      setMultiClearPartsOpen(false)
+      setNotice(res.message)
+      void loadMultiFileDuplicates()
+    }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(''))
+  }
 
   const buildPlan = (keys = selectedGroups) => keys.map((key) => {
     const group = groupsByKey.get(key)
@@ -366,32 +564,119 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     )}
   </Stack>
 
+  const multiStats = multiData && <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 1.5 }}>
+    <Box onClick={() => setMultiBucket('all')} sx={{ cursor: 'pointer' }}><StatCard label="多文件影片组" value={multiData.totalGroups} icon={<LayersRoundedIcon/>} tone={multiData.sameEditionGroups ? 'warning.main' : 'primary.main'}/></Box>
+    <Box onClick={() => setMultiBucket('same_edition_dup')} sx={{ cursor: 'pointer' }}><StatCard label="同版本疑似重复" value={multiData.sameEditionGroups} icon={<ContentCopyRoundedIcon/>} tone={multiData.sameEditionGroups ? 'warning.main' : 'success.main'}/></Box>
+    <Box onClick={() => setMultiBucket('cross_edition')} sx={{ cursor: 'pointer' }}><StatCard label="跨版本共存" value={multiData.crossEditionGroups} icon={<LayersRoundedIcon/>} tone="info.main"/></Box>
+    <Box onClick={() => setMultiBucket('suspect_part')} sx={{ cursor: 'pointer' }}><StatCard label="疑似误判分段" value={multiData.suspectPartGroups} icon={<CleaningServicesRoundedIcon/>} tone={multiData.suspectPartGroups ? 'warning.main' : 'success.main'}/></Box>
+    <Box onClick={() => setMultiBucket('normal_parts')} sx={{ cursor: 'pointer' }}><StatCard label="正常分集" value={multiData.normalPartGroups} icon={<CheckCircleRoundedIcon/>} tone="success.main"/></Box>
+  </Box>
+
+  const multiFilters = <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25} useFlexGap sx={{ alignItems: { xs: 'stretch', sm: 'center' }, flexWrap: 'wrap' }}>
+    <TextField select size="small" label="排查分组" value={multiBucket} onChange={e => setMultiBucket(e.target.value as MultiFileBucketFilter)} sx={{ width: { xs: '100%', sm: 215 } }}>
+      <MenuItem value="all">全部异常与共存（排除正常分集）</MenuItem>
+      <MenuItem value="same_edition_dup">同版本疑似重复</MenuItem>
+      <MenuItem value="cross_edition">跨版本共存（无码/破解/有码）</MenuItem>
+      <MenuItem value="suspect_part">疑似误判分段（含 part / PartIndex）</MenuItem>
+      <MenuItem value="normal_parts">正常上下集 / 分集</MenuItem>
+    </TextField>
+    <TextField select size="small" label="版本筛选" value={multiEdition} onChange={e => setMultiEdition(e.target.value as MultiFileEditionFilter)} sx={{ width: { xs: '100%', sm: 165 } }}>
+      <MenuItem value="all">全部版本</MenuItem>
+      <MenuItem value="censored">含 有码</MenuItem>
+      <MenuItem value="uncensored">含 无码</MenuItem>
+      <MenuItem value="cracked">含 AI-破解</MenuItem>
+      <MenuItem value="other">未标注版本</MenuItem>
+    </TextField>
+    <TextField select size="small" label="所属媒体库" value={multiLibraryId === 'all' ? 'all' : String(multiLibraryId)} onChange={e => setMultiLibraryId(e.target.value === 'all' ? 'all' : Number(e.target.value))} sx={{ width: { xs: '100%', sm: 185 } }}>
+      <MenuItem value="all">全部在线媒体库</MenuItem>
+      {multiLibraries.map((lib) => <MenuItem key={lib.id} value={String(lib.id)}>{lib.name}</MenuItem>)}
+    </TextField>
+    <TextField select size="small" label="同版本推荐保留" value={multiKeepStrategy} onChange={e => setMultiKeepStrategy(e.target.value as MultiFileKeepStrategy)} sx={{ width: { xs: '100%', sm: 210 } }}>
+      <MenuItem value="quality">高分辨率 / 大体积优先（默认）</MenuItem>
+      <MenuItem value="earliest">先入库 / 当前主文件优先</MenuItem>
+    </TextField>
+    {multiCheckedPairs.mediaFileIds.length > 0 && (
+      <StatusBadge tone="warning" label={`已勾选待删 ${multiCheckedPairs.mediaFileIds.length} 个文件（${formatBytes(multiCheckedPairs.bytes, { decimals: 1 })}）`}/>
+    )}
+  </Stack>
+
+  const multiActions = <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+    <Button size="small" variant="contained" color="error" startIcon={<DeleteOutlineRoundedIcon/>} disabled={multiCheckedPairs.mediaFileIds.length === 0 || Boolean(busy)} onClick={() => previewMultiDelete()}>
+      清理所选多余文件 ({multiCheckedPairs.mediaFileIds.length})
+    </Button>
+    <Button size="small" variant="outlined" color="warning" disabled={!visibleMultiGroups.some((g) => g.bucket === 'cross_edition') || Boolean(busy)} onClick={selectAndPreviewOldCensoredInCrossEdition}>
+      一键选删旧有码
+    </Button>
+    <Button size="small" variant="outlined" startIcon={<CleaningServicesRoundedIcon/>} disabled={visibleSuspectPartMovieIds.length === 0 || Boolean(busy)} onClick={() => setMultiClearPartsOpen(true)}>
+      清除误判分段标记 ({visibleSuspectPartMovieIds.length})
+    </Button>
+    <Button size="small" variant="outlined" disabled={Boolean(busy)} onClick={() => void loadMultiFileDuplicates()}>刷新排查</Button>
+  </Stack>
+
+  const multiBody = !multiData && !multiError
+    ? <Typography color="text.secondary">正在扫描同片多文件记录…</Typography>
+    : multiError
+      ? <Alert severity="error">{multiError}</Alert>
+      : multiData && (multiData.groups.length === 0
+        ? <EmptyState title="当前筛选下无同片多文件记录" description="每部影片仅保留 1 个有效视频文件，或正常上下集已单独归入「正常上下集 / 分集」。"/>
+        : visibleMultiGroups.length === 0
+          ? <EmptyState title="没有匹配的多文件记录" description="当前搜索条件下没有匹配的番号、标题或文件路径。"/>
+          : <Stack spacing={1.5}>
+            <Alert severity="info">
+              同片多文件指扫库时已合并在同一部影片下的多份视频。清理仅删除勾选的多余视频文件记录与文件，每部影片至少保留 1 个视频，影片评分、收藏、标签、封面与 NFO 完整保留；只读资料库禁止删除原文件。
+            </Alert>
+            {visibleMultiGroups.map((group) => (
+              <MultiFileDuplicateGroupCard
+                key={group.movieId}
+                group={group}
+                expanded={multiExpanded[group.movieId] ?? true}
+                checkedDeleteIds={multiDeleteIdsByMovie[group.movieId] ?? []}
+                onToggleFile={(file, checked) => toggleMultiDeleteFile(group, file, checked)}
+                onToggleExpand={(open) => setMultiExpanded((current) => ({ ...current, [group.movieId]: open }))}
+                onOpen={() => navigate(`/movies/${group.movieId}`)}
+              />
+            ))}
+          </Stack>)
+
   const modeTabs = (
     <Tabs value={mode} onChange={(_, next: DuplicateTabMode) => setMode(next)} sx={{ borderBottom: 1, borderColor: 'divider' }}>
       <Tab value="rules" label="规则查重（番号 / 路径 / Hash）"/>
+      <Tab value="multiFile" label="同片多文件排查"/>
       <Tab value="visual" label="视觉查重（无番号 / 画质对比）"/>
     </Tabs>
   )
 
   return <>
-    {embedded ? <SurfaceSection title="重复整理" description={mode === 'visual' ? '通过多点关键帧 pHash 指纹比对无番号重复片并对比分辨率与码率。' : '按真实规则选择保留版本，确认后一次性删除其余候选。'} action={mode === 'rules' ? duplicateActions : visualActions}>
+    {embedded ? <SurfaceSection
+      title="重复整理"
+      description={mode === 'visual' ? '通过多点关键帧 pHash 指纹比对无番号重复片并对比分辨率与码率。' : mode === 'multiFile' ? '排查已合并到同一部影片下的双有码/双无码、跨版本共存与误判分段文件，支持按策略清理或保留。' : '按真实规则选择保留版本，确认后一次性删除其余候选。'}
+      action={mode === 'rules' ? duplicateActions : mode === 'multiFile' ? multiActions : visualActions}
+    >
       <Stack spacing={1.5}>
         {modeTabs}
-        {mode === 'rules' ? <>{stats}{filters}{duplicateBody}</> : <>{visualStats}{visualFilters}{visualBody}</>}
+        {mode === 'rules' ? <>{stats}{filters}{duplicateBody}</> : mode === 'multiFile' ? <>{multiStats}{multiFilters}{multiBody}</> : <>{visualStats}{visualFilters}{visualBody}</>}
       </Stack>
     </SurfaceSection> : <WorkspacePage
       title="重复影片"
-      description={mode === 'visual' ? '通过多点关键帧 pHash 指纹比对无番号重复片并对比分辨率与码率。' : '按真实规则选择每组保留版本，确认后一次性删除其余候选。'}
-      stats={mode === 'rules' ? stats : visualStats}
-      filters={mode === 'rules' ? filters : visualFilters}
-      activeFilterCount={mode === 'rules' ? (rule === 'all' ? 0 : 1) : 0}
-      onClearFilters={() => { if (mode === 'rules') setRule('all') }}
-      loading={mode === 'rules' ? (!data && !error) : (!visualStatus && !visualError)}
-      error={mode === 'rules' ? error : visualError}
+      description={mode === 'visual' ? '通过多点关键帧 pHash 指纹比对无番号重复片并对比分辨率与码率。' : mode === 'multiFile' ? '排查同片名下合并的多个视频文件（同版本重复、有码+无码共存、误判分段），清理多余文件不删影片资料。' : '按真实规则选择每组保留版本，确认后一次性删除其余候选。'}
+      stats={mode === 'rules' ? stats : mode === 'multiFile' ? multiStats : visualStats}
+      filters={mode === 'rules' ? filters : mode === 'multiFile' ? multiFilters : visualFilters}
+      activeFilterCount={mode === 'rules' ? (rule === 'all' ? 0 : 1) : mode === 'multiFile' ? ((multiBucket !== 'all' ? 1 : 0) + (multiEdition !== 'all' ? 1 : 0) + (multiLibraryId !== 'all' ? 1 : 0)) : 0}
+      onClearFilters={() => {
+        if (mode === 'rules') setRule('all')
+        if (mode === 'multiFile') { setMultiBucket('all'); setMultiEdition('all'); setMultiLibraryId('all') }
+      }}
+      loading={mode === 'rules' ? (!data && !error) : mode === 'multiFile' ? (!multiData && !multiError) : (!visualStatus && !visualError)}
+      error={mode === 'rules' ? error : mode === 'multiFile' ? multiError : visualError}
       primaryActions={mode === 'rules' ? [
         { key: 'delete-all-unkept', label: search.trim() ? '删除当前筛选未保留' : '删除所有未保留影片', icon: <DeleteOutlineRoundedIcon/>, variant: 'contained', color: 'error', disabled: !visibleGroups.length || Boolean(busy), onClick: previewAllUnkept },
         { key: 'preview-delete', label: '删除所选未保留', icon: <DeleteOutlineRoundedIcon/>, variant: 'outlined', color: 'error', disabled: selectedGroups.length === 0 || Boolean(busy), onClick: () => previewDuplicateDelete() },
         refreshAction(load, '重新扫描')
+      ] : mode === 'multiFile' ? [
+        { key: 'multi-delete-selected', label: `清理所选多余文件 (${multiCheckedPairs.mediaFileIds.length})`, icon: <DeleteOutlineRoundedIcon/>, variant: 'contained', color: 'error', disabled: multiCheckedPairs.mediaFileIds.length === 0 || Boolean(busy), onClick: () => previewMultiDelete() },
+        { key: 'multi-select-old-censored', label: '一键选删旧有码', variant: 'outlined', color: 'warning', disabled: !visibleMultiGroups.some((g) => g.bucket === 'cross_edition') || Boolean(busy), onClick: selectAndPreviewOldCensoredInCrossEdition },
+        { key: 'multi-clear-parts', label: `清除误判分段 (${visibleSuspectPartMovieIds.length})`, icon: <CleaningServicesRoundedIcon/>, variant: 'outlined', disabled: visibleSuspectPartMovieIds.length === 0 || Boolean(busy), onClick: () => setMultiClearPartsOpen(true) },
+        refreshAction(() => void loadMultiFileDuplicates(), '刷新排查')
       ] : [
         visualRunning
           ? { key: 'visual-cancel', label: '取消扫描', icon: <StopRoundedIcon/>, variant: 'outlined', color: 'warning', disabled: Boolean(busy), onClick: cancelVisualScan }
@@ -402,10 +687,34 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     >
       <Stack spacing={1.5}>
         {modeTabs}
-        {mode === 'rules' ? duplicateBody : visualBody}
+        {mode === 'rules' ? duplicateBody : mode === 'multiFile' ? multiBody : visualBody}
       </Stack>
     </WorkspacePage>}
     <DuplicateDeleteDialog preview={deletePreview} busy={Boolean(busy)} onClose={() => setDeletePreview(undefined)} onExecute={executeDuplicateDelete}/>
+    <SafeDeleteDialog
+      command={multiDeleteCommand}
+      onClose={() => setMultiDeleteCommand(undefined)}
+      onLaunched={(result) => {
+        setMultiDeleteCommand(undefined)
+        setMultiTrackedTaskId(result.taskId)
+        setNotice(`${result.message} 完成后将自动刷新多文件列表。`)
+      }}
+    />
+    <Dialog open={multiClearPartsOpen} onClose={busy ? undefined : () => setMultiClearPartsOpen(false)} fullWidth maxWidth="sm">
+      <DialogTitle>清除数据库中的误判分段标记？</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={1}>
+          <Typography>
+            将为当前筛选结果中的 {visibleSuspectPartMovieIds.length} 部疑似误判分段影片清空数据库 <code>PartIndex</code> 分段标记。
+          </Typography>
+          <Alert severity="info">此操作仅更新数据库字段，绝不删除或重命名任何磁盘文件。随后可在详情页「重命名」自动去掉旧名上的 -part 后缀。</Alert>
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={() => setMultiClearPartsOpen(false)} disabled={Boolean(busy)}>取消</Button>
+        <Button variant="contained" onClick={confirmClearSuspectPartIndex} disabled={Boolean(busy) || visibleSuspectPartMovieIds.length === 0}>确认清除标记</Button>
+      </DialogActions>
+    </Dialog>
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
   </>
 }
@@ -663,6 +972,110 @@ function filterVisualDuplicateGroups(groups: VisualDuplicateGroup[], search: str
     items: group.items.filter((item) => `${group.groupKey} ${item.code} ${item.title} ${item.fileName} ${item.filePath}`.toLowerCase().includes(query))
   })).filter((group) => group.groupKey.toLowerCase().includes(query) || group.items.length > 0)
 }
+function filterMultiFileGroups(groups: MultiFileDuplicateGroup[], search: string) {
+  const query = search.trim().toLowerCase()
+  if (!query) return groups
+  return groups.filter((group) => {
+    if (`${group.code} ${group.title} ${group.bucketLabel}`.toLowerCase().includes(query)) return true
+    return group.files.some((file) => `${file.fileName} ${file.filePath} ${file.edition} ${file.libraryName}`.toLowerCase().includes(query))
+  })
+}
+
+function MultiFileDuplicateGroupCard({ group, expanded, checkedDeleteIds, onToggleFile, onToggleExpand, onOpen }: {
+  group: MultiFileDuplicateGroup
+  expanded: boolean
+  checkedDeleteIds: number[]
+  onToggleFile: (file: MultiFileDuplicateFile, checked: boolean) => void
+  onToggleExpand: (open: boolean) => void
+  onOpen: () => void
+}) {
+  useVisiblePathMappings()
+  const checkedSet = new Set(checkedDeleteIds)
+  const bucketTone = group.bucket === 'same_edition_dup' ? 'warning' : group.bucket === 'cross_edition' ? 'info' : 'success'
+  const subTypeText = group.sameEditionSubType === 'censored' ? '双有码 / 同有码'
+    : group.sameEditionSubType === 'uncensored' ? '双无码 / 同无码'
+    : group.sameEditionSubType === 'cracked' ? '双 AI-破解'
+    : undefined
+  const recommended = group.files.find((f) => f.recommendedKeep)
+  return <Card variant="outlined" sx={{ borderRadius: 2 }}>
+    <CardContent sx={{ py: 1.25, '&:last-child': { pb: 1.25 } }}>
+      <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.25} useFlexGap sx={{ alignItems: { xs: 'stretch', md: 'center' }, justifyContent: 'space-between' }}>
+        <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
+          <DuplicatePoster movieId={group.movieId} title={group.title || group.code}/>
+          <Stack sx={{ minWidth: 0 }} spacing={.35}>
+            <Stack direction="row" spacing={.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+              <StatusBadge label={group.bucketLabel} tone={bucketTone}/>
+              {subTypeText && <Chip size="small" variant="outlined" color="warning" label={subTypeText}/>}
+              {group.hasSuspectPart && <Chip size="small" variant="outlined" color="warning" label="疑似误判分段"/>}
+              <Typography sx={{ fontWeight: 900, overflowWrap: 'anywhere' }}>{group.code || `ID ${group.movieId}`}</Typography>
+              <StatusBadge label={`${group.files.length} 个文件`} tone="neutral"/>
+              {checkedDeleteIds.length > 0 && <StatusBadge label={`待删 ${checkedDeleteIds.length} 个`} tone="error"/>}
+            </Stack>
+            <Typography variant="body2" color="text.secondary" noWrap>{group.title || '未命名影片'}</Typography>
+          </Stack>
+        </Stack>
+        <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: { xs: 'flex-start', md: 'flex-end' } }}>
+          <Button size="small" variant="outlined" onClick={() => onToggleExpand(!expanded)} startIcon={expanded ? <ExpandLessRoundedIcon/> : <ExpandMoreRoundedIcon/>}>{expanded ? '收起' : '展开'}</Button>
+          <Button size="small" variant="outlined" startIcon={<OpenInNewRoundedIcon/>} onClick={onOpen}>详情</Button>
+        </Stack>
+      </Stack>
+      {recommended && <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center', mt: .75 }}>
+        <Chip size="small" icon={<CheckCircleRoundedIcon/>} color="info" label={`建议保留：${recommended.fileName}`}/>
+        {recommended.keepReasons.map((reason) => <Chip key={reason} size="small" variant="outlined" label={`✓ ${reason}`}/>)}
+      </Stack>}
+      {group.hasSuspectPart && group.suspectPartReason && (
+        <Alert severity="warning" sx={{ mt: .75, py: .25 }}>{group.suspectPartReason}</Alert>
+      )}
+      <Collapse in={expanded} unmountOnExit>
+        <Stack spacing={.85} sx={{ mt: 1.25 }}>
+          {group.files.map((file) => {
+            const markedDelete = checkedSet.has(file.mediaFileId)
+            const editionParts = (file.edition || '').split('·').map((part) => part.trim()).filter(Boolean)
+            const visiblePath = file.filePath ? formatVisiblePath(file.filePath) : '无文件路径'
+            const createdLabel = file.createdAt ? new Date(file.createdAt).toLocaleString() : '未知时间'
+            const disableCheck = file.isReadOnlyLibrary || (!markedDelete && checkedDeleteIds.length + 1 >= group.files.length)
+            return (
+              <Paper key={file.mediaFileId} variant="outlined" sx={{ p: 1, borderRadius: 2, borderColor: markedDelete ? 'error.main' : file.recommendedKeep ? 'info.main' : 'divider', bgcolor: markedDelete ? 'action.hover' : 'background.paper' }}>
+                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'auto minmax(0,1fr)', md: 'auto minmax(240px,1.25fr) minmax(200px,1fr) minmax(240px,1.3fr)' }, gap: 1, alignItems: 'center' }}>
+                  <Tooltip title={file.isReadOnlyLibrary ? '只读资料库禁止删除原文件' : markedDelete ? '已纳入删除队列（点击取消）' : disableCheck ? '每部影片至少需保留 1 个视频文件' : '勾选纳入删除'}>
+                    <span>
+                      <Checkbox
+                        color="error"
+                        checked={markedDelete}
+                        disabled={disableCheck}
+                        onChange={(_, checked) => onToggleFile(file, checked)}
+                        slotProps={{ input: { 'aria-label': `删除多文件 ${file.fileName}` } }}
+                      />
+                    </span>
+                  </Tooltip>
+                  <Stack sx={{ minWidth: 0 }} spacing={.35}>
+                    <Stack direction="row" spacing={.5} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                      {file.isPrimary && <Chip size="small" color="primary" label="主文件"/>}
+                      {file.recommendedKeep && <Chip size="small" color="info" variant="outlined" label="建议保留"/>}
+                      {editionParts.map((part) => <Chip key={part} size="small" variant="outlined" color={editionChipColor(part)} label={part}/>)}
+                      {file.partIndex && file.partIndex > 0 && <Chip size="small" variant="outlined" color={file.hasSuspectPart ? 'warning' : 'default'} label={`分段 #${file.partIndex}`}/>}
+                      {file.isReadOnlyLibrary && <Chip size="small" variant="outlined" label="只读库"/>}
+                    </Stack>
+                    <Typography variant="body2" sx={{ fontWeight: 800, overflowWrap: 'anywhere' }}>{file.fileName || pathBaseName(file.filePath)}</Typography>
+                  </Stack>
+                  <Stack sx={{ minWidth: 0 }}>
+                    <Typography variant="body2">大小：{formatBytes(file.fileSize, { decimals: 1 })} · 时长：{formatDurationText(file.durationSeconds)}</Typography>
+                    <Typography variant="caption" color="text.secondary">分辨率：{resolutionText(file.resolutionWidth, file.resolutionHeight)} · 入库：{createdLabel}</Typography>
+                  </Stack>
+                  <Stack sx={{ minWidth: 0 }}>
+                    <Typography variant="body2" noWrap>媒体库：{file.libraryName || '未归属'}</Typography>
+                    <Tooltip title={visiblePath}><Typography variant="caption" color="text.secondary" noWrap>路径：{visiblePath}</Typography></Tooltip>
+                  </Stack>
+                </Box>
+              </Paper>
+            )
+          })}
+        </Stack>
+      </Collapse>
+    </CardContent>
+  </Card>
+}
+
 function uniqueStrings(values: string[]) { return [...new Set(values)] }
 function resolutionText(width: number, height: number) { return width > 0 && height > 0 ? `${width}x${height}` : '未知' }
 function ratingText(item: DuplicateMovie) { return item.userRatingSet ? `${item.userRating.toFixed(1)} / 5` : '未评分' }

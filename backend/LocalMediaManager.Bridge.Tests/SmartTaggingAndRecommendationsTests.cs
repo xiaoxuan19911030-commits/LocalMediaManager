@@ -155,8 +155,8 @@ public sealed class SmartTaggingAndRecommendationsTests : IAsyncLifetime
         await FilenameSuffixTagService.BackfillAllMoviesAsync(Database);
 
         await using (var verify = await OpenWriteAsync()) {
-            // Movie 1 promotes native uncensored+sub (12) as primary and writes clear Edition labels.
-            Assert.Equal(12, await ScalarLongAsync(verify, "SELECT Id FROM MediaFiles WHERE MovieId=1 AND IsPrimary=1"));
+            // Earliest registered valid file (10) remains primary; backfill only populates Edition labels.
+            Assert.Equal(10, await ScalarLongAsync(verify, "SELECT Id FROM MediaFiles WHERE MovieId=1 AND IsPrimary=1"));
             Assert.Equal("无码 · 字幕", await ScalarTextAsync(verify, "SELECT Edition FROM MediaFiles WHERE Id=12"));
             Assert.Equal("AI-破解", await ScalarTextAsync(verify, "SELECT Edition FROM MediaFiles WHERE Id=11"));
             Assert.Equal("有码", await ScalarTextAsync(verify, "SELECT Edition FROM MediaFiles WHERE Id=10"));

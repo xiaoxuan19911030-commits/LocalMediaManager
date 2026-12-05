@@ -883,6 +883,7 @@ public sealed class FileOrganizerService(
 
         bool hasOriginalFileName = await ColumnExistsAsync(c, "MediaFiles", "OriginalFileName");
         bool hasPartIndex = await ColumnExistsAsync(c, "MediaFiles", "PartIndex");
+        bool hasEdition = await ColumnExistsAsync(c, "MediaFiles", "Edition");
         var filesByMovie = new Dictionary<long, List<MediaFileRow>>(movieIds.Length);
         int skippedMissingFiles = 0;
         await using (SqliteCommand query = c.CreateCommand()) {
@@ -895,7 +896,8 @@ public sealed class FileOrganizerService(
                          COALESCE(mf.ExistsState,'Present'),
                          {(hasOriginalFileName ? "COALESCE(mf.OriginalFileName,'')" : "''")},
                          COALESCE(mf.IsPrimary,0),
-                         {(hasPartIndex ? "mf.PartIndex" : "NULL")}
+                         {(hasPartIndex ? "mf.PartIndex" : "NULL")},
+                         {(hasEdition ? "COALESCE(mf.Edition,'')" : "''")}
                     FROM MediaFiles mf
                     LEFT JOIN Libraries l ON l.Id=mf.LibraryId
                    WHERE mf.MovieId IN (SELECT value FROM json_each($ids)) AND mf.MediaType='Video'
@@ -906,7 +908,8 @@ public sealed class FileOrganizerService(
                          COALESCE(mf.ExistsState,'Present'),
                          {(hasOriginalFileName ? "COALESCE(mf.OriginalFileName,'')" : "''")},
                          COALESCE(mf.IsPrimary,0),
-                         {(hasPartIndex ? "mf.PartIndex" : "NULL")}
+                         {(hasPartIndex ? "mf.PartIndex" : "NULL")},
+                         {(hasEdition ? "COALESCE(mf.Edition,'')" : "''")}
                     FROM MediaFiles mf
                    WHERE mf.MovieId IN (SELECT value FROM json_each($ids)) AND mf.MediaType='Video'
                    ORDER BY mf.MovieId, mf.IsPrimary DESC, mf.Id
@@ -924,8 +927,9 @@ public sealed class FileOrganizerService(
                 string libRoot = ResolveLibraryRootForFile(filePath, libraryId, r.GetString(6), foldersByLibrary);
                 bool isPrimary = r.GetInt64(9) != 0;
                 int? partIndex = r.IsDBNull(10) ? null : Convert.ToInt32(r.GetInt64(10));
+                string edition = r.IsDBNull(11) ? string.Empty : r.GetString(11);
                 if (!filesByMovie.TryGetValue(movieId, out var list)) filesByMovie[movieId] = list = [];
-                list.Add(new(r.GetInt64(1), filePath, r.GetInt64(3), r.GetString(4), libRoot, r.GetString(8), isPrimary, partIndex));
+                list.Add(new(r.GetInt64(1), filePath, r.GetInt64(3), r.GetString(4), libRoot, r.GetString(8), isPrimary, partIndex, edition));
             }
         }
 
@@ -1093,7 +1097,8 @@ public sealed class FileOrganizerService(
                     return cmp != 0 ? cmp : left.Id.CompareTo(right.Id);
                 });
             }
-            int[] partNumbers = files.Count > 1 ? AssignPartNumbers(files) : [];
+            var (editionKeyByFileId, editionTagByFileId, hasSubtitleByFileId, hasMixedEditions, hasMixedSubtitles, partNumberByFileId) =
+                AnalyzeMultiFileRenameLayout(files, values.Code, values.Labels);
 
             HashSet<string> movieKnownTagNamesOnly = useUncodedCleaning
                 ? new HashSet<string>(knownTagNamesOnly, StringComparer.OrdinalIgnoreCase)
@@ -1123,11 +1128,20 @@ public sealed class FileOrganizerService(
             UncodedCleanResult? movieGibberishClean = null;
             bool movieGibberishRecovered = false;
 
+            var movieDraftTargets = new Dictionary<string, int>(PathComparer);
+            var movieDraftStartIndex = drafts.Count;
+
             for (int index = 0; index < files.Count; index++) {
                 MediaFileRow file = files[index];
                 string targetDir = destination ?? Path.GetDirectoryName(file.Path)!;
                 string ext = Path.GetExtension(file.Path);
-                string partSuffix = files.Count > 1 ? $"-part{partNumbers[index]}" : string.Empty;
+                int assignedPart = partNumberByFileId.GetValueOrDefault(file.Id, 0);
+                string partSuffix = assignedPart > 0 ? $"-part{assignedPart}" : string.Empty;
+                string? fileEditionTag = editionTagByFileId.GetValueOrDefault(file.Id);
+                bool fileHasSubtitle = hasSubtitleByFileId.GetValueOrDefault(file.Id);
+                RenameValues fileValues = files.Count > 1 && (hasMixedEditions || hasMixedSubtitles)
+                    ? values with { Labels = BuildFileSpecificLabels(values.Labels, fileEditionTag, fileHasSubtitle, hasMixedEditions, hasMixedSubtitles) }
+                    : values;
 
                 if (customFileNames is not null
                     && customFileNames.TryGetValue(file.Id, out string? rawOverride)
@@ -1169,15 +1183,27 @@ public sealed class FileOrganizerService(
 
                 string? folderCreator = UncodedTitleCleaner.ExtractFolderCreator(file.Path, file.LibraryRoot, file.LibraryType);
                 if (isCoded || !useUncodedCleaning) {
-                    string baseName = ApplyTemplate(codedTemplate, values, informationSeparator, listSeparator, trimTitle, folderCreator);
+                    string baseName = ApplyTemplate(codedTemplate, fileValues, informationSeparator, listSeparator, trimTitle, folderCreator);
+                    if (files.Count > 1 && hasMixedEditions && !codedTemplate.Contains("{Label}", StringComparison.OrdinalIgnoreCase)) {
+                        string? fallbackTag = fileEditionTag switch {
+                            "AI-破解" => "AI破解",
+                            _ => fileEditionTag,
+                        };
+                        if (!string.IsNullOrWhiteSpace(fallbackTag)
+                            && !baseName.Contains(fallbackTag, StringComparison.OrdinalIgnoreCase)) {
+                            baseName = $"{baseName}-{fallbackTag}";
+                        }
+                    }
                     string finalFileName = UncodedTitleCleaner.ClampUtf8Bytes(baseName, partSuffix + ext, 240);
                     string target = Path.Combine(targetDir, finalFileName);
+                    string normTarget = NormalizePath(target);
+                    movieDraftTargets[normTarget] = movieDraftTargets.GetValueOrDefault(normTarget, 0) + 1;
                     drafts.Add(new(
                         movieId,
                         file.Id,
                         file.Path,
                         target,
-                        NormalizePath(target),
+                        normTarget,
                         file.Size,
                         isCoded ? "Coded" : "Uncoded",
                         isCoded ? "有番号标准规则" : "标准模板规则",
@@ -1345,8 +1371,20 @@ public sealed class FileOrganizerService(
                     };
 
                     string baseName = ApplyTemplate(uncodedTemplate, renderedValues, informationSeparator, listSeparator, trimTitle: true, folderName: effectiveFolder);
+                    if (files.Count > 1 && hasMixedEditions && !uncodedTemplate.Contains("{Label}", StringComparison.OrdinalIgnoreCase)) {
+                        string? fallbackTag = fileEditionTag switch {
+                            "AI-破解" => "AI破解",
+                            _ => fileEditionTag,
+                        };
+                        if (!string.IsNullOrWhiteSpace(fallbackTag)
+                            && !baseName.Contains(fallbackTag, StringComparison.OrdinalIgnoreCase)) {
+                            baseName = $"{baseName}-{fallbackTag}";
+                        }
+                    }
                     string finalFileName = UncodedTitleCleaner.ClampUtf8Bytes(baseName, partSuffix + ext, 240);
                     string target = Path.Combine(targetDir, finalFileName);
+                    string normTarget = NormalizePath(target);
+                    movieDraftTargets[normTarget] = movieDraftTargets.GetValueOrDefault(normTarget, 0) + 1;
                     string finalStemWithoutExt = Path.GetFileNameWithoutExtension(finalFileName);
                     existingStems.Add(finalStemWithoutExt);
                     var reasonParts = new List<string>();
@@ -1360,7 +1398,7 @@ public sealed class FileOrganizerService(
                         file.Id,
                         file.Path,
                         target,
-                        NormalizePath(target),
+                        normTarget,
                         file.Size,
                         "Uncoded",
                         effectiveReason,
@@ -1370,6 +1408,14 @@ public sealed class FileOrganizerService(
                         clean.NeedsManualAttention,
                         clearDirtyCode,
                         clean.IsGibberish));
+                }
+            }
+
+            if (files.Count > 1 && movieDraftTargets.Values.Any(count => count > 1)) {
+                for (int d = movieDraftStartIndex; d < drafts.Count; d++) {
+                    if (movieDraftTargets.GetValueOrDefault(drafts[d].NormalizedTarget, 0) > 1) {
+                        drafts[d] = drafts[d] with { IsSameEditionCollision = true };
+                    }
                 }
             }
         }
@@ -1404,7 +1450,7 @@ public sealed class FileOrganizerService(
         foreach (var draft in drafts) {
             bool sameExistingPath = File.Exists(draft.Source)
                 && string.Equals(Path.GetFullPath(draft.Source), Path.GetFullPath(draft.Target), StringComparison.Ordinal);
-            if (sameExistingPath && !draft.NeedsManualAttention) {
+            if (sameExistingPath && !draft.NeedsManualAttention && !draft.IsSameEditionCollision) {
                 alreadyRenamedCount++;
                 continue;
             }
@@ -1421,7 +1467,9 @@ public sealed class FileOrganizerService(
 
         foreach (var draft in activeDrafts) {
             string? conflict = ValidateCurrent(draft.Source, draft.Target, batchVacatedSet);
-            if (conflict is null && batchTargetCounts.GetValueOrDefault(draft.NormalizedTarget, 0) > 1) {
+            if (draft.IsSameEditionCollision) {
+                conflict = "同版本目标文件名冲突（疑似重复副本），请先前往「重复影片 → 同片多文件排查」清理后再重命名。";
+            } else if (conflict is null && batchTargetCounts.GetValueOrDefault(draft.NormalizedTarget, 0) > 1) {
                 conflict = "同批次存在重复目标路径，请修改文件名后再执行。";
             }
             if (conflict is null && existingPaths.TryGetValue(draft.NormalizedTarget, out var matchingIds)
@@ -1494,6 +1542,117 @@ public sealed class FileOrganizerService(
             }
         }
         return dbPartIndex is >= 1 and <= 99 ? dbPartIndex : null;
+    }
+
+    private static (
+        Dictionary<long, string> EditionKeyByFileId,
+        Dictionary<long, string?> EditionTagByFileId,
+        Dictionary<long, bool> HasSubtitleByFileId,
+        bool HasMixedEditions,
+        bool HasMixedSubtitles,
+        Dictionary<long, int> PartNumberByFileId)
+        AnalyzeMultiFileRenameLayout(IReadOnlyList<MediaFileRow> files, string movieCode, string movieLabels)
+    {
+        var editionKeyById = new Dictionary<long, string>(files.Count);
+        var editionTagById = new Dictionary<long, string?>(files.Count);
+        var hasSubById = new Dictionary<long, bool>(files.Count);
+        var partById = new Dictionary<long, int>(files.Count);
+        if (files.Count <= 1)
+            return (editionKeyById, editionTagById, hasSubById, false, false, partById);
+
+        bool movieMarkedCensored = movieLabels.Split(" - ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Any(t => string.Equals(t, "有码", StringComparison.OrdinalIgnoreCase));
+
+        foreach (MediaFileRow file in files) {
+            FileEditionInfo detected = FilenameSuffixTagService.DetectFileEdition(
+                file.Path,
+                FilenameSuffixTagService.ExtractDedicatedFolderHint(file.Path),
+                isStandardScraped: false,
+                movieCode: movieCode);
+            string stored = file.Edition?.Trim() ?? string.Empty;
+            bool isUncensored = detected.IsUncensored || stored.Contains("无码", StringComparison.Ordinal);
+            bool isCracked = !isUncensored && (detected.IsCracked || stored.Contains("AI-破解", StringComparison.OrdinalIgnoreCase) || stored.Contains("破解", StringComparison.Ordinal));
+            bool isCensored = !isUncensored && !isCracked && (detected.IsCensored || stored.Contains("有码", StringComparison.Ordinal) || movieMarkedCensored);
+            bool hasSubtitle = detected.HasSubtitle || stored.Contains("字幕", StringComparison.Ordinal);
+
+            string key = isUncensored ? "uncensored"
+                : isCracked ? "cracked"
+                : isCensored ? "censored"
+                : "other";
+            string? tag = isUncensored ? "无码"
+                : isCracked ? "AI-破解"
+                : isCensored ? "有码"
+                : null;
+            editionKeyById[file.Id] = key;
+            editionTagById[file.Id] = tag;
+            hasSubById[file.Id] = hasSubtitle;
+        }
+
+        // If at least one file is explicitly uncensored or cracked, treat unclassified sibling(s) as censored
+        // so e.g. "ABP-555-UC.mp4" vs "ABP-555.mp4" never collapse onto the same filename even before backfill.
+        bool anyHigherEdition = editionKeyById.Values.Any(k => k is "uncensored" or "cracked");
+        if (anyHigherEdition) {
+            foreach (MediaFileRow file in files) {
+                if (editionKeyById[file.Id] == "other") {
+                    editionKeyById[file.Id] = "censored";
+                    editionTagById[file.Id] = "有码";
+                }
+            }
+        }
+
+        bool hasMixedEditions = editionKeyById.Values.Distinct(StringComparer.Ordinal).Count() >= 2;
+        bool hasMixedSubtitles = hasSubById.Values.Distinct().Count() >= 2;
+
+        // Assign -partN ONLY within same-edition groups that form an explicit multi-part set.
+        // Different editions (e.g. 无码 + 有码) stay count == 1 per group and never receive -part1/-part2.
+        foreach (var group in files.GroupBy(f => editionKeyById[f.Id])) {
+            List<MediaFileRow> groupFiles = group.ToList();
+            if (groupFiles.Count < 2) continue;
+
+            var explicitParts = groupFiles
+                .Select(f => ExtractExplicitPartIndex(f.Path, f.PartIndex))
+                .ToList();
+            bool allExplicitAndDistinct = explicitParts.All(p => p.HasValue)
+                && explicitParts.Select(p => p!.Value).Distinct().Count() == groupFiles.Count;
+            if (!allExplicitAndDistinct) continue;
+
+            int[] assigned = AssignPartNumbers(groupFiles);
+            for (int i = 0; i < groupFiles.Count; i++) {
+                partById[groupFiles[i].Id] = assigned[i];
+            }
+        }
+
+        return (editionKeyById, editionTagById, hasSubById, hasMixedEditions, hasMixedSubtitles, partById);
+    }
+
+    private static string BuildFileSpecificLabels(
+        string movieLabels,
+        string? fileEditionTag,
+        bool fileHasSubtitle,
+        bool hasMixedEditions,
+        bool hasMixedSubtitles)
+    {
+        var tokens = new List<string>();
+        string preferredSubtitleTag = "字幕";
+        foreach (string raw in movieLabels.Split(" - ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) {
+            if (hasMixedEditions && raw is "无码" or "AI-破解" or "破解无码" or "有码") continue;
+            if (hasMixedSubtitles && raw is "字幕" or "中文字幕") {
+                if (string.Equals(raw, "中文字幕", StringComparison.Ordinal))
+                    preferredSubtitleTag = "中文字幕";
+                continue;
+            }
+            if (!tokens.Contains(raw, StringComparer.OrdinalIgnoreCase))
+                tokens.Add(raw);
+        }
+        if (hasMixedSubtitles && fileHasSubtitle && !tokens.Any(t => t is "字幕" or "中文字幕")) {
+            tokens.Add(preferredSubtitleTag);
+        }
+        if (hasMixedEditions && !string.IsNullOrWhiteSpace(fileEditionTag) && !tokens.Contains(fileEditionTag, StringComparer.OrdinalIgnoreCase)) {
+            int starIdx = tokens.FindIndex(t => StarRatingTags.Contains(t));
+            if (starIdx >= 0) tokens.Insert(starIdx + 1, fileEditionTag);
+            else tokens.Insert(0, fileEditionTag);
+        }
+        return string.Join(" - ", tokens);
     }
 
     private static int[] AssignPartNumbers(IReadOnlyList<MediaFileRow> files)
@@ -2004,7 +2163,7 @@ public sealed class FileOrganizerService(
     }
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
 
-    private sealed record MediaFileRow(long Id, string Path, long Size, string LibraryType, string LibraryRoot, string OriginalFileName = "", bool IsPrimary = false, int? PartIndex = null);
+    private sealed record MediaFileRow(long Id, string Path, long Size, string LibraryType, string LibraryRoot, string OriginalFileName = "", bool IsPrimary = false, int? PartIndex = null, string Edition = "");
 
     private sealed record DraftItem(
         long MovieId,
@@ -2020,7 +2179,8 @@ public sealed class FileOrganizerService(
         string? DetectedActorName,
         bool NeedsManualAttention,
         bool ClearDirtyCode = false,
-        bool IsAutoNumbered = false);
+        bool IsAutoNumbered = false,
+        bool IsSameEditionCollision = false);
 
     private sealed record BuildPlanResult(
         IReadOnlyList<OrganizerItem> Items,

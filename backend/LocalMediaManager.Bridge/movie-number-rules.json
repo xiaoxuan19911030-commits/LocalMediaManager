@@ -38,7 +38,7 @@
     { "id": "EditionSuffix", "pattern": "(?i)^[\\s._-]*(?:J|A|B|C|S|H|F)(?=$|[^A-Z0-9])" }
   ],
   "partRules": [
-    { "id": "NumericPart", "pattern": "(?i)^[\\s._-]+(?!(?:19\\d{2}|20\\d{2}|480|720|1080|1440|2160)(?=$|[^A-Z0-9]))(?<part>\\d{1,4})(?=$|[^A-Z0-9])" },
+    { "id": "NumericPart", "pattern": "(?i)^[\\s._-]+(?!(?:19\\d{2}|20\\d{2}|480|720|1080|1440|2160)(?=$|[^A-Z0-9]))(?<part>0?[1-9])(?=$|[^A-Z0-9])" },
     { "id": "CdPart", "pattern": "(?i)^[\\s._-]*(?:CD|DISC|PART)[\\s._-]*(?<part>\\d{1,4})(?=$|[^0-9])" }
   ],
   "comparisonAliasRules": [

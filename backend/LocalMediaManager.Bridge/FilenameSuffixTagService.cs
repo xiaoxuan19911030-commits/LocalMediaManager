@@ -473,13 +473,10 @@ public sealed class FilenameSuffixTagService
 
         string at = DateTimeOffset.UtcNow.ToString("O");
         bool changed = false;
-        var ranked = new List<(MovieVideoFile Row, int TierRank, bool HasSubtitle, int Priority)>(files.Count);
         foreach (var file in files) {
             string pathOrName = string.IsNullOrWhiteSpace(file.FilePath) ? file.FileName : file.FilePath;
             string? folder = ExtractDedicatedFolderHint(file.FilePath);
             FileEditionInfo ed = DetectFileEditionCore(pathOrName, folder, isScraped && isStandardLibrary, movieCode, genres, checkSidecarSubtitles: true, directoryCache);
-            int tier = ed.IsUncensored ? 3 : ed.IsCracked ? 2 : ed.IsCensored ? 1 : 0;
-            ranked.Add((file, tier, ed.HasSubtitle, ed.PriorityRank));
             if (!string.Equals(file.Edition ?? string.Empty, ed.EditionLabel ?? string.Empty, StringComparison.Ordinal)) {
                 await ExecuteNonQueryAsync(connection, transaction,
                     "UPDATE MediaFiles SET Edition=$ed, UpdatedAt=$at WHERE Id=$id",
@@ -488,25 +485,17 @@ public sealed class FilenameSuffixTagService
             }
         }
 
-        if (files.Count > 1 && isStandardLibrary) {
-            bool lockedByManual = await IsFieldManuallyLockedAsync(connection, transaction, movieId, "PrimaryMediaFile", cancellationToken);
-            if (!lockedByManual) {
-                var winner = ranked
-                    .OrderByDescending(x => x.TierRank)
-                    .ThenBy(x => x.Row.PartIndex is > 1)
-                    .ThenByDescending(x => x.HasSubtitle)
-                    .ThenBy(x => x.Row.PartIndex ?? int.MaxValue)
-                    .ThenBy(x => x.Row.Id)
-                    .First();
-                var currentPrimary = ranked.FirstOrDefault(x => x.Row.IsPrimary);
-                if ((winner.Priority > 0 && (currentPrimary.Row is null || currentPrimary.Row.Id != winner.Row.Id))
-                    || (currentPrimary.Row is null && winner.Row is not null)) {
-                    await ExecuteNonQueryAsync(connection, transaction,
-                        "UPDATE MediaFiles SET IsPrimary=CASE WHEN Id=$id THEN 1 ELSE 0 END, UpdatedAt=$at WHERE MovieId=$movie AND MediaType='Video'",
-                        cancellationToken, ("$id", winner.Row!.Id), ("$at", at), ("$movie", movieId));
-                    changed = true;
-                }
-            }
+        // Preserve whichever valid file is already primary (first-imported wins unless user manually changes it).
+        // Only elect the earliest registered valid file when no valid primary currently exists.
+        if (files.Count > 0 && !files.Any(f => f.IsPrimary)) {
+            MovieVideoFile earliest = files
+                .OrderBy(f => string.IsNullOrEmpty(f.CreatedAt) ? "9999" : f.CreatedAt, StringComparer.Ordinal)
+                .ThenBy(f => f.Id)
+                .First();
+            await ExecuteNonQueryAsync(connection, transaction,
+                "UPDATE MediaFiles SET IsPrimary=CASE WHEN Id=$id THEN 1 ELSE 0 END, UpdatedAt=$at WHERE MovieId=$movie AND MediaType='Video'",
+                cancellationToken, ("$id", earliest.Id), ("$at", at), ("$movie", movieId));
+            changed = true;
         }
         return changed;
     }
@@ -656,7 +645,7 @@ public sealed class FilenameSuffixTagService
         return SettingsDefaults.MediaStorageForEnvironment(AppContext.BaseDirectory, dbPath).RootPath;
     }
 
-    private sealed record MovieVideoFile(long Id, string FilePath, string FileName, int? PartIndex, string? Edition, bool IsPrimary);
+    private sealed record MovieVideoFile(long Id, string FilePath, string FileName, int? PartIndex, string? Edition, bool IsPrimary, string CreatedAt = "");
 
     private static async Task<(string? Code, bool IsScraped, bool IsStandardLibrary)> ReadMovieScopeAsync(
         SqliteConnection c, System.Data.Common.DbTransaction? tx, long movieId, CancellationToken token)
@@ -711,7 +700,7 @@ public sealed class FilenameSuffixTagService
         await using SqliteCommand cmd = c.CreateCommand();
         cmd.Transaction = tx as SqliteTransaction;
         cmd.CommandText = $"""
-            SELECT f.Id, COALESCE(f.FilePath,''), COALESCE(f.FileName,''), {partExpr}, {editionExpr}, COALESCE(f.IsPrimary,0)
+            SELECT f.Id, COALESCE(f.FilePath,''), COALESCE(f.FileName,''), {partExpr}, {editionExpr}, COALESCE(f.IsPrimary,0), COALESCE(f.CreatedAt,'')
               FROM MediaFiles f
              WHERE f.MovieId=$id AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'
              ORDER BY f.IsPrimary DESC, f.Id
@@ -725,7 +714,8 @@ public sealed class FilenameSuffixTagService
                 r.GetString(2),
                 r.IsDBNull(3) ? null : Convert.ToInt32(r.GetInt64(3)),
                 r.IsDBNull(4) ? null : r.GetString(4),
-                r.GetInt64(5) == 1));
+                r.GetInt64(5) == 1,
+                r.GetString(6)));
         }
         return files;
     }

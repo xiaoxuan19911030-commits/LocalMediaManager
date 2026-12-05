@@ -1230,6 +1230,12 @@ app.MapGet("/api/diagnostics", async (bool? deep) => File.Exists(databasePath)
 app.MapGet("/api/duplicates", async (string? rule, int? limit) => File.Exists(databasePath)
     ? Results.Ok(await ProductReader.ReadDuplicateResultsAsync(databasePath, rule ?? "all", Math.Clamp(limit ?? 100, 1, 200)))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
+app.MapGet("/api/duplicates/multi-file", async (string? bucket, string? edition, long? libraryId, string? keepStrategy, int? limit) => File.Exists(databasePath)
+    ? Results.Ok(await ProductReader.ReadMultiFileDuplicatesAsync(databasePath, bucket ?? "all", edition ?? "all", libraryId, keepStrategy ?? "quality", Math.Clamp(limit ?? 200, 1, 500)))
+    : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
+app.MapPost("/api/duplicates/multi-file/clear-part-index", async (ProductWriter.ClearSuspectPartIndexCommand command, ProductWriter writer, CancellationToken token) => File.Exists(databasePath)
+    ? Results.Ok(await writer.ClearSuspectPartIndexAsync(command, token))
+    : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 app.MapPost("/api/duplicates/visual/scan", async (VisualDuplicateScanCommand? command, VisualDuplicateService visual, CancellationToken token) => File.Exists(databasePath)
     ? Results.Ok(await visual.StartScanAsync(command, token))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));

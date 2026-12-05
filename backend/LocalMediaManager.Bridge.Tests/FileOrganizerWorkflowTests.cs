@@ -539,6 +539,79 @@ public sealed class FileOrganizerWorkflowTests : IAsyncLifetime
                 chainPreview.ConfirmationToken, ExcludedMediaFileIds: [4])));
     }
 
+    [Fact]
+    public async Task MixedEditionMovieOmitsPartSuffixesStripsLegacyPartsAndUsesPerFileLabels()
+    {
+        string dir = Path.Combine(root, "mixed-editions");
+        Directory.CreateDirectory(dir);
+        string ucPath = Path.Combine(dir, "ABP-555-UC-part1.mp4");
+        string cPath = Path.Combine(dir, "ABP-555-part2.mp4");
+        await File.WriteAllBytesAsync(ucPath, [1, 2]);
+        await File.WriteAllBytesAsync(cPath, [3, 4]);
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection db = await Open()) {
+            await Execute(db, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt)
+                VALUES(50,'ABP-555','Mixed Edition Movie',0,1,'complete','Test',$at,$at);
+                INSERT INTO Tags(Id,Name,NormalizedName,Source,CreatedAt,UpdatedAt)
+                VALUES(101,'无码','无码','User',$at,$at),(102,'有码','有码','User',$at,$at),(103,'中文字幕','中文字幕','User',$at,$at);
+                INSERT INTO MovieTags(MovieId,TagId,CreatedAt) VALUES(50,101,$at),(50,102,$at),(50,103,$at);
+                INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt)
+                VALUES(501,50,$uc,$nuc,'ABP-555-UC-part1.mp4','.mp4',2,'Video','Local',1,'Present',0,$at,$at),
+                      (502,50,$c,$nc,'ABP-555-part2.mp4','.mp4',2,'Video','Local',0,'Present',0,$at,$at);
+                """, ("$uc", ucPath), ("$nuc", Normalize(ucPath)), ("$c", cPath), ("$nc", Normalize(cPath)), ("$at", at));
+        }
+
+        var service = new FileOrganizerService(Database, new TaskLogService(Database));
+        OrganizerPreview withLabel = await service.DryRunAsync(new([50], "{Code}+{Label}", null, "+", "+"));
+        Assert.Equal(0, withLabel.ConflictItems);
+        OrganizerItem ucItem = Assert.Single(withLabel.Items, i => i.MediaFileId == 501);
+        OrganizerItem cItem = Assert.Single(withLabel.Items, i => i.MediaFileId == 502);
+        Assert.DoesNotContain("-part", ucItem.DestinationPath, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("-part", cItem.DestinationPath, StringComparison.OrdinalIgnoreCase);
+        Assert.EndsWith("ABP-555+无码+中文字幕.mp4", ucItem.DestinationPath);
+        Assert.EndsWith("ABP-555+有码.mp4", cItem.DestinationPath);
+
+        OrganizerPreview codeOnly = await service.DryRunAsync(new([50], "{Code}", null));
+        Assert.Equal(0, codeOnly.ConflictItems);
+        Assert.EndsWith("ABP-555-无码.mp4", Assert.Single(codeOnly.Items, i => i.MediaFileId == 501).DestinationPath);
+        Assert.EndsWith("ABP-555-有码.mp4", Assert.Single(codeOnly.Items, i => i.MediaFileId == 502).DestinationPath);
+    }
+
+    [Fact]
+    public async Task SameEditionNonPartDuplicatesFlagOptionAConflictInsteadOfAddingPartSuffixes()
+    {
+        string dir = Path.Combine(root, "same-edition-dup");
+        Directory.CreateDirectory(dir);
+        string p1 = Path.Combine(dir, "SSIS-101.mp4");
+        string p2 = Path.Combine(dir, "SSIS-101-copy.mp4");
+        await File.WriteAllBytesAsync(p1, [1]);
+        await File.WriteAllBytesAsync(p2, [2]);
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection db = await Open()) {
+            await Execute(db, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt)
+                VALUES(60,'SSIS-101','Duplicate Censored',0,1,'complete','Test',$at,$at);
+                INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt)
+                VALUES(601,60,$p1,$n1,'SSIS-101.mp4','.mp4',1,'Video','Local',1,'Present',0,$at,$at),
+                      (602,60,$p2,$n2,'SSIS-101-copy.mp4','.mp4',1,'Video','Local',0,'Present',0,$at,$at);
+                """, ("$p1", p1), ("$n1", Normalize(p1)), ("$p2", p2), ("$n2", Normalize(p2)), ("$at", at));
+        }
+
+        var service = new FileOrganizerService(Database, new TaskLogService(Database));
+        OrganizerPreview preview = await service.DryRunAsync(new([60], "{Code}", null));
+
+        Assert.Equal(0, preview.ValidItems);
+        Assert.Equal(2, preview.ConflictItems);
+        Assert.All(preview.Items, item => {
+            Assert.False(item.Valid);
+            Assert.DoesNotContain("-part", item.DestinationPath, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("同版本目标文件名冲突", item.Conflict ?? string.Empty);
+        });
+    }
+
     public Task DisposeAsync(){try{Directory.Delete(root,true);}catch{}return Task.CompletedTask;}
     private async Task<SqliteConnection> Open(){var c=new SqliteConnection($"Data Source={Database}");await c.OpenAsync();return c;}
     private static async Task Execute(SqliteConnection c,string sql,params(string,object?)[] p){await using var x=c.CreateCommand();x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);await x.ExecuteNonQueryAsync();}

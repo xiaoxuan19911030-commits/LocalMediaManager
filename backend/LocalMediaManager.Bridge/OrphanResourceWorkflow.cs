@@ -396,8 +396,9 @@ public sealed partial class SafeDeleteWorkflowService
                 string protKey = prows.IsDBNull(1) ? string.Empty : prows.GetString(1);
                 string taskStatus = prows.GetString(2);
                 string backupPath = prows.GetString(3);
-                bool deadFence = string.IsNullOrEmpty(taskStatus) || taskStatus is "Completed" or "Cancelled";
-                bool activeFence = !deadFence || !string.IsNullOrWhiteSpace(backupPath);
+                bool isActiveStatus = taskStatus is "Pending" or "Running" or "Paused";
+                bool hasLiveBackup = !string.IsNullOrWhiteSpace(backupPath) && SafeFileExists(backupPath);
+                bool activeFence = isActiveStatus || hasLiveBackup;
                 if (activeFence) {
                     protectedIds.Add(rid);
                 } else if (!string.IsNullOrEmpty(protKey)) {
@@ -432,8 +433,9 @@ public sealed partial class SafeDeleteWorkflowService
                 string protKey = dprows.IsDBNull(1) ? string.Empty : dprows.GetString(1);
                 string taskStatus = dprows.GetString(2);
                 string backupPath = dprows.GetString(3);
-                bool deadFence = string.IsNullOrEmpty(taskStatus) || taskStatus is "Completed" or "Cancelled";
-                bool activeFence = !deadFence || !string.IsNullOrWhiteSpace(backupPath);
+                bool isActiveStatus = taskStatus is "Pending" or "Running" or "Paused";
+                bool hasLiveBackup = !string.IsNullOrWhiteSpace(backupPath) && SafeFileExists(backupPath);
+                bool activeFence = isActiveStatus || hasLiveBackup;
                 if (activeFence) {
                     protectedPathSet.Add(protectedPath);
                 } else if (!string.IsNullOrEmpty(protKey) && candidateAliasSet.Contains(protectedPath)) {
@@ -481,18 +483,19 @@ public sealed partial class SafeDeleteWorkflowService
         IReadOnlyList<string> managedRoots = targetClassification == "Missing"
             ? await ResolveManagedVisualRootsAsync(token)
             : [];
-        int skipped = 0;
+        int skippedProtected = 0;
+        int skippedInUse = 0;
         foreach (var item in candidates) {
             bool isProtected = protectedIds.Contains(item.Id)
                 || (item.Path is not null && protectedPathSet.Count > 0 && MediaMutationGuard.Aliases(item.Path).Any(protectedPathSet.Contains));
             if (isProtected) {
-                skipped++;
+                skippedProtected++;
                 continue;
             }
             if (targetClassification == "Missing") {
                 bool existsOnDisk = item.Path is not null && SafeFileExists(item.Path);
                 if (existsOnDisk) {
-                    skipped++;
+                    skippedInUse++;
                     continue;
                 }
                 cleanIds.Add(item.Id);
@@ -502,14 +505,16 @@ public sealed partial class SafeDeleteWorkflowService
                 }
                 continue;
             }
+            bool existsOnDiskForUnknown = item.Path is not null && SafeFileExists(item.Path);
             bool hasLiveMovie = item.OriginalMovieId is > 0 && existingMovies.Contains(item.OriginalMovieId.Value);
             bool hasLiveRef = item.Path is not null && referencedPaths.Contains(ReferenceKey(item.Path));
-            if (hasLiveMovie || hasLiveRef) {
-                skipped++;
+            if (existsOnDiskForUnknown && (hasLiveMovie || hasLiveRef)) {
+                skippedInUse++;
                 continue;
             }
             cleanIds.Add(item.Id);
         }
+        int skipped = skippedProtected + skippedInUse;
 
         if (cleanIds.Count > 0) {
             string at = Now();
@@ -582,9 +587,12 @@ public sealed partial class SafeDeleteWorkflowService
         }
 
         await tx.CommitAsync(token);
+        var skipParts = new List<string>(2);
+        if (skippedProtected > 0) skipParts.Add($"受进行中任务保护 {skippedProtected} 条");
+        if (skippedInUse > 0) skipParts.Add($"磁盘文件仍在用 {skippedInUse} 条");
         string msg = skipped == 0
             ? $"已清理 {cleanIds.Count} 条{label}（仅清理数据库失效登记，未触碰任何磁盘文件）。"
-            : $"已清理 {cleanIds.Count} 条{label}，跳过 {skipped} 条受保护或仍有引用的记录（未触碰任何磁盘文件）。";
+            : $"已清理 {cleanIds.Count} 条{label}，跳过 {skipped} 条（{string.Join("、", skipParts)}；未触碰任何磁盘文件）。";
         return new(cleanIds.Count, skipped, msg);
     }
 

@@ -548,6 +548,63 @@ public sealed class ProductWriter(string databasePath)
         return new(true, audit, "已将该文件设为默认播放主版本。");
     }
 
+    public sealed record ClearSuspectPartIndexCommand(IReadOnlyList<long> MovieIds, IReadOnlyList<long>? MediaFileIds = null);
+    public sealed record ClearSuspectPartIndexResult(int ClearedFiles, int AffectedMovies, string Message);
+
+    public async Task<ClearSuspectPartIndexResult> ClearSuspectPartIndexAsync(ClearSuspectPartIndexCommand command, CancellationToken token = default)
+    {
+        long[] movieIds = (command.MovieIds ?? []).Distinct().Where(id => id > 0).ToArray();
+        long[] fileIds = (command.MediaFileIds ?? []).Distinct().Where(id => id > 0).ToArray();
+        if (movieIds.Length == 0 && fileIds.Length == 0)
+            throw new ArgumentException("请选择至少一条需要清除分段标记的影片或文件。");
+
+        await using var connection = await OpenAsync();
+        if (!await SqlitePriority.ColumnExistsAsync(connection, "MediaFiles", "PartIndex", token))
+            return new(0, 0, "当前数据库结构未包含分段标记列，无需清理。");
+
+        string at = Now();
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        var targetFiles = new List<(long FileId, long MovieId, int PartIndex)>();
+        await using (var select = connection.CreateCommand()) {
+            select.Transaction = (SqliteTransaction)transaction;
+            if (fileIds.Length > 0) {
+                select.CommandText = "SELECT Id, MovieId, PartIndex FROM MediaFiles WHERE MediaType='Video' AND PartIndex IS NOT NULL AND Id IN (SELECT value FROM json_each($ids))";
+                select.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(fileIds));
+            } else {
+                select.CommandText = "SELECT Id, MovieId, PartIndex FROM MediaFiles WHERE MediaType='Video' AND PartIndex IS NOT NULL AND MovieId IN (SELECT value FROM json_each($ids))";
+                select.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(movieIds));
+            }
+            await using var reader = await select.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token)) {
+                targetFiles.Add((reader.GetInt64(0), reader.GetInt64(1), Convert.ToInt32(reader.GetInt64(2))));
+            }
+        }
+
+        if (targetFiles.Count == 0) {
+            await transaction.CommitAsync(token);
+            return new(0, 0, "所选记录当前没有需要清除的数据库分段标记。");
+        }
+
+        long[] clearFileIds = targetFiles.Select(t => t.FileId).ToArray();
+        int clearedCount = 0;
+        foreach (long[] chunk in clearFileIds.Chunk(400)) {
+            await using SqliteCommand update = connection.CreateCommand();
+            update.Transaction = (SqliteTransaction)transaction;
+            update.CommandText = "UPDATE MediaFiles SET PartIndex=NULL, UpdatedAt=$at WHERE MediaType='Video' AND PartIndex IS NOT NULL AND Id IN (SELECT value FROM json_each($ids))";
+            update.Parameters.AddWithValue("$at", at);
+            update.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(chunk));
+            clearedCount += await update.ExecuteNonQueryAsync(token);
+        }
+        int affectedMovies = targetFiles.Select(t => t.MovieId).Distinct().Count();
+        await AuditAsync(connection, transaction, "ClearSuspectPartIndex", "MediaFiles", affectedMovies,
+            new { Files = targetFiles.Take(50).Select(t => new { t.FileId, t.MovieId, t.PartIndex }) },
+            new { ClearedFiles = clearedCount, AffectedMovies = affectedMovies });
+        await transaction.CommitAsync(token);
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
+        return new(clearedCount, affectedMovies, $"已清除 {affectedMovies} 部影片共 {clearedCount} 条误判分段标记（仅更新数据库记录，未改动磁盘文件）。");
+    }
+
     public async Task<ActorRepairPreview> PreviewActorRepairAsync()
     {
         await using var connection = await OpenAsync();

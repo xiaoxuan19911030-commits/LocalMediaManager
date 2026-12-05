@@ -405,15 +405,21 @@ public sealed partial class SafeDeleteWorkflowTests
         string at = DateTimeOffset.UtcNow.ToString("O");
         await using (var db = await Open()) {
             await Execute(db, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt)
+                VALUES(770,'HIST-770','Hist',0,0,'pending','Test',$at,$at);
                 INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,Path,PathKey,UpdatedAt)
                 VALUES(6001,NULL,'Image',$outPath,$outPath,$at),
-                      (6002,NULL,'Preview',$unknown1,$unknown1,$at),
-                      (6003,NULL,'Preview',$unknown2,$unknown2,$at);
+                      (6002,770,'Preview',$unknown1,$unknown1,$at),
+                      (6003,NULL,'Preview',$unknown2,$unknown2,$at),
+                      (6004,NULL,'Preview',$unknown3,$unknown3,$at);
                 INSERT INTO Tasks(Id,TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt)
-                VALUES(88200,'DeleteResources','Failed','Failed',0,1,0,'{}',$at,$at);
+                VALUES(88200,'DeleteResources','Failed','Failed',0,1,0,'{}',$at,$at),
+                      (88201,'DeleteResources','Running','Running',0,1,0,'{}',$at,$at);
                 INSERT INTO DeleteProtections(ProtectionKey,ResourceId,TaskId,PlanJson,BackupPath,CreatedAt)
-                VALUES('resource:6003',6003,88200,'{}','',$at);
-                """, ("$outPath", outsideRoot), ("$unknown1", outOfRootHistory), ("$unknown2", protectedOutOfRoot), ("$at", at));
+                VALUES('resource:6003',6003,88200,'{}','',$at),
+                      ('resource:6004',6004,88201,'{}','',$at);
+                """, ("$outPath", outsideRoot), ("$unknown1", outOfRootHistory), ("$unknown2", protectedOutOfRoot),
+                    ("$unknown3", "/data/MediaStorage/Previews/259LUXU-1624/03-active.jpg"), ("$at", at));
         }
 
         using var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), permanentFiles: new OutOfRootBoundaryFiles(), orphanImageRoot: mediaStorage);
@@ -442,15 +448,17 @@ public sealed partial class SafeDeleteWorkflowTests
             Assert.False(File.Exists(controlledUnknown));
             Assert.True(File.Exists(outsideRoot));
 
-            // Out-of-root Unknown history rows can be cleaned from DB safely while respecting DeleteProtections
+            // Non-existent historical Unknown rows (6002 even with OriginalMovieId=770, and 6003 with stale Failed fence)
+            // are cleaned from DB safely, while 6004 protected by an active Running task stays skipped.
             var unknownBefore = await service.OrphanPageAsync(null, "Unknown", 100, 0);
             Assert.Contains(unknownBefore.Items, i => i.Id == 6002);
-            OrphanMissingCleanResult unknownClean = await service.CleanMissingOrphanHistoryAsync(new([6002, 6003], Classification: "Unknown"));
-            Assert.Equal(1, unknownClean.Cleaned);
+            OrphanMissingCleanResult unknownClean = await service.CleanMissingOrphanHistoryAsync(new([6002, 6003, 6004], Classification: "Unknown"));
+            Assert.Equal(2, unknownClean.Cleaned);
             Assert.Equal(1, unknownClean.Skipped);
             var unknownAfter = await service.OrphanPageAsync(null, "Unknown", 100, 0);
             Assert.DoesNotContain(unknownAfter.Items, i => i.Id == 6002);
-            Assert.Contains(unknownAfter.Items, i => i.Id == 6003);
+            Assert.DoesNotContain(unknownAfter.Items, i => i.Id == 6003);
+            Assert.Contains(unknownAfter.Items, i => i.Id == 6004);
         } finally { await service.StopAsync(default); }
     }
 

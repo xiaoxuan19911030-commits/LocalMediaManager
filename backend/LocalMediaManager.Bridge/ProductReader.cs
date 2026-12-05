@@ -127,6 +127,48 @@ public sealed record DuplicateMovieDto(long MovieId, string Code, string Title, 
     bool RenamedByLmm = false, string? Edition = null);
 public sealed record DuplicateGroupDto(string Rule, string Key, long Count, IReadOnlyList<DuplicateMovieDto> Items);
 public sealed record DuplicateResultsDto(long TotalGroups, long TotalMovies, long CodeGroups, long PathGroups, long HashGroups, IReadOnlyList<DuplicateGroupDto> Groups);
+public sealed record MultiFileDuplicateFileDto(
+    long MediaFileId,
+    long LibraryId,
+    string LibraryName,
+    bool IsReadOnlyLibrary,
+    string FilePath,
+    string FileName,
+    long FileSize,
+    int ResolutionWidth,
+    int ResolutionHeight,
+    double DurationSeconds,
+    bool IsPrimary,
+    int? PartIndex,
+    string Edition,
+    string EditionKey,
+    bool HasExplicitPartMarker,
+    bool HasSuspectPart,
+    string? SuspectPartReason,
+    string CreatedAt,
+    bool RecommendedKeep,
+    bool AutoSelectForDelete,
+    IReadOnlyList<string> KeepReasons);
+public sealed record MultiFileDuplicateGroupDto(
+    long MovieId,
+    string Code,
+    string Title,
+    string Bucket,
+    string BucketLabel,
+    string? SameEditionSubType,
+    bool HasSuspectPart,
+    string? SuspectPartReason,
+    long RecommendedKeepFileId,
+    IReadOnlyList<MultiFileDuplicateFileDto> Files);
+public sealed record MultiFileDuplicateResultsDto(
+    long TotalGroups,
+    long SameEditionGroups,
+    long CrossEditionGroups,
+    long SuspectPartGroups,
+    long NormalPartGroups,
+    long TotalExtraFiles,
+    long EstimatedReclaimBytes,
+    IReadOnlyList<MultiFileDuplicateGroupDto> Groups);
 
 public static class ProductReader
 {
@@ -2625,6 +2667,384 @@ public static class ProductReader
             groups.LongCount(group => group.Rule == "path"),
             groups.LongCount(group => group.Rule == "hash"),
             groups);
+    }
+
+    private sealed record MultiFileRawRow(
+        long MovieId,
+        string Code,
+        string Title,
+        bool IsScraped,
+        long MediaFileId,
+        long LibraryId,
+        string LibraryName,
+        bool IsReadOnlyLibrary,
+        bool IsStandardLibrary,
+        string FilePath,
+        string FileName,
+        long FileSize,
+        int Width,
+        int Height,
+        double DurationSeconds,
+        bool IsPrimary,
+        int? PartIndex,
+        string StoredEdition,
+        string CreatedAt);
+
+    public static async Task<MultiFileDuplicateResultsDto> ReadMultiFileDuplicatesAsync(
+        string databasePath,
+        string bucket = "all",
+        string editionFilter = "all",
+        long? libraryId = null,
+        string keepStrategy = "quality",
+        int limit = 200)
+    {
+        string normalizedBucket = (bucket ?? "all").Trim().ToLowerInvariant();
+        if (normalizedBucket is not ("all" or "same_edition_dup" or "cross_edition" or "suspect_part" or "normal_parts"))
+            normalizedBucket = "all";
+        string normalizedEdition = (editionFilter ?? "all").Trim().ToLowerInvariant();
+        if (normalizedEdition is not ("all" or "censored" or "uncensored" or "cracked" or "other"))
+            normalizedEdition = "all";
+        string normalizedStrategy = string.Equals(keepStrategy, "earliest", StringComparison.OrdinalIgnoreCase)
+            ? "earliest"
+            : "quality";
+        limit = Math.Clamp(limit, 1, 500);
+
+        var rowsByMovie = new Dictionary<long, List<MultiFileRawRow>>();
+        await using (SqliteConnection connection = await OpenAsync(databasePath)) {
+            bool hasAvailabilityColumn = await HasColumnCachedAsync(connection, databasePath, "Libraries", "AvailabilityStatus");
+            bool hasIsReadOnlySidecar = await HasColumnCachedAsync(connection, databasePath, "Libraries", "IsReadOnlySidecar");
+            bool hasLibraryType = await HasColumnCachedAsync(connection, databasePath, "Libraries", "LibraryType");
+            bool hasIsFolder = await HasColumnCachedAsync(connection, databasePath, "Libraries", "IsFolder");
+            bool hasPartIndex = await HasColumnCachedAsync(connection, databasePath, "MediaFiles", "PartIndex");
+            bool hasEdition = await HasColumnCachedAsync(connection, databasePath, "MediaFiles", "Edition");
+            bool hasDuration = await HasColumnCachedAsync(connection, databasePath, "MediaFiles", "DurationSeconds");
+            bool hasWidth = await HasColumnCachedAsync(connection, databasePath, "MediaFiles", "ResolutionWidth");
+            bool hasHeight = await HasColumnCachedAsync(connection, databasePath, "MediaFiles", "ResolutionHeight");
+
+            string onlineCondition = hasAvailabilityColumn ? "COALESCE(l.AvailabilityStatus,'Online')='Online'" : "1=1";
+            string effectiveLibType = MediaLibraryType.SqlEffectiveTypeExpression("l", hasLibraryType, hasIsFolder, hasIsReadOnlySidecar);
+            string partExpr = hasPartIndex ? "f.PartIndex" : "NULL";
+            string editionExpr = hasEdition ? "COALESCE(f.Edition,'')" : "''";
+            string durationExpr = hasDuration ? "COALESCE(f.DurationSeconds,0)" : "0";
+            string widthExpr = hasWidth ? "COALESCE(f.ResolutionWidth,0)" : "0";
+            string heightExpr = hasHeight ? "COALESCE(f.ResolutionHeight,0)" : "0";
+
+            await using SqliteCommand cmd = connection.CreateCommand();
+            cmd.CommandText = $"""
+                WITH MultiMovies AS (
+                    SELECT f.MovieId
+                      FROM MediaFiles f
+                      LEFT JOIN Libraries l ON l.Id=f.LibraryId
+                     WHERE f.MediaType='Video'
+                       AND COALESCE(f.ExistsState,'')<>'Missing'
+                       AND COALESCE(l.IsEnabled,1)=1
+                       AND {onlineCondition}
+                     GROUP BY f.MovieId
+                    HAVING COUNT(*) > 1
+                )
+                SELECT m.Id, COALESCE(m.Code,''), COALESCE(m.Title,''), COALESCE(m.IsScraped,0),
+                       f.Id, COALESCE(f.LibraryId,0), COALESCE(l.Name,''),
+                       ({effectiveLibType})='Imported' AS IsReadOnly,
+                       ({effectiveLibType})='Standard' AS IsStandard,
+                       COALESCE(f.FilePath,''), COALESCE(f.FileName,''), COALESCE(f.FileSize,0),
+                       {widthExpr}, {heightExpr}, {durationExpr}, COALESCE(f.IsPrimary,0),
+                       {partExpr}, {editionExpr}, COALESCE(f.CreatedAt,'')
+                  FROM MultiMovies mm
+                  JOIN Movies m ON m.Id=mm.MovieId
+                  JOIN MediaFiles f ON f.MovieId=m.Id AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'
+                  LEFT JOIN Libraries l ON l.Id=f.LibraryId
+                 WHERE COALESCE(l.IsEnabled,1)=1 AND {onlineCondition}
+                 ORDER BY m.Code COLLATE NOCASE, m.Id, f.IsPrimary DESC, f.CreatedAt ASC, f.Id ASC
+                """;
+            await using SqliteDataReader r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) {
+                long movieId = r.GetInt64(0);
+                if (!rowsByMovie.TryGetValue(movieId, out List<MultiFileRawRow>? list))
+                    rowsByMovie[movieId] = list = [];
+                list.Add(new(
+                    MovieId: movieId,
+                    Code: r.GetString(1),
+                    Title: r.GetString(2),
+                    IsScraped: r.GetInt64(3) == 1,
+                    MediaFileId: r.GetInt64(4),
+                    LibraryId: r.GetInt64(5),
+                    LibraryName: r.GetString(6),
+                    IsReadOnlyLibrary: r.GetInt64(7) == 1,
+                    IsStandardLibrary: r.GetInt64(8) == 1,
+                    FilePath: r.GetString(9),
+                    FileName: r.GetString(10),
+                    FileSize: r.GetInt64(11),
+                    Width: r.GetInt32(12),
+                    Height: r.GetInt32(13),
+                    DurationSeconds: r.GetDouble(14),
+                    IsPrimary: r.GetInt64(15) == 1,
+                    PartIndex: r.IsDBNull(16) ? null : Convert.ToInt32(r.GetInt64(16)),
+                    StoredEdition: r.GetString(17),
+                    CreatedAt: r.GetString(18)));
+            }
+        }
+
+        var allGroups = new List<MultiFileDuplicateGroupDto>(rowsByMovie.Count);
+        foreach ((long movieId, List<MultiFileRawRow> movieRows) in rowsByMovie) {
+            if (movieRows.Count < 2) continue;
+            if (libraryId.HasValue && movieRows.All(r => r.LibraryId != libraryId.Value)) continue;
+
+            var parsedFiles = new List<(
+                MultiFileRawRow Row,
+                string EditionLabel,
+                string EditionKey,
+                int EditionTier,
+                bool HasSubtitle,
+                int? ExplicitPartNumber,
+                bool HasExplicitPartMarker)>(movieRows.Count);
+
+            foreach (MultiFileRawRow row in movieRows) {
+                FileEditionInfo detected = FilenameSuffixTagService.DetectFileEdition(
+                    string.IsNullOrWhiteSpace(row.FilePath) ? row.FileName : row.FilePath,
+                    FilenameSuffixTagService.ExtractDedicatedFolderHint(row.FilePath),
+                    isStandardScraped: false,
+                    movieCode: row.Code);
+                string stored = row.StoredEdition.Trim();
+                bool isUncensored = detected.IsUncensored || stored.Contains("无码", StringComparison.Ordinal);
+                bool isCracked = !isUncensored && (detected.IsCracked || stored.Contains("AI-破解", StringComparison.OrdinalIgnoreCase) || stored.Contains("破解", StringComparison.Ordinal));
+                bool isCensored = !isUncensored && !isCracked && (detected.IsCensored || stored.Contains("有码", StringComparison.Ordinal) || (row.IsStandardLibrary && row.IsScraped));
+                bool hasSubtitle = detected.HasSubtitle || stored.Contains("字幕", StringComparison.Ordinal);
+
+                string key = isUncensored ? "uncensored"
+                    : isCracked ? "cracked"
+                    : isCensored ? "censored"
+                    : "other";
+                int tier = key switch {
+                    "uncensored" => 3,
+                    "cracked" => 2,
+                    "censored" => 1,
+                    _ => 0,
+                };
+                string baseLabel = key switch {
+                    "uncensored" => "无码",
+                    "cracked" => "AI-破解",
+                    "censored" => "有码",
+                    _ => "未标注",
+                };
+                string label = !string.IsNullOrWhiteSpace(stored)
+                    ? stored
+                    : (hasSubtitle && baseLabel != "未标注" ? $"{baseLabel} · 字幕" : hasSubtitle ? "字幕" : baseLabel);
+
+                string stem = Path.GetFileNameWithoutExtension(string.IsNullOrWhiteSpace(row.FilePath) ? row.FileName : row.FilePath);
+                int? namePart = null;
+                System.Text.RegularExpressions.Match partMatch = System.Text.RegularExpressions.Regex.Match(
+                    stem,
+                    @"(?:[-_\s]part|[-_]cd|[-_]disc|分集)[ _-]*(\d+)$",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (partMatch.Success && int.TryParse(partMatch.Groups[1].Value, CultureInfo.InvariantCulture, out int parsed) && parsed is >= 1 and <= 99) {
+                    namePart = parsed;
+                }
+                int? effectivePart = namePart ?? (row.PartIndex is >= 1 and <= 99 ? row.PartIndex : null);
+                bool hasMarker = row.PartIndex is > 0 || namePart.HasValue;
+                parsedFiles.Add((row, label, key, tier, hasSubtitle, effectivePart, hasMarker));
+            }
+
+            // If at least one file is uncensored/cracked, upgrade any "other" sibling to "censored"
+            bool anyHigher = parsedFiles.Any(p => p.EditionKey is "uncensored" or "cracked");
+            if (anyHigher) {
+                for (int i = 0; i < parsedFiles.Count; i++) {
+                    var p = parsedFiles[i];
+                    if (p.EditionKey == "other") {
+                        parsedFiles[i] = p with {
+                            EditionKey = "censored",
+                            EditionTier = 1,
+                            EditionLabel = p.HasSubtitle ? "有码 · 字幕" : "有码",
+                        };
+                    }
+                }
+            }
+
+            int distinctEditions = parsedFiles.Select(p => p.EditionKey).Distinct(StringComparer.Ordinal).Count();
+            bool allDistinctEditions = distinctEditions == parsedFiles.Count;
+
+            // Detect suspect part markers (mixed editions with part, duplicate/partial part numbers, or full-length similar durations).
+            bool hasAnyPartMarker = parsedFiles.Any(p => p.HasExplicitPartMarker);
+            string? groupSuspectReason = null;
+            if (hasAnyPartMarker) {
+                if (allDistinctEditions) {
+                    groupSuspectReason = "不同版本（如无码/有码）被误标为分段（-part / PartIndex）";
+                } else {
+                    foreach (var edGroup in parsedFiles.GroupBy(p => p.EditionKey)) {
+                        var groupItems = edGroup.ToList();
+                        if (groupItems.Count < 2 || !groupItems.Any(g => g.HasExplicitPartMarker)) continue;
+                        var partNums = groupItems.Select(g => g.ExplicitPartNumber).ToList();
+                        if (partNums.Any(p => !p.HasValue) || partNums.Select(p => p!.Value).Distinct().Count() < groupItems.Count) {
+                            groupSuspectReason = "同版本文件分段号重复或残缺，疑似重复副本误标分段";
+                            break;
+                        }
+                        bool nearDuplicateDuration = false;
+                        for (int a = 0; a < groupItems.Count && !nearDuplicateDuration; a++) {
+                            double da = groupItems[a].Row.DurationSeconds;
+                            if (da < 600) continue;
+                            for (int b = a + 1; b < groupItems.Count; b++) {
+                                double db = groupItems[b].Row.DurationSeconds;
+                                if (db < 600) continue;
+                                if (Math.Abs(da - db) / Math.Max(da, db) <= 0.15) {
+                                    nearDuplicateDuration = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (nearDuplicateDuration) {
+                            groupSuspectReason = "同版本文件时长高度接近，疑似完整影片重复而非真实上下集";
+                            break;
+                        }
+                    }
+                }
+            }
+            bool hasSuspectPart = groupSuspectReason is not null;
+
+            string movieBucket;
+            string bucketLabel;
+            string? sameEditionSubType = null;
+            if (allDistinctEditions) {
+                movieBucket = "cross_edition";
+                bucketLabel = "跨版本共存";
+            } else {
+                bool validMultiPartSet = !hasSuspectPart && parsedFiles.GroupBy(p => p.EditionKey).All(g => {
+                    var items = g.ToList();
+                    if (items.Count < 2) return true;
+                    return items.All(i => i.ExplicitPartNumber.HasValue)
+                        && items.Select(i => i.ExplicitPartNumber!.Value).Distinct().Count() == items.Count;
+                });
+                if (validMultiPartSet) {
+                    movieBucket = "normal_parts";
+                    bucketLabel = "正常分集";
+                } else {
+                    movieBucket = "same_edition_dup";
+                    bucketLabel = "同版本疑似重复";
+                    sameEditionSubType = parsedFiles
+                        .GroupBy(p => p.EditionKey)
+                        .OrderByDescending(g => g.Count())
+                        .ThenBy(g => g.Key, StringComparer.Ordinal)
+                        .First().Key;
+                }
+            }
+
+            long keepFileId;
+            if (movieBucket == "cross_edition") {
+                keepFileId = parsedFiles
+                    .OrderByDescending(p => p.EditionTier)
+                    .ThenByDescending(p => (long)p.Row.Width * p.Row.Height)
+                    .ThenByDescending(p => p.Row.FileSize)
+                    .ThenByDescending(p => p.HasSubtitle)
+                    .ThenBy(p => string.IsNullOrEmpty(p.Row.CreatedAt) ? "9999" : p.Row.CreatedAt, StringComparer.Ordinal)
+                    .ThenBy(p => p.Row.MediaFileId)
+                    .First().Row.MediaFileId;
+            } else if (normalizedStrategy == "earliest") {
+                keepFileId = parsedFiles
+                    .OrderByDescending(p => p.Row.IsPrimary)
+                    .ThenBy(p => string.IsNullOrEmpty(p.Row.CreatedAt) ? "9999" : p.Row.CreatedAt, StringComparer.Ordinal)
+                    .ThenBy(p => p.Row.MediaFileId)
+                    .First().Row.MediaFileId;
+            } else {
+                keepFileId = parsedFiles
+                    .OrderByDescending(p => (long)p.Row.Width * p.Row.Height)
+                    .ThenByDescending(p => p.Row.FileSize)
+                    .ThenByDescending(p => p.HasSubtitle)
+                    .ThenByDescending(p => p.Row.IsPrimary)
+                    .ThenBy(p => string.IsNullOrEmpty(p.Row.CreatedAt) ? "9999" : p.Row.CreatedAt, StringComparer.Ordinal)
+                    .ThenBy(p => p.Row.MediaFileId)
+                    .First().Row.MediaFileId;
+            }
+
+            int maxPixels = parsedFiles.Max(p => p.Row.Width * p.Row.Height);
+            long maxSize = parsedFiles.Max(p => p.Row.FileSize);
+            int maxTier = parsedFiles.Max(p => p.EditionTier);
+
+            var fileDtos = new List<MultiFileDuplicateFileDto>(parsedFiles.Count);
+            foreach (var p in parsedFiles) {
+                bool isKeep = p.Row.MediaFileId == keepFileId;
+                var reasons = new List<string>(3);
+                if (isKeep) {
+                    if (movieBucket == "cross_edition" && p.EditionTier == maxTier && p.EditionTier >= 2)
+                        reasons.Add(p.EditionTier == 3 ? "无码版本优先" : "AI-破解版本优先");
+                    if (maxPixels > 0 && p.Row.Width * p.Row.Height == maxPixels) reasons.Add("分辨率最高");
+                    if (maxSize > 0 && p.Row.FileSize == maxSize) reasons.Add("体积最大");
+                    if (p.HasSubtitle) reasons.Add("含中文字幕");
+                    if (p.Row.IsPrimary) reasons.Add("当前主文件");
+                    if (reasons.Count == 0) reasons.Add("先入库");
+                }
+                bool fileHasSuspect = hasSuspectPart && p.HasExplicitPartMarker;
+                bool autoDelete = !isKeep && movieBucket == "same_edition_dup" && !p.Row.IsReadOnlyLibrary;
+                fileDtos.Add(new(
+                    MediaFileId: p.Row.MediaFileId,
+                    LibraryId: p.Row.LibraryId,
+                    LibraryName: p.Row.LibraryName,
+                    IsReadOnlyLibrary: p.Row.IsReadOnlyLibrary,
+                    FilePath: p.Row.FilePath,
+                    FileName: p.Row.FileName,
+                    FileSize: p.Row.FileSize,
+                    ResolutionWidth: p.Row.Width,
+                    ResolutionHeight: p.Row.Height,
+                    DurationSeconds: p.Row.DurationSeconds,
+                    IsPrimary: p.Row.IsPrimary,
+                    PartIndex: p.Row.PartIndex,
+                    Edition: p.EditionLabel,
+                    EditionKey: p.EditionKey,
+                    HasExplicitPartMarker: p.HasExplicitPartMarker,
+                    HasSuspectPart: fileHasSuspect,
+                    SuspectPartReason: fileHasSuspect ? groupSuspectReason : null,
+                    CreatedAt: p.Row.CreatedAt,
+                    RecommendedKeep: isKeep,
+                    AutoSelectForDelete: autoDelete,
+                    KeepReasons: reasons));
+            }
+
+            allGroups.Add(new(
+                MovieId: movieId,
+                Code: movieRows[0].Code,
+                Title: movieRows[0].Title,
+                Bucket: movieBucket,
+                BucketLabel: bucketLabel,
+                SameEditionSubType: sameEditionSubType,
+                HasSuspectPart: hasSuspectPart,
+                SuspectPartReason: groupSuspectReason,
+                RecommendedKeepFileId: keepFileId,
+                Files: fileDtos));
+        }
+
+        long sameEditionGroups = allGroups.LongCount(g => g.Bucket == "same_edition_dup");
+        long crossEditionGroups = allGroups.LongCount(g => g.Bucket == "cross_edition");
+        long suspectPartGroups = allGroups.LongCount(g => g.HasSuspectPart);
+        long normalPartGroups = allGroups.LongCount(g => g.Bucket == "normal_parts");
+
+        IEnumerable<MultiFileDuplicateGroupDto> filtered = normalizedBucket switch {
+            "same_edition_dup" => allGroups.Where(g => g.Bucket == "same_edition_dup"),
+            "cross_edition" => allGroups.Where(g => g.Bucket == "cross_edition"),
+            "suspect_part" => allGroups.Where(g => g.HasSuspectPart),
+            "normal_parts" => allGroups.Where(g => g.Bucket == "normal_parts"),
+            _ => allGroups.Where(g => g.Bucket != "normal_parts" || g.HasSuspectPart),
+        };
+        if (normalizedEdition != "all") {
+            filtered = filtered.Where(g => g.SameEditionSubType == normalizedEdition
+                || g.Files.Any(f => f.EditionKey == normalizedEdition));
+        }
+
+        List<MultiFileDuplicateGroupDto> resultGroups = filtered
+            .OrderBy(g => g.Bucket == "same_edition_dup" ? 0 : g.HasSuspectPart ? 1 : g.Bucket == "cross_edition" ? 2 : 3)
+            .ThenBy(g => string.IsNullOrWhiteSpace(g.Code) ? g.Title : g.Code, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(g => g.MovieId)
+            .Take(limit)
+            .ToList();
+
+        long extraFiles = resultGroups.Sum(g => Math.Max(0, g.Files.Count - 1));
+        long reclaimBytes = resultGroups.Sum(g => g.Files.Where(f => !f.RecommendedKeep).Sum(f => f.FileSize));
+
+        return new(
+            TotalGroups: allGroups.Count,
+            SameEditionGroups: sameEditionGroups,
+            CrossEditionGroups: crossEditionGroups,
+            SuspectPartGroups: suspectPartGroups,
+            NormalPartGroups: normalPartGroups,
+            TotalExtraFiles: extraFiles,
+            EstimatedReclaimBytes: reclaimBytes,
+            Groups: resultGroups);
     }
 
     private static string? ReadImageRootSetting(SqliteConnection connection)

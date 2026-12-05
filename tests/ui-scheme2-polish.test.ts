@@ -328,6 +328,11 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
 
   assert.match(tasksPageSource, /\/settings\?section=automation/)
   assert.match(movieDetail, /含 \$\{playableFiles\.length\} 个视频文件/)
+  assert.match(movieDetail, /buildPlaybackLabelMap/)
+  assert.match(movieDetail, /文件与路径/)
+  assert.match(organizerPageSource, /同片多文件排查/)
+  assert.match(organizerPageSource, /一键选删旧有码/)
+  assert.match(organizerPageSource, /清除误判分段标记/)
 
   // 3.3.5: alias & multi-chip overflow collapse + single-item ellipsis guards across detail/editor/merge views
   assert.match(actorDetail, /aliasesExpanded/)

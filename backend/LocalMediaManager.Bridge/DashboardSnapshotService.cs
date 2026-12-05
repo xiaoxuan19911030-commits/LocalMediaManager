@@ -32,6 +32,7 @@ public sealed class DashboardSnapshotService : IAsyncDisposable
         this.bridgeUrl = bridgeUrl;
         this.healthService = healthService;
         snapshotPath = Path.Combine(dataRoot, "cache", "dashboard-response-snapshot.json");
+        metadataVersion = LibraryCacheVersion.MetadataVersionFor(databasePath);
         LoadOnce();
     }
 
@@ -39,7 +40,7 @@ public sealed class DashboardSnapshotService : IAsyncDisposable
     {
         lock (gate) {
             DashboardDto? current = snapshot;
-            bool metadataChanged = LibraryCacheVersion.MetadataVersion != metadataVersion;
+            bool metadataChanged = LibraryCacheVersion.MetadataVersionFor(databasePath) != metadataVersion;
             bool fresh = !force && !metadataChanged && current is not null && DateTimeOffset.UtcNow - completedAt < FreshFor;
             if (!fresh && refreshTask is null) refreshTask = Task.Run(() => RefreshAsync(force || metadataChanged));
             return current;
@@ -78,7 +79,7 @@ public sealed class DashboardSnapshotService : IAsyncDisposable
             bool shouldWait;
             lock (gate) {
                 string currentRevision = DatabaseRevision(databasePath);
-                bool metadataChanged = LibraryCacheVersion.MetadataVersion != metadataVersion;
+                bool metadataChanged = LibraryCacheVersion.MetadataVersionFor(databasePath) != metadataVersion;
                 bool databaseChanged = snapshot is not null && revision is not null &&
                     !string.Equals(revision, currentRevision, StringComparison.Ordinal) &&
                     (metadataChanged || !LibraryCacheVersion.IsUserStateOnlyDashboardRevision(databasePath, currentRevision));
@@ -92,7 +93,7 @@ public sealed class DashboardSnapshotService : IAsyncDisposable
             if (!shouldWait || pending is null) break;
             await pending.WaitAsync(token);
             bool stillStale;
-            lock (gate) stillStale = LibraryCacheVersion.MetadataVersion != metadataVersion;
+            lock (gate) stillStale = LibraryCacheVersion.MetadataVersionFor(databasePath) != metadataVersion;
             if (!stillStale) break;
         }
         lock (gate) return snapshot;
@@ -118,7 +119,7 @@ public sealed class DashboardSnapshotService : IAsyncDisposable
         string stage = "DASHBOARD_HEALTH_SNAPSHOT";
         try {
             string currentRevision = DatabaseRevision(databasePath);
-            long currentMetadataVersion = LibraryCacheVersion.MetadataVersion;
+            long currentMetadataVersion = LibraryCacheVersion.MetadataVersionFor(databasePath);
             lock (gate) {
                 if (!force && snapshot is not null && revision == currentRevision && DateTimeOffset.UtcNow - completedAt < FreshFor)
                     return;

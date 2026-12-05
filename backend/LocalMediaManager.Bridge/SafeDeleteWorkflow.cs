@@ -80,13 +80,16 @@ public sealed partial class SafeDeleteWorkflowService(
         if (mediaFileIds is not null && items.SelectMany(item => item.Files).Count(file => file.Kind == "Video") != mediaFileIds.Length)
             throw new KeyNotFoundException("所选媒体文件不存在，或不属于当前影片。");
         if (mediaFileIds is not null)
-            foreach (long id in ids)
-                if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video'", token, ("$movie", id)) <= mediaFileIds.Length)
-                    throw new InvalidOperationException("影片只剩一个视频文件，请使用影片删除功能。");
+            foreach (long id in ids) {
+                int plannedForMovie = items.FirstOrDefault(i => i.MovieId == id)?.Files.Count(f => f.Kind == "Video") ?? 0;
+                long totalVideosForMovie = await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video'", token, ("$movie", id));
+                if (plannedForMovie == 0 || totalVideosForMovie <= plannedForMovie)
+                    throw new InvalidOperationException("每部影片至少需保留一个其他视频文件，请勿删除影片的全部视频。");
+            }
 
         if (mode == "permanent") {
             if ((command.PreserveMovies && mediaFileIds is null) || !command.DeleteDatabaseInfo) throw new ArgumentException("永久删除必须清理所选影片，不支持隐式重复合并模式。");
-            await PreparePermanentBatchAsync(connection, items, allowSharedVideoRetention, token);
+            await PreparePermanentBatchAsync(connection, items, allowSharedVideoRetention, token, command.PreserveMovies);
         }
         long bytes = items.SelectMany(item => item.Files).Where(file => file.WillDelete).DistinctBy(file => file.Path).Sum(file => file.Size);
         bool deletesOriginal = mode != "metadata";
@@ -96,9 +99,11 @@ public sealed partial class SafeDeleteWorkflowService(
             mode == "metadata"
                 ? "仅移除数据库中的影片记录与关联关系，不删除原始媒体文件；明确归属该影片的受控图片与缓存将同步清理。"
                 : mode == "permanent"
-                    ? (sharedVideoCount > 0 && willDeleteVideoCount == 0
-                        ? "不会删除物理视频文件，仅清理多余资料库记录；共享同一路径的原视频文件完整保留。"
-                        : "删除选中影片的全部视频和资料库记录；明确归属该影片的受控图片与缓存将同步清理，共享图片及原视频目录内外部文件完整保留。")
+                    ? (command.PreserveMovies && mediaFileIds is not null
+                        ? "仅永久删除选中的多余/重复视频文件；每部影片会至少保留 1 个视频，评分、收藏、标签、元数据与封面完整保留。"
+                        : sharedVideoCount > 0 && willDeleteVideoCount == 0
+                            ? "不会删除物理视频文件，仅清理多余资料库记录；共享同一路径的原视频文件完整保留。"
+                            : "删除选中影片的全部视频和资料库记录；明确归属该影片的受控图片与缓存将同步清理，共享图片及原视频目录内外部文件完整保留。")
                     : "此操作将删除原始影片文件，默认移动到系统回收站；明确归属该影片的受控图片与缓存将同步清理。",
             "只删除数据库已登记且可明确归属当前影片的文件；无法确认归属的附近文件不会被删除。"
         };
@@ -902,9 +907,11 @@ public sealed partial class SafeDeleteWorkflowService(
         }
     }
 
-    private async Task<SafeDeleteMoviePreview> PreparePermanentAsync(SqliteConnection db, SafeDeleteMoviePreview item, bool allowSharedVideoRetention, CancellationToken token)
+    private async Task<SafeDeleteMoviePreview> PreparePermanentAsync(SqliteConnection db, SafeDeleteMoviePreview item, bool allowSharedVideoRetention, CancellationToken token, bool preserveMovies = false)
     {
-        var files = await RegisteredFilesAsync(db, item, token);
+        var files = preserveMovies
+            ? item.Files.ToList()
+            : await RegisteredFilesAsync(db, item, token);
         string[] videoPaths = files.Where(file => file.Kind == "Video").Select(file => file.Path).ToArray();
         var videoStates = new Dictionary<string, string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         await using (var stateCommand = db.CreateCommand()) {
@@ -1427,8 +1434,9 @@ public sealed partial class SafeDeleteWorkflowService(
         await using var read = db.CreateCommand(); read.Transaction = tx;
         read.Parameters.AddWithValue("$movie", item.MovieId);
         if (mediaFileIds is { Count: > 0 }) {
+            int expectedForMovie = item.Files.Count(f => f.Kind == "Video");
             long totalVideos = await ScalarLongAsync(db, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video'", token, tx, ("$movie", item.MovieId));
-            if (totalVideos <= mediaFileIds.Count) throw new IOException("影片至少需保留一个其他视频文件，未执行单文件删除。");
+            if (expectedForMovie <= 0 || totalVideos <= expectedForMovie) throw new IOException("影片至少需保留一个其他视频文件，未执行单文件删除。");
             string filePlaceholders = string.Join(',', mediaFileIds.Select((_, i) => $"$mf{i}"));
             read.CommandText = $"SELECT FilePath FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video' AND Id IN ({filePlaceholders})";
             for (int i = 0; i < mediaFileIds.Count; i++) read.Parameters.AddWithValue($"$mf{i}", mediaFileIds[i]);
@@ -1438,7 +1446,7 @@ public sealed partial class SafeDeleteWorkflowService(
                     matched++;
                     if (!known.Contains(NormalizePathForKey(rows.GetString(0)))) throw new IOException("确认后目标文件路径已变化，未删除文件。");
                 }
-            if (matched != mediaFileIds.Count) throw new IOException("确认后部分目标文件记录已不存在，请重新核查。");
+            if (matched != expectedForMovie) throw new IOException("确认后部分目标文件记录已不存在，请重新核查。");
         } else {
             read.CommandText = "SELECT FilePath FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video'";
             await using (var rows = await read.ExecuteReaderAsync(token))
@@ -1744,25 +1752,27 @@ public sealed partial class SafeDeleteWorkflowService(
         return result;
     }
 
-    private async Task PreparePermanentBatchAsync(SqliteConnection db, List<SafeDeleteMoviePreview> items, bool allowSharedVideoRetention, CancellationToken token)
+    private async Task PreparePermanentBatchAsync(SqliteConnection db, List<SafeDeleteMoviePreview> items, bool allowSharedVideoRetention, CancellationToken token, bool preserveMovies = false)
     {
         if (items.Count == 1) {
-            items[0] = await PreparePermanentAsync(db, items[0], allowSharedVideoRetention, token);
+            items[0] = await PreparePermanentAsync(db, items[0], allowSharedVideoRetention, token, preserveMovies);
             return;
         }
         long[] movieIds = items.Select(i => i.MovieId).ToArray();
         string idsJson = JsonSerializer.Serialize(movieIds);
         var extraFiles = movieIds.ToDictionary(id => id, _ => new List<SafeDeletePathPreview>());
-        foreach (var (table, column, kind) in new[] { ("ImageCacheEntries", "CachePath", "Thumbnail"), ("NfoDocuments", "FilePath", "NFO") }) {
-            if (!await HasTableAsync(db, table, token)) continue;
-            await using var query = db.CreateCommand();
-            query.CommandText = $"SELECT MovieId,{column} FROM {table} WHERE MovieId IN (SELECT value FROM json_each($ids)) AND {column} IS NOT NULL";
-            query.Parameters.AddWithValue("$ids", idsJson);
-            await using var reader = await query.ExecuteReaderAsync(token);
-            while (await reader.ReadAsync(token)) {
-                string val = reader.GetString(1);
-                if (!string.IsNullOrWhiteSpace(val))
-                    extraFiles[reader.GetInt64(0)].Add(new(kind, val, false, 0, false, "Retained", "保留供孤立资源扫描。"));
+        if (!preserveMovies) {
+            foreach (var (table, column, kind) in new[] { ("ImageCacheEntries", "CachePath", "Thumbnail"), ("NfoDocuments", "FilePath", "NFO") }) {
+                if (!await HasTableAsync(db, table, token)) continue;
+                await using var query = db.CreateCommand();
+                query.CommandText = $"SELECT MovieId,{column} FROM {table} WHERE MovieId IN (SELECT value FROM json_each($ids)) AND {column} IS NOT NULL";
+                query.Parameters.AddWithValue("$ids", idsJson);
+                await using var reader = await query.ExecuteReaderAsync(token);
+                while (await reader.ReadAsync(token)) {
+                    string val = reader.GetString(1);
+                    if (!string.IsNullOrWhiteSpace(val))
+                        extraFiles[reader.GetInt64(0)].Add(new(kind, val, false, 0, false, "Retained", "保留供孤立资源扫描。"));
+                }
             }
         }
 
@@ -2130,18 +2140,12 @@ public sealed partial class SafeDeleteWorkflowService(
             token, transaction, ("$movie", movieId));
         if (hasPrimary > 0) return;
 
-        bool hasEdition = await SqlitePriority.ColumnExistsAsync(connection, "MediaFiles", "Edition", token, transaction);
-        bool hasPartIndex = await SqlitePriority.ColumnExistsAsync(connection, "MediaFiles", "PartIndex", token, transaction);
-        string editionOrder = hasEdition
-            ? "CASE WHEN COALESCE(Edition,'') LIKE '%无码%' THEN 3 WHEN COALESCE(Edition,'') LIKE '%AI%' THEN 2 WHEN COALESCE(Edition,'')<>'' THEN 1 ELSE 0 END DESC,"
-            : "";
-        string partOrder = hasPartIndex ? "COALESCE(PartIndex,2147483647) ASC," : "";
         long nextId = await ScalarLongAsync(connection,
-            $"SELECT COALESCE((SELECT Id FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video' AND COALESCE(ExistsState,'')<>'Missing' ORDER BY {editionOrder}{partOrder}Id ASC LIMIT 1), 0)",
+            "SELECT COALESCE((SELECT Id FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video' AND COALESCE(ExistsState,'')<>'Missing' ORDER BY COALESCE(CreatedAt,'') ASC, Id ASC LIMIT 1), 0)",
             token, transaction, ("$movie", movieId));
         if (nextId == 0) {
             nextId = await ScalarLongAsync(connection,
-                $"SELECT COALESCE((SELECT Id FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video' ORDER BY {partOrder}Id ASC LIMIT 1), 0)",
+                "SELECT COALESCE((SELECT Id FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video' ORDER BY COALESCE(CreatedAt,'') ASC, Id ASC LIMIT 1), 0)",
                 token, transaction, ("$movie", movieId));
         }
         if (nextId > 0) {

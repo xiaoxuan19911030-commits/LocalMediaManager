@@ -1046,3 +1046,57 @@ export interface VisualDuplicateStatus {
   groups: VisualDuplicateGroup[]
 }
 
+export interface MultiFileDuplicateFile {
+  mediaFileId: number
+  libraryId: number
+  libraryName: string
+  isReadOnlyLibrary: boolean
+  filePath: string
+  fileName: string
+  fileSize: number
+  resolutionWidth: number
+  resolutionHeight: number
+  durationSeconds: number
+  isPrimary: boolean
+  partIndex?: number | null
+  edition: string
+  editionKey: string
+  hasExplicitPartMarker: boolean
+  hasSuspectPart: boolean
+  suspectPartReason?: string | null
+  createdAt: string
+  recommendedKeep: boolean
+  autoSelectForDelete: boolean
+  keepReasons: string[]
+}
+
+export interface MultiFileDuplicateGroup {
+  movieId: number
+  code: string
+  title: string
+  bucket: 'same_edition_dup' | 'cross_edition' | 'normal_parts' | string
+  bucketLabel: string
+  sameEditionSubType?: string | null
+  hasSuspectPart: boolean
+  suspectPartReason?: string | null
+  recommendedKeepFileId: number
+  files: MultiFileDuplicateFile[]
+}
+
+export interface MultiFileDuplicateResults {
+  totalGroups: number
+  sameEditionGroups: number
+  crossEditionGroups: number
+  suspectPartGroups: number
+  normalPartGroups: number
+  totalExtraFiles: number
+  estimatedReclaimBytes: number
+  groups: MultiFileDuplicateGroup[]
+}
+
+export interface ClearSuspectPartIndexResult {
+  clearedFiles: number
+  affectedMovies: number
+  message: string
+}
+

@@ -154,6 +154,7 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 
 type PlaybackFile = {
   id: number
+  path?: string
   fileName: string
   extension?: string
   fileSize: number
@@ -166,18 +167,21 @@ type PlaybackFile = {
   edition?: string
 }
 
-function playbackFileTooltip(file: PlaybackFile, isPlaying: boolean) {
+function playbackFileTooltip(file: PlaybackFile, isPlaying: boolean, isSuspectDup = false) {
   const durationLabel = file.durationSeconds && file.durationSeconds > 0
     ? `${Math.max(1, Math.round(file.durationSeconds / 60))} 分钟`
     : '未知'
   const resolutionLabel = file.resolutionWidth && file.resolutionHeight
     ? ` · 分辨率：${file.resolutionWidth}×${file.resolutionHeight}`
     : ''
-  return <Box sx={{ whiteSpace: 'pre-line', lineHeight: 1.45 }}>
+  const visiblePath = file.path ? formatVisiblePath(file.path) : ''
+  return <Box sx={{ whiteSpace: 'pre-line', lineHeight: 1.45, maxWidth: 420 }}>
     <Typography variant="caption" sx={{ display: 'block', fontWeight: 700 }}>{file.fileName}</Typography>
+    {visiblePath && <Typography variant="caption" sx={{ display: 'block', opacity: .88, overflowWrap: 'anywhere' }}>{visiblePath}</Typography>}
     <Typography variant="caption" sx={{ display: 'block' }}>
       大小：{formatBytes(file.fileSize)} · 时长：{durationLabel}{resolutionLabel}
     </Typography>
+    {isSuspectDup && <Typography variant="caption" sx={{ display: 'block', color: 'warning.light', fontWeight: 700 }}>⚠ 与同版本其他文件时长接近，疑似重复副本</Typography>}
     {isPlaying && <Typography variant="caption" sx={{ display: 'block', color: 'success.light', fontWeight: 700 }}>● 当前正在播放此文件</Typography>}
   </Box>
 }
@@ -188,11 +192,59 @@ const playbackPartNumber = (file: PlaybackFile) => {
   return value ? Number(value) : 0
 }
 
-function playbackFileLabel(file: PlaybackFile) {
-  const part = playbackPartNumber(file)
-  const edition = file.edition?.trim() || (file.primary ? '原版' : '其他版本')
-  const base = file.primary ? `主 · ${edition}` : edition
-  return `${base}${part > 0 ? ` · 第 ${part} 段` : ''}`
+function playbackEditionKey(file: PlaybackFile) {
+  const ed = (file.edition || '').trim()
+  if (ed.includes('无码')) return 'uncensored'
+  if (ed.includes('AI-破解') || ed.includes('破解')) return 'cracked'
+  if (ed.includes('有码')) return 'censored'
+  return 'other'
+}
+
+function hasNearDuplicateDurations(files: PlaybackFile[]) {
+  for (let i = 0; i < files.length; i++) {
+    const da = files[i].durationSeconds ?? 0
+    if (da < 600) continue
+    for (let j = i + 1; j < files.length; j++) {
+      const db = files[j].durationSeconds ?? 0
+      if (db < 600) continue
+      if (Math.abs(da - db) / Math.max(da, db) <= 0.15) return true
+    }
+  }
+  return false
+}
+
+function buildPlaybackLabelMap(files: PlaybackFile[]) {
+  const result = new Map<number, { label: string; isSuspectDup: boolean; partNumber: number }>()
+  if (files.length === 0) return result
+  const groups = new Map<string, PlaybackFile[]>()
+  for (const file of files) {
+    const key = playbackEditionKey(file)
+    const bucket = groups.get(key)
+    if (bucket) bucket.push(file)
+    else groups.set(key, [file])
+  }
+  const hasMixed = groups.size >= 2
+  for (const [, groupFiles] of groups) {
+    const parts = groupFiles.map(playbackPartNumber)
+    const isNearDup = groupFiles.length > 1 && hasNearDuplicateDurations(groupFiles)
+    const isValidMultiPart = groupFiles.length > 1
+      && !isNearDup
+      && parts.every(p => p > 0)
+      && new Set(parts).size === groupFiles.length
+    groupFiles.forEach((file, idx) => {
+      const part = parts[idx]
+      const edition = file.edition?.trim() || (file.primary ? '原版' : (hasMixed ? '其他版本' : '标准版'))
+      const base = file.primary ? `主 · ${edition}` : edition
+      let label = base
+      if (isValidMultiPart && part > 0) {
+        label = `${base} · 第 ${part} 段`
+      } else if (groupFiles.length > 1 && (!file.primary || idx > 0)) {
+        label = `${base} · 文件 ${idx + 1}`
+      }
+      result.set(file.id, { label, isSuspectDup: isNearDup, partNumber: isValidMultiPart ? part : 0 })
+    })
+  }
+  return result
 }
 
 function playbackFileName(file: PlaybackFile) {
@@ -1164,6 +1216,8 @@ export default function MovieDetailPage() {
     }).catch(() => undefined)
   }, [movie?.id, playableFiles])
   const selectedPrimaryFileId = playableFiles[0]?.id
+  const playbackLabels = useMemo(() => buildPlaybackLabelMap(playableFiles), [playableFiles])
+  const [showAllFilePaths, setShowAllFilePaths] = useState(false)
   useEffect(() => {
     const movieId = movie?.id
     if (!movieId) {
@@ -1251,11 +1305,17 @@ export default function MovieDetailPage() {
     const filters = context?.filters ?? { query: context?.search ?? '', sort: context?.sort ?? 'newest' }
     const isMultiFile = playableFiles.length > 1
     const queue = isMultiFile
-      ? playableFiles.map((file, idx) => ({
-          movieId: movie.id,
-          mediaFileId: file.id,
-          displayName: `${movie.code || movie.title}${file.partIndex ? ` · 第 ${file.partIndex} 段` : ` · ${idx + 1}/${playableFiles.length}`}`,
-        }))
+      ? playableFiles.map((file, idx) => {
+          const metaLabel = playbackLabels.get(file.id)
+          const suffix = metaLabel?.partNumber
+            ? `第 ${metaLabel.partNumber} 段`
+            : `${file.edition?.trim() || `${idx + 1}/${playableFiles.length}`}`
+          return {
+            movieId: movie.id,
+            mediaFileId: file.id,
+            displayName: `${movie.code || movie.title} · ${suffix}`,
+          }
+        })
       : undefined
     const selectedIdx = queue && mediaFileId ? queue.findIndex(item => item.mediaFileId === mediaFileId) : 0
     const movieMeta = {
@@ -2359,7 +2419,9 @@ export default function MovieDetailPage() {
               <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 76px), 1fr))', maxWidth: 568, maxHeight: 220, overflowY: 'auto', pr: 0.25, gap: .75, minWidth: 0 }}>
                 {playableFiles.map((file) => {
                   const isPlaying = Boolean(activePlayback && activePlayback.movieId === movie.id && (activePlayback.mediaFileId === file.id || (activePlayback.mediaFileId === 0 && file.primary)))
-                  return <Tooltip key={file.id} title={playbackFileTooltip(file, isPlaying)} placement="top" arrow>
+                  const labelMeta = playbackLabels.get(file.id)
+                  const fileLabel = labelMeta?.label || (file.primary ? '主' : '其他版本')
+                  return <Tooltip key={file.id} title={playbackFileTooltip(file, isPlaying, labelMeta?.isSuspectDup)} placement="top" arrow>
                     <Button
                       variant={isPlaying || file.primary ? 'contained' : 'outlined'}
                       color={isPlaying ? 'success' : 'primary'}
@@ -2373,7 +2435,7 @@ export default function MovieDetailPage() {
                     >
                       <Typography component="span" variant="caption" sx={{ fontWeight: 800, lineHeight: 1.25, whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', display: 'inline-flex', alignItems: 'center', gap: .25 }}>
                         {isPlaying && <PlayArrowRoundedIcon sx={{ fontSize: 13 }}/>}
-                        {isPlaying ? `播放中 · ${playbackFileLabel(file)}` : playbackFileLabel(file)}
+                        {isPlaying ? `播放中 · ${fileLabel}` : fileLabel}
                       </Typography>
                       <Typography component="span" variant="caption" sx={{ opacity: .78, maxWidth: '100%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{playbackFileName(file)}</Typography>
                     </Button>
@@ -2496,50 +2558,111 @@ export default function MovieDetailPage() {
         </Stack>
 
         <Stack spacing={.75} sx={{ mt: 1.5, pt: 1.25, borderTop: 1, borderColor: 'divider', minWidth: 0 }}>
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '64px minmax(0,1fr)', sm: '72px minmax(0,1fr)' }, columnGap: 1.5, alignItems: 'center', minWidth: 0 }}>
-            <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 750 }}>文件名</Typography>
-            <Stack direction="row" spacing={.5} sx={{ alignItems: 'center', minWidth: 0 }}>
-              <Tooltip title={primaryFile?.fileName || ''}>
-                <Typography variant="body2" noWrap sx={{ minWidth: 0, flex: '0 1 auto' }}>{primaryFile?.fileName || '暂无'}</Typography>
-              </Tooltip>
-              {primaryFile?.fileName && (
-                <Tooltip title="复制文件名">
-                  <IconButton size="small" aria-label="复制文件名" onClick={() => copyText(primaryFile.fileName, '已复制文件名')} sx={{ color: 'text.secondary', p: .35, flexShrink: 0 }}>
-                    <ContentCopyRoundedIcon sx={{ fontSize: 15 }}/>
-                  </IconButton>
-                </Tooltip>
-              )}
-              {playableFiles.length >= 2 && (
-                <Chip size="small" color="info" variant="outlined" label={`含 ${playableFiles.length} 个视频文件`} sx={{ flexShrink: 0 }}/>
-              )}
-              {movie.numberRecognition && (
-                <Button
-                  size="small"
-                  variant="text"
-                  endIcon={recognitionOpen ? <ExpandLessRoundedIcon sx={{ fontSize: 16 }}/> : <ExpandMoreRoundedIcon sx={{ fontSize: 16 }}/>}
-                  onClick={() => setRecognitionOpen(value => !value)}
-                  sx={{ ml: 'auto', flexShrink: 0, minWidth: 0, px: 1, py: .2 }}
-                >
-                  识别详情
-                </Button>
-              )}
-            </Stack>
-          </Box>
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '64px minmax(0,1fr)', sm: '72px minmax(0,1fr)' }, columnGap: 1.5, alignItems: 'center', minWidth: 0 }}>
-            <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 750 }}>路径</Typography>
-            <Stack direction="row" spacing={.5} sx={{ alignItems: 'center', minWidth: 0 }}>
-              <Tooltip title={primaryFile?.path ? formatVisiblePath(primaryFile.path) : ''}>
-                <Typography variant="body2" color="text.secondary" noWrap sx={{ minWidth: 0, flex: '0 1 auto' }}>{primaryFile?.path ? formatVisiblePath(primaryFile.path) : '暂无'}</Typography>
-              </Tooltip>
-              {primaryFile?.path && (
-                <Tooltip title="复制路径">
-                  <IconButton size="small" aria-label="复制路径" onClick={copyFilePath} sx={{ color: 'text.secondary', p: .35, flexShrink: 0 }}>
-                    <ContentCopyRoundedIcon sx={{ fontSize: 15 }}/>
-                  </IconButton>
-                </Tooltip>
-              )}
-            </Stack>
-          </Box>
+          {playableFiles.length <= 1 ? (
+            <>
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '64px minmax(0,1fr)', sm: '72px minmax(0,1fr)' }, columnGap: 1.5, alignItems: 'center', minWidth: 0 }}>
+                <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 750 }}>文件名</Typography>
+                <Stack direction="row" spacing={.5} sx={{ alignItems: 'center', minWidth: 0 }}>
+                  <Tooltip title={primaryFile?.fileName || ''}>
+                    <Typography variant="body2" noWrap sx={{ minWidth: 0, flex: '0 1 auto' }}>{primaryFile?.fileName || '暂无'}</Typography>
+                  </Tooltip>
+                  {primaryFile?.fileName && (
+                    <Tooltip title="复制文件名">
+                      <IconButton size="small" aria-label="复制文件名" onClick={() => copyText(primaryFile.fileName, '已复制文件名')} sx={{ color: 'text.secondary', p: .35, flexShrink: 0 }}>
+                        <ContentCopyRoundedIcon sx={{ fontSize: 15 }}/>
+                      </IconButton>
+                    </Tooltip>
+                  )}
+                  {movie.numberRecognition && (
+                    <Button
+                      size="small"
+                      variant="text"
+                      endIcon={recognitionOpen ? <ExpandLessRoundedIcon sx={{ fontSize: 16 }}/> : <ExpandMoreRoundedIcon sx={{ fontSize: 16 }}/>}
+                      onClick={() => setRecognitionOpen(value => !value)}
+                      sx={{ ml: 'auto', flexShrink: 0, minWidth: 0, px: 1, py: .2 }}
+                    >
+                      识别详情
+                    </Button>
+                  )}
+                </Stack>
+              </Box>
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '64px minmax(0,1fr)', sm: '72px minmax(0,1fr)' }, columnGap: 1.5, alignItems: 'center', minWidth: 0 }}>
+                <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 750 }}>路径</Typography>
+                <Stack direction="row" spacing={.5} sx={{ alignItems: 'center', minWidth: 0 }}>
+                  <Tooltip title={primaryFile?.path ? formatVisiblePath(primaryFile.path) : ''}>
+                    <Typography variant="body2" color="text.secondary" noWrap sx={{ minWidth: 0, flex: '0 1 auto' }}>{primaryFile?.path ? formatVisiblePath(primaryFile.path) : '暂无'}</Typography>
+                  </Tooltip>
+                  {primaryFile?.path && (
+                    <Tooltip title="复制路径">
+                      <IconButton size="small" aria-label="复制路径" onClick={copyFilePath} sx={{ color: 'text.secondary', p: .35, flexShrink: 0 }}>
+                        <ContentCopyRoundedIcon sx={{ fontSize: 15 }}/>
+                      </IconButton>
+                    </Tooltip>
+                  )}
+                </Stack>
+              </Box>
+            </>
+          ) : (
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '64px minmax(0,1fr)', sm: '72px minmax(0,1fr)' }, columnGap: 1.5, alignItems: 'start', minWidth: 0 }}>
+              <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 750, pt: .5 }}>文件与路径</Typography>
+              <Stack spacing={.75} sx={{ minWidth: 0 }}>
+                <Stack direction="row" spacing={.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
+                  <Chip size="small" color="info" variant="outlined" label={`含 ${playableFiles.length} 个视频文件`}/>
+                  {playableFiles.length > 4 && (
+                    <Button size="small" variant="text" onClick={() => setShowAllFilePaths(value => !value)} sx={{ minWidth: 0, px: 1, py: .2 }}>
+                      {showAllFilePaths ? '收起多余路径' : `展开全部 ${playableFiles.length} 个文件路径`}
+                    </Button>
+                  )}
+                  {movie.numberRecognition && (
+                    <Button
+                      size="small"
+                      variant="text"
+                      endIcon={recognitionOpen ? <ExpandLessRoundedIcon sx={{ fontSize: 16 }}/> : <ExpandMoreRoundedIcon sx={{ fontSize: 16 }}/>}
+                      onClick={() => setRecognitionOpen(value => !value)}
+                      sx={{ ml: 'auto', flexShrink: 0, minWidth: 0, px: 1, py: .2 }}
+                    >
+                      识别详情
+                    </Button>
+                  )}
+                </Stack>
+                {(playableFiles.length <= 4 || showAllFilePaths ? playableFiles : playableFiles.slice(0, 3)).map((file) => {
+                  const labelMeta = playbackLabels.get(file.id)
+                  const visiblePath = file.path ? formatVisiblePath(file.path) : '暂无路径'
+                  const resLabel = file.resolutionWidth && file.resolutionHeight ? `${file.resolutionWidth}×${file.resolutionHeight}` : ''
+                  const durLabel = file.durationSeconds && file.durationSeconds > 0 ? `${Math.max(1, Math.round(file.durationSeconds / 60))} 分钟` : ''
+                  const metaLine = [formatBytes(file.fileSize), durLabel, resLabel].filter(Boolean).join(' · ')
+                  return (
+                    <Box key={file.id} sx={{ px: 1, py: .75, border: 1, borderColor: file.primary ? 'primary.main' : 'divider', borderRadius: 1.5, bgcolor: file.primary ? 'action.hover' : 'transparent', minWidth: 0 }}>
+                      <Stack direction="row" spacing={.75} sx={{ alignItems: 'center', minWidth: 0 }}>
+                        <Chip size="small" color={file.primary ? 'primary' : 'default'} variant={file.primary ? 'filled' : 'outlined'} label={labelMeta?.label || (file.primary ? '主文件' : '关联文件')} sx={{ flexShrink: 0 }}/>
+                        <Tooltip title={file.fileName}>
+                          <Typography variant="body2" noWrap sx={{ fontWeight: 700, minWidth: 0, flex: '0 1 auto' }}>{file.fileName}</Typography>
+                        </Tooltip>
+                        <Tooltip title="复制文件名">
+                          <IconButton size="small" aria-label={`复制文件名 ${file.fileName}`} onClick={() => copyText(file.fileName, '已复制文件名')} sx={{ color: 'text.secondary', p: .25, flexShrink: 0 }}>
+                            <ContentCopyRoundedIcon sx={{ fontSize: 14 }}/>
+                          </IconButton>
+                        </Tooltip>
+                        <Typography variant="caption" color="text.secondary" noWrap sx={{ ml: 'auto', flexShrink: 0, display: { xs: 'none', sm: 'block' } }}>{metaLine}</Typography>
+                      </Stack>
+                      <Stack direction="row" spacing={.5} sx={{ alignItems: 'center', minWidth: 0, mt: .35 }}>
+                        <Tooltip title={visiblePath}>
+                          <Typography variant="caption" color="text.secondary" noWrap sx={{ minWidth: 0, flex: '0 1 auto' }}>{visiblePath}</Typography>
+                        </Tooltip>
+                        {file.path && (
+                          <Tooltip title="复制路径">
+                            <IconButton size="small" aria-label={`复制路径 ${visiblePath}`} onClick={() => copyText(visiblePath, '已复制文件路径')} sx={{ color: 'text.secondary', p: .25, flexShrink: 0 }}>
+                              <ContentCopyRoundedIcon sx={{ fontSize: 14 }}/>
+                            </IconButton>
+                          </Tooltip>
+                        )}
+                      </Stack>
+                    </Box>
+                  )
+                })}
+              </Stack>
+            </Box>
+          )}
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '64px minmax(0,1fr)', sm: '72px minmax(0,1fr)' }, columnGap: 1.5, alignItems: 'center', minWidth: 0 }}>
             <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 750 }}>外挂字幕</Typography>
             <Stack direction="row" spacing={.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
@@ -2934,6 +3057,7 @@ export default function MovieDetailPage() {
       anchorPosition={mediaFileContext ? { top: mediaFileContext.y, left: mediaFileContext.x } : undefined}
     >
       <MenuItem disabled={!mediaFileContext || mediaFileContext.file.primary} onClick={() => mediaFileContext && setPrimaryMediaFile(mediaFileContext.file)}>设为默认播放主版本</MenuItem>
+      <MenuItem disabled={!mediaFileContext?.file.path} onClick={() => { if (mediaFileContext?.file.path) copyText(formatVisiblePath(mediaFileContext.file.path), '已复制文件路径'); setMediaFileContext(undefined) }}>复制路径</MenuItem>
       <MenuItem disabled={isReadOnlyLibrary} onClick={() => mediaFileContext && previewDeleteMediaFile(mediaFileContext.file)}>{isReadOnlyLibrary ? '只读资料库禁止删除原文件' : '删除此文件'}</MenuItem>
     </Menu>
 

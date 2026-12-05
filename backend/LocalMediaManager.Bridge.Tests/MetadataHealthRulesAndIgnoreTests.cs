@@ -145,6 +145,7 @@ public sealed class MetadataHealthRulesAndIgnoreTests : IAsyncLifetime
 
         var resolver = new MediaStoragePathResolver(scenario.Database, scenario.Root);
         var healthService = new MetadataHealthAnalysisService(scenario.Database, resolver);
+        await healthService.GetAsync();
         await using var snapshots = new DashboardSnapshotService(scenario.Database, "http://localhost", healthService, scenario.Root);
 
         // Prime initial snapshot and SmartOrganization cache while poster is missing
@@ -203,6 +204,7 @@ public sealed class MetadataHealthRulesAndIgnoreTests : IAsyncLifetime
 
         var resolver = new MediaStoragePathResolver(scenario.Database, scenario.Root);
         var healthService = new MetadataHealthAnalysisService(scenario.Database, resolver);
+        await healthService.GetAsync();
         await using var snapshots = new DashboardSnapshotService(scenario.Database, "http://localhost", healthService, scenario.Root);
 
         DashboardDto? first = await snapshots.GetSnapshotAsync(force: false);

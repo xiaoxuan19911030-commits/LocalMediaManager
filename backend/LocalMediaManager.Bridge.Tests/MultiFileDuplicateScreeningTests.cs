@@ -1,0 +1,147 @@
+using System.Security.Cryptography;
+using Microsoft.Data.Sqlite;
+using Xunit;
+
+namespace LocalMediaManager.Bridge.Tests;
+
+public sealed class MultiFileDuplicateScreeningTests : IAsyncLifetime
+{
+    private readonly string root = Path.Combine(Path.GetTempPath(), "lmm-multifile-dup-tests", Guid.NewGuid().ToString("N"));
+    private string Database => Path.Combine(root, "data", "LocalMediaManager.db");
+    private string MediaRoot => Path.Combine(root, "media");
+
+    private sealed class TestPermanentFiles : IPermanentFileDeletion
+    {
+        public Task<PermanentFileIdentity> InspectAsync(string path, long movieId, CancellationToken token)
+        {
+            if (!File.Exists(path)) return Task.FromResult(new PermanentFileIdentity("missing", 0));
+            return Task.FromResult(new PermanentFileIdentity($"test:{movieId}:{Path.GetFileName(path)}", new FileInfo(path).Length));
+        }
+
+        public Task<IReadOnlyDictionary<string, (PermanentFileIdentity? Identity, Exception? Error)>> InspectBatchAsync(
+            IReadOnlyList<(string Path, long MovieId)> files, CancellationToken token)
+        {
+            var map = new Dictionary<string, (PermanentFileIdentity?, Exception?)>(StringComparer.Ordinal);
+            foreach (var (path, movieId) in files.DistinctBy(x => x.Path, StringComparer.Ordinal)) {
+                map[path] = (File.Exists(path) ? new PermanentFileIdentity($"test:{movieId}:{Path.GetFileName(path)}", new FileInfo(path).Length) : new PermanentFileIdentity("missing", 0), null);
+            }
+            return Task.FromResult<IReadOnlyDictionary<string, (PermanentFileIdentity?, Exception?)>>(map);
+        }
+
+        public Task DeleteAsync(string path, string ticket, long taskId, long movieId, CancellationToken token)
+        {
+            if (File.Exists(path)) File.Delete(path);
+            return Task.CompletedTask;
+        }
+    }
+
+    public async Task InitializeAsync()
+    {
+        Directory.CreateDirectory(root);
+        Directory.CreateDirectory(MediaRoot);
+        await DatabaseUpgradeRunner.InitializeFreshAsync(root);
+    }
+
+    public async Task DisposeAsync()
+    {
+        SqliteConnection.ClearAllPools();
+        if (Directory.Exists(root)) {
+            for (int i = 0; i < 5; i++) {
+                try { Directory.Delete(root, recursive: true); break; }
+                catch (IOException) when (i < 4) { await Task.Delay(50); }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ScreensBucketsStrategiesClearsSuspectPartsAndSupportsBatchPreservePreview()
+    {
+        string p1 = Path.Combine(MediaRoot, "SAME-101-720p.mp4");
+        string p2 = Path.Combine(MediaRoot, "SAME-101-1080p.mp4");
+        string p3 = Path.Combine(MediaRoot, "MIX-202.mp4");
+        string p4 = Path.Combine(MediaRoot, "MIX-202-UC.mp4");
+        string p5 = Path.Combine(MediaRoot, "PART-303-cd1.mp4");
+        string p6 = Path.Combine(MediaRoot, "PART-303-cd2.mp4");
+        await File.WriteAllBytesAsync(p1, new byte[100]);
+        await File.WriteAllBytesAsync(p2, new byte[400]);
+        await File.WriteAllBytesAsync(p3, new byte[200]);
+        await File.WriteAllBytesAsync(p4, new byte[300]);
+        await File.WriteAllBytesAsync(p5, new byte[150]);
+        await File.WriteAllBytesAsync(p6, new byte[180]);
+
+        string tEarly = "2026-12-01T00:00:00Z";
+        string tLate = "2026-12-02T00:00:00Z";
+        await using (var db = new SqliteConnection($"Data Source={Database}")) {
+            await db.OpenAsync();
+            await ExecAsync(db, """
+                INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,LibraryType,IsFolder,CreatedAt,UpdatedAt)
+                VALUES(1,'Main',1,0,'Standard',0,$t1,$t1);
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt)
+                VALUES(10,'SAME-101','Same Censored Dup',7200,1,'complete','Test',$t1,$t1),
+                      (20,'MIX-202','Cross Edition',7200,1,'complete','Test',$t1,$t1),
+                      (30,'PART-303','Valid Two Part',7200,1,'complete','Test',$t1,$t1);
+                INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,ResolutionWidth,ResolutionHeight,DurationSeconds,MediaType,SourceType,IsPrimary,PartIndex,Edition,ExistsState,CreatedAt,UpdatedAt)
+                VALUES(101,10,1,$p1,$p1,'SAME-101-720p.mp4','.mp4',100,1280,720,3600,'Video','Local',1,NULL,'有码','Present',$t1,$t1),
+                      (102,10,1,$p2,$p2,'SAME-101-1080p.mp4','.mp4',400,1920,1080,3605,'Video','Local',0,NULL,'有码','Present',$t2,$t2),
+                      (201,20,1,$p3,$p3,'MIX-202.mp4','.mp4',200,1280,720,3600,'Video','Local',1,1,'有码','Present',$t1,$t1),
+                      (202,20,1,$p4,$p4,'MIX-202-UC.mp4','.mp4',300,1920,1080,3600,'Video','Local',0,2,'无码','Present',$t2,$t2),
+                      (301,30,1,$p5,$p5,'PART-303-cd1.mp4','.mp4',150,1280,720,3200,'Video','Local',1,1,'有码','Present',$t1,$t1),
+                      (302,30,1,$p6,$p6,'PART-303-cd2.mp4','.mp4',180,1280,720,2400,'Video','Local',0,2,'有码','Present',$t2,$t2);
+                """, ("$t1", tEarly), ("$t2", tLate), ("$p1", p1), ("$p2", p2), ("$p3", p3), ("$p4", p4), ("$p5", p5), ("$p6", p6));
+        }
+
+        // Default quality strategy + bucket=all: excludes clean normal_parts, highlights 1080p in same_edition_dup, highlights 无码 in cross_edition without auto-deleting it.
+        MultiFileDuplicateResultsDto defaultRes = await ProductReader.ReadMultiFileDuplicatesAsync(Database, bucket: "all", keepStrategy: "quality");
+        Assert.Equal(3, defaultRes.TotalGroups);
+        Assert.Equal(1, defaultRes.SameEditionGroups);
+        Assert.Equal(1, defaultRes.CrossEditionGroups);
+        Assert.Equal(1, defaultRes.SuspectPartGroups);
+        Assert.Equal(1, defaultRes.NormalPartGroups);
+        Assert.DoesNotContain(defaultRes.Groups, g => g.MovieId == 30);
+
+        MultiFileDuplicateGroupDto sameGroup = Assert.Single(defaultRes.Groups, g => g.MovieId == 10);
+        Assert.Equal("same_edition_dup", sameGroup.Bucket);
+        Assert.Equal(102, sameGroup.RecommendedKeepFileId);
+        Assert.True(sameGroup.Files.Single(f => f.MediaFileId == 101).AutoSelectForDelete);
+        Assert.False(sameGroup.Files.Single(f => f.MediaFileId == 102).AutoSelectForDelete);
+
+        MultiFileDuplicateGroupDto crossGroup = Assert.Single(defaultRes.Groups, g => g.MovieId == 20);
+        Assert.Equal("cross_edition", crossGroup.Bucket);
+        Assert.True(crossGroup.HasSuspectPart);
+        Assert.Equal(202, crossGroup.RecommendedKeepFileId);
+        Assert.All(crossGroup.Files, f => Assert.False(f.AutoSelectForDelete));
+
+        // Switch strategy to earliest: 101 becomes recommended keep for SAME-101.
+        MultiFileDuplicateResultsDto earliestRes = await ProductReader.ReadMultiFileDuplicatesAsync(Database, bucket: "same_edition_dup", keepStrategy: "earliest");
+        Assert.Equal(101, Assert.Single(earliestRes.Groups).RecommendedKeepFileId);
+
+        // Clear suspect PartIndex on Movie 20 (DB only, disk untouched).
+        var writer = new ProductWriter(Database);
+        ProductWriter.ClearSuspectPartIndexResult clearRes = await writer.ClearSuspectPartIndexAsync(new([20]));
+        Assert.Equal(2, clearRes.ClearedFiles);
+        Assert.Equal(1, clearRes.AffectedMovies);
+        Assert.True(File.Exists(p3));
+        Assert.True(File.Exists(p4));
+
+        MultiFileDuplicateResultsDto afterClear = await ProductReader.ReadMultiFileDuplicatesAsync(Database, bucket: "suspect_part");
+        Assert.Equal(0, afterClear.SuspectPartGroups);
+
+        // SafeDelete batch preview with PreserveMovies=true across 2 movies (deleting 1 file per movie).
+        var safeDelete = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), permanentFiles: new TestPermanentFiles());
+        SafeDeletePreview batchPreview = await safeDelete.PreviewAsync(new([10, 20], "permanent", DeleteDatabaseInfo: true, PreserveMovies: true, MediaFileIds: [101, 201]));
+        Assert.Equal(2, batchPreview.MovieCount);
+        Assert.All(batchPreview.Items, item => Assert.Single(item.Files));
+
+        // Guard rejects deleting ALL video files of a movie.
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            safeDelete.PreviewAsync(new([10], "permanent", DeleteDatabaseInfo: true, PreserveMovies: true, MediaFileIds: [101, 102])));
+    }
+
+    private static async Task ExecAsync(SqliteConnection db, string sql, params (string Name, object? Value)[] parameters)
+    {
+        await using var cmd = db.CreateCommand();
+        cmd.CommandText = sql;
+        foreach (var (name, value) in parameters) cmd.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        await cmd.ExecuteNonQueryAsync();
+    }
+}
