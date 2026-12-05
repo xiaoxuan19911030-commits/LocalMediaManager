@@ -660,12 +660,14 @@ public sealed class MovieMetadataEditorService(
     {
         bool hasLibraryType = await HasColumnAsync(connection, "Libraries", "LibraryType", token);
         bool hasIsFolder = await HasColumnAsync(connection, "Libraries", "IsFolder", token);
+        bool hasIsReadOnlySidecar = await HasColumnAsync(connection, "Libraries", "IsReadOnlySidecar", token);
         string libCol = hasLibraryType ? ",l.LibraryType" : ",NULL";
         string folderCol = hasIsFolder ? ",COALESCE(l.IsFolder,0)" : ",0";
-        string join = (hasLibraryType || hasIsFolder) ? " LEFT JOIN Libraries l ON l.Id=f.LibraryId" : string.Empty;
+        string readOnlyCol = hasIsReadOnlySidecar ? ",COALESCE(l.IsReadOnlySidecar,0)" : ",0";
+        string join = (hasLibraryType || hasIsFolder || hasIsReadOnlySidecar) ? " LEFT JOIN Libraries l ON l.Id=f.LibraryId" : string.Empty;
 
         await using SqliteCommand cmd = connection.CreateCommand();
-        cmd.CommandText = $"SELECT f.FileName,f.FilePath{libCol}{folderCol} FROM MediaFiles f{join} WHERE f.MovieId=$id ORDER BY f.IsPrimary DESC,f.Id LIMIT 1";
+        cmd.CommandText = $"SELECT f.FileName,f.FilePath{libCol}{folderCol}{readOnlyCol} FROM MediaFiles f{join} WHERE f.MovieId=$id ORDER BY f.IsPrimary DESC,f.Id LIMIT 1";
         cmd.Parameters.AddWithValue("$id", movieId);
         await using SqliteDataReader reader = await cmd.ExecuteReaderAsync(token);
         if (!await reader.ReadAsync(token)) return ("Standard", null, null);
@@ -673,11 +675,8 @@ public sealed class MovieMetadataEditorService(
         string? filePath = reader.IsDBNull(1) ? null : reader.GetString(1);
         string? libType = reader.IsDBNull(2) ? null : reader.GetString(2);
         bool isFolder = !reader.IsDBNull(3) && reader.GetInt64(3) == 1;
-        string resolved = isFolder || string.Equals(libType, "Folder", StringComparison.OrdinalIgnoreCase)
-            ? "Folder"
-            : string.Equals(libType, "Local", StringComparison.OrdinalIgnoreCase)
-                ? "Local"
-                : "Standard";
+        bool isReadOnlySidecar = !reader.IsDBNull(4) && reader.GetInt64(4) == 1;
+        string resolved = MediaLibraryType.ResolveEffectiveTypeName(libType, isFolder, isReadOnlySidecar);
         return (resolved, fileName, filePath);
     }
 

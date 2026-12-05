@@ -162,7 +162,7 @@ public sealed partial class FnosScraperDeployService
                 MetaTubeRunning: false,
                 MetaTubeStatus: "未检测",
                 ConfiguredProxy: "",
-                Message: "正在同步 NAS Docker 与刮削服务状态，请稍候数秒…",
+                Message: "正在同步 NAS Docker 与同步服务状态，请稍候数秒…",
                 Error: "",
                 UpdatedAt: 0);
         }
@@ -173,12 +173,12 @@ public sealed partial class FnosScraperDeployService
     private static string DescribeQueuedAction(string action) => action switch
     {
         "deploy" => "已提交 NAS 一键部署任务（约 15～90 秒，首次拉取镜像需视网络耗时），系统正在后台自动创建独立项目 lmm-scraper…",
-        "pull" => "已提交更新刮削镜像任务，系统正在后台拉取并重启容器…",
-        "start" => "已提交启动 NAS 刮削容器任务…",
-        "stop" => "已提交停止 NAS 刮削容器任务…",
-        "restart" => "已提交重启 NAS 刮削容器任务…",
-        "remove" => "已提交移除 NAS 刮削容器任务（数据目录会保留）…",
-        _ => "正在排队执行 NAS 刮削器操作…",
+        "pull" => "已提交更新同步镜像任务，系统正在后台拉取并重启容器…",
+        "start" => "已提交启动 NAS 同步容器任务…",
+        "stop" => "已提交停止 NAS 同步容器任务…",
+        "restart" => "已提交重启 NAS 同步容器任务…",
+        "remove" => "已提交移除 NAS 同步容器任务（数据目录会保留）…",
+        _ => "正在排队执行 NAS 同步服务操作…",
     };
 
     private async Task<ScraperRequestPayload?> ReadPendingRequestAsync(CancellationToken token)
@@ -202,7 +202,7 @@ public sealed partial class FnosScraperDeployService
 
         string action = (command.Action ?? "").Trim().ToLowerInvariant();
         if (!AllowedActions.Contains(action))
-            throw new ArgumentException("不支持的 NAS 刮削部署操作。", nameof(command.Action));
+            throw new ArgumentException("不支持的 NAS 同步部署操作。", nameof(command.Action));
 
         PersistedStatus? previous = await ReadPersistedStatusAsync(token);
         int defaultAmane = previous?.AmanePort is >= 1024 and <= 65535 ? previous.AmanePort : DefaultAmanePort;
@@ -229,11 +229,11 @@ public sealed partial class FnosScraperDeployService
         string queuedMsg = action switch
         {
             "deploy" => "已提交 NAS 一键部署任务（约 15～90 秒，首次拉取镜像需视网络耗时），系统正在后台自动创建独立项目 lmm-scraper…",
-            "pull" => "已提交更新刮削镜像任务，系统正在后台拉取并重启容器…",
-            "start" => "已提交启动 NAS 刮削容器任务…",
-            "stop" => "已提交停止 NAS 刮削容器任务…",
-            "restart" => "已提交重启 NAS 刮削容器任务…",
-            "remove" => "已提交移除 NAS 刮削容器任务（数据目录会保留）…",
+            "pull" => "已提交更新同步镜像任务，系统正在后台拉取并重启容器…",
+            "start" => "已提交启动 NAS 同步容器任务…",
+            "stop" => "已提交停止 NAS 同步容器任务…",
+            "restart" => "已提交重启 NAS 同步容器任务…",
+            "remove" => "已提交移除 NAS 同步容器任务（数据目录会保留）…",
             _ => "已提交状态刷新任务…",
         };
 

@@ -147,6 +147,68 @@ public sealed class LocalSidecarImportService(
         SidecarImportOptionsCommand options = NormalizeOptions(command);
         PruneExpiredPlans();
 
+        (ExecutionPlan plan, List<SidecarImportPreviewItemDto> previewItems, List<string> warnings,
+            int nfoMatched, int posterMatched, int fanartMatched, int extrafanartMatched) = await BuildPlanAsync(options, cancellationToken);
+
+        string confirmationToken = ComputeToken(options, plan.ReadyItems);
+        cachedPlans[confirmationToken] = new(confirmationToken, plan, DateTimeOffset.UtcNow.Add(PlanTtl));
+
+        bool truncated = previewItems.Count > MaxPreviewItemsReturned;
+        IReadOnlyList<SidecarImportPreviewItemDto> visibleItems = truncated
+            ? previewItems.Take(MaxPreviewItemsReturned).ToArray()
+            : previewItems;
+
+        return new(
+            confirmationToken,
+            options,
+            new(plan.ScannedMovies, plan.ReadyItems.Count, plan.SkippedMovies, plan.ConflictMovies,
+                nfoMatched, posterMatched, fanartMatched, extrafanartMatched),
+            visibleItems,
+            truncated,
+            warnings.Distinct().ToArray(),
+            Now());
+    }
+
+    public async Task<SidecarImportLaunchResult?> EnqueueAutoImportForLibraryAsync(long libraryId, CancellationToken cancellationToken = default)
+    {
+        if (libraryId <= 0) return null;
+        var options = NormalizeOptions(new SidecarImportOptionsCommand(
+            LibraryId: libraryId,
+            ImportNfo: true,
+            ImportImages: true,
+            ImportExtrafanart: true,
+            OverwriteExisting: false));
+        (ExecutionPlan plan, _, _, _, _, _, _) = await BuildPlanAsync(options, cancellationToken);
+        if (plan.ReadyItems.Count == 0) return null;
+
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
+        long existingTaskId = await ScalarLongAsync(connection, null,
+            $"SELECT COALESCE(MAX(Id),0) FROM Tasks WHERE TaskType='{TaskType}' AND Status IN ('Pending','Running','Preparing','Retrying')",
+            cancellationToken);
+        if (existingTaskId > 0) return null;
+
+        string compactPayload = JsonSerializer.Serialize(new {
+            options,
+            ReadyCount = plan.ReadyItems.Count,
+            MovieIds = plan.ReadyItems.Select(item => item.Movie.Id).Take(500).ToArray(),
+        }, JsonOptions);
+        string at = Now();
+        long taskId = await InsertIdAsync(connection, null, """
+            INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt)
+            VALUES('SidecarImport','Pending','Pending',0,$total,0,$payload,$at,$at);
+            SELECT last_insert_rowid();
+            """, cancellationToken, ("$total", plan.ReadyItems.Count), ("$payload", compactPayload), ("$at", at));
+
+        taskPlans[taskId] = plan;
+        await logs.WriteAsync(taskId, "Info", $"只读资料库扫描完成，已自动排队导入本地 NFO 与图片：共 {plan.ReadyItems.Count} 部影片（原目录只读不改）。", cancellationToken);
+        TaskQueueWakeup.Signal(TaskQueueWakeup.SidecarImport);
+        return new(taskId, "Pending", plan.ReadyItems.Count, $"已自动创建本地资料导入任务（共 {plan.ReadyItems.Count} 部）。");
+    }
+
+    private async Task<(ExecutionPlan Plan, List<SidecarImportPreviewItemDto> PreviewItems, List<string> Warnings,
+        int NfoMatched, int PosterMatched, int FanartMatched, int ExtrafanartMatched)> BuildPlanAsync(
+        SidecarImportOptionsCommand options, CancellationToken cancellationToken)
+    {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken);
         List<MovieScanRow> movies = await ReadCandidateMoviesAsync(connection, options, cancellationToken);
 
@@ -307,26 +369,11 @@ public sealed class LocalSidecarImportService(
                 writableImages));
         }
 
-        warnings.Add("全程对原视频目录保持严格只读：不会修改、移动或删除原 NFO / 图片 / 视频；导入的图片会复制到 LMM 媒体库存储目录。");
+        warnings.Add("全程对原视频目录保持严格只读：原影片不复制、不移动，绝不修改或删除原目录文件；匹配到的 NFO（完整保留手工编辑）与图片会复制到 LMM 受控存储目录。");
         warnings.Add("用户收藏、星级评分、自定义标签与手动锁定字段将完整保留。");
 
-        string confirmationToken = ComputeToken(options, readyWork);
         var plan = new ExecutionPlan(options, readyWork, movies.Count, skippedCount, conflictCount);
-        cachedPlans[confirmationToken] = new(confirmationToken, plan, DateTimeOffset.UtcNow.Add(PlanTtl));
-
-        bool truncated = previewItems.Count > MaxPreviewItemsReturned;
-        IReadOnlyList<SidecarImportPreviewItemDto> visibleItems = truncated
-            ? previewItems.Take(MaxPreviewItemsReturned).ToArray()
-            : previewItems;
-
-        return new(
-            confirmationToken,
-            options,
-            new(movies.Count, readyCount, skippedCount, conflictCount, nfoMatched, posterMatched, fanartMatched, extrafanartMatched),
-            visibleItems,
-            truncated,
-            warnings.Distinct().ToArray(),
-            Now());
+        return (plan, previewItems, warnings, nfoMatched, posterMatched, fanartMatched, extrafanartMatched);
     }
 
     public async Task<SidecarImportLaunchResult> ExecuteConfirmedAsync(SidecarImportExecuteCommand command, CancellationToken cancellationToken = default)
@@ -465,7 +512,10 @@ public sealed class LocalSidecarImportService(
     private async Task ProcessTaskAsync(long taskId, CancellationToken token)
     {
         if (!taskPlans.TryGetValue(taskId, out ExecutionPlan? plan)) {
-            await MarkFailedAsync(taskId, "导入计划缓存已失效（可能因服务重启），请重新扫描预演后执行。");
+            plan = await TryRebuildPlanFromTaskPayloadAsync(taskId, token);
+        }
+        if (plan is null) {
+            await MarkFailedAsync(taskId, "导入计划缓存已失效，请重新扫描预演后执行。");
             return;
         }
 
@@ -590,6 +640,15 @@ public sealed class LocalSidecarImportService(
             item.NfoPath ?? item.PosterPath ?? item.Movie.VideoPath,
             0.98);
 
+        string? managedNfoPath = item.NfoPath;
+        string? managedNfoHash = null;
+        if (item.NfoPath is not null && item.NfoData is not null) {
+            (string copiedPath, string copiedHash) = await CopySidecarNfoAsync(
+                movieInfo, item.NfoPath, options.OverwriteExisting, createdStoragePaths, token);
+            managedNfoPath = copiedPath;
+            managedNfoHash = copiedHash;
+        }
+
         var syncMovie = new SyncMovie(
             item.Movie.Id,
             item.Movie.Code,
@@ -598,7 +657,7 @@ public sealed class LocalSidecarImportService(
             item.Movie.ReleaseDate,
             item.Movie.DurationSeconds,
             item.Movie.VideoPath,
-            item.NfoPath ?? item.Movie.NfoPath);
+            managedNfoPath ?? item.Movie.NfoPath);
 
         if (options.OverwriteExisting && savedImages.Count > 0) {
             await DemoteNonLockedPrimaryImagesAsync(item.Movie.Id, savedImages.Select(s => s.Type).Distinct().ToArray(), token);
@@ -608,17 +667,18 @@ public sealed class LocalSidecarImportService(
             taskId,
             syncMovie,
             metadata,
-            new PreparedFiles(savedImages, item.NfoPath, createdStoragePaths),
+            new PreparedFiles(savedImages, managedNfoPath, createdStoragePaths),
             options.OverwriteExisting,
             token,
-            markScraped: item.NfoData is not null);
+            markScraped: item.NfoData is not null,
+            placeholderTitle: Path.GetFileNameWithoutExtension(item.Movie.FileName));
 
-        if (item.NfoPath is not null && item.NfoData is not null) {
-            await RegisterSidecarNfoAndTagsAsync(item.Movie.Id, item.NfoPath, item.NfoData, token);
+        if (managedNfoPath is not null && managedNfoHash is not null && item.NfoData is not null) {
+            await RegisterSidecarNfoAndTagsAsync(item.Movie.Id, managedNfoPath, managedNfoHash, item.NfoData, options.OverwriteExisting, token);
         }
 
         await logs.EnqueueDetachedAsync(taskId, "Info",
-            $"已导入 {code}（{item.SourceFlavor}）：图片 {savedImages.Count} 张" + (item.NfoPath is not null ? "，已关联只读 NFO" : ""),
+            $"已导入 {code}（{item.SourceFlavor}）：图片 {savedImages.Count} 张" + (managedNfoPath is not null ? "，已复制 NFO 至受控存储（原目录只读未改）" : ""),
             token);
     }
 
@@ -685,20 +745,77 @@ public sealed class LocalSidecarImportService(
         }
     }
 
-    private async Task RegisterSidecarNfoAndTagsAsync(long movieId, string nfoPath, NfoData nfoData, CancellationToken token)
+    private async Task<(string ManagedPath, string Sha256)> CopySidecarNfoAsync(
+        MediaStorageMovie movie,
+        string sourceNfoPath,
+        bool overwriteExisting,
+        List<string> createdPaths,
+        CancellationToken token)
     {
-        byte[] bytes = await File.ReadAllBytesAsync(nfoPath, token);
-        string hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-        string at = Now();
+        if (!File.Exists(sourceNfoPath))
+            throw new FileNotFoundException($"源 NFO 文件不存在：{sourceNfoPath}", sourceNfoPath);
 
+        byte[] sourceBytes = await File.ReadAllBytesAsync(sourceNfoPath, token);
+        string sourceHash = Convert.ToHexString(SHA256.HashData(sourceBytes)).ToLowerInvariant();
+
+        MediaStorageResourcePath resolved = await pathResolver.ResolveForMovieAsync(movie, "NFO", ".nfo", null, null, token);
+        string targetPath = resolved.FullPath;
+        pathResolver.EnsureDirectoryForWrite(targetPath);
+
+        bool targetExists = File.Exists(targetPath);
+        if (targetExists) {
+            byte[] existingBytes = await File.ReadAllBytesAsync(targetPath, token);
+            string existingHash = Convert.ToHexString(SHA256.HashData(existingBytes)).ToLowerInvariant();
+            if (existingHash.Equals(sourceHash, StringComparison.OrdinalIgnoreCase))
+                return (targetPath, sourceHash);
+            if (!overwriteExisting)
+                return (targetPath, existingHash);
+        }
+
+        string temporary = targetPath + $".{Guid.NewGuid():N}.nfo-part";
+        try {
+            await File.WriteAllBytesAsync(temporary, sourceBytes, token);
+            File.Move(temporary, targetPath, overwrite: targetExists);
+            if (!targetExists)
+                createdPaths.Add(targetPath);
+        } catch {
+            try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+            throw;
+        }
+        return (targetPath, sourceHash);
+    }
+
+    private async Task RegisterSidecarNfoAndTagsAsync(
+        long movieId,
+        string managedNfoPath,
+        string hash,
+        NfoData nfoData,
+        bool overwriteExisting,
+        CancellationToken token)
+    {
+        string at = Now();
+        bool existingInsideStorage = false;
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
+        await using (SqliteCommand check = connection.CreateCommand()) {
+            check.CommandText = "SELECT COALESCE(NfoPath,'') FROM Movies WHERE Id=$movie";
+            check.Parameters.AddWithValue("$movie", movieId);
+            string currentNfo = (await check.ExecuteScalarAsync(token))?.ToString() ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(currentNfo))
+                existingInsideStorage = await pathResolver.IsInsideMediaStorageAsync(currentNfo, token);
+        }
+
         await using var transaction = await connection.BeginTransactionAsync(token);
         await ExecuteAsync(connection, transaction, """
             UPDATE Movies
-               SET NfoPath=CASE WHEN trim(ifnull(NfoPath,''))='' THEN $path ELSE NfoPath END,
+               SET NfoPath=CASE WHEN trim(ifnull(NfoPath,''))='' OR $overwrite=1 OR $existingInsideStorage=0 THEN $path ELSE NfoPath END,
                    UpdatedAt=$at
              WHERE Id=$movie
-            """, token, ("$movie", movieId), ("$path", nfoPath), ("$at", at));
+            """, token,
+            ("$movie", movieId),
+            ("$path", managedNfoPath),
+            ("$overwrite", overwriteExisting ? 1 : 0),
+            ("$existingInsideStorage", existingInsideStorage ? 1 : 0),
+            ("$at", at));
 
         await ExecuteAsync(connection, transaction, """
             INSERT INTO NfoDocuments(MovieId,FilePath,Ownership,IsLocked,FileHash,EncodingName,SourceProvider,LastReadAt,CreatedAt,UpdatedAt)
@@ -710,7 +827,7 @@ public sealed class LocalSidecarImportService(
                 SourceProvider=COALESCE(NfoDocuments.SourceProvider, excluded.SourceProvider),
                 LastReadAt=excluded.LastReadAt,
                 UpdatedAt=excluded.UpdatedAt
-            """, token, ("$movie", movieId), ("$path", nfoPath), ("$hash", hash), ("$at", at));
+            """, token, ("$movie", movieId), ("$path", managedNfoPath), ("$hash", hash), ("$at", at));
 
         if (nfoData.Tags.Count > 0) {
             HashSet<long> excludedTagIds = await MovieManualEditLocks.ReadExcludedTagIdsAsync(connection, transaction, movieId, token);
@@ -755,7 +872,11 @@ public sealed class LocalSidecarImportService(
             if (overwrite || currentlyMissing) fields.Add(label);
         }
 
-        Check("Title", "标题", !string.IsNullOrWhiteSpace(nfo.Title), string.IsNullOrWhiteSpace(movie.Title) || movie.Title == movie.Code);
+        string fileStem = Path.GetFileNameWithoutExtension(movie.FileName);
+        bool titleIsPlaceholder = string.IsNullOrWhiteSpace(movie.Title)
+            || movie.Title.Equals(movie.Code, StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(fileStem) && movie.Title.Equals(fileStem, StringComparison.OrdinalIgnoreCase));
+        Check("Title", "标题", !string.IsNullOrWhiteSpace(nfo.Title), titleIsPlaceholder);
         Check("OriginalTitle", "原始标题", !string.IsNullOrWhiteSpace(nfo.OriginalTitle), string.IsNullOrWhiteSpace(movie.OriginalTitle));
         Check("Description", "简介", !string.IsNullOrWhiteSpace(nfo.Plot), string.IsNullOrWhiteSpace(movie.Description));
         Check("ReleaseDate", "发行日期", !string.IsNullOrWhiteSpace(nfo.ReleaseDate), string.IsNullOrWhiteSpace(movie.ReleaseDate));
@@ -883,16 +1004,37 @@ public sealed class LocalSidecarImportService(
         }
     }
 
+    private async Task<ExecutionPlan?> TryRebuildPlanFromTaskPayloadAsync(long taskId, CancellationToken token)
+    {
+        try {
+            string? payloadJson = null;
+            await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token)) {
+                payloadJson = await ScalarTextAsync(connection, null, "SELECT PayloadJson FROM Tasks WHERE Id=$id", token, ("$id", taskId));
+            }
+            if (string.IsNullOrWhiteSpace(payloadJson)) return null;
+            using JsonDocument doc = JsonDocument.Parse(payloadJson);
+            if (!doc.RootElement.TryGetProperty("options", out JsonElement optEl)) return null;
+            SidecarImportOptionsCommand? parsed = optEl.Deserialize<SidecarImportOptionsCommand>(JsonOptions);
+            if (parsed is null) return null;
+            (ExecutionPlan rebuilt, _, _, _, _, _, _) = await BuildPlanAsync(NormalizeOptions(parsed), token);
+            return rebuilt;
+        } catch {
+            return null;
+        }
+    }
+
     private async Task<List<MovieScanRow>> ReadCandidateMoviesAsync(
         SqliteConnection connection,
         SidecarImportOptionsCommand options,
         CancellationToken token)
     {
         bool hasFolder = await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "IsFolder", token);
+        bool hasReadOnly = await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "IsReadOnlySidecar", token);
         bool hasAvail = await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "AvailabilityStatus", token);
         bool hasDirectors = await TableExistsAsync(connection, "MovieDirectors", token);
 
         string folderClause = hasFolder ? " AND COALESCE(l.IsFolder,0)=0" : string.Empty;
+        string readOnlyClause = hasReadOnly ? "COALESCE(l.IsReadOnlySidecar,0)=1" : "l.LibraryType='Imported'";
         string availClause = hasAvail ? " AND COALESCE(l.AvailabilityStatus,'Online')='Online'" : string.Empty;
         string libraryClause = options.LibraryId.HasValue ? " AND l.Id=$libraryId" : string.Empty;
         string movieIdsClause = options.MovieIds is { Count: > 0 }
@@ -915,7 +1057,7 @@ public sealed class LocalSidecarImportService(
               FROM Movies m
               JOIN MediaFiles mf ON mf.MovieId=m.Id AND mf.IsPrimary=1 AND mf.MediaType='Video' AND COALESCE(mf.ExistsState,'')<>'Missing'
               JOIN Libraries l ON l.Id=mf.LibraryId
-             WHERE l.IsEnabled=1 AND l.LibraryType IN ('Standard','General'){folderClause}{availClause}{libraryClause}{movieIdsClause}
+             WHERE l.IsEnabled=1 AND ((l.LibraryType IN ('Standard','General'){folderClause}) OR ({readOnlyClause})){availClause}{libraryClause}{movieIdsClause}
              ORDER BY m.Id
             """;
         if (options.LibraryId.HasValue) command.Parameters.AddWithValue("$libraryId", options.LibraryId.Value);

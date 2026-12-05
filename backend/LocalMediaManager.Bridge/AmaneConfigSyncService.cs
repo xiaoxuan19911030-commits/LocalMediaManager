@@ -49,7 +49,8 @@ public sealed record AmaneDeepSyncSnapshot(
     Dictionary<string, string[]> ContentRoutes,
     double NetworkTimeout,
     int NetworkMaxRetries,
-    string CapturedAt);
+    string CapturedAt,
+    Dictionary<string, double>? NetworkRateLimits = null);
 
 public static class AmaneCookieParser
 {
@@ -89,6 +90,8 @@ public sealed class AmaneConfigSyncService(
     internal const string SnapshotAppSettingKey = "metadata.amane.deepSyncRestoreSnapshot";
     private const double DeepSyncRequestTimeoutSeconds = 25;
     private const int DeepSyncMaxRetries = 1;
+    private const string DefaultFc2ClubHost = "fc2club.top";
+    private const double DeepSyncFc2ClubRateLimit = 0.5;
 
     private static readonly (string Key, string Label, Func<AmaneSiteCookiesDto, string> Read)[] SupportedSites = [
         ("javdb", "JavDB", static c => c.JavDb),
@@ -648,6 +651,7 @@ public sealed class AmaneConfigSyncService(
             }
 
             Dictionary<string, string[]> deepRoutes = BuildDeepRoutes(config, baseline.ContentRoutes);
+            Dictionary<string, double> deepRateLimits = BuildDeepRateLimits(config, baseline.NetworkRateLimits);
             double deepTimeout = Math.Clamp(Math.Max(baseline.NetworkTimeout, DeepSyncRequestTimeoutSeconds), 5, 300);
             int deepMaxRetries = Math.Clamp(Math.Min(baseline.NetworkMaxRetries, DeepSyncMaxRetries), 0, 10);
 
@@ -658,7 +662,7 @@ public sealed class AmaneConfigSyncService(
                 var api = new AmaneApiClient(client, normalizedUrl, amane.ApiToken);
                 await api.PatchConfigAsync(new {
                     scraping = new { content_routes = deepRoutes },
-                    network = new { timeout = deepTimeout, max_retries = deepMaxRetries },
+                    network = new { timeout = deepTimeout, max_retries = deepMaxRetries, rate_limits = deepRateLimits },
                 }, patchCts.Token);
             } catch (OperationCanceledException) when (token.IsCancellationRequested) {
                 throw;
@@ -673,7 +677,7 @@ public sealed class AmaneConfigSyncService(
             activeDeepSyncCount = 1;
             if (log is not null) {
                 int siteTotal = deepRoutes.Values.SelectMany(static list => list).Distinct(StringComparer.OrdinalIgnoreCase).Count();
-                await log($"已临时开启 Amane 全站深度模式（覆盖 {deepRoutes.Count} 类路由 / {siteTotal} 个可用站点，单请求超时={deepTimeout:0}s，最大重试={deepMaxRetries}），结束后自动还原。", token);
+                await log($"已临时开启 Amane 全站深度模式（覆盖 {deepRoutes.Count} 类路由 / {siteTotal} 个可用站点，单请求超时={deepTimeout:0}s，最大重试={deepMaxRetries}，fc2club 限速={DeepSyncFc2ClubRateLimit:0.##} req/s），结束后自动还原。", token);
             }
             return new DeepSyncLease(this);
         } finally {
@@ -771,6 +775,43 @@ public sealed class AmaneConfigSyncService(
         return result;
     }
 
+    internal static Dictionary<string, double> BuildDeepRateLimits(
+        JsonElement config,
+        IReadOnlyDictionary<string, double>? baselineRateLimits)
+    {
+        var result = new Dictionary<string, double>(StringComparer.Ordinal);
+        if (baselineRateLimits is not null) {
+            foreach ((string host, double limit) in baselineRateLimits) {
+                if (!string.IsNullOrWhiteSpace(host) && double.IsFinite(limit) && limit >= 0.1)
+                    result[host.Trim()] = Math.Clamp(limit, 0.1, 100);
+            }
+        }
+
+        var fc2ClubHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { DefaultFc2ClubHost };
+        if (TryGetProperty(config, "scraping", out JsonElement scraping)
+            && TryGetProperty(scraping, "site_config", out JsonElement siteConfig)
+            && siteConfig.ValueKind == JsonValueKind.Object
+            && TryGetProperty(siteConfig, "fc2club", out JsonElement fc2ClubConfig)
+            && fc2ClubConfig.ValueKind == JsonValueKind.Object
+            && TryGetProperty(fc2ClubConfig, "base_url", out JsonElement baseUrlEl)
+            && baseUrlEl.ValueKind == JsonValueKind.String
+            && Uri.TryCreate(baseUrlEl.GetString()?.Trim(), UriKind.Absolute, out Uri? customUri)
+            && (customUri.Scheme == Uri.UriSchemeHttp || customUri.Scheme == Uri.UriSchemeHttps)
+            && !string.IsNullOrWhiteSpace(customUri.Host)) {
+            fc2ClubHosts.Add(customUri.Host.Trim().ToLowerInvariant());
+        }
+
+        foreach (string targetHost in fc2ClubHosts) {
+            string? existingKey = result.Keys.FirstOrDefault(k => k.Equals(targetHost, StringComparison.OrdinalIgnoreCase));
+            string resolvedKey = existingKey ?? targetHost;
+            if (result.TryGetValue(resolvedKey, out double existingLimit) && existingLimit > 0)
+                result[resolvedKey] = Math.Clamp(Math.Min(existingLimit, DeepSyncFc2ClubRateLimit), 0.1, 100);
+            else
+                result[resolvedKey] = DeepSyncFc2ClubRateLimit;
+        }
+        return result;
+    }
+
     private async Task ReleaseDeepSyncLeaseAsync()
     {
         await gate.WaitAsync();
@@ -804,7 +845,11 @@ public sealed class AmaneConfigSyncService(
             var api = new AmaneApiClient(client, snapshot.BaseUrl, amane.ApiToken);
             await api.PatchConfigAsync(new {
                 scraping = new { content_routes = snapshot.ContentRoutes },
-                network = new { timeout = snapshot.NetworkTimeout, max_retries = snapshot.NetworkMaxRetries },
+                network = new {
+                    timeout = snapshot.NetworkTimeout,
+                    max_retries = snapshot.NetworkMaxRetries,
+                    rate_limits = snapshot.NetworkRateLimits ?? new Dictionary<string, double>(),
+                },
             }, restoreCts.Token);
             return true;
         } catch (Exception error) {
@@ -833,13 +878,22 @@ public sealed class AmaneConfigSyncService(
 
         double timeout = 10;
         int maxRetries = 2;
+        var rateLimits = new Dictionary<string, double>(StringComparer.Ordinal);
         if (TryGetProperty(config, "network", out JsonElement network) && network.ValueKind == JsonValueKind.Object) {
             if (TryGetProperty(network, "timeout", out JsonElement timeoutEl) && timeoutEl.ValueKind == JsonValueKind.Number && timeoutEl.TryGetDouble(out double parsedTimeout))
                 timeout = Math.Clamp(parsedTimeout, 5, 300);
             if (TryGetProperty(network, "max_retries", out JsonElement retryEl) && retryEl.ValueKind == JsonValueKind.Number && retryEl.TryGetInt32(out int parsedRetries))
                 maxRetries = Math.Clamp(parsedRetries, 0, 10);
+            if (TryGetProperty(network, "rate_limits", out JsonElement limitsEl) && limitsEl.ValueKind == JsonValueKind.Object) {
+                foreach (JsonProperty entry in limitsEl.EnumerateObject()) {
+                    if (entry.Value.ValueKind == JsonValueKind.Number && entry.Value.TryGetDouble(out double parsedLimit)
+                        && double.IsFinite(parsedLimit) && parsedLimit >= 0.1) {
+                        rateLimits[entry.Name] = Math.Clamp(parsedLimit, 0.1, 100);
+                    }
+                }
+            }
         }
-        return new(baseUrl, routes, timeout, maxRetries, DateTimeOffset.UtcNow.ToString("O"));
+        return new(baseUrl, routes, timeout, maxRetries, DateTimeOffset.UtcNow.ToString("O"), rateLimits);
     }
 
     private async Task<bool> HasPendingDeepRetryTasksAsync(CancellationToken token)

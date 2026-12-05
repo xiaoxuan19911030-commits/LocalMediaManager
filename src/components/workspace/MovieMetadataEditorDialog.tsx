@@ -346,7 +346,7 @@ export function MovieMetadataEditorDialog({
   const renderLockButton = (lockKey: string): ReactNode => {
     const locked = locks.has(lockKey)
     return (
-      <Tooltip title={locked ? '已受保护（自动刮削不覆盖），点此解锁' : '未锁定（点此加锁保护）'}>
+      <Tooltip title={locked ? '已受保护（自动同步不覆盖），点此解锁' : '未锁定（点此加锁保护）'}>
         <IconButton
           size="small"
           aria-label={`锁定 ${lockKey}`}

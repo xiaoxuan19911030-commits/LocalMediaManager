@@ -650,7 +650,7 @@ public sealed class AmaneActorProfileProvider(IHttpClientFactory clients, Metada
                     stage = "actor existing read";
                     JsonElement existingActor = await api.ReadActorAsync(match.Id, deadline.Token);
                     existingCandidate = TryBuildCandidate(existingActor, match, names, settings.BaseUrl,
-                        "Amane 已有演员库直读命中；无需提交异步刮削任务。");
+                        "Amane 已有演员库直读命中；无需提交异步同步任务。");
                     if (existingCandidate is not null && HasSufficientExistingProfile(existingCandidate.Profile)) {
                         recent[key] = (existingCandidate, DateTimeOffset.UtcNow.AddMinutes(15));
                         PruneCachesIfNeeded();
@@ -696,7 +696,7 @@ public sealed class AmaneActorProfileProvider(IHttpClientFactory clients, Metada
                     if (task.Status != "done" || actorResult is not JsonElement actor) {
                         pendingTasks.TryRemove(key, out _);
                         if (existingCandidate is not null && HasAnyUsefulProfile(existingCandidate.Profile))
-                            return [existingCandidate with { Diagnostic = $"Amane 异步刮削未完成（status={task.Status}），已回退复用已有演员资料/头像。" }];
+                            return [existingCandidate with { Diagnostic = $"Amane 异步同步未完成（status={task.Status}），已回退复用已有演员资料/头像。" }];
                         throw new InvalidOperationException($"Amane 演员任务失败：TaskId={task.Id}；status={task.Status}；{SummarizeActorOutcomes(task.Result)}。");
                     }
                     pendingTasks.TryRemove(key, out _);
@@ -721,7 +721,7 @@ public sealed class AmaneActorProfileProvider(IHttpClientFactory clients, Metada
                         pendingTasks.TryRemove(key, out _);
                     }
                     if (existingCandidate is not null && HasAnyUsefulProfile(existingCandidate.Profile))
-                        return [existingCandidate with { Diagnostic = $"Amane 异步刮削失败/超时，已回退复用已有演员资料/头像：{scrapeError.Message}" }];
+                        return [existingCandidate with { Diagnostic = $"Amane 异步同步失败/超时，已回退复用已有演员资料/头像：{scrapeError.Message}" }];
                     throw;
                 }
             }

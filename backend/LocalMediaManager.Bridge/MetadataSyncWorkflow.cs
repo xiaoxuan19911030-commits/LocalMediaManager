@@ -523,7 +523,8 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
 public sealed class MetadataWriteService(string databasePath)
 {
     public async Task<string> ApplyAsync(long taskId, SyncMovie movie, ProviderMetadata metadata,
-        PreparedFiles files, bool overwrite, CancellationToken cancellationToken, bool markScraped = true, bool forceUpdateCode = false)
+        PreparedFiles files, bool overwrite, CancellationToken cancellationToken, bool markScraped = true, bool forceUpdateCode = false,
+        string? placeholderTitle = null)
     {
         SqliteConnection connection = await OpenAsync();
         await using SqliteConnection connectionLifetime = connection;
@@ -591,9 +592,9 @@ public sealed class MetadataWriteService(string databasePath)
             await ExecuteAsync(connection, transaction, """
             UPDATE Movies SET
               Code=CASE WHEN $forceUpdateCode=1 THEN COALESCE($code,Code) WHEN $codeLocked=1 THEN Code WHEN $overwrite=1 THEN COALESCE($code,Code) WHEN trim(ifnull(Code,''))='' OR $normalizeCode=1 THEN $code ELSE Code END,
-              Title=CASE WHEN $titleLocked=1 THEN Title WHEN $overwrite=1 THEN COALESCE($title,Title) WHEN trim(ifnull(Title,''))='' OR Title=Code THEN COALESCE($title,Title) ELSE Title END,
+              Title=CASE WHEN $titleLocked=1 THEN Title WHEN $overwrite=1 THEN COALESCE($title,Title) WHEN trim(ifnull(Title,''))='' OR Title=Code OR (trim(ifnull($placeholderTitle,''))<>'' AND Title=$placeholderTitle) THEN COALESCE($title,Title) ELSE Title END,
               OriginalTitle=CASE WHEN $originalLocked=1 THEN OriginalTitle WHEN $overwrite=1 THEN COALESCE($original,OriginalTitle) WHEN trim(ifnull(OriginalTitle,''))='' THEN $original ELSE OriginalTitle END,
-              SortTitle=CASE WHEN $titleLocked=1 THEN SortTitle WHEN $overwrite=1 THEN COALESCE($title,SortTitle) WHEN trim(ifnull(SortTitle,''))='' OR SortTitle=Code THEN COALESCE($title,SortTitle) ELSE SortTitle END,
+              SortTitle=CASE WHEN $titleLocked=1 THEN SortTitle WHEN $overwrite=1 THEN COALESCE($title,SortTitle) WHEN trim(ifnull(SortTitle,''))='' OR SortTitle=Code OR (trim(ifnull($placeholderTitle,''))<>'' AND SortTitle=$placeholderTitle) THEN COALESCE($title,SortTitle) ELSE SortTitle END,
               Description=CASE WHEN $descriptionLocked=1 THEN Description WHEN $overwrite=1 THEN COALESCE($description,Description) WHEN trim(ifnull(Description,''))='' THEN $description ELSE Description END,
               ReleaseDate=CASE WHEN $releaseLocked=1 THEN ReleaseDate WHEN $overwrite=1 THEN COALESCE($release,ReleaseDate) WHEN trim(ifnull(ReleaseDate,''))='' THEN $release ELSE ReleaseDate END,
               DurationSeconds=CASE WHEN $durationLocked=1 THEN DurationSeconds WHEN $overwrite=1 THEN COALESCE($duration,DurationSeconds) WHEN DurationSeconds=0 THEN COALESCE($duration,0) ELSE DurationSeconds END,
@@ -610,7 +611,7 @@ public sealed class MetadataWriteService(string databasePath)
             ("$originalLocked", originalTitleManuallyLocked ? 1 : 0), ("$descriptionLocked", descriptionManuallyLocked ? 1 : 0),
             ("$releaseLocked", releaseDateManuallyLocked ? 1 : 0), ("$durationLocked", durationManuallyLocked ? 1 : 0),
             ("$ratingLocked", ratingManuallyLocked ? 1 : 0), ("$normalizeCode", normalizeEquivalentCode ? 1 : 0),
-            ("$markScraped", markScraped ? 1 : 0), ("$at", Now()), ("$movie", movie.Id));
+            ("$markScraped", markScraped ? 1 : 0), ("$placeholderTitle", placeholderTitle ?? string.Empty), ("$at", Now()), ("$movie", movie.Id));
         using (WriterDiagnostics.BeginStage("MW_EXTERNAL_IDS", taskId.ToString(), "ExternalIds"))
             await ExecuteAsync(connection, transaction,
             "INSERT OR IGNORE INTO ExternalIds(EntityType,EntityId,Provider,ExternalId) VALUES('Movie',$movie,$provider,$external)",
@@ -1019,7 +1020,7 @@ public sealed partial class MetadataSyncExecutor(
         };
         if (!hasSearchable) {
             string warning = context.Amane.Enabled && normalizedSource is null
-                ? "MetaTube 与 JavBus 未启用；可直接点击「用 Amane 按此番号同步」发起异步刮削。"
+                ? "MetaTube 与 JavBus 未启用；可直接点击「用 Amane 按此番号同步」发起异步同步。"
                 : "当前未启用任何元数据源，请先在「设置 → 插件」中启用。";
             return new(movieId, effectiveQuery, [], [warning], originalFileName, suggestedCodes, context.Amane.Enabled);
         }
@@ -1110,9 +1111,10 @@ public sealed partial class MetadataSyncExecutor(
         }
         if (movie is null) throw new KeyNotFoundException("影片不存在。");
         bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
-        string nonStandardPrimaryPredicate = BuildNonStandardPrimaryMoviePredicate("$id", hasFolderColumn);
+        bool hasReadOnlySidecarColumn = await HasColumnAsync(connection, "Libraries", "IsReadOnlySidecar");
+        string nonStandardPrimaryPredicate = BuildNonStandardPrimaryMoviePredicate("$id", hasFolderColumn, excludeReadOnlySidecarFromBlock: hasReadOnlySidecarColumn);
         if (await ScalarLongAsync(connection, $"SELECT CASE WHEN ({nonStandardPrimaryPredicate}) THEN 1 ELSE 0 END", ("$id", movieId)) > 0)
-            throw new InvalidOperationException("非标准媒体库影片不执行番号刮削或 Provider 元数据同步；仅支持截图任务。");
+            throw new InvalidOperationException("非标准媒体库影片不执行番号同步或 Provider 元数据同步；仅支持截图任务。");
         if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 AND MediaType='Video'", ("$id", movieId)) == 0)
             throw new InvalidOperationException("当前影片没有主媒体关联，不能创建同步任务。");
         string? primaryFile = null;
@@ -1132,9 +1134,10 @@ public sealed partial class MetadataSyncExecutor(
         await using var connection = await OpenAsync();
         if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$id", ("$id", movieId)) == 0) throw new KeyNotFoundException("影片不存在。");
         bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
-        string nonStandardPrimaryPredicate = BuildNonStandardPrimaryMoviePredicate("$id", hasFolderColumn);
+        bool hasReadOnlySidecarColumn = await HasColumnAsync(connection, "Libraries", "IsReadOnlySidecar");
+        string nonStandardPrimaryPredicate = BuildNonStandardPrimaryMoviePredicate("$id", hasFolderColumn, excludeReadOnlySidecarFromBlock: hasReadOnlySidecarColumn && !IsAutomaticTrigger(trigger));
         if (await ScalarLongAsync(connection, $"SELECT CASE WHEN ({nonStandardPrimaryPredicate}) THEN 1 ELSE 0 END", ("$id", movieId)) > 0)
-            throw new InvalidOperationException("非标准媒体库影片不执行番号刮削或 Provider 元数据同步；仅支持截图任务。");
+            throw new InvalidOperationException("非标准媒体库影片不执行番号同步或 Provider 元数据同步；仅支持截图任务。");
         if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 AND MediaType='Video'", ("$id", movieId)) == 0)
             throw new InvalidOperationException("当前影片没有主媒体关联，不能创建同步任务。");
         if ((string.Equals(trigger, "FilteredRepair", StringComparison.OrdinalIgnoreCase)
@@ -1163,7 +1166,7 @@ public sealed partial class MetadataSyncExecutor(
             await EnqueueManyAsync(ids, deepRetry ? "ProblemDeepRetry" : "Batch", null, CancellationToken.None, deepRetry);
         int failed = issues.Count - skipped;
         return new(created, reused, skipped, failed, taskIds.Distinct().ToArray(), issues,
-            $"新建 {created} 项，已有任务 {reused} 项，跳过 {skipped} 项，未创建 {failed} 项；任务完成后才会更新刮削状态。");
+            $"新建 {created} 项，已有任务 {reused} 项，跳过 {skipped} 项，未创建 {failed} 项；任务完成后才会更新同步状态。");
     }
 
     private async Task<(int Created, int Reused, int Skipped, List<long> TaskIds, List<SyncBatchItemIssue> Issues)> EnqueueManyAsync(
@@ -1209,7 +1212,7 @@ public sealed partial class MetadataSyncExecutor(
                 if (!preloaded.TryGetValue(movieId, out var facts))
                     throw new KeyNotFoundException("影片不存在。");
                 if (facts.NonStandard)
-                    throw new InvalidOperationException("非标准媒体库影片不执行番号刮削或 Provider 元数据同步；仅支持截图任务。");
+                    throw new InvalidOperationException("非标准媒体库影片不执行番号同步或 Provider 元数据同步；仅支持截图任务。");
                 if (!facts.HasPrimaryVideo)
                     throw new InvalidOperationException("当前影片没有主媒体关联，不能创建同步任务。");
                 if (string.IsNullOrWhiteSpace(facts.Code)) {
@@ -1346,7 +1349,7 @@ public sealed partial class MetadataSyncExecutor(
         int failed = issues.Count - skipped;
         string scope = libraryId.HasValue ? $"库内 {ids.Count} 部影片" : $"全部 {ids.Count} 部影片";
         return new(ids.Count,
-            $"{scope}：新建 {created} 项，已有任务 {reused} 项，跳过 {skipped} 项，未创建 {failed} 项；任务完成后才会更新刮削状态。");
+            $"{scope}：新建 {created} 项，已有任务 {reused} 项，跳过 {skipped} 项，未创建 {failed} 项；任务完成后才会更新同步状态。");
     }
 
     public async Task<FilteredMovieSyncPreview> PreviewFilteredAsync(FilteredMovieSyncCommand command, CancellationToken cancellationToken) {
@@ -1360,7 +1363,7 @@ public sealed partial class MetadataSyncExecutor(
         (int created, int reused, int skipped, List<long> taskIds, List<SyncBatchItemIssue> issues) =
             await EnqueueManyAsync(ids, "FilteredRepair", command.TargetFields, cancellationToken);
         int failed = issues.Count - skipped;
-        return new(created, $"筛选结果 {ids.Count} 部：新建 {created} 项，已有任务 {reused} 项，跳过 {skipped} 项，未创建 {failed} 项；任务完成后才会更新刮削状态。",
+        return new(created, $"筛选结果 {ids.Count} 部：新建 {created} 项，已有任务 {reused} 项，跳过 {skipped} 项，未创建 {failed} 项；任务完成后才会更新同步状态。",
             reused, skipped, failed, taskIds.Distinct().ToArray(), issues);
     }
 
@@ -1467,17 +1470,8 @@ public sealed partial class MetadataSyncExecutor(
                 if (skippedSources.Count > 0)
                     await logs.EnqueueDetachedAsync(taskId, "Warning", $"已配置来源 {string.Join("、", skippedSources)} 未通过当前健康或路径检查，本次不会把剩余来源查空认定为全部来源无结果。", cancellationToken);
             }
-            ProviderMetadata? metadata = null;
-            bool useAmaneDeepScope = deepRetry
-                && !isManualCandidate
-                && amaneConfigSync is not null
-                && settings.Amane.Enabled
-                && (string.IsNullOrWhiteSpace(settings.PreferredSource) || settings.PreferredSource.Equals("Amane", StringComparison.OrdinalIgnoreCase));
+            async Task<ProviderMetadata> ResolveCandidateMetadataAsync(MetadataProviderContext callSettings)
             {
-                await using IAsyncDisposable? amaneDeepScope = useAmaneDeepScope
-                    ? await amaneConfigSync!.EnterDeepSyncAsync(settings.Amane, settings.NetworkSettings,
-                        (msg, ct) => logs.EnqueueDetachedAsync(taskId, "Info", $"【Amane 深度模式】{msg}", ct), cancellationToken)
-                    : null;
                 IReadOnlyList<MetadataSearchResult> results;
                 if (isManualCandidate) {
                     await StageAsync(taskId, "FetchingMetadata", 22, $"按选定候选拉取详情：{taskPayload.Source}/{taskPayload.SelectedProvider}", cancellationToken);
@@ -1485,17 +1479,18 @@ public sealed partial class MetadataSyncExecutor(
                     results = [new MetadataSearchResult(taskPayload.SelectedProvider!, taskPayload.SelectedExternalId!, candidateCode, null, Source: taskPayload.Source)];
                     await logs.EnqueueDetachedAsync(taskId, "Info", $"按用户选定候选拉取详情：来源={taskPayload.Source}/{taskPayload.SelectedProvider}；外部编号={taskPayload.SelectedExternalId}", cancellationToken);
                 } else {
-                    await StageAsync(taskId, "FetchingMetadata", 22, $"{settings.PreferredSource ?? "自动数据源"} 搜索：{movie.Code}", cancellationToken);
+                    await StageAsync(taskId, "FetchingMetadata", callSettings.DeepRetry ? 32 : 22,
+                        $"{callSettings.PreferredSource ?? "自动数据源"} {(callSettings.DeepRetry ? "全站深度搜索" : "搜索")}：{movie.Code}", cancellationToken);
                     results = provider is CompositeMetadataProvider
-                        ? await provider.SearchAsync(movie.Code, settings, cancellationToken)
-                        : await RunProviderCallAsync(() => provider.SearchAsync(movie.Code, settings, cancellationToken), cancellationToken);
+                        ? await provider.SearchAsync(movie.Code, callSettings, cancellationToken)
+                        : await RunProviderCallAsync(() => provider.SearchAsync(movie.Code, callSettings, cancellationToken), cancellationToken);
                     await logs.EnqueueDetachedAsync(taskId, "Info", $"数据源搜索完成：找到 {results.Count} 个候选结果。", cancellationToken);
                 }
                 if (results.Count == 0) {
                     if (skippedSources.Count > 0)
                         throw new MetadataProviderBlockedException($"已配置来源 {string.Join("、", skippedSources)} 未完成核查，不能认定 {movie.Code} 在全部来源均无结果。");
                     string hintSuffix = diagnosticHints.IsEmpty ? "" : $"；诊断：{string.Join("；", diagnosticHints.Distinct(StringComparer.Ordinal))}";
-                    throw new MetadataNoResultException($"{settings.PreferredSource ?? "元数据源"} 未找到 {movie.Code} 的结果{hintSuffix}。");
+                    throw new MetadataNoResultException($"{callSettings.PreferredSource ?? "元数据源"} 未找到 {movie.Code} 的结果{hintSuffix}。");
                 }
                 var attemptErrors = new List<string>();
                 bool detailRequestFailed = false;
@@ -1503,10 +1498,9 @@ public sealed partial class MetadataSyncExecutor(
                     await SetProviderAsync(taskId, candidateResult.Provider, cancellationToken);
                     await logs.EnqueueDetachedAsync(taskId, "Info", $"请求数据源详情：数据源={candidateResult.Provider}；外部编号={candidateResult.ExternalId}", cancellationToken);
                     try {
-                        ProviderMetadata? candidate;
-                        candidate = provider is CompositeMetadataProvider
-                            ? await provider.GetMetadataAsync(candidateResult, settings, cancellationToken)
-                            : await RunProviderCallAsync(() => provider.GetMetadataAsync(candidateResult, settings, cancellationToken), cancellationToken);
+                        ProviderMetadata? candidate = provider is CompositeMetadataProvider
+                            ? await provider.GetMetadataAsync(candidateResult, callSettings, cancellationToken)
+                            : await RunProviderCallAsync(() => provider.GetMetadataAsync(candidateResult, callSettings, cancellationToken), cancellationToken);
                         if (candidate is null) {
                             attemptErrors.Add($"{candidateResult.Provider}: empty metadata");
                             await logs.EnqueueDetachedAsync(taskId, "Warning", $"{candidateResult.Provider} 返回结果缺少可用元数据，继续尝试下一个候选。", cancellationToken);
@@ -1518,24 +1512,69 @@ public sealed partial class MetadataSyncExecutor(
                             await logs.EnqueueDetachedAsync(taskId, "Warning", $"{candidateResult.Provider} 结果番号不匹配：期望 {movie.Code}，实际 {candidate.Code}，继续尝试下一个候选。", cancellationToken);
                             continue;
                         }
-                        metadata = candidate;
-                        break;
+                        return candidate;
                     } catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
                         detailRequestFailed = true;
                         attemptErrors.Add($"{candidateResult.Provider}: {error.Message}");
                         await logs.EnqueueDetachedAsync(taskId, "Warning", $"{candidateResult.Provider} 详情获取失败，继续尝试下一个候选：{error.Message}", cancellationToken);
                     }
                 }
-                if (metadata is null) {
-                    string attempts = string.Join(" | ", attemptErrors);
-                    string hintSuffix = diagnosticHints.IsEmpty ? "" : $" 诊断：{string.Join("；", diagnosticHints.Distinct(StringComparer.Ordinal))}。";
-                    if (detailRequestFailed)
-                        throw new HttpRequestException($"部分来源的详情请求失败，尚不能认定 {movie.Code} 在全部来源均无结果。尝试记录：{attempts}{hintSuffix}");
-                    if (skippedSources.Count > 0)
-                        throw new MetadataProviderBlockedException($"已配置来源 {string.Join("、", skippedSources)} 未完成核查，不能认定 {movie.Code} 在全部来源均无结果。尝试记录：{attempts}{hintSuffix}");
-                    throw new MetadataNoResultException($"{settings.PreferredSource ?? "元数据源"} 未找到 {movie.Code} 的可用详情。尝试记录：{attempts}{hintSuffix}");
-                }
+                string attempts = string.Join(" | ", attemptErrors);
+                string errHintSuffix = diagnosticHints.IsEmpty ? "" : $" 诊断：{string.Join("；", diagnosticHints.Distinct(StringComparer.Ordinal))}。";
+                if (detailRequestFailed)
+                    throw new HttpRequestException($"部分来源的详情请求失败，尚不能认定 {movie.Code} 在全部来源均无结果。尝试记录：{attempts}{errHintSuffix}");
+                if (skippedSources.Count > 0)
+                    throw new MetadataProviderBlockedException($"已配置来源 {string.Join("、", skippedSources)} 未完成核查，不能认定 {movie.Code} 在全部来源均无结果。尝试记录：{attempts}{errHintSuffix}");
+                throw new MetadataNoResultException($"{callSettings.PreferredSource ?? "元数据源"} 未找到 {movie.Code} 的可用详情。尝试记录：{attempts}{errHintSuffix}");
             }
+
+            ProviderMetadata? metadata = null;
+            bool useAmaneDeepScope = deepRetry
+                && !isManualCandidate
+                && amaneConfigSync is not null
+                && settings.Amane.Enabled
+                && (string.IsNullOrWhiteSpace(settings.PreferredSource) || settings.PreferredSource.Equals("Amane", StringComparison.OrdinalIgnoreCase));
+
+            if (deepRetry && !isManualCandidate) {
+                // Stage 1: Fast gap-fill reusing Amane cache and default routes before expanding to all sites.
+                ProviderMetadata? stage1Metadata = null;
+                try {
+                    MetadataProviderContext stage1Settings = settings with {
+                        ForceRefresh = overwrite,
+                        DeepRetry = false,
+                    };
+                    stage1Metadata = await ResolveCandidateMetadataAsync(stage1Settings);
+                } catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
+                    await logs.EnqueueDetachedAsync(taskId, "Info", $"【两段式深度同步】第一阶段常规查找未完成（{error.Message}），准备升级至全站深度检索。", cancellationToken);
+                }
+
+                if (Stage1SatisfiesDeepTargets(stage1Metadata, movie, targets, overwrite)) {
+                    metadata = stage1Metadata;
+                    await logs.EnqueueDetachedAsync(taskId, "Info", "【两段式深度同步】常规缓存/基础路由已补齐目标字段，跳过全站深度扩展。", cancellationToken);
+                } else {
+                    await logs.EnqueueDetachedAsync(taskId, "Info",
+                        stage1Metadata is null
+                            ? "【两段式深度同步】第一阶段未命中有效元数据，升级至全站深度检索（开启全站路由 + fc2club 限速）。"
+                            : "【两段式深度同步】第一阶段仍缺少部分目标字段，升级至全站深度检索（开启全站路由 + fc2club 限速）。",
+                        cancellationToken);
+                    await ClearAmaneRemoteTaskIdAsync(taskId, cancellationToken);
+                    await using IAsyncDisposable? amaneDeepScope = useAmaneDeepScope
+                        ? await amaneConfigSync!.EnterDeepSyncAsync(settings.Amane, settings.NetworkSettings,
+                            (msg, ct) => logs.EnqueueDetachedAsync(taskId, "Info", $"【Amane 深度模式】{msg}", ct), cancellationToken)
+                        : null;
+                    try {
+                        ProviderMetadata stage2Metadata = await ResolveCandidateMetadataAsync(settings with { ForceRefresh = true, DeepRetry = true });
+                        metadata = stage1Metadata is not null ? MergeStageMetadata(stage2Metadata, stage1Metadata) : stage2Metadata;
+                    } catch (Exception error) when (stage1Metadata is not null && (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)) {
+                        metadata = stage1Metadata;
+                        await logs.EnqueueDetachedAsync(taskId, "Warning", $"【两段式深度同步】全站深度检索未获更完整结果（{error.Message}），保留第一阶段已获取数据继续合并。", cancellationToken);
+                    }
+                }
+            } else {
+                metadata = await ResolveCandidateMetadataAsync(settings);
+            }
+            if (metadata is null)
+                throw new MetadataNoResultException($"{settings.PreferredSource ?? "元数据源"} 未找到 {movie.Code} 的可用详情。");
             if (targets is not null) {
                 metadata = RestrictToTargets(metadata, movie, targets);
                 await logs.EnqueueDetachedAsync(taskId, "Info", $"定向修复字段：{string.Join("、", targets.Order())}", cancellationToken);
@@ -1639,7 +1678,7 @@ public sealed partial class MetadataSyncExecutor(
                     await logs.EnqueueDetachedAsync(taskId, "Warning", $"NFO 写入失败，元数据合并将继续执行：{error.Message}", cancellationToken);
                 }
             }
-            await StageAsync(taskId, "WritingMetadata", 82, overwrite ? "覆盖同步刮削元数据" : "非破坏合并元数据", cancellationToken);
+            await StageAsync(taskId, "WritingMetadata", 82, overwrite ? "覆盖同步元数据" : "非破坏合并元数据", cancellationToken);
             // File/NFO steps above may legitimately update the movie timestamp as
             // part of this same worker. Capture the current value immediately
             // before handing the result to the serialized writer so only changes
@@ -1982,15 +2021,145 @@ public sealed partial class MetadataSyncExecutor(
         return fc2.StartsWith("FC2-PPV-", StringComparison.OrdinalIgnoreCase) ? fc2 : null;
     }
     private async Task SetProviderAsync(long id,string providerName,CancellationToken token){await SqliteBusyRetry.ExecuteAsync(async ct=>{await using var c=await OpenAsync();await ExecuteAsync(c,"UPDATE Tasks SET Provider=$provider,UpdatedAt=$at WHERE Id=$id",("$provider",providerName),("$at",Now()),("$id",id));},token, maxAttempts: 4);await logs.EnqueueDetachedAsync(id,"Info",$"使用数据源：{providerName}",token);}
-    private static string BuildNonStandardPrimaryMoviePredicate(string movieIdExpr, bool hasFolderColumn)
+    private static string BuildNonStandardPrimaryMoviePredicate(string movieIdExpr, bool hasFolderColumn, bool excludeReadOnlySidecarFromBlock = false)
     {
-        string nonStandard = hasFolderColumn
-            ? "(l.LibraryType<>'Standard' OR COALESCE(l.IsFolder,0)=1)"
-            : "l.LibraryType<>'Standard'";
+        string nonStandard = excludeReadOnlySidecarFromBlock
+            ? (hasFolderColumn
+                ? "((l.LibraryType<>'Standard' OR COALESCE(l.IsFolder,0)=1) AND COALESCE(l.IsReadOnlySidecar,0)=0)"
+                : "(l.LibraryType<>'Standard' AND COALESCE(l.IsReadOnlySidecar,0)=0)")
+            : (hasFolderColumn
+                ? "(l.LibraryType<>'Standard' OR COALESCE(l.IsFolder,0)=1)"
+                : "l.LibraryType<>'Standard'");
         string standard = hasFolderColumn
             ? "l.LibraryType='Standard' AND COALESCE(l.IsFolder,0)=0"
             : "l.LibraryType='Standard'";
         return $"EXISTS(SELECT 1 FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId={movieIdExpr} AND f.IsPrimary=1 AND f.MediaType='Video' AND {nonStandard}) AND NOT EXISTS(SELECT 1 FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId={movieIdExpr} AND f.IsPrimary=1 AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' AND {standard})";
+    }
+
+    internal static bool Stage1SatisfiesDeepTargets(ProviderMetadata? metadata, SyncMovie movie, IReadOnlySet<string>? targets, bool overwrite)
+    {
+        if (metadata is null) return false;
+        if (targets is { Count: > 0 }) {
+            foreach (string target in targets) {
+                switch (target) {
+                    case "Title":
+                        if (string.IsNullOrWhiteSpace(metadata.Title)
+                            && (overwrite || string.IsNullOrWhiteSpace(movie.Title) || string.Equals(movie.Title, movie.Code, StringComparison.OrdinalIgnoreCase)))
+                            return false;
+                        break;
+                    case "OriginalTitle":
+                        if (string.IsNullOrWhiteSpace(metadata.OriginalTitle)) return false;
+                        break;
+                    case "Description":
+                        if (string.IsNullOrWhiteSpace(metadata.Description) && (overwrite || string.IsNullOrWhiteSpace(movie.Description)))
+                            return false;
+                        break;
+                    case "ReleaseDate":
+                        if (string.IsNullOrWhiteSpace(metadata.ReleaseDate) && (overwrite || string.IsNullOrWhiteSpace(movie.ReleaseDate)))
+                            return false;
+                        break;
+                    case "Duration":
+                        if (metadata.DurationSeconds is not > 0 && (overwrite || movie.DurationSeconds <= 0))
+                            return false;
+                        break;
+                    case "Director":
+                        if (string.IsNullOrWhiteSpace(metadata.Director)) return false;
+                        break;
+                    case "Studio":
+                        if (string.IsNullOrWhiteSpace(metadata.Studio) && string.IsNullOrWhiteSpace(metadata.Publisher)) return false;
+                        break;
+                    case "Series":
+                        if (string.IsNullOrWhiteSpace(metadata.Series)) return false;
+                        break;
+                    case "Actors":
+                        if (metadata.Actors.Count == 0) return false;
+                        break;
+                    case "Genres":
+                        if (metadata.Genres.Count == 0) return false;
+                        break;
+                    case "Poster":
+                        if (!HasImageType(metadata, "Poster")) return false;
+                        break;
+                    case "Fanart":
+                        if (!HasImageType(metadata, "Fanart")) return false;
+                        break;
+                    case "Preview":
+                        if (!HasImageType(metadata, "Preview")) return false;
+                        break;
+                    case "NFO":
+                        if (string.IsNullOrWhiteSpace(metadata.Title) && (overwrite || string.IsNullOrWhiteSpace(movie.Title)))
+                            return false;
+                        break;
+                }
+            }
+            return true;
+        }
+        return !string.IsNullOrWhiteSpace(metadata.Title)
+            && !string.IsNullOrWhiteSpace(metadata.ReleaseDate)
+            && metadata.Actors.Count > 0
+            && metadata.Images.Count > 0;
+
+        static bool HasImageType(ProviderMetadata m, string type) =>
+            m.Images.Any(img => MediaStoragePathResolver.NormalizeResourceType(img.Type).Equals(type, StringComparison.OrdinalIgnoreCase))
+            || (m.FallbackImages?.Any(img => MediaStoragePathResolver.NormalizeResourceType(img.Type).Equals(type, StringComparison.OrdinalIgnoreCase)) ?? false);
+    }
+
+    internal static ProviderMetadata MergeStageMetadata(ProviderMetadata primary, ProviderMetadata fallback)
+    {
+        var mergedImages = new List<MetadataImage>(primary.Images);
+        var coveredTypes = mergedImages
+            .Select(i => MediaStoragePathResolver.NormalizeResourceType(i.Type))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (MetadataImage img in fallback.Images) {
+            string type = MediaStoragePathResolver.NormalizeResourceType(img.Type);
+            if (!coveredTypes.Contains(type) || type == "Preview")
+                mergedImages.Add(img);
+        }
+
+        IReadOnlyList<MetadataImage>? mergedFallbackImages = (primary.FallbackImages, fallback.FallbackImages) switch {
+            (null, null) => null,
+            (not null, null) => primary.FallbackImages,
+            (null, not null) => fallback.FallbackImages,
+            (not null, not null) => primary.FallbackImages.Concat(fallback.FallbackImages).ToArray(),
+        };
+
+        IReadOnlyList<ActorImageMetadata>? mergedActorImages = (primary.ActorImages, fallback.ActorImages) switch {
+            (null, null) => null,
+            (not null, null) => primary.ActorImages,
+            (null, not null) => fallback.ActorImages,
+            (not null, not null) => MergeActorImages(primary.ActorImages, fallback.ActorImages),
+        };
+
+        return primary with {
+            Title = !string.IsNullOrWhiteSpace(primary.Title) ? primary.Title : fallback.Title,
+            OriginalTitle = !string.IsNullOrWhiteSpace(primary.OriginalTitle) ? primary.OriginalTitle : fallback.OriginalTitle,
+            Description = !string.IsNullOrWhiteSpace(primary.Description) ? primary.Description : fallback.Description,
+            Director = !string.IsNullOrWhiteSpace(primary.Director) ? primary.Director : fallback.Director,
+            Studio = !string.IsNullOrWhiteSpace(primary.Studio) ? primary.Studio : fallback.Studio,
+            Publisher = !string.IsNullOrWhiteSpace(primary.Publisher) ? primary.Publisher : fallback.Publisher,
+            Series = !string.IsNullOrWhiteSpace(primary.Series) ? primary.Series : fallback.Series,
+            DurationSeconds = primary.DurationSeconds is > 0 ? primary.DurationSeconds : fallback.DurationSeconds,
+            ReleaseDate = !string.IsNullOrWhiteSpace(primary.ReleaseDate) ? primary.ReleaseDate : fallback.ReleaseDate,
+            WebUrl = !string.IsNullOrWhiteSpace(primary.WebUrl) ? primary.WebUrl : fallback.WebUrl,
+            Genres = primary.Genres.Count > 0 ? primary.Genres : fallback.Genres,
+            Actors = primary.Actors.Count > 0 ? primary.Actors : fallback.Actors,
+            Images = mergedImages,
+            FallbackImages = mergedFallbackImages,
+            Rating = primary.Rating ?? fallback.Rating,
+            Country = !string.IsNullOrWhiteSpace(primary.Country) ? primary.Country : fallback.Country,
+            ActorImages = mergedActorImages,
+        };
+
+        static IReadOnlyList<ActorImageMetadata> MergeActorImages(
+            IReadOnlyList<ActorImageMetadata> a, IReadOnlyList<ActorImageMetadata> b)
+        {
+            var merged = new List<ActorImageMetadata>(a);
+            var seen = a.Select(x => x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (ActorImageMetadata item in b) {
+                if (seen.Add(item.Name)) merged.Add(item);
+            }
+            return merged;
+        }
     }
 
     private static string? NormalizeSource(string? value) => value?.Trim().ToLowerInvariant() switch { "javbus" => "JavBus", "metatube" => "MetaTube", "amane" => "Amane", _ => null };

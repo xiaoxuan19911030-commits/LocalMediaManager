@@ -860,6 +860,7 @@ public sealed class FileOrganizerService(
         bool hasLibrariesTable = await SqlitePriority.TableExistsAsync(c, "Libraries");
         bool hasLibraryType = hasLibrariesTable && await ColumnExistsAsync(c, "Libraries", "LibraryType");
         bool hasIsFolder = hasLibrariesTable && await ColumnExistsAsync(c, "Libraries", "IsFolder");
+        bool hasIsReadOnlySidecar = hasLibrariesTable && await ColumnExistsAsync(c, "Libraries", "IsReadOnlySidecar");
         bool hasLibraryFoldersTable = await SqlitePriority.TableExistsAsync(c, "LibraryFolders");
         bool hasFolderRelPath = await ColumnExistsAsync(c, "MediaFiles", "FolderRelativePath");
 
@@ -878,9 +879,7 @@ public sealed class FileOrganizerService(
 
         string libTypeExpr = !hasLibrariesTable
             ? "'Standard'"
-            : hasIsFolder
-                ? (hasLibraryType ? "CASE WHEN COALESCE(l.IsFolder,0)=1 THEN 'Folder' ELSE COALESCE(l.LibraryType,'Standard') END" : "CASE WHEN COALESCE(l.IsFolder,0)=1 THEN 'Folder' ELSE 'Standard' END")
-                : (hasLibraryType ? "COALESCE(l.LibraryType,'Standard')" : "'Standard'");
+            : MediaLibraryType.SqlEffectiveTypeExpression("l", hasLibraryType, hasIsFolder, hasIsReadOnlySidecar);
 
         bool hasOriginalFileName = await ColumnExistsAsync(c, "MediaFiles", "OriginalFileName");
         bool hasPartIndex = await ColumnExistsAsync(c, "MediaFiles", "PartIndex");
@@ -1038,13 +1037,37 @@ public sealed class FileOrganizerService(
         var dirStemsCache = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         var batchNumberCounters = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var drafts = new List<DraftItem>(movieIds.Length);
+        var readOnlyBlockedItems = new List<OrganizerItem>();
         int skippedUncoded = 0;
+        int skippedReadOnly = 0;
         int recoveredOriginalTitleCount = 0;
         bool anyManualAttention = false;
 
         foreach (long movieId in movieIds) {
             if (!movieValues.TryGetValue(movieId, out RenameValues? values)) continue;
             if (!filesByMovie.TryGetValue(movieId, out var files) || files.Count == 0) continue;
+
+            var writableFiles = new List<MediaFileRow>(files.Count);
+            foreach (MediaFileRow candidateFile in files) {
+                if (string.Equals(candidateFile.LibraryType, nameof(LibraryType.Imported), StringComparison.OrdinalIgnoreCase)) {
+                    skippedReadOnly++;
+                    readOnlyBlockedItems.Add(new(
+                        movieId,
+                        candidateFile.Id,
+                        candidateFile.Path,
+                        candidateFile.Path,
+                        destination is null ? "Rename" : "MoveAndRename",
+                        false,
+                        "只读资料库禁止重命名或移动原文件",
+                        candidateFile.Size,
+                        "ReadOnly",
+                        "只读资料库禁止重命名或移动原文件"));
+                } else {
+                    writableFiles.Add(candidateFile);
+                }
+            }
+            if (writableFiles.Count == 0) continue;
+            files = writableFiles;
 
             bool isCoded = IsValidRenameMovieCode(values.Code);
             bool clearDirtyCode = !isCoded && IsDirtyClearableCode(values.Code, knownTagAndActorNames);
@@ -1372,7 +1395,8 @@ public sealed class FileOrganizerService(
             }
         }
 
-        var items = new List<OrganizerItem>(drafts.Count);
+        var items = new List<OrganizerItem>(drafts.Count + readOnlyBlockedItems.Count);
+        items.AddRange(readOnlyBlockedItems);
         string operation = destination is null ? "Rename" : "MoveAndRename";
         int alreadyRenamedCount = 0;
         var activeDrafts = new List<DraftItem>(drafts.Count);
@@ -1424,6 +1448,8 @@ public sealed class FileOrganizerService(
         }
 
         var warnings = new List<string>();
+        if (skippedReadOnly > 0)
+            warnings.Add($"已拦截 {skippedReadOnly} 个来自只读资料库的文件：只读资料库禁止重命名或移动原文件。");
         if (skippedUncoded > 0)
             warnings.Add($"已按设置跳过 {skippedUncoded} 部无番号影片。");
         if (skippedMissingFiles > 0)

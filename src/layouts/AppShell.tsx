@@ -309,7 +309,7 @@ export default function AppShell(){
     <Box sx={{px:1.25,pt:1.25}}>{searchInput('全局搜索 ( / )',!isMobile)}</Box>
     <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}><List sx={{px:1.1,py:1}}>{nav(primary)}</List><Divider sx={{mx:1.25}}/><List sx={{px:1.1,py:1}}>{nav(visibleUtility)}</List></Box>
     <Box><Divider/><Box sx={{px:2,py:1.25}}>
-      <Box sx={{display:'grid',gridTemplateColumns:'36px minmax(0,1fr)',columnGap:0.75,rowGap:0.25,alignItems:'baseline'}}>
+      <Box sx={{display:'grid',gridTemplateColumns:'max-content minmax(0,1fr)',columnGap:0.75,rowGap:0.25,alignItems:'baseline'}}>
         <Typography variant="caption" title={buildInfo.revision} sx={{fontWeight:600,color:bridgeOnline===false?'error.main':'text.secondary'}}>LMM</Typography>
         <Typography variant="caption" title={buildInfo.revision} sx={{fontWeight:600,fontVariantNumeric:'tabular-nums',overflowWrap:'anywhere',color:bridgeOnline===false?'error.main':'text.secondary'}}>{buildInfo.version}</Typography>
         {bridgeOnline===false ? (

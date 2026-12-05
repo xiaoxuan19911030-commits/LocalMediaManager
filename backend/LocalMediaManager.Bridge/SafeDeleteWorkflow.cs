@@ -73,6 +73,8 @@ public sealed partial class SafeDeleteWorkflowService(
         if (mediaFileIds is not null && !command.PreserveMovies) throw new ArgumentException("单文件删除必须保留所属影片记录。");
 
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
+        if (!string.Equals(mode, "metadata", StringComparison.OrdinalIgnoreCase))
+            await EnsureNoReadOnlySidecarMediaDeleteAsync(connection, ids, mediaFileIds, token);
         var metrics = new PreviewMetrics();
         var items = await BuildMoviesPreviewBatchAsync(connection, ids, mode, command.DeleteDatabaseInfo, token, metrics, mediaFileIds);
         if (mediaFileIds is not null && items.SelectMany(item => item.Files).Count(file => file.Kind == "Video") != mediaFileIds.Length)
@@ -128,6 +130,36 @@ public sealed partial class SafeDeleteWorkflowService(
         return result;
     }
 
+    private static async Task EnsureNoReadOnlySidecarMediaDeleteAsync(
+        SqliteConnection connection, long[] movieIds, long[]? mediaFileIds, CancellationToken token)
+    {
+        if (!await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "IsReadOnlySidecar", token))
+            return;
+        await using SqliteCommand cmd = connection.CreateCommand();
+        if (mediaFileIds is { Length: > 0 }) {
+            cmd.CommandText = """
+                SELECT COUNT(*)
+                  FROM MediaFiles f
+                  JOIN Libraries l ON l.Id=f.LibraryId
+                 WHERE f.Id IN (SELECT value FROM json_each($fileIds))
+                   AND COALESCE(l.IsReadOnlySidecar,0)=1
+                """;
+            cmd.Parameters.AddWithValue("$fileIds", JsonSerializer.Serialize(mediaFileIds));
+        } else {
+            cmd.CommandText = """
+                SELECT COUNT(*)
+                  FROM MediaFiles f
+                  JOIN Libraries l ON l.Id=f.LibraryId
+                 WHERE f.MovieId IN (SELECT value FROM json_each($movieIds))
+                   AND f.MediaType='Video'
+                   AND COALESCE(l.IsReadOnlySidecar,0)=1
+                """;
+            cmd.Parameters.AddWithValue("$movieIds", JsonSerializer.Serialize(movieIds));
+        }
+        if (Convert.ToInt64(await cmd.ExecuteScalarAsync(token) ?? 0L) > 0)
+            throw new InvalidOperationException("所选影片属于只读资料库，禁止删除原始磁盘文件；如需清理记录请使用「仅从资料库移除」。");
+    }
+
     private void EnsureMediaDeleteSupported(string mode)
     {
         if (mode == "permanent" && permanentFiles is null)
@@ -141,6 +173,13 @@ public sealed partial class SafeDeleteWorkflowService(
         IReadOnlyList<DuplicateMergeItemPlan>? duplicateMerges = null)
     {
         EnsureMediaDeleteSupported(NormalizeMode(previewCommand.Mode));
+        if (!string.Equals(NormalizeMode(previewCommand.Mode), "metadata", StringComparison.OrdinalIgnoreCase)) {
+            await using SqliteConnection guardDb = await OpenAsync(SqliteOpenMode.ReadOnly, token);
+            long[] guardMovieIds = previewCommand.MovieIds.Distinct().Where(id => id > 0).ToArray();
+            long[]? guardFileIds = previewCommand.MediaFileIds?.Distinct().Where(id => id > 0).ToArray();
+            if (guardMovieIds.Length > 0)
+                await EnsureNoReadOnlySidecarMediaDeleteAsync(guardDb, guardMovieIds, guardFileIds, token);
+        }
         var requestTimer = Stopwatch.StartNew();
         SafeDeletePreview preview;
         if (NormalizeMode(previewCommand.Mode) == "permanent") {

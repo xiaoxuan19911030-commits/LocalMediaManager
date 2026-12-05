@@ -482,7 +482,7 @@ public sealed class ActorCatalogService(string databasePath)
         string source = r.IsDBNull(1) ? "Scraper" : r.GetString(1);
         await r.DisposeAsync();
         if (!string.Equals(source, "User", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("仅支持删除自定义演员，系统/刮削演员请保留。");
+            throw new InvalidOperationException("仅支持删除自定义演员，系统/同步演员请保留。");
         long count = await ScalarAsync(connection, null, "SELECT COUNT(DISTINCT MovieId) FROM MovieActors WHERE ActorId=$id", ("$id", actorId));
         string token = GrantDelete(actorId);
         return new("DeleteCustomActor", actorId, name, count, token,
@@ -574,10 +574,9 @@ public sealed class ActorCatalogService(string databasePath)
 
         var foldersByLibrary = await LoadLibraryFoldersAsync(connection);
         bool hasIsFolder = await ColumnExistsAsync(connection, "Libraries", "IsFolder");
+        bool hasIsReadOnly = await ColumnExistsAsync(connection, "Libraries", "IsReadOnlySidecar");
         bool hasLibType = await ColumnExistsAsync(connection, "Libraries", "LibraryType");
-        string libTypeExpr = hasIsFolder
-            ? (hasLibType ? "CASE WHEN COALESCE(l.IsFolder,0)=1 THEN 'Folder' ELSE COALESCE(l.LibraryType,'Standard') END" : "CASE WHEN COALESCE(l.IsFolder,0)=1 THEN 'Folder' ELSE 'Standard' END")
-            : (hasLibType ? "COALESCE(l.LibraryType,'Standard')" : "'Standard'");
+        string libTypeExpr = MediaLibraryType.SqlEffectiveTypeExpression("l", hasLibType, hasIsFolder, hasIsReadOnly);
 
         // Global catalog scan across present uncoded movies & Folder-type/Local library movies
         var buckets = new Dictionary<string, RecommendationBucket>(StringComparer.Ordinal);
@@ -963,10 +962,9 @@ public sealed class ActorCatalogService(string databasePath)
 
         var foldersByLibrary = await LoadLibraryFoldersAsync(connection);
         bool hasIsFolder = await ColumnExistsAsync(connection, "Libraries", "IsFolder");
+        bool hasIsReadOnly = await ColumnExistsAsync(connection, "Libraries", "IsReadOnlySidecar");
         bool hasLibType = await ColumnExistsAsync(connection, "Libraries", "LibraryType");
-        string libTypeExpr = hasIsFolder
-            ? (hasLibType ? "CASE WHEN COALESCE(l.IsFolder,0)=1 THEN 'Folder' ELSE COALESCE(l.LibraryType,'Standard') END" : "CASE WHEN COALESCE(l.IsFolder,0)=1 THEN 'Folder' ELSE 'Standard' END")
-            : (hasLibType ? "COALESCE(l.LibraryType,'Standard')" : "'Standard'");
+        string libTypeExpr = MediaLibraryType.SqlEffectiveTypeExpression("l", hasLibType, hasIsFolder, hasIsReadOnly);
 
         var pendingByActor = new Dictionary<long, List<long>>();
         await using (var movieCmd = connection.CreateCommand()) {
@@ -1065,10 +1063,9 @@ public sealed class ActorCatalogService(string databasePath)
         string libType = "Standard";
         var foldersByLibrary = await LoadLibraryFoldersAsync(connection);
         bool hasIsFolder = await ColumnExistsAsync(connection, "Libraries", "IsFolder");
+        bool hasIsReadOnly = await ColumnExistsAsync(connection, "Libraries", "IsReadOnlySidecar");
         bool hasLibType = await ColumnExistsAsync(connection, "Libraries", "LibraryType");
-        string libTypeExpr = hasIsFolder
-            ? (hasLibType ? "CASE WHEN COALESCE(l.IsFolder,0)=1 THEN 'Folder' ELSE COALESCE(l.LibraryType,'Standard') END" : "CASE WHEN COALESCE(l.IsFolder,0)=1 THEN 'Folder' ELSE 'Standard' END")
-            : (hasLibType ? "COALESCE(l.LibraryType,'Standard')" : "'Standard'");
+        string libTypeExpr = MediaLibraryType.SqlEffectiveTypeExpression("l", hasLibType, hasIsFolder, hasIsReadOnly);
         await using (var cmd = connection.CreateCommand()) {
             cmd.CommandText = $"""
                 SELECT COALESCE(m.Title,''), COALESCE(f.FilePath,''), COALESCE(f.LibraryId,0), {libTypeExpr}
@@ -1306,10 +1303,9 @@ public sealed class ActorCatalogService(string databasePath)
             StringComparer.Ordinal);
         var foldersByLibrary = await LoadLibraryFoldersAsync(connection, tx);
         bool hasIsFolder = await ColumnExistsAsync(connection, "Libraries", "IsFolder", tx);
+        bool hasIsReadOnly = await ColumnExistsAsync(connection, "Libraries", "IsReadOnlySidecar", tx);
         bool hasLibType = await ColumnExistsAsync(connection, "Libraries", "LibraryType", tx);
-        string libTypeExpr = hasIsFolder
-            ? (hasLibType ? "CASE WHEN COALESCE(l.IsFolder,0)=1 THEN 'Folder' ELSE COALESCE(l.LibraryType,'Standard') END" : "CASE WHEN COALESCE(l.IsFolder,0)=1 THEN 'Folder' ELSE 'Standard' END")
-            : (hasLibType ? "COALESCE(l.LibraryType,'Standard')" : "'Standard'");
+        string libTypeExpr = MediaLibraryType.SqlEffectiveTypeExpression("l", hasLibType, hasIsFolder, hasIsReadOnly);
 
         var matched = new List<long>();
         await using var cmd = connection.CreateCommand();

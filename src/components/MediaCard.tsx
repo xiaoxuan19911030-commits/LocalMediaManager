@@ -1,5 +1,7 @@
+import CollectionsBookmarkRoundedIcon from '@mui/icons-material/CollectionsBookmarkRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
+import NewReleasesRoundedIcon from '@mui/icons-material/NewReleasesRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import { Box, Card, CardContent, Checkbox, Chip, IconButton, Rating, Tooltip, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
@@ -21,11 +23,12 @@ const isRecent = (value: string) => {
 }
 
 const overlayBadgeSx = {
-  height: 16,
-  fontSize: '0.625rem',
+  height: 20,
+  fontSize: '0.6875rem',
   fontWeight: 700,
-  borderRadius: 1,
-  '& .MuiChip-label': { px: 0.625, lineHeight: 1 },
+  borderRadius: 9999,
+  '& .MuiChip-label': { px: 0.75, lineHeight: 1 },
+  '& .MuiChip-icon': { fontSize: 13, ml: 0.5, mr: -0.25 },
 } as const
 
 function originalPosterUrl(url: string) {
@@ -199,14 +202,35 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
           </Box>
         )}
         {!isMobile && <Box className="media-vignette" aria-hidden="true" sx={{ position: 'absolute', inset: 0, pointerEvents: 'none', opacity: 0, transition: 'opacity .24s ease', background: 'linear-gradient(180deg, rgba(6,8,14,.14) 0%, rgba(6,8,14,0) 42%, rgba(6,8,14,.58) 100%)' }}/>}
-        <Box sx={{ position: 'absolute', top: isMobile ? 4 : 5, left: isMobile ? 4 : 5, right: isMobile ? (onContextMenu && !isCollection ? 28 : 4) : 5, display: 'flex', gap: isMobile ? .3 : .375, alignItems: 'center', flexWrap: 'wrap' }}>
-          {onSelect && !isCollection && (
-            <Checkbox checked={Boolean(selected)} onClick={(event) => event.stopPropagation()} onChange={(_, checked) => onSelect(item, checked)} slotProps={{ input: { 'aria-label': `选择 ${primaryText}` } }} sx={{ p: isMobile ? .25 : .5, bgcolor: 'rgba(10,13,20,.78)', borderRadius: 1.5, color: 'common.white', '&.Mui-checked': { color: 'primary.light' } }}/>
-          )}
+        {onSelect && !isCollection && (
+          <Checkbox
+            checked={Boolean(selected)}
+            onClick={(event) => event.stopPropagation()}
+            onChange={(_, checked) => onSelect(item, checked)}
+            slotProps={{ input: { 'aria-label': `选择 ${primaryText}` } }}
+            sx={{ position: 'absolute', top: isMobile ? 4 : 5, left: isMobile ? 4 : 5, zIndex: 2, p: isMobile ? .25 : .5, bgcolor: 'rgba(10,13,20,.78)', borderRadius: 1.5, color: 'common.white', '&.Mui-checked': { color: 'primary.light' } }}
+          />
+        )}
+        <Box
+          sx={{
+            position: 'absolute',
+            top: isMobile ? 4 : 6,
+            left: isMobile ? (onSelect && !isCollection ? 28 : 4) : (onSelect && !isCollection ? 36 : 6),
+            right: isMobile ? (onContextMenu && !isCollection ? 28 : (onSelect && !isCollection ? 28 : 4)) : (onSelect && !isCollection ? 36 : 6),
+            display: 'flex',
+            gap: isMobile ? .35 : .5,
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexWrap: 'wrap',
+            pointerEvents: 'none',
+            '& > *': { pointerEvents: 'auto' },
+          }}
+        >
           {isCollection && (
             <Chip
               size="small"
               color="primary"
+              icon={isMobile ? undefined : <CollectionsBookmarkRoundedIcon sx={{ color: 'inherit !important' }}/>}
               label={isMobile ? `${episodeCount}集` : `合集 · ${episodeCount} 集`}
               sx={{
                 ...overlayBadgeSx,
@@ -219,6 +243,7 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
             <Chip
               size="small"
               color="success"
+              icon={isMobile ? undefined : <NewReleasesRoundedIcon sx={{ color: 'inherit !important' }}/>}
               label={isMobile ? '新' : '新加入'}
               sx={{
                 ...overlayBadgeSx,

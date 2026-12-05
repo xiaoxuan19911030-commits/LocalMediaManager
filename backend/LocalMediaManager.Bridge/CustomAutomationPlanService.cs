@@ -197,7 +197,7 @@ public sealed class CustomAutomationPlanService
         long total = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standardScope}", token);
         string where = $"{standardScope} AND (COALESCE(m.IsScraped,0)=0 OR NULLIF(TRIM(COALESCE(m.Description,'')),'') IS NULL OR NULLIF(TRIM(COALESCE(m.NfoPath,'')),'') IS NULL)";
         long affected = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {where}", token);
-        return new(AutomationCheckKind.MetadataCompleteness, DateTimeOffset.UtcNow, total, affected, await ItemsAsync(connection, $"SELECT m.Id,COALESCE(m.Title,m.Code,''), '影片缺少 NFO、描述或刮削状态', m.NfoPath FROM Movies m WHERE {where} ORDER BY m.Id LIMIT $limit", limit, token));
+        return new(AutomationCheckKind.MetadataCompleteness, DateTimeOffset.UtcNow, total, affected, await ItemsAsync(connection, $"SELECT m.Id,COALESCE(m.Title,m.Code,''), '影片缺少 NFO、描述或同步状态', m.NfoPath FROM Movies m WHERE {where} ORDER BY m.Id LIMIT $limit", limit, token));
     }
 
     private static Task<bool> HasColumnAsync(SqliteConnection connection, string table, string column, CancellationToken token) =>

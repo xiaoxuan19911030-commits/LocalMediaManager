@@ -222,6 +222,7 @@ public sealed class AmaneConfigSyncTests : IAsyncLifetime
         JsonElement expandPatch = patches[0];
         Assert.Equal(25, expandPatch.GetProperty("network").GetProperty("timeout").GetDouble());
         Assert.Equal(1, expandPatch.GetProperty("network").GetProperty("max_retries").GetInt32());
+        Assert.Equal(0.5, expandPatch.GetProperty("network").GetProperty("rate_limits").GetProperty("fc2club.top").GetDouble());
 
         JsonElement routes = expandPatch.GetProperty("scraping").GetProperty("content_routes");
         string[] censored = routes.GetProperty("censored").EnumerateArray().Select(x => x.GetString()!).ToArray();
@@ -260,6 +261,7 @@ public sealed class AmaneConfigSyncTests : IAsyncLifetime
         JsonElement restorePatch = patches[1];
         Assert.Equal(10, restorePatch.GetProperty("network").GetProperty("timeout").GetDouble());
         Assert.Equal(2, restorePatch.GetProperty("network").GetProperty("max_retries").GetInt32());
+        Assert.Empty(restorePatch.GetProperty("network").GetProperty("rate_limits").EnumerateObject());
         Assert.Equal(new[] { "dmm", "javdb", "javbus", "official" },
             restorePatch.GetProperty("scraping").GetProperty("content_routes").GetProperty("censored")
                 .EnumerateArray().Select(x => x.GetString()!).ToArray());
@@ -623,6 +625,31 @@ public sealed class AmaneConfigSyncTests : IAsyncLifetime
         Assert.Equal("invalid_format", fc2.Status);
         Assert.False(fc2.Configured && !fc2.Status.Equals("invalid_format", StringComparison.Ordinal));
         Assert.DoesNotContain("tok-secret-999", fc2.Message);
+    }
+
+    [Fact]
+    public void BuildDeepRateLimitsCapsCustomFc2ClubHostAndPreservesStricterUserLimits()
+    {
+        using JsonDocument doc = JsonDocument.Parse("""
+            {
+              "scraping": {
+                "site_config": {
+                  "fc2club": { "base_url": "https://mirror.fc2club.example/path" }
+                }
+              }
+            }
+            """);
+        var existing = new Dictionary<string, double> {
+            ["javdb.com"] = 3.0,
+            ["mirror.fc2club.example"] = 0.2,
+            ["fc2club.top"] = 2.0,
+        };
+
+        Dictionary<string, double> result = AmaneConfigSyncService.BuildDeepRateLimits(doc.RootElement, existing);
+
+        Assert.Equal(3.0, result["javdb.com"]);
+        Assert.Equal(0.2, result["mirror.fc2club.example"]);
+        Assert.Equal(0.5, result["fc2club.top"]);
     }
 
     private sealed class SiteProbeStubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler

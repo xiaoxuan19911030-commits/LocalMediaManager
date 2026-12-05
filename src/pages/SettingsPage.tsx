@@ -7,7 +7,6 @@ import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import DarkModeRoundedIcon from '@mui/icons-material/DarkModeRounded'
 import DnsRoundedIcon from '@mui/icons-material/DnsRounded'
 import DriveFileRenameOutlineRoundedIcon from '@mui/icons-material/DriveFileRenameOutlineRounded'
-import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
 import ExtensionRoundedIcon from '@mui/icons-material/ExtensionRounded'
 import FactCheckRoundedIcon from '@mui/icons-material/FactCheckRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
@@ -26,7 +25,7 @@ import ScheduleRoundedIcon from '@mui/icons-material/ScheduleRounded'
 import TuneRoundedIcon from '@mui/icons-material/TuneRounded'
 import VisibilityOffRoundedIcon from '@mui/icons-material/VisibilityOffRounded'
 import VisibilityRoundedIcon from '@mui/icons-material/VisibilityRounded'
-import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, InputAdornment, LinearProgress, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, type SwitchProps } from '@mui/material'
+import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, InputAdornment, LinearProgress, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, type SwitchProps } from '@mui/material'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { copyTextToClipboard } from '@/utils/clipboard'
 import { scrollMainTo } from '@/utils/mainScroll'
@@ -336,7 +335,7 @@ function AutomationSection() {
             ? '为尚无截图的影片按批补抽最佳截图；普通/文件夹库缺少封面时自动选择最佳截图为封面，标准库绝不覆盖已有海报/背景图。'
             : draft.name.includes('增量') ? '定期检查已配置媒体库中新增或发生变化的文件，只处理变化内容；不会删除正式影片，也不会覆盖评分、收藏和标签。'
             : draft.name.includes('全库') ? '遍历已配置媒体库并核对文件与数据库状态，可能比增量扫描耗时更长；不会自动删除原始影片或个人数据。'
-            : draft.name.includes('元数据') ? '检查标准媒体库中资料缺失的影片并补充已有来源支持的内容；完整资料会跳过，不强制重刮、不覆盖人工修改、评分、收藏、标签或有效图片。'
+            : draft.name.includes('元数据') ? '检查标准媒体库中资料缺失的影片并补充已有来源支持的内容；完整资料会跳过，不强制重同步、不覆盖人工修改、评分、收藏、标签或有效图片。'
             : draft.name.includes('清理') ? '按固定规则分批清理所有到期任务历史、超过 30 天的应用历史日志、到期补全报告及过期临时目录；不会清理原始影片、正式图片、NFO、数据库文件、WAL 或个人数据。'
             : '配置该自动化计划的执行周期和时间。'
   const runEntries = useMemo(() => runs.map(item => ({
@@ -1174,7 +1173,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   const [showAmaneToken, setShowAmaneToken] = useState(false)
   const [amaneCookieDraft, setAmaneCookieDraft] = useState<AmaneSiteCookies>(() => normalizeAmaneCookiesDraft(amane.siteCookies))
   const [amaneCookieDirty, setAmaneCookieDirty] = useState(false)
-  const [amaneMoreCookiesOpen, setAmaneMoreCookiesOpen] = useState(false)
+  const [cookieDialogOpen, setCookieDialogOpen] = useState(false)
   const [showAmaneCookies, setShowAmaneCookies] = useState<Record<keyof AmaneSiteCookies, boolean>>({
     javDb: false,
     javBus: false,
@@ -1196,13 +1195,13 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     bridge.amaneCookieStatus().then(setAmaneRemoteCookieStatus).catch(() => undefined)
   }, [amane.apiToken, amane.baseUrl, amane.enabled])
   useEffect(() => {
-    if (expandedPlugin !== 'amane') return
+    if (expandedPlugin !== 'amane' && !cookieDialogOpen) return
     setAmaneCookieDraft(normalizeAmaneCookiesDraft(amane.siteCookies))
     setAmaneCookieDirty(false)
     setAmaneCookieTestResults({})
     setAmaneCookieProxySummary('')
     refreshAmaneCookieStatus()
-  }, [expandedPlugin])
+  }, [expandedPlugin, cookieDialogOpen])
   const amaneSiteApiKey: Record<keyof AmaneSiteCookies, 'javdb' | 'javbus' | 'javlibrary' | 'dmm' | 'fc2'> = {
     javDb: 'javdb',
     javBus: 'javbus',
@@ -1288,7 +1287,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
       setAmaneCookieSyncBusy(false)
     }
   }
-  const extraCookieConfiguredCount = (['javBus', 'javLibrary', 'dmm', 'fc2'] as const)
+  const allCookieConfiguredCount = (['javDb', 'javBus', 'javLibrary', 'dmm', 'fc2'] as const)
     .filter(key => Boolean(amaneCookieDraft[key]?.trim()) || Boolean(amaneRemoteCookieStatus?.[key]))
     .length
   const refreshScraperVersions = useCallback((force = false) => {
@@ -1425,8 +1424,8 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
       refreshDiagnostics()
       refreshScraperVersions(true)
       setNotice(status.amaneTokenReady
-        ? 'NAS 刮削器地址与 Amane Token 已自动回填并保存。'
-        : 'NAS 刮削器地址已回填保存（Amane Token 就绪后可再点「同步地址与 Token」）。')
+        ? 'NAS 同步服务地址与 Amane Token 已自动回填并保存。'
+        : 'NAS 同步服务地址已回填保存（Amane Token 就绪后可再点「同步地址与 Token」）。')
     }
   }, [amane, metaTube, onApplyScraperPreset, refreshDiagnostics, resolveFnosEffectiveHost, setNotice])
   const handleFnosStatusUpdate = useCallback((status: FnosScraperDeployStatus) => {
@@ -1466,7 +1465,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   const triggerFnosScraperAction = async (action: FnosScraperDeployAction) => {
     if (action === 'remove') {
       const confirmed = await appConfirm({
-        title: '移除 NAS 刮削容器',
+        title: '移除 NAS 同步容器',
         message: '确认移除 NAS 独立项目 lmm-scraper 中的容器（lmm-amane 与 lmm-metatube）吗？独立数据目录与模型配置会保留，不影响 LMM 主程序，随时可重新一键部署。',
         confirmText: '移除容器',
         tone: 'warning',
@@ -1483,7 +1482,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
         proxyUrl: fnosProxyUrl.trim(),
       })
       handleFnosStatusUpdate(status)
-      setNotice(status.message || '已提交 NAS 刮削器操作。')
+      setNotice(status.message || '已提交 NAS 同步服务操作。')
     } catch (reason) {
       setFnosScraperError(reason instanceof Error ? reason.message : String(reason))
     } finally {
@@ -1601,7 +1600,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
       } else if (pullLatest) {
         refreshScraperVersions(true)
       }
-      setNotice(status.message || '已完成本机 Docker 刮削服务部署。')
+      setNotice(status.message || '已完成本机 Docker 同步服务部署。')
     } catch (reason) {
       setDockerError(reason instanceof Error ? reason.message : String(reason))
     } finally {
@@ -1611,8 +1610,8 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   const controlDockerScrapers = async (action: 'start' | 'stop' | 'restart' | 'remove') => {
     if (action === 'remove') {
       const confirmed = await appConfirm({
-        title: '移除本机刮削容器',
-        message: '确认移除本机 Docker 刮削容器（lmm-amane 与 lmm-metatube）吗？数据目录与配置将保留，随时可重新一键启动。',
+        title: '移除本机同步容器',
+        message: '确认移除本机 Docker 同步容器（lmm-amane 与 lmm-metatube）吗？数据目录与配置将保留，随时可重新一键启动。',
         confirmText: '移除容器',
         tone: 'warning',
       })
@@ -1829,7 +1828,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   return <Stack spacing={2}>
     {capabilities.canManageLocalDockerScrapers && (
       <SurfaceSection
-        title="本机 Docker 刮削服务一键部署（Amane + MetaTube）"
+        title="本机 Docker 同步服务一键部署（Amane + MetaTube）"
         description="仅 Windows 桌面端本机模式可用。Amane 与 MetaTube 会在独立目录运行，完成后自动回填地址与 Token。"
         action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={dockerBusy} onClick={refreshDockerScrapers}>{dockerBusy ? '检测中…' : '重新检测'}</Button>}
       >
@@ -1855,7 +1854,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             <Stack spacing={0.5}>
               <LinearProgress/>
               <Typography variant="caption" color="primary.main">
-                正在操作本机 Docker 刮削服务（首次拉取镜像视网络约需 1～3 分钟），请耐心等待…
+                正在操作本机 Docker 同步服务（首次拉取镜像视网络约需 1～3 分钟），请耐心等待…
               </Typography>
             </Stack>
           )}
@@ -1920,47 +1919,76 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             onChange={event => setDockerProxyUrl(event.target.value)}
             helperText="留空则直连；填 127.0.0.1 会自动映射为 host.docker.internal（请确认代理软件已开「允许局域网连接」）。"
           />
-          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-            <Button
-              size="small"
-              variant="contained"
-              disabled={dockerBusy || !dockerStatus?.dockerRunning}
-              onClick={() => void deployDockerScrapers(false)}
-            >
-              {dockerBusy ? '处理中…' : '一键安装并接入'}
-            </Button>
-            {dockerStatus?.composeExists && (
-              <>
-                <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('start')}>启动</Button>
-                <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('stop')}>停止</Button>
-                <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('restart')}>重启</Button>
-                <Button size="small" variant={scraperUpdateSummary ? 'contained' : 'outlined'} color={scraperUpdateSummary ? 'warning' : 'primary'} disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void deployDockerScrapers(true)}>
-                  {scraperUpdateSummary ? '更新镜像（有新版）' : '更新镜像'}
+          {(() => {
+            const dockerDeployed = Boolean(dockerStatus?.composeExists)
+            const dockerAnyRunning = Boolean(dockerStatus?.amaneRunning || dockerStatus?.metaTubeRunning)
+            const dockerAllRunning = Boolean(dockerStatus?.amaneRunning && dockerStatus?.metaTubeRunning)
+            const dockerPortAmane = Number.parseInt(dockerAmanePort, 10) || 18086
+            const dockerPortMeta = Number.parseInt(dockerMetaTubePort, 10) || 8080
+            const dockerConfigDirty = dockerDeployed && Boolean(dockerStatus) && (
+              (dockerStatus!.amanePort >= 1024 && dockerPortAmane !== dockerStatus!.amanePort)
+              || (dockerStatus!.metaTubePort >= 1024 && dockerPortMeta !== dockerStatus!.metaTubePort)
+              || dockerProxyUrl.trim() !== (dockerStatus!.configuredProxy || '').trim()
+            )
+            return (
+              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                {(!dockerDeployed || dockerConfigDirty) && (
+                  <Button
+                    size="small"
+                    variant="contained"
+                    disabled={dockerBusy || !dockerStatus?.dockerRunning}
+                    onClick={() => void deployDockerScrapers(false)}
+                  >
+                    {dockerBusy ? '处理中…' : (dockerDeployed ? '应用配置并重新部署' : '一键安装并接入')}
+                  </Button>
+                )}
+                {dockerDeployed && (
+                  <>
+                    {!dockerAllRunning && (
+                      <Button
+                        size="small"
+                        variant={dockerConfigDirty ? 'outlined' : 'contained'}
+                        disabled={dockerBusy || !dockerStatus?.dockerRunning}
+                        onClick={() => void controlDockerScrapers('start')}
+                      >
+                        {dockerBusy ? '处理中…' : '启动'}
+                      </Button>
+                    )}
+                    {dockerAnyRunning && (
+                      <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('stop')}>停止</Button>
+                    )}
+                    {dockerAnyRunning && (
+                      <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('restart')}>重启</Button>
+                    )}
+                    <Button size="small" variant={scraperUpdateSummary ? 'contained' : 'outlined'} color={scraperUpdateSummary ? 'warning' : 'primary'} disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void deployDockerScrapers(true)}>
+                      {scraperUpdateSummary ? '更新镜像（有新版）' : '更新镜像'}
+                    </Button>
+                    {dockerAnyRunning && (
+                      <Button size="small" variant="outlined" color="success" disabled={dockerBusy} onClick={() => void syncLocalDockerPreset()}>
+                        同步地址与 Token
+                      </Button>
+                    )}
+                    <Button size="small" variant="outlined" color="warning" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('remove')}>移除容器</Button>
+                    {dockerStatus?.stackDir && (
+                      <Button size="small" variant="text" onClick={() => desktopPlatform.openDirectory(dockerStatus.stackDir).catch((reason: Error) => setNotice(reason.message))}>
+                        打开数据目录
+                      </Button>
+                    )}
+                  </>
+                )}
+                <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void importDockerScraperArchive()}>
+                  导入离线镜像 (.tar)
                 </Button>
-                {(dockerStatus.amaneRunning || dockerStatus.metaTubeRunning) && (
-                  <Button size="small" variant="outlined" color="success" disabled={dockerBusy} onClick={() => void syncLocalDockerPreset()}>
-                    同步地址与 Token
-                  </Button>
-                )}
-                <Button size="small" variant="outlined" color="warning" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('remove')}>移除容器</Button>
-                {dockerStatus.stackDir && (
-                  <Button size="small" variant="text" onClick={() => desktopPlatform.openDirectory(dockerStatus.stackDir).catch((reason: Error) => setNotice(reason.message))}>
-                    打开数据目录
-                  </Button>
-                )}
-              </>
-            )}
-            <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void importDockerScraperArchive()}>
-              导入离线镜像 (.tar)
-            </Button>
-          </Stack>
+              </Stack>
+            )
+          })()}
         </Stack>
       </SurfaceSection>
     )}
     {!capabilities.canManageLocalDockerScrapers && fnosScraper?.supported && (
       <SurfaceSection
-        title="一键部署 NAS 刮削服务（Amane + MetaTube）"
-        description="在 NAS 后台独立部署 Amane（多源刮削）与 MetaTube（备用刮削），与 LMM 主程序隔离，完成后自动回填地址与 Token。"
+        title="一键部署 NAS 同步服务（Amane + MetaTube）"
+        description="在 NAS 后台独立部署 Amane（多源同步）与 MetaTube（备用同步），与 LMM 主程序隔离，完成后自动回填地址与 Token。"
         action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={fnosScraperBusy} onClick={() => refreshFnosScrapers(true)}>{fnosScraperBusy ? '刷新中…' : '刷新状态'}</Button>}
       >
         <Stack spacing={1.5}>
@@ -2019,7 +2047,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             <Stack spacing={0.5}>
               <LinearProgress/>
               <Typography variant="caption" color="primary.main">
-                {fnosScraper.message || '正在后台部署 NAS 刮削器（首次拉取镜像视网络约需 30～120 秒），页面会自动刷新进度…'}
+                {fnosScraper.message || '正在后台部署 NAS 同步服务（首次拉取镜像视网络约需 30～120 秒），页面会自动刷新进度…'}
               </Typography>
             </Stack>
           )}
@@ -2027,45 +2055,77 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
           {fnosScraper.message && !fnosScraperError && fnosScraper.state !== 'queued' && fnosScraper.state !== 'running' && (
             <Typography variant="body2" color="text.secondary">{fnosScraper.message}</Typography>
           )}
-          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-            <Button
-              size="small"
-              variant="contained"
-              disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'}
-              onClick={() => void triggerFnosScraperAction('deploy')}
-            >
-              {fnosScraper.state === 'queued' || fnosScraper.state === 'running' ? '部署执行中…' : '一键部署并接入 NAS 刮削器'}
-            </Button>
-            {fnosScraper.composeExists && (
-              <>
-                <Button size="small" variant="outlined" disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'} onClick={() => void triggerFnosScraperAction('start')}>启动</Button>
-                <Button size="small" variant="outlined" disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'} onClick={() => void triggerFnosScraperAction('stop')}>停止</Button>
-                <Button size="small" variant="outlined" disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'} onClick={() => void triggerFnosScraperAction('restart')}>重启</Button>
-                <Button size="small" variant={scraperUpdateSummary ? 'contained' : 'outlined'} color={scraperUpdateSummary ? 'warning' : 'primary'} disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'} onClick={() => void triggerFnosScraperAction('pull')}>
-                  {scraperUpdateSummary ? '更新镜像（有新版）' : '更新镜像'}
-                </Button>
-                {(fnosScraper.amaneRunning || fnosScraper.metaTubeRunning) && (
-                  <Button size="small" variant="outlined" color="success" disabled={fnosScraperBusy} onClick={() => void applyFnosScraperPreset(fnosScraper)}>
-                    同步地址与 Token
+          {(() => {
+            const fnosActionRunning = fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'
+            const fnosDeployed = fnosScraper.composeExists
+            const fnosAnyRunning = fnosScraper.amaneRunning || fnosScraper.metaTubeRunning
+            const fnosAllRunning = fnosScraper.amaneRunning && fnosScraper.metaTubeRunning
+            const fnosPortAmane = Number.parseInt(fnosAmanePort, 10) || 18086
+            const fnosPortMeta = Number.parseInt(fnosMetaTubePort, 10) || 8080
+            const fnosConfigDirty = fnosDeployed && (
+              (fnosScraper.amanePort >= 1024 && fnosPortAmane !== fnosScraper.amanePort)
+              || (fnosScraper.metaTubePort >= 1024 && fnosPortMeta !== fnosScraper.metaTubePort)
+              || fnosProxyUrl.trim() !== (fnosScraper.configuredProxy || '').trim()
+            )
+            return (
+              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                {(!fnosDeployed || fnosConfigDirty) && (
+                  <Button
+                    size="small"
+                    variant="contained"
+                    disabled={fnosActionRunning}
+                    onClick={() => void triggerFnosScraperAction('deploy')}
+                  >
+                    {fnosScraper.state === 'queued' || fnosScraper.state === 'running'
+                      ? '部署执行中…'
+                      : (fnosDeployed ? '应用配置并重新部署' : '一键部署并接入 NAS 同步服务')}
                   </Button>
                 )}
-                <Button size="small" variant="outlined" color="warning" disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'} onClick={() => void triggerFnosScraperAction('remove')}>移除容器</Button>
-              </>
-            )}
-          </Stack>
+                {fnosDeployed && (
+                  <>
+                    {!fnosAllRunning && (
+                      <Button
+                        size="small"
+                        variant={fnosConfigDirty ? 'outlined' : 'contained'}
+                        disabled={fnosActionRunning}
+                        onClick={() => void triggerFnosScraperAction('start')}
+                      >
+                        启动
+                      </Button>
+                    )}
+                    {fnosAnyRunning && (
+                      <Button size="small" variant="outlined" disabled={fnosActionRunning} onClick={() => void triggerFnosScraperAction('stop')}>停止</Button>
+                    )}
+                    {fnosAnyRunning && (
+                      <Button size="small" variant="outlined" disabled={fnosActionRunning} onClick={() => void triggerFnosScraperAction('restart')}>重启</Button>
+                    )}
+                    <Button size="small" variant={scraperUpdateSummary ? 'contained' : 'outlined'} color={scraperUpdateSummary ? 'warning' : 'primary'} disabled={fnosActionRunning} onClick={() => void triggerFnosScraperAction('pull')}>
+                      {scraperUpdateSummary ? '更新镜像（有新版）' : '更新镜像'}
+                    </Button>
+                    {fnosAnyRunning && (
+                      <Button size="small" variant="outlined" color="success" disabled={fnosScraperBusy} onClick={() => void applyFnosScraperPreset(fnosScraper)}>
+                        同步地址与 Token
+                      </Button>
+                    )}
+                    <Button size="small" variant="outlined" color="warning" disabled={fnosActionRunning} onClick={() => void triggerFnosScraperAction('remove')}>移除容器</Button>
+                  </>
+                )}
+              </Stack>
+            )
+          })()}
         </Stack>
       </SurfaceSection>
     )}
     {!capabilities.canManageLocalDockerScrapers && fnosScraper !== undefined && !fnosScraper.supported && (
       <SurfaceSection
-        title="NAS 独立部署刮削服务模板（Amane + MetaTube）"
+        title="NAS 独立部署同步服务模板（Amane + MetaTube）"
         description="如果你使用群晖 / 绿联 / 威联通等通用 NAS，或希望手工管理容器，可按下方模板在 Docker Compose 新建独立项目 `lmm-scraper`。"
       >
         <Stack spacing={1.5}>
           <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: 'action.hover' }}>
             <Typography variant="caption" color="text.secondary" component="div">
               • <strong>推荐项目名称：</strong>`lmm-scraper`（与 LMM 主程序完全独立，互不影响）。<br/>
-              • <strong>Amane（默认端口 18086）</strong>：多源增强刮削 · <strong>MetaTube（默认端口 8080）</strong>：备用刮削源。
+              • <strong>Amane（默认端口 18086）</strong>：多源增强同步 · <strong>MetaTube（默认端口 8080）</strong>：备用同步源。
             </Typography>
           </Paper>
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(3, minmax(0, 1fr))' }, gap: 1 }}>
@@ -2127,9 +2187,20 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
         </Stack>
       </SurfaceSection>
     )}
-    <SurfaceSection title="外部同步服务" description="Amane / MetaTube 支持上方一键部署自动接入；JavBus 为内置直连来源，连接检测按需触发。" action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshScraperVersions(true); refreshDiagnostics() }}>{diagnosticsBusy ? '检测中…' : '检测全部来源'}</Button>}>
+    <SurfaceSection
+      title="外部同步服务"
+      description="Amane / MetaTube 支持上方一键部署自动接入；JavBus 为内置直连来源，连接检测按需触发。"
+      action={
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+          <Button size="small" variant="outlined" onClick={() => setCookieDialogOpen(true)}>
+            {allCookieConfiguredCount > 0 ? `站点 Cookie (${allCookieConfiguredCount}/5)` : '站点 Cookie'}
+          </Button>
+          <Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshScraperVersions(true); refreshDiagnostics() }}>{diagnosticsBusy ? '检测中…' : '检测全部来源'}</Button>
+        </Stack>
+      }
+    >
       <Stack spacing={1}>
-        <PluginRow title="Amane 增强同步" description="多源影片元数据、演员和图片资料补充。" status={amaneStatusLabel} tone={amaneStatusTone} versionBadge={renderVersionBadge(scraperVersions?.amane)} enabled={amane.enabled} onEnabledChange={enabled => setAmane({ ...amane, enabled })} expanded={expandedPlugin === 'amane'} onToggle={() => setExpandedPlugin(expandedPlugin === 'amane' ? '' : 'amane')} onSave={saveAmaneDialog} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshScraperVersions(true); refreshDiagnostics() }}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('Amane', bridge.testAmane(amane))}>测试同步</Button></>}>
+        <PluginRow title="Amane 增强同步" description="多源影片元数据、演员和图片资料补充。" status={amaneStatusLabel} tone={amaneStatusTone} versionBadge={renderVersionBadge(scraperVersions?.amane)} enabled={amane.enabled} onEnabledChange={enabled => setAmane({ ...amane, enabled })} expanded={expandedPlugin === 'amane'} onToggle={() => setExpandedPlugin(expandedPlugin === 'amane' ? '' : 'amane')} onSave={saveAmaneDialog} actions={<Button size="small" variant="outlined" onClick={() => updateTestResult('Amane', bridge.testAmane(amane))}>测试同步</Button>}>
           <TextField size="small" fullWidth label="Amane 服务地址" placeholder="http://127.0.0.1:18086/" value={amane.baseUrl} onChange={event => setAmane({ ...amane, baseUrl: event.target.value })}/>
           <TextField
             size="small"
@@ -2175,195 +2246,19 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
               },
             }}
           />
-          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
-            <Stack spacing={1.1}>
-              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-                <Box>
-                  <Typography variant="body2" sx={{ fontWeight: 700 }}>站点 Cookie（自动同步到 Amane）</Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    直接粘贴浏览器请求头中的 Cookie 整行（如 key1=val1; key2=val2），可先测试有效性，点击保存或立即同步后自动写入 Amane。
-                  </Typography>
-                  {amaneCookieProxySummary && (
-                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-                      最近检测通道：{amaneCookieProxySummary}
-                    </Typography>
-                  )}
-                </Box>
-                <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    startIcon={<FactCheckRoundedIcon/>}
-                    disabled={Boolean(amaneCookieTestBusy.all) || amaneCookieSyncBusy}
-                    onClick={() => void testAmaneCookiesNow()}
-                  >
-                    {amaneCookieTestBusy.all ? '测试中…' : '测试站点 Cookie'}
-                  </Button>
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    startIcon={<PublishedWithChangesRoundedIcon/>}
-                    disabled={amaneCookieSyncBusy || !amane.enabled || !amane.baseUrl.trim() || !amane.apiToken.trim()}
-                    onClick={() => void syncAmaneCookiesNow()}
-                  >
-                    {amaneCookieSyncBusy ? '同步中…' : '立即同步 Cookie 到 Amane'}
-                  </Button>
-                </Stack>
-              </Stack>
-              <Stack spacing={0.5}>
-                <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-                  <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-                    <Typography variant="caption" sx={{ fontWeight: 700 }}>JavDB Cookie（FC2 与绝版老片核心）</Typography>
-                    {amaneRemoteCookieStatus?.reachable && amaneRemoteCookieStatus.javDb && (
-                      <Chip size="small" color="success" variant="outlined" label="Amane 已配置" sx={{ height: 20, fontSize: '0.7rem' }}/>
-                    )}
-                    {amaneCookieTestResults.javdb && (
-                      <Chip
-                        size="small"
-                        color={cookieTestStatusMeta(amaneCookieTestResults.javdb.status).color}
-                        variant="outlined"
-                        label={cookieTestStatusMeta(amaneCookieTestResults.javdb.status).label}
-                        sx={{ height: 20, fontSize: '0.7rem' }}
-                      />
-                    )}
-                  </Stack>
-                  <Button
-                    size="small"
-                    variant="text"
-                    disabled={Boolean(amaneCookieTestBusy.javdb) || Boolean(amaneCookieTestBusy.all) || (!amaneCookieDraft.javDb.trim() && !(amaneRemoteCookieStatus?.reachable && amaneRemoteCookieStatus.javDb))}
-                    onClick={() => void testAmaneCookiesNow('javdb')}
-                    sx={{ py: 0, minHeight: 22, minWidth: 'auto', px: 0.75 }}
-                  >
-                    {amaneCookieTestBusy.javdb ? '测试中…' : '测试'}
-                  </Button>
-                </Stack>
-                <TextField
-                  size="small"
-                  fullWidth
-                  type={showAmaneCookies.javDb ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  placeholder="例如：_jdb_session=xxx; over18=1（留空保存不覆盖已有值）"
-                  value={amaneCookieDraft.javDb}
-                  onChange={event => updateAmaneCookieField('javDb', event.target.value)}
-                  slotProps={{
-                    input: {
-                      endAdornment: (
-                        <InputAdornment position="end">
-                          <Tooltip title={showAmaneCookies.javDb ? '隐藏 Cookie' : '查看明文'}>
-                            <IconButton size="small" aria-label="显示或隐藏 JavDB Cookie" onClick={() => setShowAmaneCookies(s => ({ ...s, javDb: !s.javDb }))}>
-                              {showAmaneCookies.javDb ? <VisibilityOffRoundedIcon fontSize="small"/> : <VisibilityRoundedIcon fontSize="small"/>}
-                            </IconButton>
-                          </Tooltip>
-                          {amaneCookieDraft.javDb && (
-                            <Button size="small" color="warning" sx={{ minWidth: 'auto', px: 0.75 }} onClick={() => updateAmaneCookieField('javDb', '')}>
-                              清空
-                            </Button>
-                          )}
-                        </InputAdornment>
-                      ),
-                    },
-                  }}
-                />
-                {amaneCookieTestResults.javdb && (
-                  <Typography variant="caption" color={amaneCookieTestResults.javdb.status === 'valid' ? 'success.main' : 'text.secondary'}>
-                    {amaneCookieTestResults.javdb.message}{amaneCookieTestResults.javdb.elapsedMs > 0 ? ` (${amaneCookieTestResults.javdb.elapsedMs}ms)` : ''}
-                  </Typography>
-                )}
-              </Stack>
-              <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-                <Button
-                  size="small"
-                  color="inherit"
-                  onClick={() => setAmaneMoreCookiesOpen(open => !open)}
-                  endIcon={<ExpandMoreRoundedIcon sx={{ transform: amaneMoreCookiesOpen ? 'rotate(180deg)' : 'none', transition: 'transform 150ms ease' }}/>}
-                  sx={{ px: 0.5 }}
-                >
-                  更多站点 Cookie（JavBus / JavLibrary / DMM / FC2）
-                </Button>
-                {extraCookieConfiguredCount > 0 && (
-                  <Chip size="small" variant="outlined" label={`已配置 ${extraCookieConfiguredCount}/4`} sx={{ height: 20, fontSize: '0.7rem' }}/>
-                )}
-              </Stack>
-              <Collapse in={amaneMoreCookiesOpen} unmountOnExit={false}>
-                <Stack spacing={1} sx={{ pt: 0.5 }}>
-                  {([
-                    { key: 'javBus', apiKey: 'javbus', label: 'JavBus Cookie', remoteKey: 'javBus' },
-                    { key: 'javLibrary', apiKey: 'javlibrary', label: 'JavLibrary Cookie', remoteKey: 'javLibrary' },
-                    { key: 'dmm', apiKey: 'dmm', label: 'DMM Cookie', remoteKey: 'dmm' },
-                    { key: 'fc2', apiKey: 'fc2', label: 'FC2 Cookie', remoteKey: 'fc2' },
-                  ] as const).map(site => {
-                    const siteResult = amaneCookieTestResults[site.apiKey]
-                    const canTestSite = Boolean(amaneCookieDraft[site.key].trim()) || Boolean(amaneRemoteCookieStatus?.reachable && amaneRemoteCookieStatus[site.remoteKey])
-                    return (
-                    <Stack key={site.key} spacing={0.4}>
-                      <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-                        <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-                          <Typography variant="caption" sx={{ fontWeight: 700 }}>{site.label}</Typography>
-                          {amaneRemoteCookieStatus?.reachable && amaneRemoteCookieStatus[site.remoteKey] && (
-                            <Chip size="small" color="success" variant="outlined" label="Amane 已配置" sx={{ height: 20, fontSize: '0.7rem' }}/>
-                          )}
-                          {siteResult && (
-                            <Chip
-                              size="small"
-                              color={cookieTestStatusMeta(siteResult.status).color}
-                              variant="outlined"
-                              label={cookieTestStatusMeta(siteResult.status).label}
-                              sx={{ height: 20, fontSize: '0.7rem' }}
-                            />
-                          )}
-                        </Stack>
-                        <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-                          {site.key === 'javBus' && Boolean(javBus.cookie?.trim()) && (
-                            <Button size="small" variant="text" sx={{ py: 0, minHeight: 22 }} onClick={() => updateAmaneCookieField('javBus', javBus.cookie.trim())}>
-                              复用 JavBus 插件 Cookie
-                            </Button>
-                          )}
-                          <Button
-                            size="small"
-                            variant="text"
-                            disabled={Boolean(amaneCookieTestBusy[site.apiKey]) || Boolean(amaneCookieTestBusy.all) || !canTestSite}
-                            onClick={() => void testAmaneCookiesNow(site.apiKey)}
-                            sx={{ py: 0, minHeight: 22, minWidth: 'auto', px: 0.75 }}
-                          >
-                            {amaneCookieTestBusy[site.apiKey] ? '测试中…' : '测试'}
-                          </Button>
-                        </Stack>
-                      </Stack>
-                      <TextField
-                        size="small"
-                        fullWidth
-                        type={showAmaneCookies[site.key] ? 'text' : 'password'}
-                        autoComplete="new-password"
-                        placeholder="key1=val1; key2=val2"
-                        value={amaneCookieDraft[site.key]}
-                        onChange={event => updateAmaneCookieField(site.key, event.target.value)}
-                        slotProps={{
-                          input: {
-                            endAdornment: (
-                              <InputAdornment position="end">
-                                <IconButton size="small" aria-label={`显示或隐藏 ${site.label}`} onClick={() => setShowAmaneCookies(s => ({ ...s, [site.key]: !s[site.key] }))}>
-                                  {showAmaneCookies[site.key] ? <VisibilityOffRoundedIcon fontSize="small"/> : <VisibilityRoundedIcon fontSize="small"/>}
-                                </IconButton>
-                                {amaneCookieDraft[site.key] && (
-                                  <Button size="small" color="warning" sx={{ minWidth: 'auto', px: 0.75 }} onClick={() => updateAmaneCookieField(site.key, '')}>
-                                    清空
-                                  </Button>
-                                )}
-                              </InputAdornment>
-                            ),
-                          },
-                        }}
-                      />
-                      {siteResult && (
-                        <Typography variant="caption" color={siteResult.status === 'valid' ? 'success.main' : 'text.secondary'}>
-                          {siteResult.message}{siteResult.elapsedMs > 0 ? ` (${siteResult.elapsedMs}ms)` : ''}
-                        </Typography>
-                      )}
-                    </Stack>
-                    )
-                  })}
-                </Stack>
-              </Collapse>
+          <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: 'action.hover' }}>
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+              <Box>
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>站点 Cookie（自动同步到 Amane）</Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {allCookieConfiguredCount > 0
+                    ? `已配置 ${allCookieConfiguredCount}/5 个站点 Cookie（JavDB / JavBus / JavLibrary / DMM / FC2）。`
+                    : '支持集中配置 JavDB / JavBus / JavLibrary / DMM / FC2 Cookie，一键测试并同步到 Amane。'}
+                </Typography>
+              </Box>
+              <Button size="small" variant="outlined" onClick={() => setCookieDialogOpen(true)}>
+                打开站点 Cookie 设置
+              </Button>
             </Stack>
           </Paper>
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
@@ -2373,14 +2268,13 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             <Button size="small" variant="text" onClick={() => openExternalLink('https://github.com/sqzw-x/amane')}>打开 Amane 项目页</Button>
           </Stack>
         </PluginRow>
-        <PluginRow title="MetaTube 同步服务" description="备用同步服务：影片搜索、演员、标签、封面和图片。" status={statusFor('MetaTube', Boolean(metaTube.baseUrl.trim()))} tone={statusTone(statusFor('MetaTube', Boolean(metaTube.baseUrl.trim())))} versionBadge={renderVersionBadge(scraperVersions?.metaTube)} enabled={metaTube.enabled} onEnabledChange={enabled => setMetaTube({ ...metaTube, enabled })} expanded={expandedPlugin === 'metatube'} onToggle={() => setExpandedPlugin(expandedPlugin === 'metatube' ? '' : 'metatube')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { refreshScraperVersions(true); refreshDiagnostics() }}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('MetaTube', bridge.testMetaTube(metaTube))}>测试同步</Button></>}>
+        <PluginRow title="MetaTube 同步服务" description="备用同步服务：影片搜索、演员、标签、封面和图片。" status={statusFor('MetaTube', Boolean(metaTube.baseUrl.trim()))} tone={statusTone(statusFor('MetaTube', Boolean(metaTube.baseUrl.trim())))} versionBadge={renderVersionBadge(scraperVersions?.metaTube)} enabled={metaTube.enabled} onEnabledChange={enabled => setMetaTube({ ...metaTube, enabled })} expanded={expandedPlugin === 'metatube'} onToggle={() => setExpandedPlugin(expandedPlugin === 'metatube' ? '' : 'metatube')} onSave={onSave} actions={<Button size="small" variant="outlined" onClick={() => updateTestResult('MetaTube', bridge.testMetaTube(metaTube))}>测试同步</Button>}>
           <TextField size="small" fullWidth label="服务地址" placeholder="http://127.0.0.1:8080/" helperText="一键部署会自动填入；如需手工部署或查看端口说明，请参考安装与配置指南。" value={metaTube.baseUrl} onChange={event => setMetaTube({ ...metaTube, baseUrl: event.target.value })}/>
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
             <Button size="small" variant="text" onClick={() => openExternalLink('https://github.com/metatube-community/metatube-sdk-go')}>打开 MetaTube 项目页</Button>
-            <Button size="small" variant="outlined" disabled={!metaTube.baseUrl.trim()} onClick={() => openExternalLink(metaTube.baseUrl)}>打开服务</Button>
           </Stack>
         </PluginRow>
-        <PluginRow title="JavBus 在线数据源" description="影片标题、导演、系列、标签及封面补充。" status={statusFor('JavBus', Boolean((javBus.baseUrl || 'https://www.javbus.com/').trim()))} tone={statusTone(statusFor('JavBus', Boolean((javBus.baseUrl || 'https://www.javbus.com/').trim())))} enabled={javBus.enabled} onEnabledChange={enabled => setJavBus({ ...javBus, enabled })} expanded={expandedPlugin === 'javbus'} onToggle={() => setExpandedPlugin(expandedPlugin === 'javbus' ? '' : 'javbus')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={refreshDiagnostics}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('JavBus', bridge.testJavBus(javBus))}>测试搜索</Button></>}>
+        <PluginRow title="JavBus 在线数据源" description="影片标题、导演、系列、标签及封面补充。" status={statusFor('JavBus', Boolean((javBus.baseUrl || 'https://www.javbus.com/').trim()))} tone={statusTone(statusFor('JavBus', Boolean((javBus.baseUrl || 'https://www.javbus.com/').trim())))} enabled={javBus.enabled} onEnabledChange={enabled => setJavBus({ ...javBus, enabled })} expanded={expandedPlugin === 'javbus'} onToggle={() => setExpandedPlugin(expandedPlugin === 'javbus' ? '' : 'javbus')} onSave={onSave} actions={<Button size="small" variant="outlined" onClick={() => updateTestResult('JavBus', bridge.testJavBus(javBus))}>测试搜索</Button>}>
           <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
             <Typography variant="caption" color="text.secondary" component="div">
               内置直连来源，无需额外下载服务或放入插件目录。如国内直连超时，请在下方「来源网络」配置 HTTP 代理；若遇镜像访问或 Cloudflare 验证，可在此补充镜像域名或浏览器 Cookie。
@@ -2445,6 +2339,146 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
         </PluginRow>
       </Stack>
     </SurfaceSection>
+    <Dialog open={cookieDialogOpen} onClose={() => setCookieDialogOpen(false)} fullWidth maxWidth="md">
+      <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', pr: 1.5 }}>
+        <Box component="span">站点 Cookie 设置（自动同步到 Amane）</Box>
+        <IconButton size="small" aria-label="关闭站点 Cookie 弹窗" onClick={() => setCookieDialogOpen(false)}>
+          <CloseRoundedIcon fontSize="small"/>
+        </IconButton>
+      </DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={1.75}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+            <Box sx={{ flex: 1, minWidth: 260 }}>
+              <Typography variant="body2" color="text.secondary">
+                直接粘贴浏览器请求头中的 Cookie 整行（如 key1=val1; key2=val2），可先测试有效性，点击「保存并同步」后自动写入 Amane（留空保存不会覆盖 Amane 已有值）。
+              </Typography>
+              {amaneCookieProxySummary && (
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
+                  最近检测通道：{amaneCookieProxySummary}
+                </Typography>
+              )}
+            </Box>
+            <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<FactCheckRoundedIcon/>}
+                disabled={Boolean(amaneCookieTestBusy.all) || amaneCookieSyncBusy}
+                onClick={() => void testAmaneCookiesNow()}
+              >
+                {amaneCookieTestBusy.all ? '测试中…' : '测试全部 Cookie'}
+              </Button>
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<PublishedWithChangesRoundedIcon/>}
+                disabled={amaneCookieSyncBusy || !amane.enabled || !amane.baseUrl.trim() || !amane.apiToken.trim()}
+                onClick={() => void syncAmaneCookiesNow()}
+              >
+                {amaneCookieSyncBusy ? '同步中…' : '立即同步 Cookie 到 Amane'}
+              </Button>
+            </Stack>
+          </Stack>
+          <Stack spacing={1.25}>
+            {([
+              { key: 'javDb', apiKey: 'javdb', label: 'JavDB Cookie（FC2 与绝版老片核心）', remoteKey: 'javDb', placeholder: '例如：_jdb_session=xxx; over18=1' },
+              { key: 'javBus', apiKey: 'javbus', label: 'JavBus Cookie', remoteKey: 'javBus', placeholder: 'key1=val1; key2=val2' },
+              { key: 'javLibrary', apiKey: 'javlibrary', label: 'JavLibrary Cookie', remoteKey: 'javLibrary', placeholder: 'key1=val1; key2=val2' },
+              { key: 'dmm', apiKey: 'dmm', label: 'DMM Cookie', remoteKey: 'dmm', placeholder: 'key1=val1; key2=val2' },
+              { key: 'fc2', apiKey: 'fc2', label: 'FC2 Cookie', remoteKey: 'fc2', placeholder: 'key1=val1; key2=val2' },
+            ] as const).map(site => {
+              const siteResult = amaneCookieTestResults[site.apiKey]
+              const canTestSite = Boolean(amaneCookieDraft[site.key].trim()) || Boolean(amaneRemoteCookieStatus?.reachable && amaneRemoteCookieStatus[site.remoteKey])
+              return (
+                <Paper key={site.key} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
+                  <Stack spacing={0.6}>
+                    <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                      <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                        <Typography variant="body2" sx={{ fontWeight: 700 }}>{site.label}</Typography>
+                        {amaneRemoteCookieStatus?.reachable && amaneRemoteCookieStatus[site.remoteKey] && (
+                          <Chip size="small" color="success" variant="outlined" label="Amane 已配置" sx={{ height: 20, fontSize: '0.7rem' }}/>
+                        )}
+                        {siteResult && (
+                          <Chip
+                            size="small"
+                            color={cookieTestStatusMeta(siteResult.status).color}
+                            variant="outlined"
+                            label={cookieTestStatusMeta(siteResult.status).label}
+                            sx={{ height: 20, fontSize: '0.7rem' }}
+                          />
+                        )}
+                      </Stack>
+                      <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+                        {site.key === 'javBus' && Boolean(javBus.cookie?.trim()) && (
+                          <Button size="small" variant="text" sx={{ py: 0, minHeight: 22 }} onClick={() => updateAmaneCookieField('javBus', javBus.cookie.trim())}>
+                            复用 JavBus 插件 Cookie
+                          </Button>
+                        )}
+                        <Button
+                          size="small"
+                          variant="text"
+                          disabled={Boolean(amaneCookieTestBusy[site.apiKey]) || Boolean(amaneCookieTestBusy.all) || !canTestSite}
+                          onClick={() => void testAmaneCookiesNow(site.apiKey)}
+                          sx={{ py: 0, minHeight: 22, minWidth: 'auto', px: 0.75 }}
+                        >
+                          {amaneCookieTestBusy[site.apiKey] ? '测试中…' : '测试'}
+                        </Button>
+                      </Stack>
+                    </Stack>
+                    <TextField
+                      size="small"
+                      fullWidth
+                      type={showAmaneCookies[site.key] ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      placeholder={site.placeholder}
+                      value={amaneCookieDraft[site.key]}
+                      onChange={event => updateAmaneCookieField(site.key, event.target.value)}
+                      slotProps={{
+                        input: {
+                          endAdornment: (
+                            <InputAdornment position="end">
+                              <Tooltip title={showAmaneCookies[site.key] ? '隐藏 Cookie' : '查看明文'}>
+                                <IconButton size="small" aria-label={`显示或隐藏 ${site.label}`} onClick={() => setShowAmaneCookies(s => ({ ...s, [site.key]: !s[site.key] }))}>
+                                  {showAmaneCookies[site.key] ? <VisibilityOffRoundedIcon fontSize="small"/> : <VisibilityRoundedIcon fontSize="small"/>}
+                                </IconButton>
+                              </Tooltip>
+                              {amaneCookieDraft[site.key] && (
+                                <Button size="small" color="warning" sx={{ minWidth: 'auto', px: 0.75 }} onClick={() => updateAmaneCookieField(site.key, '')}>
+                                  清空
+                                </Button>
+                              )}
+                            </InputAdornment>
+                          ),
+                        },
+                      }}
+                    />
+                    {siteResult && (
+                      <Typography variant="caption" color={siteResult.status === 'valid' ? 'success.main' : 'text.secondary'}>
+                        {siteResult.message}{siteResult.elapsedMs > 0 ? ` (${siteResult.elapsedMs}ms)` : ''}
+                      </Typography>
+                    )}
+                  </Stack>
+                </Paper>
+              )
+            })}
+          </Stack>
+        </Stack>
+      </DialogContent>
+      <DialogActions sx={{ px: 2.5, py: 1.5 }}>
+        <Button onClick={() => setCookieDialogOpen(false)}>关闭</Button>
+        <Button
+          variant="contained"
+          onClick={() => {
+            void saveAmaneDialog().then((saved) => {
+              if (saved) setCookieDialogOpen(false)
+            })
+          }}
+        >
+          保存并同步
+        </Button>
+      </DialogActions>
+    </Dialog>
     <SurfaceSection title="来源网络" description="代理和 JavBus 镜像设置会在保存后用于同步。">
       <Stack spacing={1.5}>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '180px minmax(0,1fr)' }, gap: 1.5 }}>
@@ -2462,7 +2496,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
               • 代理工具独立运行在软件外部，无需放进 LMM 目录；此处仅支持 `http://` 或 `https://` 协议地址（不支持 `socks5://`）。<br/>
               • Windows 本机使用：开启代理软件的系统代理后选「系统代理」，或选「手动代理」填本机 HTTP 端口（例如 `http://127.0.0.1:7890`）。<br/>
               • NAS / Docker 使用：请开放代理容器的局域网 HTTP 端口并选「手动代理」，填 `http://&lt;NAS_IP&gt;:&lt;端口&gt;`（例如 `http://192.168.1.50:7890`）。<br/>
-              • 代理仅用于外网刮削与图片下载；局域网服务（`127.0.0.1`、`localhost`、`192.168.x.x`、`10.x.x.x` 等，如局域网部署的 Amane / MetaTube）会自动直连，不会被代理误转发。
+              • 代理仅用于外网同步与图片下载；局域网服务（`127.0.0.1`、`localhost`、`192.168.x.x`、`10.x.x.x` 等，如局域网部署的 Amane / MetaTube）会自动直连，不会被代理误转发。
             </Typography>
           </Stack>
         </Paper>
@@ -2491,7 +2525,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
         {(ffmpegLoaded || Boolean(ffmpegError)) && !ffmpeg?.found && (
           <Alert severity={ffmpegSettings?.enabled ? 'warning' : 'info'}>
             <Typography variant="body2" sx={{ fontWeight: 700, mb: 0.5 }}>
-              {ffmpegError || ffmpeg?.message || '未检测到 FFmpeg。视频自动截图、缩略图和预览图功能已默认关闭（不影响媒体库扫描、播放与刮削）。'}
+              {ffmpegError || ffmpeg?.message || '未检测到 FFmpeg。视频自动截图、缩略图和预览图功能已默认关闭（不影响媒体库扫描、播放与同步）。'}
             </Typography>
             <Typography variant="caption" color="text.secondary" component="div">
               {(capabilities.isWeb || capabilities.isRemoteServer)

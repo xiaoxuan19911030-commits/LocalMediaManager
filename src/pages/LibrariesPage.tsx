@@ -2,13 +2,15 @@ import AddRoundedIcon from '@mui/icons-material/AddRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
+import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
 import FolderCopyRoundedIcon from '@mui/icons-material/FolderCopyRounded'
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import PlaylistAddRoundedIcon from '@mui/icons-material/PlaylistAddRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import StorageRoundedIcon from '@mui/icons-material/StorageRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
-import { Alert, Autocomplete, Box, Button, Card, CardContent, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, IconButton, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
+import { Alert, Autocomplete, Box, Button, ButtonBase, Card, CardContent, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, IconButton, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Stack, Switch, TextField, Tooltip, Typography } from '@mui/material'
+import { alpha } from '@mui/material/styles'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
@@ -179,16 +181,16 @@ export default function LibrariesPage() {
       const activeScan = activeScans.find(task => task.libraryId === library.id)
       return <Card key={library.id}><CardContent>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start', gap: { xs: 1, md: 2 }, mb: { xs: 1, md: 2 }, flexWrap: 'wrap' }}>
-          <Box sx={{ display: 'flex', gap: { xs: 1, md: 1.5 }, alignItems: 'center' }}><Box sx={{ width: { xs: 34, md: 46 }, height: { xs: 34, md: 46 }, flexShrink: 0, borderRadius: 2, bgcolor: 'action.hover', display: 'grid', placeItems: 'center' }}><StorageRoundedIcon color="primary" sx={{ fontSize: { xs: 20, md: 24 } }}/></Box><Box sx={{ minWidth: 0 }}><Typography variant="h6" sx={{ fontWeight: { xs: 750, md: 800 } }}>{library.name}</Typography><Typography variant="body2" color="text.secondary">{library.libraryType === 'Standard' ? '标准影片库' : library.libraryType === 'Folder' ? '文件夹媒体库' : '普通媒体库'} · {sourceLabel} · {library.description || '媒体库'} · {library.movieCount} 部影片</Typography></Box></Box>
+          <Box sx={{ display: 'flex', gap: { xs: 1, md: 1.5 }, alignItems: 'center' }}><Box sx={{ width: { xs: 34, md: 46 }, height: { xs: 34, md: 46 }, flexShrink: 0, borderRadius: 2, bgcolor: 'action.hover', display: 'grid', placeItems: 'center' }}><StorageRoundedIcon color="primary" sx={{ fontSize: { xs: 20, md: 24 } }}/></Box><Box sx={{ minWidth: 0 }}><Typography variant="h6" sx={{ fontWeight: { xs: 750, md: 800 } }}>{library.name}</Typography><Typography variant="body2" color="text.secondary">{library.libraryType === 'Standard' ? '标准影片库' : library.libraryType === 'Imported' ? '只读资料库' : library.libraryType === 'Folder' ? '文件夹媒体库' : '普通媒体库'} · {sourceLabel} · {library.description || '媒体库'} · {library.movieCount} 部影片</Typography></Box></Box>
           <Stack direction="row" spacing={{ xs: 0.65, md: 1 }} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
             <StatusBadge tone={library.enabled ? 'success' : 'neutral'} label={library.enabled ? '已启用' : '已停用'}/>
             <StatusBadge tone={online ? 'success' : 'warning'} label={online ? '在线' : '离线'}/>
             <Button size="small" variant="outlined" onClick={() => navigate(`/media?libraryId=${library.id}&libraryName=${encodeURIComponent(library.name)}`)}>查看影片</Button>
             {!isMobile && library.libraryType !== 'Folder' && (
-              <Tooltip title="只读导入原目录中的 MDCX / Emby NFO 与海报/背景图（不改源目录）">
+              <Tooltip title={library.libraryType === 'Imported' ? '重新只读扫描原目录中的 .nfo 与图片并安全复制到本软件存储（原影片不复制移动）' : '只读导入原目录中的 MDCX / Emby NFO 与海报/背景图（不改源目录）'}>
                 <span>
                   <Button size="small" variant="outlined" startIcon={<FolderCopyRoundedIcon/>} disabled={!library.enabled || busy} onClick={() => setSidecarLibrary({ id: library.id, name: library.name })}>
-                    导入资料
+                    {library.libraryType === 'Imported' ? '刷新本地资料' : '导入资料'}
                   </Button>
                 </span>
               </Tooltip>
@@ -256,7 +258,7 @@ export default function LibrariesPage() {
         ...(cardMenu.library.libraryType !== 'Folder' ? [
           <MenuItem key="import-sidecar" disabled={!cardMenu.library.enabled || busy} onClick={() => { const lib = cardMenu.library; setCardMenu(undefined); setSidecarLibrary({ id: lib.id, name: lib.name }) }}>
             <ListItemIcon sx={{ minWidth: 32 }}><FolderCopyRoundedIcon fontSize="small"/></ListItemIcon>
-            <ListItemText primary="导入资料"/>
+            <ListItemText primary={cardMenu.library.libraryType === 'Imported' ? '刷新本地资料' : '导入资料'}/>
           </MenuItem>,
         ] : []),
         <MenuItem key="purge-missing" disabled={(cardMenu.library.missingCount === 0 && (cardMenu.library.missingFileCount ?? cardMenu.library.missingCount) === 0) || busy} onClick={() => { const lib = cardMenu.library; setCardMenu(undefined); setPurgeMissingLibrary({ id: lib.id, name: lib.name }) }}>
@@ -309,6 +311,39 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, setEditor, upda
   const [authorizing, setAuthorizing] = useState(false)
   const [authProgress, setAuthProgress] = useState('')
   const [directoryPicker, setDirectoryPicker] = useState<{ index?: number; listing: MediaDirectoryListing }>()
+  const [moreOpen, setMoreOpen] = useState(false)
+  const editorOpen = Boolean(editor)
+  useEffect(() => {
+    setMoreOpen(false)
+  }, [editorOpen, editor?.id])
+  const libraryTypeOptions: Array<{
+    value: LibraryInput['libraryType']
+    title: string
+    badge?: string
+    subtitle: string
+  }> = [
+    {
+      value: 'Standard',
+      title: '标准影片库',
+      subtitle: '有番号影片（日韩、FC2）· 自动识别番号 · 在线同步资料 · 不移动原影片位置',
+    },
+    {
+      value: 'Imported',
+      title: '只读资料库',
+      badge: 'Emby / MDCX / Kodi',
+      subtitle: '只读扫描原目录 · 原影片不复制移动 · .nfo 与海报剧照复制到本软件存储 · 不自动同步',
+    },
+    {
+      value: 'Local',
+      title: '普通媒体库',
+      subtitle: '无番号单部视频 · 直接平铺浏览 · 自动截图 · 自定义标签与封面',
+    },
+    {
+      value: 'Folder',
+      title: '文件夹媒体库',
+      subtitle: '目录合集 · 逐集浏览 · 主播/主题/AI短剧、剧集 · 自动识别外挂字幕',
+    },
+  ]
   const folderPathsKey = editor ? editor.value.folders.map(folder => folder.path).join('\0') : ''
   const editorFoldersRef = useRef(editor?.value.folders)
   editorFoldersRef.current = editor?.value.folders
@@ -397,63 +432,187 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, setEditor, upda
   }
   return <>
   <Dialog open={Boolean(editor)} onClose={busy || authorizing ? undefined : () => setEditor(undefined)} fullWidth maxWidth="md">
-    <DialogTitle>{editor?.id ? '编辑媒体库' : '新建媒体库'}</DialogTitle>
+    <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1.5, pr: 2.5 }}>
+      <Box component="span" sx={{ fontWeight: 800 }}>{editor?.id ? '编辑媒体库' : '新建媒体库'}</Box>
+      {editor && (
+        <FormControlLabel
+          sx={{ mr: 0 }}
+          control={<Switch size="small" checked={editor.value.enabled} onChange={event => updateEditor({ enabled: event.target.checked })}/>}
+          label={<Typography variant="body2" sx={{ fontWeight: 600 }}>启用媒体库</Typography>}
+        />
+      )}
+    </DialogTitle>
     {editor && <DialogContent dividers><Stack spacing={2}>
       {editorError && <Alert severity="error">{editorError}</Alert>}
-      <TextField label="名称" value={editor.value.name} onChange={event => updateEditor({ name: event.target.value })} required fullWidth/>
-      <TextField
-        select
-        label="媒体库类型"
-        value={editor.value.libraryType}
-        onChange={event => updateEditor({ libraryType: event.target.value as LibraryInput['libraryType'] })}
-        required
-        fullWidth
-        helperText={editor.value.libraryType === 'Standard'
-          ? '适用于有标准番号的影片（如日韩番号、FC2 等）。自动识别番号并在线刮削标题、演员、系列、标签、海报（Poster/Fanart）与 NFO，支持按番号去重、智能重命名、资料补全与离线修复。'
-          : editor.value.libraryType === 'Folder'
-            ? '主要用于国产福利姬合集、按人物/主题分文件夹打包的成套资源。保留原目录层级逐级浏览，不识别番号也不在线刮削海报；支持自动截图、独立挑选影片墙/详情封面、收藏、标签与评分。'
-            : '适用于无标准番号、直接平铺浏览的散装视频（如国产单部、自拍、主播/网红或无番号单品）。不识别番号也不在线刮削海报，所有视频直接平铺在影片墙中；支持自动截图、独立挑选影片墙/详情封面、关联演员、标签、评分与无番号重命名。'}
-      >
-        <MenuItem value="Standard">标准影片库</MenuItem>
-        <MenuItem value="Local">普通媒体库</MenuItem>
-        <MenuItem value="Folder">文件夹媒体库</MenuItem>
-      </TextField>
-      <TextField select label="来源类型" value={editor.value.sourceType} onChange={event => updateEditor({ sourceType: event.target.value as LibraryInput['sourceType'] })} required fullWidth>
-        <MenuItem value="LocalStorage">{webClient ? 'NAS 本地' : '本机本地'}</MenuItem>
-        <MenuItem value="RemoteMount">远程挂载</MenuItem>
-      </TextField>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1.85fr) minmax(0, 1fr)' }, gap: 1.5 }}>
+        <TextField size="small" label="名称" placeholder="例如：Emby 已整理影片" value={editor.value.name} onChange={event => updateEditor({ name: event.target.value })} required fullWidth/>
+        <TextField size="small" select label="来源类型" value={editor.value.sourceType} onChange={event => updateEditor({ sourceType: event.target.value as LibraryInput['sourceType'] })} required fullWidth>
+          <MenuItem value="LocalStorage">{webClient ? 'NAS 本地' : '本机本地'}</MenuItem>
+          <MenuItem value="RemoteMount">远程挂载</MenuItem>
+        </TextField>
+      </Box>
       {editor.value.sourceType === 'RemoteMount' && <Alert severity="warning">远程挂载不可访问时会自动标记为离线并跳过扫描，现有影片、评分、收藏、自定义标签和元数据不会删除。</Alert>}
-      <TextField label="说明" value={editor.value.description || ''} onChange={event => updateEditor({ description: event.target.value })} fullWidth/>
-      <FormControlLabel control={<Checkbox checked={editor.value.enabled} onChange={event => updateEditor({ enabled: event.target.checked })}/>} label="启用媒体库"/>
-      <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-        <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-          <Typography variant="h6">媒体文件夹</Typography>
-          {webClient && <HelpTip title="Web / NAS 模式会浏览容器中已挂载的 /media-roots 目录；fnOS 推荐在应用内点击「授权新媒体目录」一次性授权顶层媒体根目录（自动同步挂载，无需手动重启应用），标准 Docker 请在 Compose 中挂载到 /media-roots/<名称>。" />}
-        </Stack>
-        {canInAppAuthorize && (
-          <Button size="small" variant="outlined" disabled={authorizing} onClick={() => void authorizeFnosFolder(editor.value.folders.length === 1 && !editor.value.folders[0].path ? 0 : undefined)}>
-            {authorizing ? '授权挂载中…' : '应用内授权新目录'}
-          </Button>
+      <Stack spacing={1}>
+        <Typography variant="body2" sx={{ fontWeight: 700 }}>
+          媒体库类型 <Box component="span" sx={{ color: 'error.main' }}>*</Box>
+        </Typography>
+        <Box
+          role="radiogroup"
+          aria-label="媒体库类型"
+          sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1.25 }}
+        >
+          {libraryTypeOptions.map(option => {
+            const selected = editor.value.libraryType === option.value
+            return (
+              <ButtonBase
+                key={option.value}
+                role="radio"
+                aria-checked={selected}
+                onClick={() => updateEditor({ libraryType: option.value })}
+                sx={theme => ({
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'flex-start',
+                  textAlign: 'left',
+                  p: 1.5,
+                  borderRadius: 2,
+                  border: '1.5px solid',
+                  borderColor: selected ? theme.palette.primary.main : theme.palette.divider,
+                  bgcolor: selected ? alpha(theme.palette.primary.main, 0.08) : theme.palette.background.paper,
+                  transition: 'border-color 150ms ease, background-color 150ms ease',
+                  '&:hover': {
+                    borderColor: selected ? theme.palette.primary.main : theme.palette.text.secondary,
+                  },
+                })}
+              >
+                <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', mb: 0.5 }}>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 800, color: selected ? 'primary.main' : 'text.primary' }}>
+                    {option.title}
+                  </Typography>
+                  {option.badge && (
+                    <Chip
+                      size="small"
+                      label={option.badge}
+                      color={selected ? 'primary' : 'default'}
+                      variant="outlined"
+                      sx={{ height: 20, fontSize: '0.7rem', fontWeight: 600 }}
+                    />
+                  )}
+                </Stack>
+                <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.5 }}>
+                  {option.subtitle}
+                </Typography>
+              </ButtonBase>
+            )
+          })}
+        </Box>
+        {editor.value.libraryType === 'Imported' && (
+          <Alert severity="info">
+            仅只读扫描原目录，原影片不复制、不移动，绝不修改、重命名或删除原目录任何文件；不自动联网同步，匹配到的 .nfo（完整保留手工编辑内容）与海报/背景图/剧照会复制到本软件受控存储目录用于浏览与管理。
+          </Alert>
         )}
       </Stack>
-      {authorizing && (
-        <Stack spacing={0.5}>
-          <LinearProgress/>
-          <Typography variant="caption" color="primary.main">{authProgress || '正在自动同步挂载到容器…'}</Typography>
+      <Stack spacing={1}>
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+            <Typography variant="body2" sx={{ fontWeight: 700 }}>媒体文件夹</Typography>
+            {webClient && <HelpTip title="Web / NAS 模式会浏览容器中已挂载的 /media-roots 目录；fnOS 推荐在应用内点击「授权新媒体目录」一次性授权顶层媒体根目录（自动同步挂载，无需手动重启应用），标准 Docker 请在 Compose 中挂载到 /media-roots/<名称>。" />}
+          </Stack>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+            {canInAppAuthorize && (
+              <Button size="small" variant="outlined" disabled={authorizing} onClick={() => void authorizeFnosFolder(editor.value.folders.length === 1 && !editor.value.folders[0].path ? 0 : undefined)}>
+                {authorizing ? '授权挂载中…' : '应用内授权新目录'}
+              </Button>
+            )}
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<PlaylistAddRoundedIcon/>}
+              disabled={editor.value.folders.length >= maxSourceFolders}
+              onClick={() => void chooseFolder()}
+            >
+              添加目录 ({editor.value.folders.length}/{maxSourceFolders})
+            </Button>
+          </Stack>
         </Stack>
-      )}
-      {pickerError && <Alert severity="warning" action={canInAppAuthorize ? <Button size="small" color="inherit" disabled={authorizing} onClick={() => void authorizeFnosFolder(editor.value.folders.length === 1 && !editor.value.folders[0].path ? 0 : undefined)}>授权媒体目录</Button> : undefined}>{pickerError}</Alert>}
-      {editor.value.folders.map((folder, index) => <Card key={index} variant="outlined" sx={{ p: 2 }}><Stack spacing={1.5}>
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0,1fr) 150px auto' }, gap: 1.5 }}>
-          <TextField label="已选择" value={folderLabels[index] ?? (folder.path ? '正在读取位置…' : '尚未选择')} slotProps={{ input: { readOnly: true } }} required/>
-          <Button variant="outlined" onClick={() => void chooseFolder(index)}>{folder.path ? '更换文件夹' : '选择文件夹'}</Button>
-          <Tooltip title="删除来源"><span><IconButton aria-label="删除来源文件夹" color="error" disabled={editor.value.folders.length === 1} onClick={() => updateEditor({ folders: editor.value.folders.filter((_, folderIndex) => folderIndex !== index) })}><DeleteOutlineRoundedIcon/></IconButton></span></Tooltip>
-        </Box>
-        <Autocomplete multiple freeSolo options={[]} value={folder.excludePatterns} onChange={(_, value) => updateFolder(index, { excludePatterns: value })} renderInput={(params) => <TextField {...params} label="排除规则" helperText="例如 sample*、*.txt 或 trailers/*"/>}/>
-        <FormControlLabel control={<Checkbox checked={folder.includeSubfolders} onChange={event => updateFolder(index, { includeSubfolders: event.target.checked })}/>} label="包含子目录"/>
-      </Stack></Card>)}
-      <Button variant="outlined" startIcon={<PlaylistAddRoundedIcon/>} disabled={editor.value.folders.length >= maxSourceFolders} onClick={() => void chooseFolder()}>添加来源</Button>
-      {editor.value.folders.length >= maxSourceFolders && <Typography variant="caption" color="text.secondary">一个媒体库最多只能添加 3 个来源文件夹。</Typography>}
+        {authorizing && (
+          <Stack spacing={0.5}>
+            <LinearProgress/>
+            <Typography variant="caption" color="primary.main">{authProgress || '正在自动同步挂载到容器…'}</Typography>
+          </Stack>
+        )}
+        {pickerError && <Alert severity="warning" action={canInAppAuthorize ? <Button size="small" color="inherit" disabled={authorizing} onClick={() => void authorizeFnosFolder(editor.value.folders.length === 1 && !editor.value.folders[0].path ? 0 : undefined)}>授权媒体目录</Button> : undefined}>{pickerError}</Alert>}
+        {editor.value.folders.map((folder, index) => (
+          <Card key={index} variant="outlined" sx={{ px: 1.5, py: 1 }}>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25} sx={{ alignItems: { sm: 'center' } }}>
+              <Box sx={{ minWidth: 0, flex: 1 }}>
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                  位置 <Box component="span" sx={{ color: 'error.main' }}>*</Box>
+                </Typography>
+                <Typography
+                  variant="body2"
+                  color={folder.path ? 'text.primary' : 'text.secondary'}
+                  sx={{ fontWeight: folder.path ? 600 : 400, wordBreak: 'break-all' }}
+                >
+                  {folderLabels[index] ?? (folder.path ? '正在读取位置…' : '尚未选择')}
+                </Typography>
+              </Box>
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexShrink: 0, flexWrap: 'wrap' }}>
+                <Button size="small" variant="outlined" onClick={() => void chooseFolder(index)}>
+                  {folder.path ? '更换' : '选择文件夹'}
+                </Button>
+                <FormControlLabel
+                  sx={{ mr: 0 }}
+                  control={<Checkbox size="small" checked={folder.includeSubfolders} onChange={event => updateFolder(index, { includeSubfolders: event.target.checked })}/>}
+                  label={<Typography variant="body2">包含子目录</Typography>}
+                />
+                <Tooltip title="删除来源">
+                  <span>
+                    <IconButton size="small" aria-label="删除来源文件夹" color="error" disabled={editor.value.folders.length === 1} onClick={() => updateEditor({ folders: editor.value.folders.filter((_, folderIndex) => folderIndex !== index) })}>
+                      <DeleteOutlineRoundedIcon fontSize="small"/>
+                    </IconButton>
+                  </span>
+                </Tooltip>
+              </Stack>
+            </Stack>
+          </Card>
+        ))}
+        {editor.value.folders.length >= maxSourceFolders && <Typography variant="caption" color="text.secondary">一个媒体库最多只能添加 3 个来源文件夹。</Typography>}
+      </Stack>
+      <Box sx={{ borderTop: '1px solid', borderColor: 'divider', pt: 0.75 }}>
+        <Button
+          size="small"
+          color="inherit"
+          onClick={() => setMoreOpen(open => !open)}
+          endIcon={<ExpandMoreRoundedIcon sx={{ transform: moreOpen ? 'rotate(180deg)' : 'none', transition: 'transform 150ms ease' }}/>}
+          sx={{ px: 0.5, fontWeight: 600 }}
+        >
+          更多可选设置（备注说明 · 文件排除规则）
+        </Button>
+        <Collapse in={moreOpen} unmountOnExit={false}>
+          <Stack spacing={1.5} sx={{ pt: 1.5 }}>
+            <TextField size="small" label="说明" placeholder="例如：已用 MDCX / Emby 整理好的片库" value={editor.value.description || ''} onChange={event => updateEditor({ description: event.target.value })} fullWidth/>
+            {editor.value.folders.map((folder, index) => (
+              <Autocomplete
+                key={`exclude-${index}`}
+                multiple
+                freeSolo
+                size="small"
+                options={[]}
+                value={folder.excludePatterns}
+                onChange={(_, value) => updateFolder(index, { excludePatterns: value })}
+                renderInput={(params) => (
+                  <TextField
+                    {...params}
+                    label={editor.value.folders.length > 1 ? `排除规则（来源 ${index + 1}）` : '排除规则'}
+                    helperText="例如 sample*、*.txt 或 trailers/*"
+                  />
+                )}
+              />
+            ))}
+          </Stack>
+        </Collapse>
+      </Box>
     </Stack></DialogContent>}
     <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}><Button onClick={() => setEditor(undefined)} disabled={busy}>取消</Button><Button variant="contained" onClick={() => void save()} disabled={busy}>{busy ? '保存中…' : '保存'}</Button></DialogActions>
   </Dialog>

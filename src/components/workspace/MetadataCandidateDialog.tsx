@@ -332,7 +332,7 @@ export function MetadataCandidateDialog({
                 <MenuItem value="">全部搜索源 (MT+JB)</MenuItem>
                 <MenuItem value="MetaTube">仅 MetaTube</MenuItem>
                 <MenuItem value="JavBus">仅 JavBus</MenuItem>
-                <MenuItem value="Amane">仅 Amane（直刮）</MenuItem>
+                <MenuItem value="Amane">仅 Amane（直连同步）</MenuItem>
               </TextField>
               <Button
                 variant="contained"
@@ -392,13 +392,13 @@ export function MetadataCandidateDialog({
                     <Typography sx={{ fontFamily: 'monospace', fontWeight: 800 }}>
                       {cleanQuery || (initialCode || '').trim() || '未指定番号'}
                     </Typography>
-                    <Chip size="small" variant="outlined" label="Amane 异步直刮"/>
+                    <Chip size="small" variant="outlined" label="Amane 异步同步"/>
                     {amaneCodeWillChange && cleanQuery && (
                       <Chip size="small" color="warning" variant="outlined" label={`将修正：${initialCode} → ${cleanQuery}`}/>
                     )}
                   </Stack>
                   <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75 }}>
-                    Amane 为多源聚合异步刮削（支持 FC2 / 无码 / 有码 / 国产），确认番号后直接创建后台任务。
+                    Amane 为多源聚合异步同步（支持 FC2 / 无码 / 有码 / 国产），确认番号后直接创建后台任务。
                   </Typography>
                 </Box>
                 <Button
@@ -428,7 +428,7 @@ export function MetadataCandidateDialog({
                     ? 'JavBus 不收录 FC2；若已启用 Amane，可直接点击下方「直接用 Amane 按此番号同步」走 FC2 路由。'
                     : firstAlternativeSuggestion
                       ? `检测到可能的防和谐或文件名候选：点击下面按钮可直接试搜 ${firstAlternativeSuggestion.code}。`
-                      : '可以调整上方番号重试，或切换来源为「仅 Amane（直刮）」。'}
+                      : '可以调整上方番号重试，或切换来源为「仅 Amane（直连同步）」。'}
                 </Typography>
                 {firstAlternativeSuggestion && (
                   <Button

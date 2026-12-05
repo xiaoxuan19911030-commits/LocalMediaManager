@@ -706,7 +706,7 @@ export default function MovieDetailPage() {
   const [heroOverrideUrl, setHeroOverrideUrl] = useState<string>()
   const [screenshotContext, setScreenshotContext] = useState<{ asset: ImageAsset; x: number; y: number }>()
   const [mediaFileContext, setMediaFileContext] = useState<{ file: PlaybackFile; x: number; y: number }>()
-  const [displayConfirmation, setDisplayConfirmation] = useState<{ asset: ImageAsset; target: 'wall' | 'detail' | 'both' }>()
+  const [displayConfirmation, setDisplayConfirmation] = useState<{ asset: ImageAsset; target: 'wall' | 'detail' | 'both' | 'still' }>()
   const [numberDialog, setNumberDialog] = useState(false)
   const [manualNumber, setManualNumber] = useState('')
   const [recognitionOpen, setRecognitionOpen] = useState(false)
@@ -1179,6 +1179,7 @@ export default function MovieDetailPage() {
   const metadataComplete = (matcher: (value: string) => boolean) => metadataChecks.some(item => matcher(`${item.key} ${item.label}`.toLowerCase()) && item.complete)
   const hasImageType = (type: string) => imageAssets.some(asset => asset.type === type && asset.url)
   const isNonStandardLibrary = movie?.libraryType === 'Local' || movie?.libraryType === 'Folder'
+  const isReadOnlyLibrary = movie?.libraryType === 'Imported'
   const statusRows = movie ? (isNonStandardLibrary ? [
     { label: '影片墙封面', complete: hasImageType('GeneratedCard') || hasImageType('Poster') || screenshots.length > 0 },
     { label: '详情封面', complete: hasImageType('Fanart') || screenshots.length > 0 || hasImageType('Poster') },
@@ -1365,7 +1366,7 @@ export default function MovieDetailPage() {
       .catch((reason: Error) => setNotice(reason.message))
       .finally(() => setBusy(false))
   }
-  const setScreenshotAsDisplay = async (asset: ImageAsset, target: 'wall' | 'detail' | 'both' = 'both', confirmed = false) => {
+  const setScreenshotAsDisplay = async (asset: ImageAsset, target: 'wall' | 'detail' | 'both' | 'still' = 'both', confirmed = false) => {
     if (!movie) return
     setScreenshotContext(undefined)
     setBusy(true)
@@ -1455,6 +1456,10 @@ export default function MovieDetailPage() {
   )
   const openRenameDialog = () => {
     if (!movie) return
+    if (isReadOnlyLibrary) {
+      setNotice('只读资料库禁止重命名或移动原文件。')
+      return
+    }
     const targetId = movie.id
     const seq = ++renameRequestSeqRef.current
     setRenameDialogOpen(true)
@@ -1592,7 +1597,9 @@ export default function MovieDetailPage() {
   }
   const previewDelete = () => {
     if (!movie) return
-    const command = { movieIds: [movie.id], mode: 'permanent', deleteDatabaseInfo: true } satisfies SafeDeletePreviewCommand
+    const command = isReadOnlyLibrary
+      ? { movieIds: [movie.id], mode: 'metadata', deleteDatabaseInfo: true } satisfies SafeDeletePreviewCommand
+      : { movieIds: [movie.id], mode: 'permanent', deleteDatabaseInfo: true } satisfies SafeDeletePreviewCommand
     setDeleteCommand(command)
   }
   const observeSingleFileDelete = useTaskResult(
@@ -1848,7 +1855,7 @@ export default function MovieDetailPage() {
               </MenuItem>,
               <MenuItem key="sync-force" disabled={isSyncing} onClick={() => { setMobileMoreAnchor(null); rescrapeMetadata() }}>
                 <ListItemIcon sx={{ minWidth: 32 }}><WarningAmberRoundedIcon fontSize="small" color="warning"/></ListItemIcon>
-                <ListItemText primary="强制覆盖重刮" sx={{ color: 'warning.main' }}/>
+                <ListItemText primary="强制覆盖重同步" sx={{ color: 'warning.main' }}/>
               </MenuItem>,
               <Divider key="sync-divider"/>,
             ]}
@@ -1856,9 +1863,9 @@ export default function MovieDetailPage() {
               <ListItemIcon sx={{ minWidth: 32 }}><CameraAltRoundedIcon fontSize="small"/></ListItemIcon>
               <ListItemText primary={screenshotButtonLabel}/>
             </MenuItem>
-            <MenuItem disabled={busy || playableFiles.length === 0} onClick={() => { setMobileMoreAnchor(null); openRenameDialog() }}>
+            <MenuItem disabled={busy || playableFiles.length === 0 || isReadOnlyLibrary} onClick={() => { setMobileMoreAnchor(null); openRenameDialog() }}>
               <ListItemIcon sx={{ minWidth: 32 }}><DriveFileRenameOutlineRoundedIcon fontSize="small"/></ListItemIcon>
-              <ListItemText primary="重命名"/>
+              <ListItemText primary={isReadOnlyLibrary ? '重命名（只读锁定）' : '重命名'}/>
             </MenuItem>
             <MenuItem disabled={busy} onClick={() => { setMobileMoreAnchor(null); setMetadataEditorOpen(true) }}>
               <ListItemIcon sx={{ minWidth: 32 }}><EditRoundedIcon fontSize="small"/></ListItemIcon>
@@ -1881,7 +1888,7 @@ export default function MovieDetailPage() {
             <Divider/>
             <MenuItem onClick={() => { setMobileMoreAnchor(null); previewDelete() }}>
               <ListItemIcon sx={{ minWidth: 32 }}><DeleteOutlineRoundedIcon fontSize="small" color="error"/></ListItemIcon>
-              <ListItemText primary="永久删除原始影片" sx={{ color: 'error.main' }}/>
+              <ListItemText primary={isReadOnlyLibrary ? '仅从资料库移除' : '永久删除原始影片'} sx={{ color: 'error.main' }}/>
             </MenuItem>
           </Menu>
         </Stack>
@@ -2082,6 +2089,9 @@ export default function MovieDetailPage() {
                   <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0, px: 1, py: .25, borderRadius: 999, bgcolor: 'action.hover', fontWeight: 700 }}>
                     {`已播 ${movie.playCount} 次`}
                   </Typography>
+                )}
+                {isReadOnlyLibrary && (
+                  <Chip size="small" color="info" variant="outlined" label="只读资料库" sx={{ flexShrink: 0, fontWeight: 700 }}/>
                 )}
               </Stack>
               <Stack direction="row" spacing={.5} sx={{ mt: .75, alignItems: 'flex-start', minWidth: 0 }}>
@@ -2391,12 +2401,16 @@ export default function MovieDetailPage() {
           <Divider orientation="vertical" flexItem sx={{ mx: .25, my: .25, display: { xs: 'none', sm: 'block' } }}/>
           <Button variant="outlined" size="small" startIcon={<EditRoundedIcon/>} onClick={() => setMetadataEditorOpen(true)}>编辑 / NFO</Button>
           <Button variant="outlined" size="small" startIcon={<CameraAltRoundedIcon/>} disabled={busy || isGeneratingScreenshots} onClick={generateScreenshots}>{screenshotButtonLabel}</Button>
-          <Button variant="outlined" size="small" startIcon={<DriveFileRenameOutlineRoundedIcon/>} disabled={busy || playableFiles.length === 0} onClick={openRenameDialog}>重命名</Button>
+          <Tooltip title={isReadOnlyLibrary ? '只读资料库禁止重命名或移动原文件' : ''}>
+            <span>
+              <Button variant="outlined" size="small" startIcon={<DriveFileRenameOutlineRoundedIcon/>} disabled={busy || playableFiles.length === 0 || isReadOnlyLibrary} onClick={openRenameDialog}>重命名</Button>
+            </span>
+          </Tooltip>
           {capabilities.canRevealLocalFile && <Button variant="outlined" size="small" startIcon={<FolderRoundedIcon/>} onClick={openMovieFolder}>打开目录</Button>}
           {capabilities.canOpenLocalFolder && <Button variant="outlined" size="small" startIcon={<CameraAltRoundedIcon/>} onClick={openImageFolder}>打开图片目录</Button>}
           {movie.numberRecognition && <Button variant="outlined" size="small" startIcon={<RefreshRoundedIcon/>} disabled={busy} onClick={reidentifyNumber}>重新识别</Button>}
           {movie.numberRecognition && <Button variant="outlined" size="small" disabled={busy} onClick={() => { setManualNumber(movie.code || ''); setNumberDialog(true) }}>修改番号</Button>}
-          <Button variant="text" size="small" color="error" startIcon={<DeleteOutlineRoundedIcon/>} onClick={previewDelete} sx={{ ml: 'auto' }}>永久删除原始影片</Button>
+          <Button variant="text" size="small" color="error" startIcon={<DeleteOutlineRoundedIcon/>} onClick={previewDelete} sx={{ ml: 'auto' }}>{isReadOnlyLibrary ? '仅从资料库移除' : '永久删除原始影片'}</Button>
         </Stack>
 
         <Stack spacing={.75} sx={{ mt: 1.5, pt: 1.25, borderTop: 1, borderColor: 'divider', minWidth: 0 }}>
@@ -2768,7 +2782,7 @@ export default function MovieDetailPage() {
         <MenuItem onClick={() => syncMetadata('JavBus')}>仅使用 JavBus 同步</MenuItem>
         <MenuItem onClick={() => { setSyncMenuAnchor(null); setCandidateDialogOpen(true) }}>选择候选匹配…</MenuItem>
         <Divider/>
-        <MenuItem onClick={rescrapeMetadata} sx={{ color: 'warning.main' }}>强制覆盖重刮</MenuItem>
+        <MenuItem onClick={rescrapeMetadata} sx={{ color: 'warning.main' }}>强制覆盖重同步</MenuItem>
       </Menu>
     )}
 
@@ -2781,6 +2795,8 @@ export default function MovieDetailPage() {
       <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'wall')}>设为影片墙封面</MenuItem>
       <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'detail')}>设为详情封面</MenuItem>
       <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'both')}>同时设为影片墙与详情封面</MenuItem>
+      <Divider/>
+      <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'still')}>设为剧照</MenuItem>
     </Menu>
 
     <Menu
@@ -2790,7 +2806,7 @@ export default function MovieDetailPage() {
       anchorPosition={mediaFileContext ? { top: mediaFileContext.y, left: mediaFileContext.x } : undefined}
     >
       <MenuItem disabled={!mediaFileContext || mediaFileContext.file.primary} onClick={() => mediaFileContext && setPrimaryMediaFile(mediaFileContext.file)}>设为默认播放主版本</MenuItem>
-      <MenuItem onClick={() => mediaFileContext && previewDeleteMediaFile(mediaFileContext.file)}>删除此文件</MenuItem>
+      <MenuItem disabled={isReadOnlyLibrary} onClick={() => mediaFileContext && previewDeleteMediaFile(mediaFileContext.file)}>{isReadOnlyLibrary ? '只读资料库禁止删除原文件' : '删除此文件'}</MenuItem>
     </Menu>
 
     {movie && <MetadataCandidateDialog
@@ -2808,13 +2824,13 @@ export default function MovieDetailPage() {
     />}
 
     <Dialog open={rescrapeDialogOpen} onClose={() => !busy && setRescrapeDialogOpen(false)} maxWidth="sm" fullWidth>
-      <DialogTitle>确认强制覆盖重刮</DialogTitle>
+      <DialogTitle>确认强制覆盖重同步</DialogTitle>
       <DialogContent>
-        <DialogContentText>强制覆盖重刮会重新拉取元数据并覆盖现有同步资料（个人评分与自定义标签仍受保护）。是否继续？</DialogContentText>
+        <DialogContentText>强制覆盖重同步会重新拉取元数据并覆盖现有同步资料（个人评分与自定义标签仍受保护）。是否继续？</DialogContentText>
       </DialogContent>
       <DialogActions>
         <Button onClick={() => setRescrapeDialogOpen(false)} disabled={busy}>取消</Button>
-        <Button variant="contained" color="warning" disabled={busy} onClick={confirmRescrapeMetadata}>确认重刮</Button>
+        <Button variant="contained" color="warning" disabled={busy} onClick={confirmRescrapeMetadata}>确认重同步</Button>
       </DialogActions>
     </Dialog>
 
@@ -2881,6 +2897,7 @@ export default function MovieDetailPage() {
           <>
             <Button variant="outlined" size="small" disabled={busy} onClick={() => void setScreenshotAsDisplay(currentViewer, 'wall')}>设为影片墙封面</Button>
             <Button variant="outlined" size="small" disabled={busy} onClick={() => void setScreenshotAsDisplay(currentViewer, 'detail')}>设为详情封面</Button>
+            <Button variant="outlined" size="small" disabled={busy} onClick={() => void setScreenshotAsDisplay(currentViewer, 'still')}>设为剧照</Button>
           </>
         )}
         <Button startIcon={<NavigateBeforeRoundedIcon/>} disabled={viewerIndex <= 0} onClick={() => setViewerIndex(value => Math.max(0, value - 1))}>上一张</Button>

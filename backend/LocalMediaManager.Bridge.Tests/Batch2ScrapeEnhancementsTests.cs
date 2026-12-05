@@ -330,17 +330,125 @@ public sealed class Batch2ScrapeEnhancementsTests : IAsyncLifetime
             }
 
             await using var nfoCmd = verifyConn.CreateCommand();
-            nfoCmd.CommandText = "SELECT Ownership, IsLocked, SourceProvider FROM NfoDocuments WHERE MovieId=1";
+            nfoCmd.CommandText = "SELECT Ownership, IsLocked, SourceProvider, FilePath FROM NfoDocuments WHERE MovieId=1";
             await using var nfoReader = await nfoCmd.ExecuteReaderAsync();
             Assert.True(await nfoReader.ReadAsync());
             Assert.Equal("User", nfoReader.GetString(0));
             Assert.Equal(1, nfoReader.GetInt64(1));
             Assert.Equal("LocalSidecar", nfoReader.GetString(2));
+            string managedNfo = nfoReader.GetString(3);
+            Assert.StartsWith(Path.GetFullPath(MediaStorage), Path.GetFullPath(managedNfo), StringComparison.OrdinalIgnoreCase);
+            Assert.True(File.Exists(managedNfo));
+            Assert.Equal(await File.ReadAllBytesAsync(nfo1), await File.ReadAllBytesAsync(managedNfo));
         }
 
         // Source video directory must remain 100% untouched.
         Dictionary<string, string> afterSnapshot = SnapshotDirectoryHashes(mediaRoot);
         Assert.Equal(beforeSnapshot, afterSnapshot);
+    }
+
+    [Fact]
+    public async Task ReadOnlyImportedLibraryEnforcesFullIsolationAndAutoImportsSidecarOnScan()
+    {
+        string embyRoot = Path.Combine(root, "EmbyLibrary");
+        string movieDir = Path.Combine(embyRoot, "SSIS-777");
+        Directory.CreateDirectory(movieDir);
+        string videoPath = Path.Combine(movieDir, "SSIS-777.mp4");
+        string nfoPath = Path.Combine(movieDir, "SSIS-777.nfo");
+        string posterPath = Path.Combine(movieDir, "poster.jpg");
+        await File.WriteAllBytesAsync(videoPath, new byte[4096]);
+        string nfoXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <movie>
+              <title>User Edited Emby Title</title>
+              <num>SSIS-777</num>
+              <!-- user manual comment preserved -->
+              <plot>Manual Emby plot</plot>
+              <actor><name>Emby Actress</name></actor>
+            </movie>
+            """;
+        await File.WriteAllTextAsync(nfoPath, nfoXml, Encoding.UTF8);
+        await File.WriteAllBytesAsync(posterPath, CreateVariedPng(300, 420));
+
+        await using (SqliteConnection conn = await OpenAsync()) {
+            await ExecuteAsync(conn, "UPDATE AppSettings SET ValueJson=$json WHERE Key='mediaStorage.rootPath'",
+                ("$json", System.Text.Json.JsonSerializer.Serialize(MediaStorage)));
+            await ExecuteAsync(conn, "INSERT OR REPLACE INTO AppSettings(Key,ValueJson,ValueType,UpdatedAt) VALUES('mediaStorage.rootPath',$json,'string',$at)",
+                ("$json", System.Text.Json.JsonSerializer.Serialize(MediaStorage)), ("$at", DateTimeOffset.UtcNow.ToString("O")));
+        }
+
+        Dictionary<string, string> beforeSnapshot = SnapshotDirectoryHashes(embyRoot);
+        var resolver = new MediaStoragePathResolver(Database, MediaStorage);
+        var health = new MetadataHealthAnalysisService(Database, resolver);
+        var logs = new TaskLogService(Database);
+        var sidecar = new LocalSidecarImportService(Database, resolver, new MetadataWriteService(Database), health, logs);
+        var libraryService = new LibraryWorkflowService(
+            Database,
+            onImportedLibraryScanCompleted: (libId, ct) => sidecar.EnqueueAutoImportForLibraryAsync(libId, ct));
+
+        LibraryMutationResult created = await libraryService.CreateLibraryAsync(new(
+            "我的只读 Emby 库",
+            "已整理资料",
+            true,
+            [new(embyRoot, IncludeSubfolders: true)],
+            LibraryType: nameof(LibraryType.Imported)));
+
+        IReadOnlyList<LibraryDto> libs = await ProductReader.ReadLibrariesAsync(Database);
+        LibraryDto importedLib = Assert.Single(libs, l => l.Id == created.Id);
+        Assert.Equal("Imported", importedLib.LibraryType);
+
+        // Execute full scan directly and confirm online Sync tasks are NEVER auto-created,
+        // while SidecarImport task IS automatically queued and copies both NFO & images to MediaStorage.
+        await libraryService.StartAsync(CancellationToken.None);
+        try {
+            await libraryService.StartScanAsync(created.Id, new(FullScan: true, AutoSync: true));
+            for (int i = 0; i < 60; i++) {
+                await using SqliteConnection check = await OpenAsync();
+                await using var q = check.CreateCommand();
+                q.CommandText = "SELECT COUNT(*) FROM Tasks WHERE TaskType='Scan' AND Status IN ('Completed','Failed')";
+                if (Convert.ToInt64(await q.ExecuteScalarAsync()) >= 1) break;
+                await Task.Delay(50);
+            }
+        } finally {
+            await libraryService.StopAsync(CancellationToken.None);
+        }
+
+        Assert.True(await sidecar.RunOnePendingForTestsAsync(CancellationToken.None));
+
+        long scannedMovieId;
+        await using (SqliteConnection verify = await OpenAsync()) {
+            await using (var sq = verify.CreateCommand()) {
+                sq.CommandText = "SELECT COUNT(*) FROM Tasks WHERE TaskType='Sync'";
+                Assert.Equal(0L, Convert.ToInt64(await sq.ExecuteScalarAsync()));
+            }
+            await using (var mq = verify.CreateCommand()) {
+                mq.CommandText = "SELECT Id, Title, NfoPath FROM Movies ORDER BY Id DESC LIMIT 1";
+                await using var r = await mq.ExecuteReaderAsync();
+                Assert.True(await r.ReadAsync());
+                scannedMovieId = r.GetInt64(0);
+                Assert.Equal("User Edited Emby Title", r.GetString(1));
+                string storedNfo = r.GetString(2);
+                Assert.StartsWith(Path.GetFullPath(MediaStorage), Path.GetFullPath(storedNfo), StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("user manual comment preserved", await File.ReadAllTextAsync(storedNfo));
+            }
+        }
+
+        // Organizer & disk delete must both refuse/skip modifying original files in Imported libraries.
+        var organizer = new FileOrganizerService(Database, logs);
+        OrganizerPreview renamePreview = await organizer.DryRunAsync(new([scannedMovieId], "{code}-{title}", null));
+        OrganizerItem blockedRename = Assert.Single(renamePreview.Items);
+        Assert.False(blockedRename.Valid);
+        Assert.Contains("只读资料库禁止重命名或移动原文件", blockedRename.Conflict);
+
+        var deleteService = new SafeDeleteWorkflowService(Database, new ProductWriter(Database), logs);
+        InvalidOperationException mediaDeleteErr = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            deleteService.PreviewAsync(new([scannedMovieId], "media", DeleteDatabaseInfo: true)));
+        Assert.Contains("禁止删除原始磁盘文件", mediaDeleteErr.Message);
+
+        // Metadata-only removal is permitted cleanly and leaves source directory untouched.
+        SafeDeletePreview metadataPreview = await deleteService.PreviewAsync(new([scannedMovieId], "metadata", DeleteDatabaseInfo: true));
+        Assert.False(metadataPreview.DeletesOriginalMedia);
+        Assert.Equal(beforeSnapshot, SnapshotDirectoryHashes(embyRoot));
     }
 
     private async Task<SqliteConnection> OpenAsync()

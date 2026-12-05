@@ -1257,6 +1257,32 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ScreenshotCanBePromotedToUserLockedStillWithoutConfirmationAndDeduplicatesByHash()
+    {
+        string source = Path.Combine(root, "still-source.png");
+        await File.WriteAllBytesAsync(source, CreatePng(400, 225, SKColors.MediumPurple));
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 95, "STD-095", "Standard");
+            await Execute(connection, "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType) VALUES(1,'Standard',1,0,$at,$at,'Standard')", ("$at", at));
+            await Execute(connection, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(95,1,$path,$path,'STD-095.mp4',1,'Video','Test',1,'Present',$at,$at)", ("$path", source), ("$at", at));
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,IsPrimary,SourceProvider,Ownership,IsLocked,IsDerived,ValidationStatus,CreatedAt,UpdatedAt) VALUES(950,95,'Poster',$path,1,'MetaTube','Provider',0,0,'Valid',$at,$at),(951,95,'Screenshot',$path,1,'FFmpeg','Generated',0,1,'Valid',$at,$at)", ("$path", source), ("$at", at));
+        }
+
+        ImageWorkflowService service = new(Database, ImageRoot, Resolver());
+        ImageDisplaySelectionResult first = await service.SetDisplayFromScreenshotAsync(95, 951, new(Confirmed: false, Target: "still"));
+        ImageDisplaySelectionResult duplicate = await service.SetDisplayFromScreenshotAsync(95, 951, new(Confirmed: false, Target: "still"));
+
+        Assert.True(first.Changed);
+        Assert.False(first.RequiresConfirmation);
+        Assert.False(duplicate.Changed);
+        Assert.Contains("无需重复添加", duplicate.Message);
+        await using SqliteConnection verify = await Open();
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=95 AND ImageType='Preview' AND SourceProvider='ManualStill' AND Ownership='User' AND IsLocked=1"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=95 AND ImageType='Screenshot'"));
+    }
+
+    [Fact]
     public void GeneratedCoverScoreRewardsFacesButBlackFramesAreRejectedByThreshold()
     {
         var quality = new ScreenshotQuality(.50, .10, .10, 0);

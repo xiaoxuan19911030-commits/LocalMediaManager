@@ -74,7 +74,7 @@ public sealed partial class MetadataSyncWorkflowTests
             Assert.Equal("Failed", await AwaitRepair(tasks[0].TaskId));
             Assert.True(requests > 0);
             var state = Assert.Single(await executor.ReadImageRepairStatesAsync([tasks[0].TaskId]));
-            Assert.DoesNotContain("没有可用于图片刮削的番号", state.Message);
+            Assert.DoesNotContain("没有可用于图片同步的番号", state.Message);
         } finally { await executor.StopAsync(default); executor.Dispose(); }
     }
 
@@ -131,7 +131,7 @@ public sealed partial class MetadataSyncWorkflowTests
             Assert.Equal("Failed", await AwaitRepair(task.TaskId));
             ImageRepairTask state = Assert.Single(await executor.ReadImageRepairStatesAsync([task.TaskId]));
             Assert.Contains("来源 MetaTube 未提供", state.Message);
-            Assert.DoesNotContain("没有可用于图片刮削的番号", state.Message);
+            Assert.DoesNotContain("没有可用于图片同步的番号", state.Message);
         } finally { await executor.StopAsync(default); }
     }
 

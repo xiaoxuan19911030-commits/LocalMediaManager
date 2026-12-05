@@ -158,7 +158,7 @@ const metadataOptions = [
   { value: 'missing-media', label: '仅看缺失文件' },
   { value: 'missing-nfo', label: '缺 NFO' },
   { value: 'missing-actors', label: '缺演员' },
-  { value: 'missing-tags', label: '缺刮削标签' },
+  { value: 'missing-tags', label: '缺同步标签' },
   { value: 'missing-description', label: '缺简介' },
 ]
 

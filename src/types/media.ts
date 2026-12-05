@@ -205,7 +205,7 @@ export interface MediaLibrary {
   uniqueMovieCount?: number
 }
 
-export type LibraryType = 'Standard' | 'Local' | 'Folder'
+export type LibraryType = 'Standard' | 'Local' | 'Folder' | 'Imported'
 export type LibrarySourceType = 'LocalStorage' | 'RemoteMount'
 export type LibraryAvailabilityStatus = 'Online' | 'Offline'
 

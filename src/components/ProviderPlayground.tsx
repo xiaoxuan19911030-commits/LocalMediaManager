@@ -64,7 +64,7 @@ export function ProviderPlayground() {
     setBusy(true); setError('')
     try {
       const value = await bridge.clearProviderCache()
-      setNotice(`已清除 ${value.clearedEntries} 条刮削源调试缓存。`)
+      setNotice(`已清除 ${value.clearedEntries} 条同步源调试缓存。`)
     } catch (reason) {
       setError((reason as Error).message)
     } finally {
@@ -101,8 +101,8 @@ export function ProviderPlayground() {
       {error && <Alert severity="error">{error}</Alert>}
       {notice && <Alert severity="success">{notice}</Alert>}
       <SurfaceSection
-        title="刮削源调试"
-        description="按番号在线测试刮削源的原始响应、解析结果、合并预览与诊断信息；测试不会写入影片数据库。"
+        title="同步源调试"
+        description="按番号在线测试同步源的原始响应、解析结果、合并预览与诊断信息；测试不会写入影片数据库。"
         action={
           <Stack direction="row" spacing={1}>
             {expanded && (

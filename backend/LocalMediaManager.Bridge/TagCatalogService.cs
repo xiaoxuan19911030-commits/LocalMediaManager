@@ -114,7 +114,7 @@ public sealed class TagCatalogService(string databasePath)
             if (FilenameSuffixTagService.ObjectiveGenreToCustomTagMap.TryGetValue(tagName, out var keywords)) {
                 string? hit = ownGenres.FirstOrDefault(g => keywords.Contains(g));
                 if (hit is not null)
-                    AddSignal(tagId, 48, 2, $"匹配刮削词「{hit}」");
+                    AddSignal(tagId, 48, 2, $"匹配同步词「{hit}」");
             }
         }
 

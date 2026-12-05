@@ -421,7 +421,7 @@ export const bridge = {
   replaceActorAvatar: (actorId: number, path: string) => request<ImageMutationResult>(`/api/actors/${actorId}/image/replace`, { method: 'POST', body: JSON.stringify({ path }) }),
   uploadActorAvatar: (actorId: number, file: Blob, fileName: string) => { const form = new FormData(); form.append('file', file, fileName); return request<ImageMutationResult>(`/api/actors/${actorId}/image/upload`, { method: 'POST', body: form }, true, 120_000) },
   setActorAvatarFromMovie: (actorId: number, movieId: number) => request<ImageMutationResult>(`/api/actors/${actorId}/image/from-movie`, { method: 'POST', body: JSON.stringify({ movieId }) }),
-  setScreenshotAsDisplay: (movieId: number, imageId: number, confirmed = false, target: 'wall' | 'detail' | 'both' = 'both') => request<ImageDisplaySelectionResult>(`/api/videos/${movieId}/images/${imageId}/set-display`, { method: 'POST', body: JSON.stringify({ confirmed, target }) }),
+  setScreenshotAsDisplay: (movieId: number, imageId: number, confirmed = false, target: 'wall' | 'detail' | 'both' | 'still' = 'both') => request<ImageDisplaySelectionResult>(`/api/videos/${movieId}/images/${imageId}/set-display`, { method: 'POST', body: JSON.stringify({ confirmed, target }) }),
   coverCrop: (movieId: number) => request<CoverCrop>(`/api/videos/${movieId}/cover-crop`),
   coverCrops: (movieIds: number[], signal?: AbortSignal) => request<Record<string, CoverCrop>>(`/api/videos/cover-crops?ids=${movieIds.join(',')}`, undefined, true, bridgeRequestTimeoutMs, signal),
   setCoverCrop: (movieId: number, mode: CoverCrop['mode']) => request<CoverCrop>(`/api/videos/${movieId}/cover-crop`, { method: 'PUT', body: JSON.stringify({ mode }) }),

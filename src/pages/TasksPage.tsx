@@ -12,6 +12,7 @@ import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import ReplayRoundedIcon from '@mui/icons-material/ReplayRounded'
 import ScheduleRoundedIcon from '@mui/icons-material/ScheduleRounded'
 import { Alert, Box, Button, Card, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
+import { alpha } from '@mui/material/styles'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { EmptyState, StatCard } from '@/components/ProductComponents'
@@ -561,26 +562,67 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovi
     </Card>
   }
   const inlineResultSummary = task.resultSummary && !task.errorMessage ? task.resultSummary : ''
-  return <Card sx={{ px: 1.75, py: 1.15 }}><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '148px 104px minmax(220px,1.45fr) minmax(150px,0.9fr) 148px 116px' }, gap: 1.5, alignItems: 'center' }}>
+  const hasDiagnosticBanner = Boolean(task.errorMessage || task.failureLabel)
+  const diagnosticSummaryText = task.failureLabel
+    ? (task.errorMessage ? `${task.failureLabel}：${task.errorMessage}` : task.failureLabel)
+    : (task.errorMessage ?? '')
+  const diagnosticTooltipContent = hasDiagnosticBanner ? (
+    <Stack spacing={0.5} sx={{ p: 0.25 }}>
+      {task.failureLabel && <Typography variant="caption" sx={{ fontWeight: 800, display: 'block', color: 'common.white' }}>{task.failureLabel}</Typography>}
+      {task.failureAdvice && <Typography variant="caption" sx={{ display: 'block', color: 'rgba(255,255,255,0.88)' }}>{task.failureAdvice}</Typography>}
+      {task.errorMessage && <Typography variant="caption" sx={{ display: 'block', color: 'rgba(255,255,255,0.78)', overflowWrap: 'anywhere' }}>{task.errorMessage}</Typography>}
+    </Stack>
+  ) : ''
+  return <Card sx={{ px: 1.75, py: 1.1 }}><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '132px 92px 210px minmax(0,1fr) 144px 142px 108px' }, gap: 1.5, alignItems: 'center' }}>
     <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', minWidth: 0 }}><Icon color={complete ? 'success' : completedWithErrors ? 'warning' : failedTask ? 'error' : 'primary'}/><Typography noWrap sx={{ fontWeight: 750 }}>{labelForType(task.type)}</Typography></Box>
-    <TaskStatusBadge status={task.status}/>
-    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minWidth: 0 }}>
-      <Box sx={{ minWidth: 0, flex: inlineResultSummary ? '0 1 auto' : '1 1 auto', maxWidth: inlineResultSummary ? '46%' : '100%' }}>
-        {task.currentMovieId ? <Typography component="button" type="button" onClick={() => onOpenMovie(task.currentMovieId!)} noWrap title={task.name} sx={{ appearance: 'none', border: 0, bgcolor: 'transparent', p: 0, m: 0, font: 'inherit', color: 'primary.main', cursor: 'pointer', maxWidth: '100%', textAlign: 'left', display: 'block', '&:hover': { textDecoration: 'underline' } }}>{task.name}</Typography> : <Typography noWrap title={task.name}>{task.name}</Typography>}
-        <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>{task.provider || sourceNames[task.type] || '本地任务'}{task.retryCount ? ` · 重试 ${task.retryCount}` : ''}</Typography>
-      </Box>
-      {inlineResultSummary && (
+    <Box sx={{ display: 'flex', alignItems: 'center', minWidth: 0 }}><TaskStatusBadge status={task.status}/></Box>
+    <Box sx={{ minWidth: 0 }}>
+      {task.currentMovieId ? <Typography component="button" type="button" onClick={() => onOpenMovie(task.currentMovieId!)} noWrap title={task.name} sx={{ appearance: 'none', border: 0, bgcolor: 'transparent', p: 0, m: 0, font: 'inherit', color: 'primary.main', cursor: 'pointer', maxWidth: '100%', textAlign: 'left', display: 'block', '&:hover': { textDecoration: 'underline' } }}>{task.name}</Typography> : <Typography noWrap title={task.name}>{task.name}</Typography>}
+      <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>{task.provider || sourceNames[task.type] || '本地任务'}{task.retryCount ? ` · 重试 ${task.retryCount}` : ''}</Typography>
+    </Box>
+    <Box sx={{ minWidth: 0, pl: 1.5, borderLeft: 1, borderColor: 'divider', display: 'flex', alignItems: 'center' }}>
+      {hasDiagnosticBanner ? (
+        <Tooltip title={diagnosticTooltipContent} arrow placement="top-start" slotProps={{ tooltip: { sx: { maxWidth: 460 } } }}>
+          <Box
+            sx={(theme) => {
+              const palette = failedTask ? theme.palette.error : theme.palette.warning
+              return {
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 0.6,
+                maxWidth: '100%',
+                minWidth: 0,
+                px: 1,
+                py: 0.35,
+                borderRadius: 1.25,
+                border: 1,
+                borderColor: alpha(palette.main, theme.palette.mode === 'dark' ? 0.42 : 0.32),
+                bgcolor: alpha(palette.main, theme.palette.mode === 'dark' ? 0.16 : 0.08),
+                color: theme.palette.mode === 'dark' ? palette.light : palette.dark,
+                cursor: 'default',
+              }
+            }}
+          >
+            <ErrorRoundedIcon sx={{ fontSize: 15, flexShrink: 0 }}/>
+            <Typography variant="caption" noWrap sx={{ fontWeight: 650, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {diagnosticSummaryText}
+            </Typography>
+          </Box>
+        </Tooltip>
+      ) : inlineResultSummary ? (
         <Tooltip title={inlineResultSummary}>
-          <Typography variant="caption" color="text.secondary" noWrap sx={{ flex: '1 1 0', minWidth: 0, pl: 1.5, borderLeft: 1, borderColor: 'divider' }}>
+          <Typography variant="caption" color="text.secondary" noWrap sx={{ minWidth: 0, display: 'block' }}>
             {inlineResultSummary}
           </Typography>
         </Tooltip>
+      ) : (
+        <Typography variant="caption" color="text.disabled">—</Typography>
       )}
     </Box>
     <Box><LinearProgress variant="determinate" value={progress}/><Typography variant="caption" color="text.secondary">{progressLabel}</Typography></Box>
-    <Typography variant="body2" color="text.secondary" noWrap>{formatDate(task.createdAt)}</Typography>
+    <Typography variant="body2" color="text.secondary" noWrap sx={{ fontVariantNumeric: 'tabular-nums' }}>{formatDate(task.createdAt)}</Typography>
     {actionButtons(false)}
-  </Box>{(task.errorMessage || task.failureLabel) && <Alert severity={failedTask ? 'error' : 'warning'} action={(failedTask || completedWithErrors) ? <Button color="inherit" size="small" onClick={onLogs} sx={{ whiteSpace: 'nowrap' }}>查看日志</Button> : undefined} sx={{ mt: 1 }}>{task.failureLabel ? <><Typography variant="body2" sx={{ fontWeight: 750 }}>{task.failureLabel}</Typography>{task.failureAdvice && <Typography variant="caption" component="div" color="text.secondary">{task.failureAdvice}</Typography>}{task.errorMessage && <Typography variant="caption" component="div" color="text.secondary" sx={{ mt: 0.25, overflowWrap: 'anywhere' }}>{task.errorMessage}</Typography>}</> : task.errorMessage}</Alert>}</Card>
+  </Box></Card>
 }
 
 function matchesStatus(task: TaskItem, filter: StatusFilter) {

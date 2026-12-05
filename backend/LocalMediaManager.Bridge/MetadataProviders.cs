@@ -706,7 +706,7 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
                 && (settings.RequestedFields is null || settings.RequestedFields.Count == 0)
                 && sourceName.Equals("Amane", StringComparison.OrdinalIgnoreCase)
                 && HasSufficientAmaneCoreMetadata(merged)) {
-                await LogAsync(settings, "元数据路由", "Amane 已补齐核心资料与封面，跳过后续次级数据源重复刮削", cancellationToken);
+                await LogAsync(settings, "元数据路由", "Amane 已补齐核心资料与封面，跳过后续次级数据源重复同步", cancellationToken);
                 break;
             }
             if (merged is not null

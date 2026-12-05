@@ -8,7 +8,7 @@ function requireDesktop() {
 
 function requireLocalDockerScraperControl() {
   if (!clientCapabilities().canManageLocalDockerScrapers) {
-    throw new Error('仅 Windows 桌面端本机模式支持本机 Docker 刮削服务一键部署。')
+    throw new Error('仅 Windows 桌面端本机模式支持本机 Docker 同步服务一键部署。')
   }
 }
 

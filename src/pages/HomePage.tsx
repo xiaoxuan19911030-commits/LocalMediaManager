@@ -497,10 +497,10 @@ export default function HomePage() {
           </Button>
         </Paper>
         <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
-          <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 2 · 网络与刮削</Typography>
-          <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>配置代理与刮削服务</Typography>
+          <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 2 · 网络与同步</Typography>
+          <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>配置代理与同步服务</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
-            标准番号在线刮削与外部图片下载需要可用网络代理，或直接一键部署 Amane / MetaTube 刮削器（仅整理本地视频可跳过）。
+            标准番号在线同步与外部图片下载需要可用网络代理，或直接一键部署 Amane / MetaTube 同步服务（仅整理本地视频可跳过）。
           </Typography>
           <Button size="small" variant="outlined" startIcon={<SettingsRoundedIcon/>} onClick={() => navigate('/settings?section=plugins')} sx={{ alignSelf: 'flex-start' }}>
             前往插件与网络
@@ -512,7 +512,7 @@ export default function HomePage() {
           <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
             {needFnosQuickAuth
               ? '尚未检测到已挂载的媒体目录。点击下方按钮一次性授权你的顶层媒体文件夹，约 10～20 秒自动同步挂载（无需手动重启应用），此后子目录都会立即可见。'
-              : '在媒体库页添加文件夹，并按内容选择「标准（识别番号刮削）」「本地（单文件）」或「文件夹（按合集浏览）」。'}
+              : '在媒体库页添加文件夹，并按内容选择「标准（识别番号同步）」「只读资料库（Emby/MDCX）」「普通（单文件）」或「文件夹（按合集浏览）」。'}
           </Typography>
           {authorizingFnos && (
             <Stack spacing={0.5}>
@@ -536,7 +536,7 @@ export default function HomePage() {
           <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 4 · 扫描入库</Typography>
           <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>一键导入全部影片</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
-            创建完成后在媒体库页顶部点击「增量扫描」或「全量扫描」，可在任务中心查看导入与刮削进度。
+            创建完成后在媒体库页顶部点击「增量扫描」或「全量扫描」，可在任务中心查看导入与同步进度。
           </Typography>
           <Button size="small" variant="outlined" startIcon={<SyncRoundedIcon/>} onClick={() => navigate('/libraries')} sx={{ alignSelf: 'flex-start' }}>
             前往媒体库扫描

@@ -112,7 +112,9 @@ builder.Services.AddSingleton(serviceProvider => new LibraryWorkflowService(
     serviceProvider.GetRequiredService<FfmpegPluginSettingsService>(),
     serviceProvider.GetRequiredService<ImageGenerationTaskService>(),
     allowedLibraryRoot,
-    subtitleService: serviceProvider.GetRequiredService<VideoSubtitleService>()));
+    subtitleService: serviceProvider.GetRequiredService<VideoSubtitleService>(),
+    onImportedLibraryScanCompleted: (libraryId, ct) =>
+        serviceProvider.GetRequiredService<LocalSidecarImportService>().EnqueueAutoImportForLibraryAsync(libraryId, ct)));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<LibraryWorkflowService>());
 var mediaStorageResolver = new MediaStoragePathResolver(databasePath, installRoot, configuredImageRoot);
 builder.Services.AddSingleton(mediaStorageResolver);

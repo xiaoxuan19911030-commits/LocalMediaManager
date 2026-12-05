@@ -1783,6 +1783,36 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
         Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MovieActors WHERE MovieId=1 AND ActorId=1"));
     }
 
+    [Fact]
+    public void TwoStageDeepSyncChecksStage1TargetsAndMergesPartialResultsWithStage2()
+    {
+        var movie = new SyncMovie(1, "ABP-001", "ABP-001", null, null, 0, null, null);
+        var posterImg = new MetadataImage("Poster", "https://example.com/p.jpg", "Amane");
+        var fanartImg = new MetadataImage("Fanart", "https://example.com/f.jpg", "Amane");
+
+        var completeStage1 = new ProviderMetadata(
+            "Amane", "ABP-001", "ABP-001", "Title", "Plot",
+            "Director", "Studio", "Publisher", "Series", 7200, "2024-01-01",
+            null, ["Drama"], ["Actor A"], [posterImg]);
+        Assert.True(MetadataSyncExecutor.Stage1SatisfiesDeepTargets(completeStage1, movie, null, overwrite: false));
+
+        var partialStage1 = completeStage1 with { Actors = [] };
+        Assert.False(MetadataSyncExecutor.Stage1SatisfiesDeepTargets(partialStage1, movie, null, overwrite: false));
+        Assert.True(MetadataSyncExecutor.Stage1SatisfiesDeepTargets(partialStage1, movie, new HashSet<string>(["Poster"], StringComparer.OrdinalIgnoreCase), overwrite: false));
+        Assert.False(MetadataSyncExecutor.Stage1SatisfiesDeepTargets(partialStage1, movie, new HashSet<string>(["Fanart"], StringComparer.OrdinalIgnoreCase), overwrite: false));
+
+        var stage2 = new ProviderMetadata(
+            "Amane", "ABP-001", "ABP-001", null, "Deep Plot",
+            null, null, null, null, 0, null,
+            null, [], ["Actor B"], [fanartImg]);
+        ProviderMetadata merged = MetadataSyncExecutor.MergeStageMetadata(stage2, completeStage1);
+        Assert.Equal("Title", merged.Title);
+        Assert.Equal("Deep Plot", merged.Description);
+        Assert.Equal(["Actor B"], merged.Actors);
+        Assert.Contains(merged.Images, i => i.Type == "Fanart");
+        Assert.Contains(merged.Images, i => i.Type == "Poster");
+    }
+
     public Task DisposeAsync() { try { Directory.Delete(root, true); } catch { } return Task.CompletedTask; }
     private MetadataSyncExecutor CreateExecutor()
     {

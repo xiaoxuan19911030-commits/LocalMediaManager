@@ -48,8 +48,8 @@ const ruleCards: RuleCardSpec[] = [
     title: '有码',
     category: '马赛克',
     tone: 'success',
-    tokens: ['标准库已刮削', '非无码 / 非 AI-破解'],
-    description: '标准媒体库已刮削且未包含无码或 AI-破解特征时，自动标记为「有码」。',
+    tokens: ['标准库已同步', '非无码 / 非 AI-破解'],
+    description: '标准媒体库已同步且未包含无码或 AI-破解特征时，自动标记为「有码」。',
   },
 ]
 

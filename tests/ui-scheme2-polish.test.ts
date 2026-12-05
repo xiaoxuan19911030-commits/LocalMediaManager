@@ -153,7 +153,7 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   // 3.2.8: remove objective tag mentions, keep AppShell footer color inside sx (aligned grid in 3.3.2), LibrariesPage outlined scan,
   // TasksPage swapped buttons, and streamlined one-stop SmartOrganizationPage + OrphanResourcePanel
   assert.doesNotMatch(autoTagDialog, /客观词|白虎/)
-  assert.match(shell, /gridTemplateColumns:'36px minmax\(0,1fr\)'/)
+  assert.match(shell, /gridTemplateColumns:\s*'max-content minmax\(0,1fr\)'/)
   assert.match(shell, /color:'success\.main'/)
   assert.match(shell, /color:'error\.main'/)
   assert.doesNotMatch(shell, /<Typography variant="caption" color=/)
@@ -230,9 +230,9 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   const metadataHealth = read('src/features/metadataHealth.ts')
   assert.match(movieWall, /导入时间/)
   assert.match(movieWall, /全部状态/)
-  assert.match(movieWall, /缺刮削标签/)
+  assert.match(movieWall, /缺同步标签/)
   assert.match(movieWall, /文件数量/)
-  assert.match(metadataHealth, /缺刮削标签/)
+  assert.match(metadataHealth, /缺同步标签/)
   assert.doesNotMatch(metadataHealth, /缺 Provider 标签|缺 Poster/)
   assert.doesNotMatch(movieWall, /缺 Provider 标签|同步当前结果|生成截图|全部数据/)
   assert.match(wallBatch, /renderBatchBar/)
@@ -258,7 +258,7 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(settings, /copyTextToClipboard/)
 
   const tasksPageSource = read('src/pages/TasksPage.tsx')
-  assert.match(tasksPageSource, /minmax\(150px,0\.9fr\) 148px 116px/)
+  assert.match(tasksPageSource, /132px 92px 210px minmax\(0,1fr\) 144px 142px 108px/)
   assert.match(tasksPageSource, /justifyContent:\s*'flex-end'/)
 
   const nginxTemplate = read('fnos/app/docker/nginx.conf.template')
@@ -339,9 +339,12 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   const customActorsPage = read('src/pages/CustomActorsPage.tsx')
   assert.match(customActorsPage, /maxWidth:\s*'min\(100%, 360px\)'/)
 
-  // 3.3.6: Amane cookie probe UI, deep smart organization repairs, Scheme C 16px badges, library-aware MovieWall sort, compact Automation table
+  // 3.3.6 & 3.3.7: Amane cookie modal UI, deep smart organization repairs, Scheme A 20px centered badges, library-aware MovieWall sort, compact Automation table
   assert.match(settings, /testAmaneCookies/)
-  assert.match(settings, /测试站点 Cookie/)
+  assert.match(settings, /cookieDialogOpen/)
+  assert.match(settings, /站点 Cookie 设置/)
+  assert.match(settings, /测试全部 Cookie/)
+  assert.doesNotMatch(settings, /onClick=\{\(\) => openExternalLink\(metaTube\.baseUrl\)\}/)
   assert.match(settings, /formatCompactNextRun/)
   assert.match(settings, /whiteSpace:\s*'nowrap'/)
 
@@ -358,7 +361,17 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
 
   const mediaCardSource = read('src/components/MediaCard.tsx')
   assert.doesNotMatch(mediaCardSource, /borderTop:\s*3/)
-  assert.match(mediaCardSource, /height:\s*16/)
+  assert.match(mediaCardSource, /height:\s*20/)
+  assert.match(mediaCardSource, /justifyContent:\s*'center'/)
+
+  const librariesSource = read('src/pages/LibrariesPage.tsx')
+  assert.match(librariesSource, /只读资料库/)
+  assert.match(librariesSource, /不移动原影片位置/)
+  assert.match(librariesSource, /AI短剧、剧集/)
+  assert.doesNotMatch(librariesSource, /只读保护承诺：/)
+
+  assert.match(tasksPageSource, /132px 92px 210px minmax\(0,1fr\) 144px 142px 108px/)
+  assert.match(shell, /gridTemplateColumns:\s*'max-content minmax\(0,1fr\)'/)
 
   const movieWallSource = read('src/components/workspace/MovieWall.tsx')
   assert.match(movieWallSource, /buildVisibleSortOptions/)

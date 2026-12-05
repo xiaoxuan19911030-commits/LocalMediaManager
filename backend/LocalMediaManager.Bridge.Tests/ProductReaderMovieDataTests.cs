@@ -233,6 +233,50 @@ public sealed class ProductReaderMovieDataTests : IAsyncLifetime
         Assert.Contains("TEST-004", missingIssue.Detail);
     }
 
+    [Fact]
+    public async Task DashboardMovieCountIncludesFolderAndImportedLibrariesWhileHealthStaysStandardOnly()
+    {
+        bool hasFolderCol = await HasLibraryColumnAsync("IsFolder");
+        bool hasReadOnlyCol = await HasLibraryColumnAsync("IsReadOnlySidecar");
+        await using (var db = new SqliteConnection($"Data Source={Database}")) {
+            await db.OpenAsync();
+            if (!hasFolderCol)
+                await Execute(db, "ALTER TABLE Libraries ADD COLUMN IsFolder INTEGER NOT NULL DEFAULT 0;");
+            if (!hasReadOnlyCol)
+                await Execute(db, "ALTER TABLE Libraries ADD COLUMN IsReadOnlySidecar INTEGER NOT NULL DEFAULT 0;");
+            await Execute(db, """
+                INSERT INTO Libraries(Id,Name,LibraryType,IsFolder,IsReadOnlySidecar,IsEnabled,SortOrder,CreatedAt,UpdatedAt)
+                VALUES(2,'FolderLib','Local',1,0,1,1,'2026-01-01','2026-01-01'),
+                      (3,'ImportedLib','Local',0,1,1,2,'2026-01-01','2026-01-01'),
+                      (4,'LocalLib','Local',0,0,1,3,'2026-01-01','2026-01-01');
+                UPDATE MediaFiles SET LibraryId=2, FolderRelativePath='creator/ep1.mp4' WHERE MovieId=2;
+                UPDATE MediaFiles SET LibraryId=3 WHERE MovieId=3;
+                UPDATE MediaFiles SET LibraryId=4 WHERE MovieId=4;
+                """);
+        }
+
+        DashboardDto dashboard = await ProductReader.ReadDashboardAsync(Database, "http://localhost", StaleHealth());
+        IReadOnlyList<LibraryDto> libraries = await ProductReader.ReadLibrariesAsync(Database);
+
+        Assert.Equal(libraries.First().UniqueMovieCount, dashboard.MovieCount);
+        Assert.Equal(6, dashboard.MovieCount);
+        Assert.Equal(3, dashboard.StandardMovieCount);
+        Assert.Equal(1, dashboard.LocalMovieCount);
+        Assert.Equal("Folder", libraries.Single(l => l.Id == 2).LibraryType);
+        Assert.Equal("Imported", libraries.Single(l => l.Id == 3).LibraryType);
+        Assert.Equal("Local", libraries.Single(l => l.Id == 4).LibraryType);
+    }
+
+    private async Task<bool> HasLibraryColumnAsync(string name)
+    {
+        await using var db = new SqliteConnection($"Data Source={Database}");
+        await db.OpenAsync();
+        await using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info('Libraries') WHERE name=$name";
+        cmd.Parameters.AddWithValue("$name", name);
+        return Convert.ToInt64(await cmd.ExecuteScalarAsync()) > 0;
+    }
+
     private static MetadataHealthSummary StaleHealth() => new(99,0,99,0,[],0,"2026-01-01",
         new(99,98,97,96),
         new(0,0,0,0,0,0,0,new(0,0,0,0),new(0,0,0,0),new(0,0,0,0),new(0,0,0,0),

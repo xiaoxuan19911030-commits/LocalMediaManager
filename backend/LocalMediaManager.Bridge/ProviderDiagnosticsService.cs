@@ -200,7 +200,7 @@ public sealed class ProviderDiagnosticsService(
         if (!status.Found) {
             return new("FFmpeg", "FFmpeg", "本地工具", enabled, false, "Unavailable",
                 enabled ? "未检测到" : "未检测到（已关闭）", "warning",
-                impact, "不影响扫描、播放与刮削；需要截图时按插件指引放入 ffmpeg.exe", status.Message, 0, checkedAt);
+                impact, "不影响扫描、播放与同步；需要截图时按插件指引放入 ffmpeg.exe", status.Message, 0, checkedAt);
         }
         if (!enabled) {
             return new("FFmpeg", "FFmpeg", "本地工具", false, true, "Disabled", "已安装但关闭", "neutral",

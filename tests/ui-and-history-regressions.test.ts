@@ -13,11 +13,16 @@ test('SectionTitle guards right action buttons against wrapping and squeezing', 
   assert.ok(src.includes("whiteSpace: 'nowrap'"))
 })
 
-test('LibrariesPage describes all three library types including folder collection use case', () => {
+test('LibrariesPage describes all four library types including read-only and folder collection use case', () => {
   const src = fs.readFileSync(path.join(repoRoot, 'src/pages/LibrariesPage.tsx'), 'utf8')
-  assert.ok(src.includes('适用于有标准番号的影片（如日韩番号、FC2 等）'))
-  assert.ok(src.includes('主要用于国产福利姬合集、按人物/主题分文件夹打包的成套资源'))
-  assert.ok(src.includes('适用于无标准番号、直接平铺浏览的散装视频'))
+  assert.ok(src.includes('标准影片库'))
+  assert.ok(src.includes('不移动原影片位置'))
+  assert.ok(src.includes('只读资料库'))
+  assert.ok(src.includes('Emby / MDCX / Kodi'))
+  assert.ok(src.includes('普通媒体库'))
+  assert.ok(src.includes('文件夹媒体库'))
+  assert.ok(src.includes('AI短剧、剧集'))
+  assert.ok(!src.includes('只读保护承诺：'))
 })
 
 test('Recent playback limits to 30 days and exposes manual clear action', () => {

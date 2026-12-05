@@ -217,7 +217,7 @@ function FieldLockBadge({
   }
 
   return (
-    <Tooltip title="点击锁定此字段以防刮削来源覆盖">
+    <Tooltip title="点击锁定此字段以防同步来源覆盖">
       <Chip
         size="small"
         variant="outlined"

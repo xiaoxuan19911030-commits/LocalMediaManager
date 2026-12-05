@@ -122,7 +122,7 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
             using CancellationTokenSource submitDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             submitDeadline.CancelAfter(submitBudget);
             try {
-                await LogAsync(settings, $"提交单部刮削任务：番号={queryNumber}；等待上限={budgetSeconds}s；缓存={(settings.ForceRefresh ? "强制重刮" : "优先命中")}。", cancellationToken);
+                await LogAsync(settings, $"提交单部同步任务：番号={queryNumber}；等待上限={budgetSeconds}s；缓存={(settings.ForceRefresh ? "强制重同步" : "优先命中")}。", cancellationToken);
                 task = await api.SubmitScrapeAsync(queryNumber, settings.ForceRefresh, submitDeadline.Token);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
@@ -367,7 +367,7 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
 
         var hints = new List<string>();
         if (sawGeoRestricted || sawMgstage403)
-            hints.Add("检测到 Amane 的 DMM/MGStage 地域受限或 403，请为刮削代理切换或分流日本节点");
+            hints.Add("检测到 Amane 的 DMM/MGStage 地域受限或 403，请为同步代理切换或分流日本节点");
         if (queryNumber.StartsWith("FC2-", StringComparison.OrdinalIgnoreCase)
             && sawJavdbMiss
             && string.IsNullOrWhiteSpace(settings.SiteCookies?.JavDb))

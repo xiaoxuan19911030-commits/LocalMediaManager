@@ -164,7 +164,7 @@ public static class SmartOrganizationReader
                     string displayCode = string.IsNullOrWhiteSpace(code) ? "未识别番号" : code;
                     string detail = $"番号：{displayCode}；缺少：{string.Join("、", missing)}。"
                         + (hasSource ? "已有同步或 NFO 记录。" : "尚无成功的同步或 NFO 导入记录。");
-                    Add(groups, movieIndex, new("metadata", "warning", hasSource ? "缺少核心资料" : "未刮削", detail, id, null));
+                    Add(groups, movieIndex, new("metadata", "warning", hasSource ? "缺少核心资料" : "未同步", detail, id, null));
                 }
             }
             if (isLocalOrFolder) {

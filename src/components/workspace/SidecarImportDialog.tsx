@@ -146,16 +146,18 @@ export function SidecarImportDialog({
       <DialogContent dividers>
         <Stack spacing={2}>
           <Alert severity="info">
-            仅对原影片目录执行只读扫描：<strong>绝不修改、移动或删除</strong>您原来的 `.nfo`、封面图或视频文件；匹配到的海报/背景图/剧照会安全复制到本软件媒体库存储目录，原有收藏、星级、标签与手动锁定字段完整保留。
+            仅对原影片目录执行只读扫描：原影片不复制、不移动，<strong>绝不修改、重命名或删除</strong>您原来的 .nfo、封面图或视频文件；匹配到的 .nfo（完整保留手工编辑内容）与海报/背景图/剧照会安全复制到本软件受控存储目录，原有收藏、星级、标签与手动锁定字段完整保留。
           </Alert>
 
           <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
             <Stack spacing={1.5}>
               <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} sx={{ alignItems: { md: 'center' } }}>
                 <TextField select size="small" label="扫描范围" value={libraryId} onChange={e => setLibraryId(e.target.value)} sx={{ minWidth: 220 }}>
-                  <MenuItem value="all">全部标准/普通媒体库</MenuItem>
+                  <MenuItem value="all">全部支持本地资料的媒体库</MenuItem>
                   {libraries.map(lib => (
-                    <MenuItem key={lib.id} value={String(lib.id)}>{lib.name}</MenuItem>
+                    <MenuItem key={lib.id} value={String(lib.id)}>
+                      {lib.libraryType === 'Imported' ? `${lib.name}（只读资料库）` : lib.name}
+                    </MenuItem>
                   ))}
                 </TextField>
                 <FormControlLabel control={<Switch checked={importNfo} onChange={e => setImportNfo(e.target.checked)}/>} label="导入 NFO 资料"/>

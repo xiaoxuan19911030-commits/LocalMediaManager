@@ -312,10 +312,60 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
             throw new KeyNotFoundException("所选截图文件不存在。");
 
         string normalizedTarget = (command.Target ?? "both").Trim().ToLowerInvariant() switch {
+            "still" or "preview" => "still",
             "wall" or "card" or "poster" => "wall",
             "detail" or "fanart" or "hero" => "detail",
             _ => "both",
         };
+        if (normalizedTarget == "still") {
+            ImageValidationResult stillValidation = await ImageFileValidator.ValidateAsync(source.Path, null, cancellationToken);
+            if (!stillValidation.Valid) throw new InvalidDataException(stillValidation.Error ?? "所选截图校验失败。");
+
+            if (!string.IsNullOrWhiteSpace(stillValidation.Sha256)) {
+                await using SqliteCommand dupCmd = connection.CreateCommand();
+                dupCmd.CommandText = """
+                    SELECT FilePath FROM Images
+                     WHERE MovieId=$movie AND ActorId IS NULL AND ImageType='Preview'
+                       AND lower(COALESCE(FileHash,''))=lower($hash) AND FilePath IS NOT NULL
+                    """;
+                dupCmd.Parameters.AddWithValue("$movie", movieId);
+                dupCmd.Parameters.AddWithValue("$hash", stillValidation.Sha256);
+                await using SqliteDataReader dupReader = await dupCmd.ExecuteReaderAsync(cancellationToken);
+                while (await dupReader.ReadAsync(cancellationToken)) {
+                    string existingPath = dupReader.GetString(0);
+                    if (File.Exists(existingPath))
+                        return new(false, false, "该截图已在剧照列表中，无需重复添加。");
+                }
+            }
+
+            long existingPreviewCount = await ScalarLongAsync(connection,
+                "SELECT COUNT(*) FROM Images WHERE MovieId=$movie AND ActorId IS NULL AND ImageType='Preview'",
+                cancellationToken, ("$movie", movieId));
+            int nextIndex = Math.Max(1, (int)existingPreviewCount + 1);
+            string stillSuffix = $"still-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid().ToString("N")[..4]}";
+            string stillPath = (await pathResolver.ResolveForMovieAsync(
+                movieId, "Preview", Extension(stillValidation.ContentType), nextIndex, stillSuffix, cancellationToken)).FullPath;
+            pathResolver.EnsureDirectoryForWrite(stillPath);
+            File.Copy(source.Path, stillPath, false);
+
+            bool stillCommitted = false;
+            await using SqliteTransaction stillTx = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+            try {
+                await RegisterImageAsync(connection, movieId, "Preview", stillPath, stillValidation, "User", false, false, "ManualStill", cancellationToken, stillTx);
+                await stillTx.CommitAsync(cancellationToken);
+                stillCommitted = true;
+                LibraryCacheVersion.BumpMetadata(databasePath);
+                SmartOrganizationReader.Invalidate(databasePath);
+                await InvalidateMovieCacheAsync(connection, movieId, cancellationToken);
+                return new(true, false, "已将所选截图加入剧照，原截图保持不变。");
+            } catch {
+                if (!stillCommitted) {
+                    try { await stillTx.RollbackAsync(CancellationToken.None); } catch { }
+                    TryDelete(stillPath);
+                }
+                throw;
+            }
+        }
         bool setWall = normalizedTarget is "wall" or "both";
         bool setDetail = normalizedTarget is "detail" or "both";
         string targetLabel = normalizedTarget switch {
@@ -1047,14 +1097,16 @@ public sealed class ImageGenerationTaskService(
             }
 
             bool hasAvailability = await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "AvailabilityStatus", cancellationToken);
+            bool hasReadOnlySidecar = await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "IsReadOnlySidecar", cancellationToken);
             string onlineFilter = hasAvailability ? " AND COALESCE(l.AvailabilityStatus,'Online')='Online'" : string.Empty;
+            string readOnlyFilter = hasReadOnlySidecar ? " AND COALESCE(l.IsReadOnlySidecar,0)=0" : string.Empty;
             await using SqliteCommand find = connection.CreateCommand();
             find.CommandText = $"""
                 SELECT DISTINCT m.Id
                   FROM Movies m
                   JOIN MediaFiles f ON f.MovieId=m.Id AND f.MediaType='Video' AND f.IsPrimary=1 AND COALESCE(f.ExistsState,'')<>'Missing'
                   LEFT JOIN Libraries l ON l.Id=f.LibraryId
-                 WHERE COALESCE(l.IsEnabled,1)=1{onlineFilter}
+                 WHERE COALESCE(l.IsEnabled,1)=1{onlineFilter}{readOnlyFilter}
                  ORDER BY COALESCE(NULLIF(m.ImportedAt,''), m.CreatedAt) DESC, m.Id DESC
                 """;
             await using SqliteDataReader movieReader = await find.ExecuteReaderAsync(cancellationToken);

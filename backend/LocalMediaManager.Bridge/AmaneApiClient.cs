@@ -64,12 +64,12 @@ public sealed class AmaneApiClient
             || !defs.TryGetProperty("ScrapeSubmission", out JsonElement scrape)
             || !scrape.TryGetProperty("properties", out JsonElement properties)
             || !properties.TryGetProperty("number", out _) || !properties.TryGetProperty("use_cache", out _))
-            throw new InvalidOperationException("Amane 单部刮削任务契约不受支持。");
+            throw new InvalidOperationException("Amane 单部同步任务契约不受支持。");
         if (!schema.TryGetProperty("$defs", out defs)
             || !defs.TryGetProperty("ActorScrapeSubmission", out JsonElement actorScrape)
             || !actorScrape.TryGetProperty("properties", out JsonElement actorProperties)
             || !actorProperties.TryGetProperty("actor_id", out _))
-            throw new InvalidOperationException("Amane 独立演员刮削任务契约不受支持。");
+            throw new InvalidOperationException("Amane 独立演员同步任务契约不受支持。");
         return new(Text(health, "version") ?? throw new InvalidOperationException("Amane 未返回服务版本。"));
     }
 
@@ -107,7 +107,7 @@ public sealed class AmaneApiClient
         }, cancellationToken);
         if (!response.TryGetProperty("task_ids", out JsonElement ids) || ids.ValueKind != JsonValueKind.Array
             || ids.GetArrayLength() != 1 || !ids[0].TryGetInt64(out long taskId) || taskId <= 0)
-            throw new InvalidOperationException("Amane 未为演员刮削返回唯一有效的 Task ID。");
+            throw new InvalidOperationException("Amane 未为演员同步返回唯一有效的 Task ID。");
         // Persist the returned ID in the caller before another network request.
         // If a follow-up GET fails, the caller can still resume this exact task.
         return new(taskId, actorId, "queued", null);
@@ -179,7 +179,7 @@ public sealed class AmaneApiClient
         IReadOnlyList<(string Number, bool ForceRefresh)> entries, CancellationToken cancellationToken)
     {
         if (entries.Count is 0 or > 1000)
-            throw new ArgumentOutOfRangeException(nameof(entries), "Amane 批量刮削一次最多提交 1000 部影片。");
+            throw new ArgumentOutOfRangeException(nameof(entries), "Amane 批量同步一次最多提交 1000 部影片。");
 
         var normalized = entries.Select(entry => (Number: NormalizeNumber(entry.Number), entry.ForceRefresh)).ToArray();
         JsonElement response = await SendAsync(HttpMethod.Post, "api/tasks/batch/submit", new
@@ -232,7 +232,7 @@ public sealed class AmaneApiClient
         if (task.Result is not JsonElement completed || Text(completed, "type") != "scrape"
             || !completed.TryGetProperty("metadata_id", out JsonElement id) || !id.TryGetInt64(out long metadataId)
             || metadataId <= 0)
-            throw new InvalidOperationException("Amane 任务结束但没有有效元数据 ID，不能视为刮削成功。");
+            throw new InvalidOperationException("Amane 任务结束但没有有效元数据 ID，不能视为同步成功。");
         Stopwatch detailTimer = Stopwatch.StartNew();
         JsonElement detail = await SendAsync(HttpMethod.Get, $"api/metadata/{metadataId}", null, cancellationToken);
         detailTimer.Stop();
@@ -378,7 +378,7 @@ public sealed class AmaneApiClient
         if (!response.TryGetProperty("id", out JsonElement id) || !id.TryGetInt64(out long taskId) || taskId <= 0
             || Text(response, "type") != "scrape" || !response.TryGetProperty("payload", out JsonElement payload)
             || Text(payload, "number") is not string number || NormalizeNumber(number) != expectedNumber)
-            throw new InvalidOperationException("Amane 返回的刮削任务与提交番号不匹配。");
+            throw new InvalidOperationException("Amane 返回的同步任务与提交番号不匹配。");
         string? status = Text(response, "status");
         if (status is not ("queued" or "running" or "done" or "failed"))
             throw new InvalidOperationException("Amane 返回未知任务状态。");

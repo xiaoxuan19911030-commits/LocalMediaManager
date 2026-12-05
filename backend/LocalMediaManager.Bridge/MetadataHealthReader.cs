@@ -73,9 +73,10 @@ public static class MetadataHealthDefinition
     public static string StandardMovie(string movieAlias, bool excludeFolderLibraries) =>
         $"EXISTS(SELECT 1 FROM MediaFiles hf JOIN Libraries hl ON hl.Id=hf.LibraryId AND hl.IsEnabled=1 AND hl.LibraryType='Standard'{(excludeFolderLibraries ? " AND COALESCE(hl.IsFolder,0)=0" : "")} WHERE hf.MovieId={movieAlias}.Id AND hf.IsPrimary=1 AND hf.MediaType='Video' AND COALESCE(hf.ExistsState,'')<>'Missing')";
 
-    public static string LocalMovie(string movieAlias) => LocalMovie(movieAlias, false);
-    public static string LocalMovie(string movieAlias, bool excludeFolderLibraries) =>
-        $"EXISTS(SELECT 1 FROM MediaFiles hf JOIN Libraries hl ON hl.Id=hf.LibraryId AND hl.IsEnabled=1 AND hl.LibraryType='Local'{(excludeFolderLibraries ? " AND COALESCE(hl.IsFolder,0)=0" : "")} WHERE hf.MovieId={movieAlias}.Id AND hf.IsPrimary=1 AND hf.MediaType='Video' AND COALESCE(hf.ExistsState,'')<>'Missing')";
+    public static string LocalMovie(string movieAlias) => LocalMovie(movieAlias, false, false);
+    public static string LocalMovie(string movieAlias, bool excludeFolderLibraries) => LocalMovie(movieAlias, excludeFolderLibraries, false);
+    public static string LocalMovie(string movieAlias, bool excludeFolderLibraries, bool excludeReadOnlySidecar) =>
+        $"EXISTS(SELECT 1 FROM MediaFiles hf JOIN Libraries hl ON hl.Id=hf.LibraryId AND hl.IsEnabled=1 AND hl.LibraryType='Local'{(excludeFolderLibraries ? " AND COALESCE(hl.IsFolder,0)=0" : "")}{(excludeReadOnlySidecar ? " AND COALESCE(hl.IsReadOnlySidecar,0)=0" : "")} WHERE hf.MovieId={movieAlias}.Id AND hf.IsPrimary=1 AND hf.MediaType='Video' AND COALESCE(hf.ExistsState,'')<>'Missing')";
 
     public static string LocalOrFolderOnlyMovie(string movieAlias, bool hasFolderColumn = true)
     {

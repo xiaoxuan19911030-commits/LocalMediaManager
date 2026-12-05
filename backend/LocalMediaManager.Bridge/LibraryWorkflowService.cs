@@ -89,7 +89,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     string? allowedLibraryRoot = null,
     Action<TimeSpan>? transactionTiming = null,
     Action? progressUpdate = null,
-    VideoSubtitleService? subtitleService = null) : BackgroundService
+    VideoSubtitleService? subtitleService = null,
+    Func<long, CancellationToken, Task<SidecarImportLaunchResult?>>? onImportedLibraryScanCompleted = null) : BackgroundService
 {
     // Progress is a persisted UI hint, not a per-file journal. Real scan logs
     // showed 43 progress writes taking 26 seconds for 2694 files. Bound writes
@@ -153,17 +154,21 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         object before = await ReadLibrarySnapshotAsync(connection, libraryId)
             ?? throw new KeyNotFoundException("媒体库不存在。");
         await using var transaction = await connection.BeginTransactionAsync();
+        LibraryType parsedType = MediaLibraryType.Parse(clean.LibraryType);
         bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
+        bool hasReadOnlySidecarColumn = await HasColumnAsync(connection, "Libraries", "IsReadOnlySidecar");
         string folderSet = hasFolderColumn ? ",IsFolder=$folder" : string.Empty;
+        string readOnlySet = hasReadOnlySidecarColumn ? ",IsReadOnlySidecar=$readOnly" : string.Empty;
         var values = new List<(string Name, object? Value)> {
             ("$name", clean.Name), ("$description", clean.Description),
-            ("$enabled", clean.Enabled ? 1 : 0), ("$type", MediaLibraryType.StorageValue(MediaLibraryType.Parse(clean.LibraryType))), ("$source", clean.SourceType),
+            ("$enabled", clean.Enabled ? 1 : 0), ("$type", MediaLibraryType.StorageValue(parsedType)), ("$source", clean.SourceType),
             ("$at", Now()), ("$id", libraryId)
         };
-        if (hasFolderColumn) values.Add(("$folder", string.Equals(clean.LibraryType, nameof(LibraryType.Folder), StringComparison.OrdinalIgnoreCase) ? 1 : 0));
+        if (hasFolderColumn) values.Add(("$folder", parsedType == LibraryType.Folder ? 1 : 0));
+        if (hasReadOnlySidecarColumn) values.Add(("$readOnly", parsedType == LibraryType.Imported ? 1 : 0));
         await ExecuteAsync(connection, transaction, $"""
             UPDATE Libraries
-               SET Name=$name,Description=$description,IsEnabled=$enabled,LibraryType=$type{folderSet},SourceType=$source,
+               SET Name=$name,Description=$description,IsEnabled=$enabled,LibraryType=$type{folderSet}{readOnlySet},SourceType=$source,
                    AvailabilityStatus=CASE WHEN SourceType=$source THEN AvailabilityStatus ELSE 'Online' END,
                    LastAvailabilityCheckAt=CASE WHEN SourceType=$source THEN LastAvailabilityCheckAt ELSE NULL END,
                    LastAvailabilityError=CASE WHEN SourceType=$source THEN LastAvailabilityError ELSE NULL END,
@@ -936,16 +941,19 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             await LogAsync(connection, null, taskId, "Info", input.FullScan ? "开始全部媒体库全量扫描。" : "开始全部媒体库增量扫描。");
 
             bool hasIsFolder = await HasColumnAsync(connection, "Libraries", "IsFolder");
+            bool hasIsReadOnlySidecar = await HasColumnAsync(connection, "Libraries", "IsReadOnlySidecar");
             var rawLibraries = new List<(long Id, string Name, LibraryType LibraryType, LibrarySourceType SourceType)>();
             await using (var libCmd = connection.CreateCommand()) {
-                libCmd.CommandText = hasIsFolder
-                    ? "SELECT Id,Name,LibraryType,COALESCE(IsFolder,0),SourceType FROM Libraries WHERE IsEnabled=1 ORDER BY SortOrder,Id"
-                    : "SELECT Id,Name,LibraryType,0,SourceType FROM Libraries WHERE IsEnabled=1 ORDER BY SortOrder,Id";
+                string folderExpr = hasIsFolder ? "COALESCE(IsFolder,0)" : "0";
+                string readOnlyExpr = hasIsReadOnlySidecar ? "COALESCE(IsReadOnlySidecar,0)" : "0";
+                libCmd.CommandText = $"SELECT Id,Name,LibraryType,{folderExpr},{readOnlyExpr},SourceType FROM Libraries WHERE IsEnabled=1 ORDER BY SortOrder,Id";
                 await using var libReader = await libCmd.ExecuteReaderAsync(control.Cancellation.Token);
                 while (await libReader.ReadAsync(control.Cancellation.Token)) {
-                    LibraryType libType = MediaLibraryType.Parse(libReader.GetString(2));
-                    if (libReader.GetInt64(3) == 1) libType = LibraryType.Folder;
-                    LibrarySourceType srcType = MediaLibrarySourceType.Parse(libReader.GetString(4));
+                    LibraryType libType = MediaLibraryType.ResolveEffectiveType(
+                        libReader.GetString(2),
+                        libReader.GetInt64(3) == 1,
+                        libReader.GetInt64(4) == 1);
+                    LibrarySourceType srcType = MediaLibrarySourceType.Parse(libReader.GetString(5));
                     rawLibraries.Add((libReader.GetInt64(0), libReader.GetString(1), libType, srcType));
                 }
             }
@@ -1104,12 +1112,29 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                     if (lib.FolderErrors.Count == 0)
                         missing += await RefreshMissingStatesAsync(connection, lib.Id, lib.Candidates.Keys, scanMetrics);
                 }
-                if (subtitleService is not null && activeLibraries.Count > 0) {
+                long[] subtitleLibIds = activeLibraries
+                    .Where(lib => lib.LibraryType != LibraryType.Imported)
+                    .Select(lib => lib.Id)
+                    .ToArray();
+                if (subtitleService is not null && subtitleLibIds.Length > 0) {
                     await RunSubtitleAutoManageAsync(
                         connection,
                         taskId,
-                        activeLibraries.Select(lib => lib.Id).ToArray(),
+                        subtitleLibIds,
                         control.Cancellation.Token);
+                }
+                if (onImportedLibraryScanCompleted is not null) {
+                    foreach (EnabledLibraryScanMeta importedLib in activeLibraries.Where(lib => lib.LibraryType == LibraryType.Imported)) {
+                        try {
+                            SidecarImportLaunchResult? launched = await onImportedLibraryScanCompleted(importedLib.Id, control.Cancellation.Token);
+                            if (launched is not null)
+                                await LogAsync(connection, null, taskId, "Info", $"只读资料库「{importedLib.Name}」扫描完成，已自动排队本地 NFO 与图片导入（任务 #{launched.TaskId}，共 {launched.TotalItems} 项，源目录只读不改）。");
+                        } catch (OperationCanceledException) when (control.Cancellation.IsCancellationRequested) {
+                            throw;
+                        } catch (Exception error) {
+                            await LogAsync(connection, null, taskId, "Warning", $"只读资料库「{importedLib.Name}」自动导入 本地 NFO/图片排队跳过：{error.Message}");
+                        }
+                    }
                 }
             }
 
@@ -1192,11 +1217,14 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 "UPDATE Tasks SET Status='Running',Stage='Running',StartedAt=COALESCE(StartedAt,$at),UpdatedAt=$at WHERE Id=$id", ("$at", Now()), ("$id", taskId));
             await LogAsync(connection, null, taskId, "Info", input.FullScan ? "开始全量扫描。" : "开始增量扫描。");
 
-            LibraryType libraryType = MediaLibraryType.Parse(await ScalarTextAsync(connection, null,
-                "SELECT LibraryType FROM Libraries WHERE Id=$id", ("$id", libraryId)));
-            if (await HasColumnAsync(connection, "Libraries", "IsFolder")
-                && await ScalarLongAsync(connection, null, "SELECT COALESCE(IsFolder,0) FROM Libraries WHERE Id=$id", ("$id", libraryId)) == 1)
-                libraryType = LibraryType.Folder;
+            bool isFolder = await HasColumnAsync(connection, "Libraries", "IsFolder")
+                && await ScalarLongAsync(connection, null, "SELECT COALESCE(IsFolder,0) FROM Libraries WHERE Id=$id", ("$id", libraryId)) == 1;
+            bool isReadOnlySidecar = await HasColumnAsync(connection, "Libraries", "IsReadOnlySidecar")
+                && await ScalarLongAsync(connection, null, "SELECT COALESCE(IsReadOnlySidecar,0) FROM Libraries WHERE Id=$id", ("$id", libraryId)) == 1;
+            LibraryType libraryType = MediaLibraryType.ResolveEffectiveType(
+                await ScalarTextAsync(connection, null, "SELECT LibraryType FROM Libraries WHERE Id=$id", ("$id", libraryId)),
+                isFolder,
+                isReadOnlySidecar);
             LibrarySourceType sourceType = MediaLibrarySourceType.Parse(await ScalarTextAsync(connection, null,
                 "SELECT SourceType FROM Libraries WHERE Id=$id", ("$id", libraryId)));
             bool autoSyncEnabled = metadataSettings is null || (await metadataSettings.ReadMetaTubeAsync()).AutoExecute;
@@ -1334,8 +1362,19 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             using (scanMetrics.Measure("POST_PROCESSING")) {
                 if (folderErrors.Count == 0)
                     missing = await RefreshMissingStatesAsync(connection, libraryId, candidates.Keys, scanMetrics);
-                if (subtitleService is not null) {
+                if (subtitleService is not null && libraryType != LibraryType.Imported) {
                     await RunSubtitleAutoManageAsync(connection, taskId, [libraryId], control.Cancellation.Token);
+                }
+                if (libraryType == LibraryType.Imported && (imported > 0 || input.FullScan) && onImportedLibraryScanCompleted is not null) {
+                    try {
+                        SidecarImportLaunchResult? launched = await onImportedLibraryScanCompleted(libraryId, control.Cancellation.Token);
+                        if (launched is not null)
+                            await LogAsync(connection, null, taskId, "Info", $"只读资料库扫描完成，已自动排队本地 NFO 与图片导入（任务 #{launched.TaskId}，共 {launched.TotalItems} 项，源目录只读不改）。");
+                    } catch (OperationCanceledException) when (control.Cancellation.IsCancellationRequested) {
+                        throw;
+                    } catch (Exception error) {
+                        await LogAsync(connection, null, taskId, "Warning", $"自动导入只读资料库 NFO/图片排队跳过：{error.Message}");
+                    }
                 }
             }
 
@@ -1513,7 +1552,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         string baseName = Path.GetFileNameWithoutExtension(path).Trim();
         string title = string.IsNullOrWhiteSpace(baseName) ? fileName : baseName;
         bool isFolderLibrary = libraryType == LibraryType.Folder;
-        MovieNumberExtractionResult? extraction = libraryType == LibraryType.Standard
+        bool extractsNumber = libraryType is LibraryType.Standard or LibraryType.Imported;
+        MovieNumberExtractionResult? extraction = extractsNumber
             ? movieNumberExtractor?.Extract(fileName)
             : null;
         string code = extraction?.NormalizedNumber ?? (movieNumberExtractor is null && libraryType == LibraryType.Standard ? title : string.Empty);
@@ -2076,21 +2116,35 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     private static async Task<long> InsertLibraryAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, LibraryCommand input)
     {
         string at = Now();
+        LibraryType parsedType = MediaLibraryType.Parse(input.LibraryType);
         bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
-        if (!hasFolderColumn)
-            return await InsertIdAsync(connection, transaction, """
-                INSERT INTO Libraries(Name,Description,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType,SourceType,AvailabilityStatus)
-                VALUES($name,$description,$enabled,COALESCE((SELECT MAX(SortOrder)+1 FROM Libraries),0),$at,$at,$type,$source,'Online');
-                SELECT last_insert_rowid();
-                """, ("$name", input.Name), ("$description", input.Description), ("$enabled", input.Enabled ? 1 : 0), ("$at", at),
-                ("$type", MediaLibraryType.StorageValue(MediaLibraryType.Parse(input.LibraryType))), ("$source", input.SourceType));
-        return await InsertIdAsync(connection, transaction, """
-            INSERT INTO Libraries(Name,Description,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType,IsFolder,SourceType,AvailabilityStatus)
-            VALUES($name,$description,$enabled,COALESCE((SELECT MAX(SortOrder)+1 FROM Libraries),0),$at,$at,$type,$folder,$source,'Online');
+        bool hasReadOnlySidecarColumn = await HasColumnAsync(connection, "Libraries", "IsReadOnlySidecar");
+        var columns = new List<string> { "Name", "Description", "IsEnabled", "SortOrder", "CreatedAt", "UpdatedAt", "LibraryType", "SourceType", "AvailabilityStatus" };
+        var valueExprs = new List<string> { "$name", "$description", "$enabled", "COALESCE((SELECT MAX(SortOrder)+1 FROM Libraries),0)", "$at", "$at", "$type", "$source", "'Online'" };
+        var parameters = new List<(string Name, object? Value)> {
+            ("$name", input.Name),
+            ("$description", input.Description),
+            ("$enabled", input.Enabled ? 1 : 0),
+            ("$at", at),
+            ("$type", MediaLibraryType.StorageValue(parsedType)),
+            ("$source", input.SourceType),
+        };
+        if (hasFolderColumn) {
+            columns.Add("IsFolder");
+            valueExprs.Add("$folder");
+            parameters.Add(("$folder", parsedType == LibraryType.Folder ? 1 : 0));
+        }
+        if (hasReadOnlySidecarColumn) {
+            columns.Add("IsReadOnlySidecar");
+            valueExprs.Add("$readOnly");
+            parameters.Add(("$readOnly", parsedType == LibraryType.Imported ? 1 : 0));
+        }
+        string sql = $"""
+            INSERT INTO Libraries({string.Join(",", columns)})
+            VALUES({string.Join(",", valueExprs)});
             SELECT last_insert_rowid();
-            """, ("$name", input.Name), ("$description", input.Description), ("$enabled", input.Enabled ? 1 : 0), ("$at", at),
-            ("$type", MediaLibraryType.StorageValue(MediaLibraryType.Parse(input.LibraryType))),
-            ("$folder", string.Equals(input.LibraryType, nameof(LibraryType.Folder), StringComparison.OrdinalIgnoreCase) ? 1 : 0), ("$source", input.SourceType));
+            """;
+        return await InsertIdAsync(connection, transaction, sql, parameters.ToArray());
     }
 
     private static async Task ReplaceFoldersAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction,

@@ -13,7 +13,7 @@ public static class MetadataSyncFailureCatalog
             return new("InvalidNumber", "番号无法识别", "请核对文件名或在详情页手动修改番号后重试。", NullIfEmpty(text), failedAt);
 
         if (ContainsAny(text, "geo_restricted", "地域受限", "not-available-in-your-region", "日本节点"))
-            return new("GeoRestricted", "日本站点锁区/受限", "检测到 DMM/MGStage 地域受限或 403，请为刮削器代理切换或分流日本节点。", NullIfEmpty(text), failedAt);
+            return new("GeoRestricted", "日本站点锁区/受限", "检测到 DMM/MGStage 地域受限或 403，请为同步服务代理切换或分流日本节点。", NullIfEmpty(text), failedAt);
 
         if (ContainsAny(text, "driver-verify", "cloudflare", "cf-chl", "cf-turnstile", "authentication", "401", "403", "unauthorized", "forbidden", "token", "需要验证", "认证失败")
             || (ContainsAny(text, "cookie") && !ContainsAny(text, "javdb cookie")))

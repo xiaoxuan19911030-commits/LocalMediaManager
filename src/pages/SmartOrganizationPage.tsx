@@ -323,8 +323,8 @@ export default function SmartOrganizationPage() {
   }
 
   const rawIssues = data?.issues.filter(item => item.category !== 'tasks') ?? []
-  const metadataUnscrapedCount = useMemo(() => rawIssues.filter(item => item.category === 'metadata' && item.title === '未刮削').length, [rawIssues])
-  const metadataPartialCount = useMemo(() => rawIssues.filter(item => item.category === 'metadata' && item.title !== '未刮削').length, [rawIssues])
+  const metadataUnscrapedCount = useMemo(() => rawIssues.filter(item => item.category === 'metadata' && item.title === '未同步').length, [rawIssues])
+  const metadataPartialCount = useMemo(() => rawIssues.filter(item => item.category === 'metadata' && item.title !== '未同步').length, [rawIssues])
   const imageStandardCount = useMemo(() => rawIssues.filter(isStandardRepairableImageIssue).length, [rawIssues])
   const localMissingShotIds = useMemo(() => rawIssues.filter(item => isLocalScreenshotIssue(item) && item.movieId).map(item => item.movieId!), [rawIssues])
   const imageNoNumberCount = useMemo(() => rawIssues.filter(isNoNumberImageIssue).length, [rawIssues])
@@ -333,8 +333,8 @@ export default function SmartOrganizationPage() {
     const q = issueQuery.trim().toLowerCase()
     return rawIssues.filter(item => {
       if (category === 'metadata') {
-        if (metadataSubFilter === 'unscraped' && item.title !== '未刮削') return false
-        if (metadataSubFilter === 'partial' && item.title === '未刮削') return false
+        if (metadataSubFilter === 'unscraped' && item.title !== '未同步') return false
+        if (metadataSubFilter === 'partial' && item.title === '未同步') return false
       } else if (category === 'images') {
         if (imageSubFilter === 'standard' && !isStandardRepairableImageIssue(item)) return false
         if (imageSubFilter === 'local-shot' && !isLocalScreenshotIssue(item)) return false
@@ -436,7 +436,7 @@ export default function SmartOrganizationPage() {
                 <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, alignItems: 'center' }}>
                   {category === 'metadata' && <>
                     <Chip clickable size="small" color={metadataSubFilter === 'all' ? 'primary' : 'default'} variant={metadataSubFilter === 'all' ? 'filled' : 'outlined'} label={`全部 (${metadataUnscrapedCount + metadataPartialCount})`} onClick={() => setMetadataSubFilter('all')}/>
-                    <Chip clickable size="small" color={metadataSubFilter === 'unscraped' ? 'primary' : 'default'} variant={metadataSubFilter === 'unscraped' ? 'filled' : 'outlined'} label={`未刮削 (${metadataUnscrapedCount})`} onClick={() => setMetadataSubFilter('unscraped')}/>
+                    <Chip clickable size="small" color={metadataSubFilter === 'unscraped' ? 'primary' : 'default'} variant={metadataSubFilter === 'unscraped' ? 'filled' : 'outlined'} label={`未同步 (${metadataUnscrapedCount})`} onClick={() => setMetadataSubFilter('unscraped')}/>
                     <Chip clickable size="small" color={metadataSubFilter === 'partial' ? 'primary' : 'default'} variant={metadataSubFilter === 'partial' ? 'filled' : 'outlined'} label={`缺核心资料 (${metadataPartialCount})`} onClick={() => setMetadataSubFilter('partial')}/>
                     {selectableMetaIds.length > 0 && (
                       <Button size="small" variant="text" onClick={() => setSelectedMeta(current => current.length === selectableMetaIds.length ? [] : selectableMetaIds)} sx={{ minWidth: 0, px: 0.75 }}>
@@ -516,7 +516,7 @@ export default function SmartOrganizationPage() {
       <DialogContent dividers>
         {numberRepairPreview && <Stack spacing={1.5}>
           <Typography variant="body2" color="text.secondary">
-            已检查 {numberRepairPreview.checkedMovies} 部标准库影片：可安全修复 {numberRepairPreview.safeUpdateCount} 部，存在番号冲突 {numberRepairPreview.conflictCount} 部（自动跳过），已刮削跳过 {numberRepairPreview.alreadyScrapedCount} 部。执行修复时会同步补全文件名后缀自定义标签。
+            已检查 {numberRepairPreview.checkedMovies} 部标准库影片：可安全修复 {numberRepairPreview.safeUpdateCount} 部，存在番号冲突 {numberRepairPreview.conflictCount} 部（自动跳过），已同步跳过 {numberRepairPreview.alreadyScrapedCount} 部。执行修复时会同步补全文件名后缀自定义标签。
           </Typography>
           {numberRepairPreview.candidates.length === 0 ? (
             <Typography variant="body2" color="text.secondary">当前没有需要更新的标准番号。</Typography>
@@ -565,7 +565,7 @@ export default function SmartOrganizationPage() {
                         <Chip
                           size="small"
                           color={item.status === 'SafeUpdate' ? 'success' : item.status === 'ConflictDuplicate' ? 'warning' : 'default'}
-                          label={item.status === 'SafeUpdate' ? '可安全修复' : item.status === 'ConflictDuplicate' ? '番号冲突（跳过）' : '已刮削（跳过）'}
+                          label={item.status === 'SafeUpdate' ? '可安全修复' : item.status === 'ConflictDuplicate' ? '番号冲突（跳过）' : '已同步（跳过）'}
                         />
                       </TableCell>
                     </TableRow>

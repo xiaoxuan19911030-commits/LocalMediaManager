@@ -207,7 +207,7 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
 
         await using (var connection = new SqliteConnection($"Data Source={Database}")) {
             await connection.OpenAsync();
-            await Execute(connection, "INSERT INTO Movies(Id,Code,Title,ReleaseDate,IsScraped,ScrapeStatus,NfoPath,LegacySource,CreatedAt,UpdatedAt,ImportedAt) VALUES(4,'META-004','完整影片','2024-06-01',1,'complete',$nfo,'Test',$at,$at,$at),(5,'META-005','未刮削影片','2024-06-02',0,'pending',NULL,'Test',$at,$at,$at)", ("$nfo", nfo), ("$at", At));
+            await Execute(connection, "INSERT INTO Movies(Id,Code,Title,ReleaseDate,IsScraped,ScrapeStatus,NfoPath,LegacySource,CreatedAt,UpdatedAt,ImportedAt) VALUES(4,'META-004','完整影片','2024-06-01',1,'complete',$nfo,'Test',$at,$at,$at),(5,'META-005','未同步影片','2024-06-02',0,'pending',NULL,'Test',$at,$at,$at)", ("$nfo", nfo), ("$at", At));
             await Execute(connection, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(4,1,$video,$video,'META-004.mp4',1,'Video','Local',1,'Present',0,$at,$at),(5,1,'C:\\media\\META-005.mp4','c:\\media\\meta-005.mp4','META-005.mp4',1,'Video','Local',1,'Present',0,$at,$at)", ("$video", video), ("$at", At));
             await Execute(connection, "INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,CreatedAt,UpdatedAt) VALUES(4,'Poster',$poster,1,$at,$at),(4,'Fanart',$fanart,0,$at,$at)", ("$poster", poster), ("$fanart", fanart), ("$at", At));
             await Execute(connection, "INSERT INTO NfoDocuments(MovieId,FilePath,Ownership,IsLocked,EncodingName,CreatedAt,UpdatedAt) VALUES(4,$nfo,'User',1,'utf-8',$at,$at)", ("$nfo", nfo), ("$at", At));
@@ -219,11 +219,11 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         MediaPageDto unscraped = await SearchByMetadataStatus("unscraped");
 
         Assert.Equal([4], complete.Items.Select(item => item.DataId).ToArray());
-        Assert.Equal("已刮削", complete.Items.Single().MetadataStatus.Label);
+        Assert.Equal("已同步", complete.Items.Single().MetadataStatus.Label);
         Assert.Equal([1, 2, 3], incomplete.Items.Select(item => item.DataId).Order().ToArray());
         Assert.All(incomplete.Items, item => Assert.Equal("缺少信息", item.MetadataStatus.Label));
         Assert.Equal([5], unscraped.Items.Select(item => item.DataId).ToArray());
-        Assert.Equal("未刮削", unscraped.Items.Single().MetadataStatus.Label);
+        Assert.Equal("未同步", unscraped.Items.Single().MetadataStatus.Label);
     }
 
     [Fact]
@@ -1199,7 +1199,7 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         await using (var connection = new SqliteConnection($"Data Source={Database}")) {
             await connection.OpenAsync();
             await Execute(connection, "UPDATE MediaFiles SET FileHash='same-hash' WHERE Id=1");
-            await Execute(connection, "INSERT INTO Movies(Id,Code,Title,ReleaseDate,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt) VALUES(4,'SONE104','重复番号', '2024-02-01',1,'complete','Test',$at,$at,$at),(5,'MISS-005','缺失文件','2024-02-01',1,'complete','Test',$at,$at,$at),(6,'RAW-006','未刮削','2024-02-01',0,'pending','Test',$at,$at,$at),(7,'GOOD-007','正常影片','2024-02-01',1,'complete','Test',$at,$at,$at)", ("$at", At));
+            await Execute(connection, "INSERT INTO Movies(Id,Code,Title,ReleaseDate,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt) VALUES(4,'SONE104','重复番号', '2024-02-01',1,'complete','Test',$at,$at,$at),(5,'MISS-005','缺失文件','2024-02-01',1,'complete','Test',$at,$at,$at),(6,'RAW-006','未同步','2024-02-01',0,'pending','Test',$at,$at,$at),(7,'GOOD-007','正常影片','2024-02-01',1,'complete','Test',$at,$at,$at)", ("$at", At));
             await Execute(connection, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileHash,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(4,1,'C:\\media\\duplicate.mp4','c:\\media\\duplicate.mp4','duplicate.mp4','same-hash',1,'Video','Local',1,'Present',0,$at,$at),(5,1,'C:\\media\\missing.mp4','c:\\media\\missing.mp4','missing.mp4',NULL,1,'Video','Local',1,'Missing',0,$at,$at),(6,1,'C:\\media\\raw.mp4','c:\\media\\raw.mp4','raw.mp4',NULL,1,'Video','Local',1,'Present',0,$at,$at),(7,1,$video,$video,'healthy.mp4',NULL,1,'Video','Local',1,'Present',0,$at,$at)", ("$video", video), ("$at", At));
             await Execute(connection, "INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,CreatedAt,UpdatedAt) VALUES(7,'Poster',$poster,1,$at,$at),(7,'Fanart',$fanart,0,$at,$at),(4,'Poster','C:\\media\\missing-poster.jpg',1,$at,$at)", ("$poster", poster), ("$fanart", fanart), ("$at", At));
             await Execute(connection, "INSERT INTO NfoDocuments(MovieId,FilePath,Ownership,IsLocked,EncodingName,CreatedAt,UpdatedAt) VALUES(7,$nfo,'User',1,'utf-8',$at,$at)", ("$nfo", nfo), ("$at", At));
@@ -1212,7 +1212,7 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
 
         Assert.True(all.Categories.Single(item => item.Key == "duplicates").Count >= 2);
         Assert.Equal(1, all.Categories.Single(item => item.Key == "missing-media").Count);
-        Assert.Contains(all.Issues, item => item.Category == "metadata" && item.MovieId == 6 && item.Title == "未刮削");
+        Assert.Contains(all.Issues, item => item.Category == "metadata" && item.MovieId == 6 && item.Title == "未同步");
         Assert.DoesNotContain(all.Issues, item => item.Category == "metadata" && item.TaskId is not null);
         Assert.Contains(all.Issues, item => item.Category == "images" && item.MovieId == 4 && item.Detail.Contains("图片文件丢失"));
         Assert.Contains(tasks.Issues, item => item.TaskId is not null && item.Detail.Contains("当前状态"));

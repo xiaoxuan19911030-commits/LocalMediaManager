@@ -252,11 +252,14 @@ public static class ProductReader
     private static async Task<MetadataHealthScope> ReadDashboardScopeAsync(SqliteConnection connection, CancellationToken token)
     {
         bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
+        bool hasReadOnlyColumn = await HasColumnAsync(connection, "Libraries", "IsReadOnlySidecar");
+        const string activeAcrossAllEnabledLibraries =
+            "EXISTS(SELECT 1 FROM MediaFiles hf LEFT JOIN Libraries hfl ON hfl.Id=hf.LibraryId WHERE hf.MovieId=m.Id AND hf.IsPrimary=1 AND hf.MediaType='Video' AND COALESCE(hf.ExistsState,'')<>'Missing' AND (hf.LibraryId IS NULL OR COALESCE(hfl.IsEnabled,1)=1))";
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
-            SELECT COALESCE(SUM(CASE WHEN {MetadataHealthDefinition.ActiveMovie("m", hasFolderColumn)} THEN 1 ELSE 0 END),0),
+            SELECT COALESCE(SUM(CASE WHEN {activeAcrossAllEnabledLibraries} THEN 1 ELSE 0 END),0),
                    COALESCE(SUM(CASE WHEN {MetadataHealthDefinition.StandardMovie("m", hasFolderColumn)} THEN 1 ELSE 0 END),0),
-                   COALESCE(SUM(CASE WHEN {MetadataHealthDefinition.LocalMovie("m", hasFolderColumn)} THEN 1 ELSE 0 END),0),
+                   COALESCE(SUM(CASE WHEN {MetadataHealthDefinition.LocalMovie("m", hasFolderColumn, hasReadOnlyColumn)} THEN 1 ELSE 0 END),0),
                    COALESCE(SUM(CASE WHEN {MetadataHealthDefinition.UnassignedMovie("m")} THEN 1 ELSE 0 END),0)
               FROM Movies m
             """;
@@ -698,13 +701,15 @@ public static class ProductReader
     public static async Task<IReadOnlyList<LibraryDto>> ReadLibrariesAsync(string databasePath)
     {
         var libraries = new List<(long Id,string Name,string? Description,bool Enabled,long Movies,long Missing,long MissingFiles,string Type,
-            bool IsFolder,string SourceType,string AvailabilityStatus,string? LastAvailabilityCheckAt)>();
+            bool IsFolder,bool IsReadOnlySidecar,string SourceType,string AvailabilityStatus,string? LastAvailabilityCheckAt)>();
         long uniqueMovieCount;
         var foldersByLibrary = new Dictionary<long, List<LibraryFolderDto>>();
         await using (var connection = await OpenAsync(databasePath)) {
             bool hasFolderColumn = await HasColumnCachedAsync(connection, databasePath, "Libraries", "IsFolder");
+            bool hasReadOnlyColumn = await HasColumnCachedAsync(connection, databasePath, "Libraries", "IsReadOnlySidecar");
             await using (var command = connection.CreateCommand()) {
                 string folderProjection = hasFolderColumn ? "COALESCE(l.IsFolder,0)" : "0";
+                string readOnlyProjection = hasReadOnlyColumn ? "COALESCE(l.IsReadOnlySidecar,0)" : "0";
                 string movieProjection = "COUNT(DISTINCT CASE WHEN f.IsPrimary=1 AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' THEN f.MovieId END)";
                 string missingMovieProjection = "COUNT(DISTINCT CASE WHEN f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing' THEN f.MovieId END)";
                 string missingFileProjection = "COUNT(CASE WHEN f.MediaType='Video' AND f.ExistsState='Missing' THEN 1 END)";
@@ -713,13 +718,14 @@ public static class ProductReader
                            {movieProjection},
                            {missingMovieProjection},{missingFileProjection},l.LibraryType,
                            {folderProjection},
+                           {readOnlyProjection},
                            l.SourceType,l.AvailabilityStatus,l.LastAvailabilityCheckAt
                       FROM Libraries l LEFT JOIN MediaFiles f ON f.LibraryId=l.Id
                      GROUP BY l.Id ORDER BY l.SortOrder,l.Name
                     """;
                 await using var reader = await command.ExecuteReaderAsync();
                 while (await reader.ReadAsync()) libraries.Add((reader.GetInt64(0),reader.GetString(1),Text(reader,2),reader.GetInt64(3)==1,
-                    reader.GetInt64(4),reader.GetInt64(5),reader.GetInt64(6),reader.GetString(7),reader.GetInt64(8)==1,reader.GetString(9),reader.GetString(10),Text(reader,11)));
+                    reader.GetInt64(4),reader.GetInt64(5),reader.GetInt64(6),reader.GetString(7),reader.GetInt64(8)==1,reader.GetInt64(9)==1,reader.GetString(10),reader.GetString(11),Text(reader,12)));
             }
             await using (var unique = connection.CreateCommand()) {
                 unique.CommandText = "SELECT COUNT(DISTINCT f.MovieId) FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE l.IsEnabled=1 AND f.IsPrimary=1 AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'";
@@ -749,7 +755,7 @@ public static class ProductReader
             var library = libraries[i];
             IReadOnlyList<LibraryFolderDto> folders = foldersByLibrary.TryGetValue(library.Id, out var list) ? list : Array.Empty<LibraryFolderDto>();
             result.Add(new(library.Id,library.Name,library.Description,library.Enabled,library.Movies,library.Missing,folders,
-                library.IsFolder || string.Equals(library.Type, "Folder", StringComparison.OrdinalIgnoreCase) ? "Folder" : library.Type,library.SourceType,availabilities[i],library.LastAvailabilityCheckAt,uniqueMovieCount,library.MissingFiles));
+                MediaLibraryType.ResolveEffectiveTypeName(library.Type, library.IsFolder, library.IsReadOnlySidecar),library.SourceType,availabilities[i],library.LastAvailabilityCheckAt,uniqueMovieCount,library.MissingFiles));
         }
         return result;
     }
@@ -2710,8 +2716,10 @@ public static class ProductReader
         var files = new List<MediaFileDto>();
         bool hasLibraryType = await HasColumnCachedAsync(connection, databasePath, "Libraries", "LibraryType");
         bool hasIsFolder = await HasColumnCachedAsync(connection, databasePath, "Libraries", "IsFolder");
+        bool hasIsReadOnlySidecar = await HasColumnCachedAsync(connection, databasePath, "Libraries", "IsReadOnlySidecar");
         string? primaryLibraryType = null;
         bool primaryIsFolder = false;
+        bool primaryIsReadOnlySidecar = false;
         await using (var command = connection.CreateCommand()) {
             bool hasIdentityColumns = await HasColumnCachedAsync(connection, databasePath, "MediaFiles", "RenamedByLmm");
             bool hasPartIndex = await HasColumnCachedAsync(connection, databasePath, "MediaFiles", "PartIndex");
@@ -2726,9 +2734,10 @@ public static class ProductReader
             string resolutionSelect = hasResolution ? ",COALESCE(f.ResolutionWidth,0),COALESCE(f.ResolutionHeight,0)" : ",0,0";
             string librarySelect = hasLibraryType ? ",l.LibraryType" : ",NULL";
             string folderSelect = hasIsFolder ? ",COALESCE(l.IsFolder,0)" : ",0";
-            string libraryJoin = (hasLibraryType || hasIsFolder) ? " LEFT JOIN Libraries l ON l.Id=f.LibraryId" : "";
+            string readOnlySelect = hasIsReadOnlySidecar ? ",COALESCE(l.IsReadOnlySidecar,0)" : ",0";
+            string libraryJoin = (hasLibraryType || hasIsFolder || hasIsReadOnlySidecar) ? " LEFT JOIN Libraries l ON l.Id=f.LibraryId" : "";
             string partOrder = hasPartIndex ? "COALESCE(f.PartIndex,2147483647)" : "CASE WHEN 1=1 THEN 2147483647 END";
-            command.CommandText = $"SELECT f.Id,f.FilePath,f.FileName,f.Extension,f.FileSize{resolutionSelect},f.SourceType,f.ExistsState,f.IsPrimary{identitySelect}{partSelect}{editionSelect}{relativeSelect}{librarySelect}{folderSelect},COALESCE(f.DurationSeconds,0) FROM MediaFiles f{libraryJoin} WHERE f.MovieId=$id ORDER BY f.IsPrimary DESC,{partOrder},f.Id";
+            command.CommandText = $"SELECT f.Id,f.FilePath,f.FileName,f.Extension,f.FileSize{resolutionSelect},f.SourceType,f.ExistsState,f.IsPrimary{identitySelect}{partSelect}{editionSelect}{relativeSelect}{librarySelect}{folderSelect},COALESCE(f.DurationSeconds,0){readOnlySelect} FROM MediaFiles f{libraryJoin} WHERE f.MovieId=$id ORDER BY f.IsPrimary DESC,{partOrder},f.Id";
             command.Parameters.AddWithValue("$id", movieId);
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync()) {
@@ -2736,15 +2745,12 @@ public static class ProductReader
                 if (isPrimary && primaryLibraryType is null) {
                     primaryLibraryType = Text(reader, 17);
                     primaryIsFolder = reader.GetInt64(18) == 1;
+                    primaryIsReadOnlySidecar = reader.GetInt64(20) == 1;
                 }
                 files.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),Text(reader,3),reader.GetInt64(4),reader.GetString(7),reader.GetString(8),isPrimary,Text(reader,10),reader.GetInt64(11)==1,Text(reader,12),Text(reader,13),reader.IsDBNull(14) ? null : Convert.ToInt32(reader.GetInt64(14)),Text(reader,15),Text(reader,16),reader.GetInt32(5),reader.GetInt32(6),reader.GetInt64(19)));
             }
         }
-        string resolvedLibraryType = primaryIsFolder || string.Equals(primaryLibraryType, "Folder", StringComparison.OrdinalIgnoreCase)
-            ? "Folder"
-            : string.Equals(primaryLibraryType, "Local", StringComparison.OrdinalIgnoreCase)
-                ? "Local"
-                : "Standard";
+        string resolvedLibraryType = MediaLibraryType.ResolveEffectiveTypeName(primaryLibraryType, primaryIsFolder, primaryIsReadOnlySidecar);
         bool standardLibrary = string.Equals(resolvedLibraryType, "Standard", StringComparison.OrdinalIgnoreCase);
         MovieNumberExtractionResult? recognition = extractor is null || files.Count == 0 || !standardLibrary ? null : extractor.Extract(files[0].FileName);
 
@@ -3531,8 +3537,8 @@ public static class ProductReader
     {
         var required = new HashSet<string>(["code","title","releaseDate","studio","cover","fanart","nfo","actors","tags"]);
         var missing = checks.Where(item => !item.Complete && required.Contains(item.Key)).Select(item => item.Label).ToList();
-        if (!scraped) return new("unscraped","✕","未刮削",missing,checks);
-        if (missing.Count == 0) return new("complete","✓","已刮削",missing,checks);
+        if (!scraped) return new("unscraped","✕","未同步",missing,checks);
+        if (missing.Count == 0) return new("complete","✓","已同步",missing,checks);
         return new("partial","⚠","缺少信息",missing,checks);
     }
     private static async Task<string> ReadCoverCropModeSettingAsync(SqliteConnection connection, string databasePath)
