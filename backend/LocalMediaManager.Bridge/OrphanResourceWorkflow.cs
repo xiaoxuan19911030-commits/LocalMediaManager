@@ -398,7 +398,7 @@ public sealed partial class SafeDeleteWorkflowService
                 string backupPath = prows.GetString(3);
                 bool isActiveStatus = taskStatus is "Pending" or "Running" or "Paused";
                 bool hasLiveBackup = !string.IsNullOrWhiteSpace(backupPath) && SafeFileExists(backupPath);
-                bool activeFence = isActiveStatus || hasLiveBackup;
+                bool activeFence = targetClassification != "Unknown" || isActiveStatus || hasLiveBackup;
                 if (activeFence) {
                     protectedIds.Add(rid);
                 } else if (!string.IsNullOrEmpty(protKey)) {
@@ -435,7 +435,7 @@ public sealed partial class SafeDeleteWorkflowService
                 string backupPath = dprows.GetString(3);
                 bool isActiveStatus = taskStatus is "Pending" or "Running" or "Paused";
                 bool hasLiveBackup = !string.IsNullOrWhiteSpace(backupPath) && SafeFileExists(backupPath);
-                bool activeFence = isActiveStatus || hasLiveBackup;
+                bool activeFence = targetClassification != "Unknown" || isActiveStatus || hasLiveBackup;
                 if (activeFence) {
                     protectedPathSet.Add(protectedPath);
                 } else if (!string.IsNullOrEmpty(protKey) && candidateAliasSet.Contains(protectedPath)) {

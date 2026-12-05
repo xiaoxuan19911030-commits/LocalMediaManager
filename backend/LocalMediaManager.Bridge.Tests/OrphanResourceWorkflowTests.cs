@@ -409,7 +409,7 @@ public sealed partial class SafeDeleteWorkflowTests
                 VALUES(770,'HIST-770','Hist',0,0,'pending','Test',$at,$at);
                 INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,Path,PathKey,UpdatedAt)
                 VALUES(6001,NULL,'Image',$outPath,$outPath,$at),
-                      (6002,770,'Preview',$unknown1,$unknown1,$at),
+                      (6002,771,'Preview',$unknown1,$unknown1,$at),
                       (6003,NULL,'Preview',$unknown2,$unknown2,$at),
                       (6004,NULL,'Preview',$unknown3,$unknown3,$at);
                 INSERT INTO Tasks(Id,TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt)
@@ -448,7 +448,7 @@ public sealed partial class SafeDeleteWorkflowTests
             Assert.False(File.Exists(controlledUnknown));
             Assert.True(File.Exists(outsideRoot));
 
-            // Non-existent historical Unknown rows (6002 even with OriginalMovieId=770, and 6003 with stale Failed fence)
+            // Non-existent historical Unknown rows (6002 even with historical deleted OriginalMovieId=771, and 6003 with stale Failed fence)
             // are cleaned from DB safely, while 6004 protected by an active Running task stays skipped.
             var unknownBefore = await service.OrphanPageAsync(null, "Unknown", 100, 0);
             Assert.Contains(unknownBefore.Items, i => i.Id == 6002);
