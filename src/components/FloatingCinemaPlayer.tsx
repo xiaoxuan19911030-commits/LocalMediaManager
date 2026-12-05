@@ -400,9 +400,37 @@ export function FloatingCinemaPlayer({
         onPlayerError(message)
       },
     })
-    return () => detach()
+    return () => {
+      detach()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeVideoSrc, compatSeek.nonce, isHlsMode, playback.hlsUrl, playback.transcodeHlsUrl, streamMode])
+
+  useEffect(() => {
+    if (paused) return
+    let rafId = 0
+    const tick = () => {
+      const video = videoRef.current
+      if (video && !video.paused && !video.ended && scrubbingPreviewTimeRef.current === null) {
+        const effectiveTime = (isLegacyCompat ? compatSeek.start : 0) + (Number.isFinite(video.currentTime) ? video.currentTime : 0)
+        const rawDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0
+        const effectiveDur = isLegacyCompat
+          ? (knownDurationRef.current > 0 ? knownDurationRef.current : (rawDur > 0 ? compatSeek.start + rawDur : durationRef.current))
+          : (rawDur > 0 ? rawDur : knownDurationRef.current)
+        let nextBuf = bufferedPercentRef.current
+        if (effectiveDur > 0 && video.buffered.length > 0) {
+          const end = (isLegacyCompat ? compatSeek.start : 0) + video.buffered.end(video.buffered.length - 1)
+          nextBuf = Math.min(100, Math.max(0, (end / effectiveDur) * 100))
+        }
+        syncTimelineDom(effectiveTime, effectiveDur, nextBuf)
+      }
+      rafId = window.requestAnimationFrame(tick)
+    }
+    rafId = window.requestAnimationFrame(tick)
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId)
+    }
+  }, [compatSeek.start, isLegacyCompat, paused, syncTimelineDom])
 
   useEffect(() => {
     let active = true
@@ -1404,6 +1432,16 @@ export function FloatingCinemaPlayer({
             aria-label="关闭播放器"
             onClick={(e) => {
               e.stopPropagation()
+              const video = videoRef.current
+              if (video) {
+                try {
+                  video.pause()
+                  video.removeAttribute('src')
+                  video.load()
+                } catch {
+                  // ignore cleanup errors
+                }
+              }
               onClose()
             }}
             sx={{

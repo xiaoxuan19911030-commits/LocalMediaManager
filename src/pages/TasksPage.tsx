@@ -60,14 +60,14 @@ const sourceNames: Record<string, string> = {
   Crop: '本地裁切',
   Organizer: '整理工具',
   Rename: '文件操作',
-  DeleteMetadata: 'Safe Delete',
-  DeleteMedia: 'Safe Delete',
+  DeleteMetadata: '安全删除',
+  DeleteMedia: '安全删除',
   OrphanResourceScan: '资源检查',
-  DeleteResources: 'Safe Delete',
+  DeleteResources: '安全删除',
   ImageCacheRebuild: '图片缓存',
   GeneratedCover: 'FFmpeg / 本地 AI',
   ActorProfileComplete: '演员资料',
-  MetadataCompletion: 'Provider Pipeline',
+  MetadataCompletion: '多源元数据引擎',
   SidecarImport: '本地 NFO/图片',
 }
 
@@ -76,7 +76,7 @@ const statusOptions = [
   { value: 'active', label: '执行中' },
   { value: 'preview', label: '待确认预演' },
   { value: 'completed', label: '已完成' },
-  { value: 'warning', label: '部分错误' },
+  { value: 'warning', label: '部分完成' },
   { value: 'attention', label: '需要处理' },
   { value: 'failed', label: '已失败' },
   { value: 'cancelled', label: '已取消' },
@@ -168,7 +168,8 @@ const preferredTypeOptions: TaskTypeOption[] = [
   { value: 'GeneratedCover', label: '备用封面生成', types: ['GeneratedCover'] },
   { value: 'GIF', label: '生成 GIF', types: ['GIF'] },
   { value: 'Rename', label: '重命名', types: ['Rename'] },
-  { value: 'Delete', label: '删除影片', types: ['DeleteMetadata', 'DeleteMedia', 'OrphanResourceScan', 'DeleteResources'] },
+  { value: 'OrphanResourceScan', label: '扫描孤立资源', types: ['OrphanResourceScan'] },
+  { value: 'Delete', label: '删除影片', types: ['DeleteMetadata', 'DeleteMedia', 'DeleteResources'] },
 ]
 
 export default function TasksPage() {
@@ -416,7 +417,7 @@ export default function TasksPage() {
     <StatCard dense label="任务总数" value={counts.reduce((sum, item) => sum + item.count, 0)} icon={<HourglassTopRoundedIcon/>}/>
     <StatCard dense label="活动任务" value={active} icon={<HourglassTopRoundedIcon/>} tone="primary.main"/>
     <StatCard dense label="已完成" value={completed} icon={<CheckCircleRoundedIcon/>} tone="success.main"/>
-    <StatCard dense label="部分错误" value={warning} icon={<ErrorRoundedIcon/>} tone="warning.main"/>
+    <StatCard dense label="部分完成" value={warning} icon={<ErrorRoundedIcon/>} tone="warning.main"/>
     <StatCard dense label="失败" value={failed} icon={<ErrorRoundedIcon/>} tone="error.main"/>
   </Box>
   const filters = isMobile ? (
@@ -502,7 +503,7 @@ export default function TasksPage() {
     <Dialog open={bulkAction === 'cancel'} onClose={busy ? undefined : () => setBulkAction(undefined)} fullWidth maxWidth="sm"><DialogTitle>清除执行中的任务</DialogTitle><DialogContent dividers><Alert severity="warning">将快速停止当前筛选结果中的 {activeCount} 个执行中任务，包括等待中和排队中的任务。历史记录会保留，首页孤立资源请单独处理。</Alert></DialogContent><DialogActions><Button onClick={() => setBulkAction(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancelVisible()} disabled={busy !== undefined || activeCount === 0}>确认清除</Button></DialogActions></Dialog>
     <Dialog open={bulkAction === 'cleanup'} onClose={busy ? undefined : () => { setBulkAction(undefined); setCleanupTarget(undefined) }} fullWidth maxWidth="sm"><DialogTitle>{cleanupTarget === 'preview' ? '丢弃预演计划' : cleanupTarget === 'pending' ? '清除未开始任务' : cleanupTarget === 'all-tasks' ? '清除所有任务' : '清除终态任务'}</DialogTitle><DialogContent dividers><Alert severity="warning">{cleanupTarget === 'preview' ? `将丢弃 ${previewCount} 个尚未执行的预演计划，每次最多处理 250 个；有资源保护或恢复记录的计划保留。不会修改影片和元数据。` : cleanupTarget === 'pending' ? `将清除 ${pendingCount} 个等待中、排队中或尚未开始的任务。正在执行的任务不会被直接删除。` : cleanupTarget === 'all-tasks' ? '将清除所有已结束任务和未开始任务，包括已完成、错误、已取消、排队和等待中的记录；正在执行或仍有恢复依赖的任务会保留。' : `将清除所有终态任务记录和对应日志；执行中和仍有恢复或快照依赖的任务会保留。`}</Alert></DialogContent><DialogActions><Button onClick={() => { setBulkAction(undefined); setCleanupTarget(undefined) }} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cleanup()} disabled={busy !== undefined || (cleanupTarget === 'preview' ? previewCount === 0 : cleanupTarget === 'pending' ? pendingCount === 0 : cleanupTarget === 'all-tasks' ? !counts.length : terminalCount === 0)}>{cleanupTarget === 'preview' ? '确认丢弃' : '确认清除'}</Button></DialogActions></Dialog>
   <Dialog open={Boolean(deleteTarget)} onClose={busy ? undefined : () => setDeleteTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>{isDisposablePreview(deleteTarget) ? '丢弃预检计划？' : '删除任务记录'}</DialogTitle><DialogContent dividers><Alert severity="warning">{isDisposablePreview(deleteTarget) ? '将丢弃这次未执行的预检计划，不会修改影片、图片、NFO、媒体文件或用户数据。' : '将“'+deleteTarget?.name+'”从任务中心移除。若记录仍被资源保护、孤立资源快照或文件恢复流程引用，系统会保留底层恢复数据和日志，仅隐藏任务历史。活动任务不会被删除，媒体文件和数据库业务数据不受影响。'}</Alert></DialogContent><DialogActions><Button onClick={() => setDeleteTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void deleteTask()} disabled={busy !== undefined}>{isDisposablePreview(deleteTarget) ? '丢弃预检' : '删除记录'}</Button></DialogActions></Dialog>
-    <Dialog open={Boolean(logs)} onClose={() => { logsAbortRef.current?.abort(); setLogs(undefined) }} fullWidth maxWidth="md"><DialogTitle>任务日志 · {logs?.task.name}</DialogTitle><DialogContent dividers>{logs?.error && <Alert severity="error" sx={{ mb: 1.5 }}>{logs.error}</Alert>}{!logs?.items ? <Box sx={{ minHeight: 180, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : logs.items.length === 0 ? <EmptyState title="暂无日志" description="该任务没有持久日志记录。"/> : <Stack spacing={1}>{logs.items.map(log => <Box key={log.id} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 80px minmax(0,1fr)' }, gap: 1.5, py: 1, borderBottom: 1, borderColor: 'divider' }}><Typography variant="caption" color="text.secondary">{formatDate(log.createdAt)}</Typography><TaskStatusBadge status={log.level}/><Typography variant="body2">{formatTaskLogMessage(log.message)}</Typography></Box>)}</Stack>}</DialogContent><DialogActions><Button startIcon={<ContentCopyRoundedIcon/>} disabled={!logs?.items?.length} onClick={() => { if (!logs?.items?.length) return; const text = logs.items.map(log => `[${formatDate(log.createdAt)}] [${log.level}] ${formatTaskLogMessage(log.message)}`).join('\n'); void copyTextToClipboard(text).then((copied) => { if (copied) setNotice('已复制任务日志'); else setError('复制日志失败') }) }}>复制全部日志</Button><Button disabled={!logs?.items?.length || logs.hasMore === false} onClick={async () => { if (!logs?.items?.length) return; const id = logs.task.id; try { const older = await bridge.taskLogs(id, 200, undefined, logs.items[0].id); setLogs(current => current?.task.id === id ? { ...current, items: [...older, ...(current.items ?? [])], hasMore: older.length >= 200 } : current) } catch (reason) { setLogs(current => current?.task.id === id ? { ...current, error: (reason as Error).message } : current) } }}>加载更早日志</Button><Button onClick={() => { logsAbortRef.current?.abort(); setLogs(undefined) }}>关闭</Button></DialogActions></Dialog>
+    <Dialog open={Boolean(logs)} onClose={() => { logsAbortRef.current?.abort(); setLogs(undefined) }} fullWidth maxWidth="md"><DialogTitle>任务日志 · {logs ? labelForTaskName(logs.task) : ''}</DialogTitle><DialogContent dividers>{logs?.error && <Alert severity="error" sx={{ mb: 1.5 }}>{logs.error}</Alert>}{!logs?.items ? <Box sx={{ minHeight: 180, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : logs.items.length === 0 ? <EmptyState title="暂无日志" description="该任务没有持久日志记录。"/> : <Stack spacing={1}>{logs.items.map(log => <Box key={log.id} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 80px minmax(0,1fr)' }, gap: 1.5, py: 1, borderBottom: 1, borderColor: 'divider' }}><Typography variant="caption" color="text.secondary">{formatDate(log.createdAt)}</Typography><TaskStatusBadge status={log.level}/><Typography variant="body2">{formatTaskLogMessage(log.message)}</Typography></Box>)}</Stack>}</DialogContent><DialogActions><Button startIcon={<ContentCopyRoundedIcon/>} disabled={!logs?.items?.length} onClick={() => { if (!logs?.items?.length) return; const text = logs.items.map(log => `[${formatDate(log.createdAt)}] [${log.level}] ${formatTaskLogMessage(log.message)}`).join('\n'); void copyTextToClipboard(text).then((copied) => { if (copied) setNotice('已复制任务日志'); else setError('复制日志失败') }) }}>复制全部日志</Button><Button disabled={!logs?.items?.length || logs.hasMore === false} onClick={async () => { if (!logs?.items?.length) return; const id = logs.task.id; try { const older = await bridge.taskLogs(id, 200, undefined, logs.items[0].id); setLogs(current => current?.task.id === id ? { ...current, items: [...older, ...(current.items ?? [])], hasMore: older.length >= 200 } : current) } catch (reason) { setLogs(current => current?.task.id === id ? { ...current, error: (reason as Error).message } : current) } }}>加载更早日志</Button><Button onClick={() => { logsAbortRef.current?.abort(); setLogs(undefined) }}>关闭</Button></DialogActions></Dialog>
   </WorkspacePage>
 }
 
@@ -547,10 +548,10 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovi
       </Box>
       <Box sx={{ mt: 0.45, minWidth: 0 }}>
         {task.currentMovieId
-          ? <Typography component="button" type="button" onClick={() => onOpenMovie(task.currentMovieId!)} noWrap title={task.name} sx={{ appearance: 'none', border: 0, bgcolor: 'transparent', p: 0, m: 0, font: 'inherit', fontSize: '0.78rem', color: 'primary.main', cursor: 'pointer', maxWidth: '100%', textAlign: 'left', display: 'block' }}>{task.name}</Typography>
-          : <Typography noWrap title={task.name} sx={{ fontSize: '0.78rem' }}>{task.name}</Typography>}
+          ? <Typography component="button" type="button" onClick={() => onOpenMovie(task.currentMovieId!)} noWrap title={labelForTaskName(task)} sx={{ appearance: 'none', border: 0, bgcolor: 'transparent', p: 0, m: 0, font: 'inherit', fontSize: '0.78rem', color: 'primary.main', cursor: 'pointer', maxWidth: '100%', textAlign: 'left', display: 'block' }}>{labelForTaskName(task)}</Typography>
+          : <Typography noWrap title={labelForTaskName(task)} sx={{ fontSize: '0.78rem' }}>{labelForTaskName(task)}</Typography>}
         <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: '0.68rem' }}>
-          {task.provider || sourceNames[task.type] || '本地任务'}{task.retryCount ? ` · 重试 ${task.retryCount}` : ''} · {formatDate(task.createdAt)}
+          {labelForProvider(task)}{task.retryCount ? ` · 重试 ${task.retryCount}` : ''} · {formatDate(task.createdAt)}
         </Typography>
       </Box>
       <Box sx={{ mt: 0.5, display: 'flex', alignItems: 'center', gap: 1 }}>
@@ -573,12 +574,12 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovi
       {task.errorMessage && <Typography variant="caption" sx={{ display: 'block', color: 'rgba(255,255,255,0.78)', overflowWrap: 'anywhere' }}>{task.errorMessage}</Typography>}
     </Stack>
   ) : ''
-  return <Card sx={{ px: 1.75, py: 1.1 }}><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '132px 92px 210px minmax(0,1fr) 144px 142px 108px' }, gap: 1.5, alignItems: 'center' }}>
+  return <Card sx={{ px: 1.75, py: 1.1 }}><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '124px 92px minmax(185px,1.05fr) minmax(180px,1.25fr) minmax(220px,1.25fr) 140px 104px' }, gap: 1.5, alignItems: 'center' }}>
     <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', minWidth: 0 }}><Icon color={complete ? 'success' : completedWithErrors ? 'warning' : failedTask ? 'error' : 'primary'}/><Typography noWrap sx={{ fontWeight: 750 }}>{labelForType(task.type)}</Typography></Box>
     <Box sx={{ display: 'flex', alignItems: 'center', minWidth: 0 }}><TaskStatusBadge status={task.status}/></Box>
     <Box sx={{ minWidth: 0 }}>
-      {task.currentMovieId ? <Typography component="button" type="button" onClick={() => onOpenMovie(task.currentMovieId!)} noWrap title={task.name} sx={{ appearance: 'none', border: 0, bgcolor: 'transparent', p: 0, m: 0, font: 'inherit', color: 'primary.main', cursor: 'pointer', maxWidth: '100%', textAlign: 'left', display: 'block', '&:hover': { textDecoration: 'underline' } }}>{task.name}</Typography> : <Typography noWrap title={task.name}>{task.name}</Typography>}
-      <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>{task.provider || sourceNames[task.type] || '本地任务'}{task.retryCount ? ` · 重试 ${task.retryCount}` : ''}</Typography>
+      {task.currentMovieId ? <Typography component="button" type="button" onClick={() => onOpenMovie(task.currentMovieId!)} noWrap title={labelForTaskName(task)} sx={{ appearance: 'none', border: 0, bgcolor: 'transparent', p: 0, m: 0, font: 'inherit', color: 'primary.main', cursor: 'pointer', maxWidth: '100%', textAlign: 'left', display: 'block', '&:hover': { textDecoration: 'underline' } }}>{labelForTaskName(task)}</Typography> : <Typography noWrap title={labelForTaskName(task)}>{labelForTaskName(task)}</Typography>}
+      <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>{labelForProvider(task)}{task.retryCount ? ` · 重试 ${task.retryCount}` : ''}</Typography>
     </Box>
     <Box sx={{ minWidth: 0, pl: 1.5, borderLeft: 1, borderColor: 'divider', display: 'flex', alignItems: 'center' }}>
       {hasDiagnosticBanner ? (
@@ -644,6 +645,21 @@ function matchesType(task: TaskItem, filter: string, options: TaskTypeOption[]) 
 
 function labelForType(type: string) {
   return taskNames[type] || type
+}
+
+function labelForTaskName(task: TaskItem) {
+  const raw = task.name?.trim() ?? ''
+  if (!raw || raw === task.type || taskNames[raw]) return labelForType(task.type)
+  return raw
+}
+
+function labelForProvider(task: TaskItem) {
+  const raw = task.provider?.trim() ?? ''
+  if (!raw) return sourceNames[task.type] || '本地任务'
+  if (raw === 'Composite') return '多源聚合'
+  if (raw === 'LocalSidecar') return '本地 NFO/图片'
+  if (task.type === 'SidecarImport' && /^[A-Za-z0-9._-]+$/.test(raw)) return '本地 NFO/图片'
+  return raw
 }
 
 function formatDate(value: string) {

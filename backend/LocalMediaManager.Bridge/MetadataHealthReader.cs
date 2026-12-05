@@ -38,15 +38,14 @@ public sealed record MetadataHealthSummary(
     string AnalyzedAt,
     MetadataHealthScope Scope,
     MetadataHealthCoverage Coverage,
-    IReadOnlyList<string> CompleteRule);
+    IReadOnlyList<string> CompleteRule,
+    IReadOnlyList<string>? EnabledFields = null);
 
 public static class MetadataHealthDefinition
 {
     private static readonly ConcurrentDictionary<string, bool> NetworkRoots = new(StringComparer.OrdinalIgnoreCase);
 
-    public static readonly IReadOnlyList<string> CompleteRule = [
-        "标准化番号", "标题", "发行日期", "片商", "演员", "Provider 标签", "Poster 实体", "完整封面或背景图", "NFO 实体",
-    ];
+    public static readonly IReadOnlyList<string> CompleteRule = MetadataHealthRules.DefaultLabels;
 
     public static string ActiveMovie(string movieAlias) => ActiveMovie(movieAlias, false);
     public static string ActiveMovie(string movieAlias, bool excludeFolderLibraries) =>
@@ -136,11 +135,21 @@ public static class MetadataHealthDefinition
     public static string CoverBackgroundPhysical(string movieAlias, bool allowNetworkAccess = true) =>
         $"({ImagePhysical(movieAlias, "Fanart", allowNetworkAccess)} OR {ImagePhysical(movieAlias, "Thumbnail", allowNetworkAccess)})";
 
-    public static string Complete(string movieAlias, bool hasNfoDocuments = false, bool allowNetworkAccess = true) => string.Join(" AND ", [
-        $"({Number(movieAlias)})", $"({Title(movieAlias)})", $"({ReleaseDate(movieAlias)})", $"({Studios(movieAlias)})",
-        $"({Actors(movieAlias)})", $"({ProviderTags(movieAlias)})", $"({ImagePhysical(movieAlias, "Poster", allowNetworkAccess)})",
-        $"({CoverBackgroundPhysical(movieAlias, allowNetworkAccess)})", $"({NfoPhysical(movieAlias, hasNfoDocuments, allowNetworkAccess)})",
-    ]);
+    public static string Complete(string movieAlias, bool hasNfoDocuments = false, bool allowNetworkAccess = true) =>
+        Complete(movieAlias, MetadataHealthRules.DefaultEnabledFields, hasNfoDocuments, true, allowNetworkAccess);
+
+    public static string Complete(
+        string movieAlias,
+        IReadOnlyCollection<string>? enabledFields,
+        bool hasNfoDocuments = false,
+        bool hasDirectors = true,
+        bool allowNetworkAccess = true)
+    {
+        IReadOnlyList<string> normalized = MetadataHealthRules.NormalizeEnabledFields(enabledFields);
+        if (normalized.Count == 0) return "1=1";
+        return string.Join(" AND ", normalized.Select(key =>
+            $"({MetadataHealthRules.SqlConditionForField(movieAlias, key, hasDirectors, hasNfoDocuments, allowNetworkAccess)})"));
+    }
 
     public static void RegisterFileFunctions(SqliteConnection connection)
     {
@@ -252,7 +261,7 @@ public static class MetadataHealthDefinition
         "Fanart" => $"{alias}.ImageType IN ('Fanart','BigPic','Thumbnail')",
         "Preview" => $"{alias}.ImageType IN ('Preview','ExtraPic')",
         "Screenshot" => $"{alias}.ImageType='Screenshot'",
-        _ => $"{alias}.ImageType='Poster'",
+        _ => $"({alias}.ImageType='Poster' OR ({alias}.ImageType='GeneratedCard' AND COALESCE({alias}.SourceProvider,'') IN ('ManualDisplay','ManualCrop')))",
     };
 
     private static string NfoPredicate(string movieAlias, bool hasNfoDocuments, Func<string, string> predicate)
@@ -293,6 +302,8 @@ public static class MetadataHealthReader
         List<NfoRecord> nfoRecords;
         List<ImageRecord> imageRecords;
         Dictionary<string, HashSet<string>> registered;
+        IReadOnlyList<string> enabledFields;
+        HashSet<long> ignoredMovieIds;
         await using (var db = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource = databasePath,
             Mode = SqliteOpenMode.ReadOnly,
@@ -304,6 +315,8 @@ public static class MetadataHealthReader
             await db.OpenAsync(cancellationToken);
             await SqlitePriority.ConfigureConnectionAsync(db, SqliteOpenMode.ReadOnly, cancellationToken);
             bool hasFolderColumn = await ColumnExistsAsync(db, "Libraries", "IsFolder", cancellationToken);
+            enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(db, cancellationToken);
+            ignoredMovieIds = await MetadataHealthRules.ReadIgnoredMovieIdsAsync(db, cancellationToken);
 
             all = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.ActiveMovie("m", hasFolderColumn)}", cancellationToken);
             standard = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.StandardMovie("m", hasFolderColumn)}", cancellationToken);
@@ -338,8 +351,10 @@ public static class MetadataHealthReader
             Report("扫描媒体存储");
             if (storageFiles.Unavailable) {
                 foreach (ImageRecord image in imageRecords)
-                    if (statesById.TryGetValue(image.MovieId, out MovieHealthState? state))
-                        state.AddImage(image.Type, true);
+                    if (statesById.TryGetValue(image.MovieId, out MovieHealthState? state)) {
+                        if (image.IsManualWallDisplay) state.MarkManualWallPosterPhysical();
+                        else state.AddImage(image.Type, true);
+                    }
                 foreach (NfoRecord nfoItem in nfoRecords)
                     if (MetadataHealthDefinition.ValidNfoPath(nfoItem.Path) && statesById.TryGetValue(nfoItem.MovieId, out MovieHealthState? state))
                         state.MarkNfoPhysical();
@@ -350,6 +365,11 @@ public static class MetadataHealthReader
                     cancellationToken);
                 foreach (ImageRecord image in imageRecords) {
                     bool exists = !string.IsNullOrWhiteSpace(image.Path) && existsMap.GetValueOrDefault(image.Path);
+                    if (image.IsManualWallDisplay) {
+                        if (exists && statesById.TryGetValue(image.MovieId, out MovieHealthState? wallState))
+                            wallState.MarkManualWallPosterPhysical();
+                        continue;
+                    }
                     if (statesById.TryGetValue(image.MovieId, out MovieHealthState? state))
                         state.AddImage(image.Type, exists);
                     if (!exists)
@@ -379,6 +399,11 @@ public static class MetadataHealthReader
             });
             foreach (ImageRecord image in imageRecords) {
                 bool exists = !string.IsNullOrWhiteSpace(image.Path) && localExists.GetValueOrDefault(image.Path);
+                if (image.IsManualWallDisplay) {
+                    if (exists && statesById.TryGetValue(image.MovieId, out MovieHealthState? wallState))
+                        wallState.MarkManualWallPosterPhysical();
+                    continue;
+                }
                 if (statesById.TryGetValue(image.MovieId, out MovieHealthState? state))
                     state.AddImage(image.Type, exists);
             }
@@ -404,7 +429,8 @@ public static class MetadataHealthReader
         var nfo = new MetadataNfoCoverage(Count(state => state.NfoDatabase), Count(state => state.NfoValidPath),
             Count(state => state.NfoPhysical), missingNfoRecords, unregistered.GetValueOrDefault("NFO"));
 
-        long complete = Count(state => state.Complete);
+        var enabledSet = new HashSet<string>(enabledFields, StringComparer.OrdinalIgnoreCase);
+        long complete = Count(state => ignoredMovieIds.Contains(state.Id) || state.IsComplete(enabledSet));
         long actorMovies = Count(state => state.Actors);
         long providerTagMovies = Count(state => state.ProviderTags);
         long userTagMovies = Count(state => state.UserTags);
@@ -416,28 +442,28 @@ public static class MetadataHealthReader
             unregistered.Values.Sum(),
             includeStorageInventory && !storageInventoryUnavailable);
         var fields = new List<MetadataHealthField> {
-            new("code", standard - coverage.StandardNumberMovies, true),
-            new("title", standard - coverage.TitleMovies, true),
-            new("releaseDate", standard - coverage.ReleaseDateMovies, true),
-            new("studio", standard - coverage.StudioMovies, true),
-            new("actors", standard - coverage.ActorMovies, true),
-            new("officialTags", standard - coverage.ProviderTagMovies, true),
-            new("poster", standard - coverage.Poster.PhysicalMovies, true),
-            new("fanart", standard - coverage.Fanart.PhysicalMovies, true),
-            new("nfo", standard - coverage.Nfo.PhysicalMovies, true),
-            new("userTags", standard - coverage.UserTagMovies, false),
-            new("description", standard - Count(state => state.Description), false),
-            new("duration", standard - Count(state => state.Duration), false),
-            new("director", standard - Count(state => state.Directors), false),
-            new("series", standard - Count(state => state.Series), false),
-            new("preview", standard - coverage.Preview.PhysicalMovies, false),
-            new("screenshot", standard - coverage.Screenshot.PhysicalMovies, false),
+            new("code", standard - coverage.StandardNumberMovies, enabledSet.Contains("code")),
+            new("title", standard - coverage.TitleMovies, enabledSet.Contains("title")),
+            new("releaseDate", standard - coverage.ReleaseDateMovies, enabledSet.Contains("releaseDate")),
+            new("studio", standard - coverage.StudioMovies, enabledSet.Contains("studio")),
+            new("actors", standard - coverage.ActorMovies, enabledSet.Contains("actors")),
+            new("officialTags", standard - coverage.ProviderTagMovies, enabledSet.Contains("officialTags")),
+            new("poster", standard - coverage.Poster.PhysicalMovies, enabledSet.Contains("poster")),
+            new("fanart", standard - coverage.Fanart.PhysicalMovies, enabledSet.Contains("fanart")),
+            new("nfo", standard - coverage.Nfo.PhysicalMovies, enabledSet.Contains("nfo")),
+            new("userTags", standard - coverage.UserTagMovies, enabledSet.Contains("userTags")),
+            new("description", standard - Count(state => state.Description), enabledSet.Contains("description")),
+            new("duration", standard - Count(state => state.Duration), enabledSet.Contains("duration")),
+            new("director", standard - Count(state => state.Directors), enabledSet.Contains("director")),
+            new("series", standard - Count(state => state.Series), enabledSet.Contains("series")),
+            new("preview", standard - coverage.Preview.PhysicalMovies, enabledSet.Contains("preview")),
+            new("screenshot", standard - coverage.Screenshot.PhysicalMovies, enabledSet.Contains("screenshot")),
         };
         Report("完成统计");
         timer.Stop();
         return new(standard, complete, Math.Max(0, standard - complete), standard == 0 ? 100 : complete * 100d / standard,
             fields, timer.ElapsedMilliseconds, DateTimeOffset.UtcNow.ToString("O"), new(all, standard, local, unassigned), coverage,
-            MetadataHealthDefinition.CompleteRule);
+            MetadataHealthRules.LabelsFor(enabledFields), enabledFields);
     }
 
     private static async Task<List<MovieHealthState>> ReadMovieStatesAsync(
@@ -512,16 +538,25 @@ public static class MetadataHealthReader
     {
         await using SqliteCommand command = db.CreateCommand();
         command.CommandText = $"""
-            SELECT i.MovieId,i.ImageType,i.FilePath
+            SELECT i.MovieId,i.ImageType,i.FilePath,COALESCE(i.SourceProvider,'')
               FROM Images i JOIN Movies m ON m.Id=i.MovieId
              WHERE {MetadataHealthDefinition.StandardMovie("m", hasFolderColumn)}
-               AND i.ImageType IN ('Poster','Fanart','BigPic','Thumbnail','Preview','ExtraPic','Screenshot')
+               AND i.ImageType IN ('Poster','Fanart','BigPic','Thumbnail','Preview','ExtraPic','Screenshot','GeneratedCard')
             """;
         var result = new List<ImageRecord>();
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
         while (await reader.ReadAsync(token)) {
-            string type = MediaStoragePathResolver.NormalizeResourceType(reader.GetString(1));
-            result.Add(new(reader.GetInt64(0), type, reader.IsDBNull(2) ? null : reader.GetString(2)));
+            string rawType = reader.GetString(1);
+            string sourceProvider = reader.GetString(3);
+            if (string.Equals(rawType, "GeneratedCard", StringComparison.OrdinalIgnoreCase)) {
+                if (!string.Equals(sourceProvider, "ManualDisplay", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(sourceProvider, "ManualCrop", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                result.Add(new(reader.GetInt64(0), "Poster", reader.IsDBNull(2) ? null : reader.GetString(2), true));
+                continue;
+            }
+            string type = MediaStoragePathResolver.NormalizeResourceType(rawType);
+            result.Add(new(reader.GetInt64(0), type, reader.IsDBNull(2) ? null : reader.GetString(2), false));
         }
         return result;
     }
@@ -741,7 +776,7 @@ public static class MetadataHealthReader
     private static Task<bool> TableExistsAsync(SqliteConnection db, string table, CancellationToken token) =>
         SqlitePriority.TableExistsAsync(db, table, token);
 
-    private sealed record ImageRecord(long MovieId, string Type, string? Path);
+    private sealed record ImageRecord(long MovieId, string Type, string? Path, bool IsManualWallDisplay = false);
     private sealed record NfoRecord(long MovieId, string Path);
 
     private sealed class MovieHealthState(long id, bool number, bool title, bool releaseDate, bool studios, bool actors,
@@ -773,7 +808,35 @@ public static class MetadataHealthReader
         public bool NfoPhysical { get; private set; } = nfoPhysical;
         public bool Complete => Number && Title && ReleaseDate && Studios && Actors && ProviderTags && PosterPhysical && FanartPhysical && NfoPhysical;
 
+        public bool IsComplete(IReadOnlyCollection<string> enabledSet)
+        {
+            foreach (string key in enabledSet) {
+                bool ok = key switch {
+                    "code" => Number,
+                    "title" => Title,
+                    "releaseDate" => ReleaseDate,
+                    "studio" => Studios,
+                    "actors" => Actors,
+                    "officialTags" => ProviderTags,
+                    "poster" => PosterPhysical,
+                    "fanart" => FanartPhysical,
+                    "nfo" => NfoPhysical,
+                    "director" => Directors,
+                    "series" => Series,
+                    "description" => Description,
+                    "duration" => Duration,
+                    "userTags" => UserTags,
+                    "preview" => PreviewPhysical,
+                    "screenshot" => ScreenshotPhysical,
+                    _ => true,
+                };
+                if (!ok) return false;
+            }
+            return true;
+        }
+
         public void MarkNfoPhysical() => NfoPhysical = true;
+        public void MarkManualWallPosterPhysical() => PosterPhysical = true;
 
         public void AddImage(string type, bool physical)
         {
@@ -934,13 +997,13 @@ public sealed class MetadataHealthAnalysisService : IAsyncDisposable
     {
         MetadataHealthSummary? snapshot;
         bool refreshRunning;
-        bool refreshPersistedSnapshot;
+        bool shouldRefresh;
         lock (gate) {
             RefreshInvalidationLocked();
             snapshot = result;
             refreshRunning = cancellation is not null;
-            refreshPersistedSnapshot = persistedSnapshotPendingRefresh && !refreshRunning;
-            if (refreshPersistedSnapshot) persistedSnapshotPendingRefresh = false;
+            shouldRefresh = (persistedSnapshotPendingRefresh || invalidated) && !refreshRunning;
+            if (persistedSnapshotPendingRefresh && !refreshRunning) persistedSnapshotPendingRefresh = false;
         }
         if (snapshot is not null) {
             PerformanceDiagnosticsRuntime.Service?.Record("Database", "MetadataHealth", "METADATA_HEALTH_CACHE_HIT", 0,
@@ -948,7 +1011,7 @@ public sealed class MetadataHealthAnalysisService : IAsyncDisposable
             if (refreshRunning)
                 PerformanceDiagnosticsRuntime.Service?.Record("Database", "MetadataHealth", "METADATA_HEALTH_REFRESH_SKIPPED", 0,
                     "StaleSnapshot", null, new Dictionary<string, object?> { ["reason"] = "stale-while-revalidate" });
-            if (refreshPersistedSnapshot) Start();
+            if (shouldRefresh) Start();
         } else if (refreshRunning) {
             PerformanceDiagnosticsRuntime.Service?.Record("Database", "MetadataHealth", "METADATA_HEALTH_REFRESH_WAIT", 0,
                 "Pending", null, new Dictionary<string, object?> { ["reason"] = "initial-snapshot" });

@@ -23,3 +23,4 @@ services:
       - ${LMM_MEDIA_DIR:-./volumes/media}:/media:ro
       - ${LMM_MODELS_DIR:-./volumes/models}:/models:ro
       - ${LMM_CACHE_DIR:-./volumes/cache}:/cache
+      - /etc/localtime:/etc/localtime:ro

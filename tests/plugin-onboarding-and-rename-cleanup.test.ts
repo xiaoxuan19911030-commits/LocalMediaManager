@@ -58,7 +58,7 @@ test('SettingsPage, USER_GUIDE, and README document Amane/MetaTube/JavBus/Proxy 
   assert.ok(guideSource.includes('ghcr.io/metatube-community/metatube-server:latest'))
   assert.ok(guideSource.includes('不要放进 LMM 安装目录或 `plugins` 文件夹'))
   assert.ok(settingsSource.includes('内置直连来源，无需额外下载服务或放入插件目录'))
-  assert.ok(settingsSource.includes('仅支持 `http://` 或 `https://` 协议地址（不支持 `socks5://`）'))
+  assert.ok(settingsSource.includes('仅支持 http:// 或 https:// 协议地址（不支持 socks5://）'))
   assert.ok(settingsSource.includes('192.168.x.x'))
   assert.ok(settingsSource.includes('const openExternalLink ='))
   assert.ok(!settingsSource.includes('window.open(metaTube.baseUrl'))

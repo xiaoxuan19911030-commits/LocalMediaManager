@@ -63,7 +63,7 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(movieDetail, /requestAnimationFrame\(applyHeight\)/)
   assert.match(movieDetail, /Math\.abs\(prev - nextHero\) <= 1/)
   assert.match(movieDetail, /flexWrap:\s*\{\s*xs:\s*'wrap',\s*md:\s*'nowrap'\s*\}/)
-  assert.match(movieDetail, /'& > \*':\s*\{\s*flex:\s*\{\s*md:\s*'1 0 auto'\s*\}/)
+  assert.match(movieDetail, /'& > \*':\s*\{\s*flex:\s*\{\s*md:\s*'1 1 auto'\s*\}/)
   assert.match(movieDetail, /'& > span > \.MuiButton-root':\s*\{\s*flex:\s*'1 1 auto'\s*\}/)
   assert.doesNotMatch(movieDetail, /'& \.MuiButton-root':\s*\{[^}]*width:\s*'100%'/)
   assert.doesNotMatch(movieDetail, /minWidth:\s*118/)
@@ -258,7 +258,7 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(settings, /copyTextToClipboard/)
 
   const tasksPageSource = read('src/pages/TasksPage.tsx')
-  assert.match(tasksPageSource, /132px 92px 210px minmax\(0,1fr\) 144px 142px 108px/)
+  assert.match(tasksPageSource, /124px 92px minmax\(185px,1\.05fr\) minmax\(180px,1\.25fr\) minmax\(220px,1\.25fr\) 140px 104px/)
   assert.match(tasksPageSource, /justifyContent:\s*'flex-end'/)
 
   const nginxTemplate = read('fnos/app/docker/nginx.conf.template')
@@ -370,10 +370,62 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(librariesSource, /AI短剧、剧集/)
   assert.doesNotMatch(librariesSource, /只读保护承诺：/)
 
-  assert.match(tasksPageSource, /132px 92px 210px minmax\(0,1fr\) 144px 142px 108px/)
+  assert.match(tasksPageSource, /124px 92px minmax\(185px,1\.05fr\) minmax\(180px,1\.25fr\) minmax\(220px,1\.25fr\) 140px 104px/)
   assert.match(shell, /gridTemplateColumns:\s*'max-content minmax\(0,1fr\)'/)
 
   const movieWallSource = read('src/components/workspace/MovieWall.tsx')
   assert.match(movieWallSource, /buildVisibleSortOptions/)
   assert.match(movieWallSource, /收藏评分/)
+
+  // Item 2: library source folder limit = 5, hide 导入资料 on non-Imported libraries while retaining 刷新本地资料 on Imported
+  assert.match(librariesSource, /maxSourceFolders\s*=\s*5/)
+  assert.match(librariesSource, /刷新本地资料/)
+  assert.doesNotMatch(librariesSource, />导入资料</)
+
+  // Item 3 & 4 & 7 on MovieDetailPage: Chinese status labels, fileHash dedup for stills vs hero, freeSolo actor dialog
+  assert.match(movieDetail, /label:\s*'封面'/)
+  assert.match(movieDetail, /label:\s*'背景图'/)
+  assert.doesNotMatch(movieDetail, /label:\s*'Poster'/)
+  assert.doesNotMatch(movieDetail, /label:\s*'Fanart'/)
+  assert.match(movieDetail, /defaultHeroHash/)
+  assert.match(movieDetail, /noOptionsText="无匹配演员，按回车或点保存可直接新建"/)
+
+  // Item 7 on MovieMetadataEditorDialog: controlled freeSolo input commit on blur & save
+  assert.match(editorDialog, /actorsInput/)
+  assert.match(editorDialog, /genresInput/)
+  assert.match(editorDialog, /tagsInput/)
+  assert.match(editorDialog, /noOptionsText="无匹配项，按回车或失焦后自动添加"/)
+
+  // Item 8: Home + Settings completeness rule dialog + SmartOrganization ignore/unignore + Chinese labels
+  assert.match(homeOnboardingSource, /MetadataHealthRulesDialog/)
+  assert.match(homeOnboardingSource, /检测项/)
+  assert.match(settings, /MetadataHealthRulesDialog/)
+  assert.match(settings, /资料完整性检查/)
+  assert.match(smartOrgSource, /ignoreMetadataIssues/)
+  assert.match(smartOrgSource, /unignoreMetadataIssues/)
+  assert.match(smartOrgSource, /已忽略 \(/)
+  assert.match(smartOrgSource, /缺封面/)
+  assert.match(smartOrgSource, /缺背景图/)
+  assert.doesNotMatch(smartOrgSource, /缺 Poster/)
+  assert.doesNotMatch(smartOrgSource, /缺 Fanart/)
+
+  // Round-2 UAT polish assertions (preserving #8.3 task clear buttons untouched)
+  assert.match(themeSource, /MuiSnackbar:\s*\{\s*defaultProps:\s*\{\s*anchorOrigin:\s*\{\s*vertical:\s*'top',\s*horizontal:\s*'center'\s*\}/)
+  assert.match(tasksPageSource, /value:\s*'OrphanResourceScan',\s*label:\s*'扫描孤立资源'/)
+  assert.match(tasksPageSource, /label:\s*'部分完成'/)
+  assert.doesNotMatch(tasksPageSource, /label:\s*'部分错误'|label="部分错误"/)
+  assert.match(tasksPageSource, /labelForTaskName/)
+  assert.match(tasksPageSource, /labelForProvider/)
+  assert.match(mediaCardSource, /flexWrap:\s*'nowrap'/)
+  assert.match(mediaCardSource, /@media \(hover: hover\) and \(pointer: fine\)/)
+  assert.match(movieDetail, /className="cover-role-badge"/)
+  assert.match(movieDetail, /<Tooltip placement="top" title=\{isReadOnlyLibrary/)
+  assert.match(librariesSource, /tone=\{library\.movieCount === 0 && library\.missingCount === 0[\s\S]*?'neutral'/)
+  assert.match(librariesSource, /scanStageLabel/)
+  assert.doesNotMatch(settings, /`lmm-scraper`|`F12`|`\/backup-storage`|fnOS Unified Gateway|Dry Run 预检/)
+  assert.match(homeOnboardingSource, /覆盖率分母：标准库/)
+  assert.match(dataCenterSource, /label:\s*'来源标签'/)
+  const tagCategoriesPage = read('src/pages/TagCategoriesPage.tsx')
+  assert.match(tagCategoriesPage, /全部媒体库/)
+  assert.doesNotMatch(tagCategoriesPage, /全部标准库/)
 })

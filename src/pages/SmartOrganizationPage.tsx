@@ -26,7 +26,7 @@ const embeddedFallback = <Box sx={{ display: 'grid', placeItems: 'center', minHe
 
 type OrganizationViewCategoryKey = SmartOrganizationCategoryKey | 'orphans'
 type OrganizationViewCategory = { key: OrganizationViewCategoryKey; label: string; count: number }
-type MetadataSubFilter = 'all' | 'unscraped' | 'partial'
+type MetadataSubFilter = 'all' | 'unscraped' | 'partial' | 'ignored'
 type ImageSubFilter = 'all' | 'standard' | 'local-shot' | 'no-number'
 
 const repairTerminal = new Set(['Completed', 'CompletedWithErrors', 'CompletedWithWarnings', 'Failed', 'Blocked', 'NoResult', 'Cancelled', 'Skipped'])
@@ -79,8 +79,16 @@ export default function SmartOrganizationPage() {
   const [numberRepairBusy, setNumberRepairBusy] = useState(false)
   const [suffixTagBusy, setSuffixTagBusy] = useState(false)
   const [autoTagPromptOpen, setAutoTagPromptOpen] = useState(false)
+  const [ignoringMovieId, setIgnoringMovieId] = useState<number>()
+  const [batchIgnoring, setBatchIgnoring] = useState(false)
+  const [lastIgnoreAction, setLastIgnoreAction] = useState<{ movieIds: number[]; ignored: boolean } | null>(null)
   const [toolNotice, setToolNotice] = useState('')
   const applied = useRef(new Set<number>())
+
+  const switchMetadataSubFilter = useCallback((next: MetadataSubFilter) => {
+    setMetadataSubFilter(next)
+    setSelectedMeta([])
+  }, [])
 
   useEffect(() => {
     setInlineRepairOpen(false)
@@ -216,7 +224,7 @@ export default function SmartOrganizationPage() {
   }, [category, data, select, visibleCategories])
 
   const runHealthCheck = async () => {
-    setHealthRunning(true); setError(''); setToolNotice('')
+    setHealthRunning(true); setError(''); setToolNotice(''); setLastIgnoreAction(null)
     try {
       const [result] = await Promise.all([
         bridge.runHealthCheck(true),
@@ -234,7 +242,7 @@ export default function SmartOrganizationPage() {
   }
 
   const openNumberRepairPreview = async () => {
-    setNumberRepairBusy(true); setError(''); setToolNotice('')
+    setNumberRepairBusy(true); setError(''); setToolNotice(''); setLastIgnoreAction(null)
     try {
       const preview = await bridge.previewBatchNumberRepair(undefined, false)
       setNumberRepairPreview(preview)
@@ -253,6 +261,7 @@ export default function SmartOrganizationPage() {
       const result = await bridge.executeBatchNumberRepair(numberRepairPreview.confirmationToken, selectedNumberRepairIds, true)
       setNumberRepairPreview(undefined)
       setSelectedNumberRepairIds([])
+      setLastIgnoreAction(null)
       setToolNotice(result.message)
       await load(true)
     } catch (reason) {
@@ -271,7 +280,7 @@ export default function SmartOrganizationPage() {
   const someSafeRepairSelected = selectedNumberRepairIds.length > 0 && !allSafeRepairSelected
 
   const runSuffixTagBackfill = async () => {
-    setSuffixTagBusy(true); setError(''); setToolNotice('')
+    setSuffixTagBusy(true); setError(''); setToolNotice(''); setLastIgnoreAction(null)
     try {
       const result = await bridge.backfillFilenameSuffixTags()
       setAutoTagPromptOpen(false)
@@ -285,7 +294,7 @@ export default function SmartOrganizationPage() {
   }
 
   const syncSingleMovie = async (movieId: number) => {
-    setSyncingMovieId(movieId); setError(''); setToolNotice('')
+    setSyncingMovieId(movieId); setError(''); setToolNotice(''); setLastIgnoreAction(null)
     try {
       const launched = await bridge.syncMovie(movieId, undefined, true)
       setToolNotice(launched.message || `已将影片 #${movieId} 提交全站深度同步。`)
@@ -298,7 +307,7 @@ export default function SmartOrganizationPage() {
 
   const syncSelectedMovies = async () => {
     if (selectedMeta.length === 0) return
-    setBatchSyncing(true); setError(''); setToolNotice('')
+    setBatchSyncing(true); setError(''); setToolNotice(''); setLastIgnoreAction(null)
     try {
       const result = await bridge.createBatchSync(selectedMeta, true)
       setSelectedMeta([])
@@ -310,8 +319,67 @@ export default function SmartOrganizationPage() {
     }
   }
 
+  const ignoreMovies = async (movieIds: number[], singleId?: number) => {
+    const uniqueIds = Array.from(new Set(movieIds.filter(id => id > 0)))
+    if (uniqueIds.length === 0) return
+    if (singleId) setIgnoringMovieId(singleId)
+    else setBatchIgnoring(true)
+    setError(''); setToolNotice('')
+    try {
+      const result = await bridge.ignoreMetadataIssues(uniqueIds)
+      setSelectedMeta(current => current.filter(id => !uniqueIds.includes(id)))
+      setLastIgnoreAction(result.updatedCount > 0 ? { movieIds: uniqueIds, ignored: true } : null)
+      setToolNotice(result.message)
+      await load(true)
+    } catch (reason) {
+      setError((reason as Error).message)
+    } finally {
+      setIgnoringMovieId(undefined)
+      setBatchIgnoring(false)
+    }
+  }
+
+  const unignoreMovies = async (movieIds: number[], singleId?: number) => {
+    const uniqueIds = Array.from(new Set(movieIds.filter(id => id > 0)))
+    if (uniqueIds.length === 0) return
+    if (singleId) setIgnoringMovieId(singleId)
+    else setBatchIgnoring(true)
+    setError(''); setToolNotice('')
+    try {
+      const result = await bridge.unignoreMetadataIssues(uniqueIds)
+      setSelectedMeta(current => current.filter(id => !uniqueIds.includes(id)))
+      setLastIgnoreAction(result.updatedCount > 0 ? { movieIds: uniqueIds, ignored: false } : null)
+      setToolNotice(result.message)
+      await load(true)
+    } catch (reason) {
+      setError((reason as Error).message)
+    } finally {
+      setIgnoringMovieId(undefined)
+      setBatchIgnoring(false)
+    }
+  }
+
+  const undoLastIgnore = async () => {
+    if (!lastIgnoreAction || batchIgnoring) return
+    const action = lastIgnoreAction
+    setBatchIgnoring(true); setError(''); setToolNotice('')
+    try {
+      const result = action.ignored
+        ? await bridge.unignoreMetadataIssues(action.movieIds)
+        : await bridge.ignoreMetadataIssues(action.movieIds)
+      setLastIgnoreAction(null)
+      setSelectedMeta([])
+      setToolNotice(`已撤销上次操作（${result.message}）`)
+      await load(true)
+    } catch (reason) {
+      setError((reason as Error).message)
+    } finally {
+      setBatchIgnoring(false)
+    }
+  }
+
   const generateSingleScreenshot = async (movieId: number) => {
-    setScreenshotMovieId(movieId); setError(''); setToolNotice('')
+    setScreenshotMovieId(movieId); setError(''); setToolNotice(''); setLastIgnoreAction(null)
     try {
       const result = await bridge.generateMovieImage(movieId, 'Screenshot', true, true)
       setToolNotice(result.message || `已为影片 #${movieId} 创建截图任务。`)
@@ -323,6 +391,7 @@ export default function SmartOrganizationPage() {
   }
 
   const rawIssues = data?.issues.filter(item => item.category !== 'tasks') ?? []
+  const ignoredMetaIssues = data?.ignoredMetadataIssues ?? []
   const metadataUnscrapedCount = useMemo(() => rawIssues.filter(item => item.category === 'metadata' && item.title === '未同步').length, [rawIssues])
   const metadataPartialCount = useMemo(() => rawIssues.filter(item => item.category === 'metadata' && item.title !== '未同步').length, [rawIssues])
   const imageStandardCount = useMemo(() => rawIssues.filter(isStandardRepairableImageIssue).length, [rawIssues])
@@ -331,6 +400,9 @@ export default function SmartOrganizationPage() {
 
   const filteredIssues = useMemo(() => {
     const q = issueQuery.trim().toLowerCase()
+    if (category === 'metadata' && metadataSubFilter === 'ignored') {
+      return ignoredMetaIssues.filter(item => !q || `${item.title} ${item.detail} ${item.movieId ?? ''}`.toLowerCase().includes(q))
+    }
     return rawIssues.filter(item => {
       if (category === 'metadata') {
         if (metadataSubFilter === 'unscraped' && item.title !== '未同步') return false
@@ -343,7 +415,7 @@ export default function SmartOrganizationPage() {
       if (!q) return true
       return `${item.title} ${item.detail} ${item.movieId ?? ''}`.toLowerCase().includes(q)
     })
-  }, [category, imageSubFilter, issueQuery, metadataSubFilter, rawIssues])
+  }, [category, ignoredMetaIssues, imageSubFilter, issueQuery, metadataSubFilter, rawIssues])
 
   const selectableImageIds = useMemo(
     () => filteredIssues.filter(item => isStandardRepairableImageIssue(item) && item.movieId).map(item => item.movieId!),
@@ -355,7 +427,7 @@ export default function SmartOrganizationPage() {
   )
 
   const runMissingScreenshotBackfill = async () => {
-    setScreenshotBackfilling(true); setError(''); setToolNotice('')
+    setScreenshotBackfilling(true); setError(''); setToolNotice(''); setLastIgnoreAction(null)
     try {
       const result = await bridge.backfillSmartScreenshots(localMissingShotIds)
       setToolNotice(result.message)
@@ -380,7 +452,15 @@ export default function SmartOrganizationPage() {
       <Box role="tablist" aria-label="数据问题分类" sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 1.25 }}>
         {visibleCategories.map(item => <CategoryCard key={item.key} item={item} active={category === item.key} onClick={() => select(item.key)} imageBreakdown={item.key === 'images' ? data.imageRepairBreakdown : undefined}/>) }
       </Box>
-      {toolNotice && <Alert severity="success" onClose={() => setToolNotice('')}>{toolNotice}</Alert>}
+      {toolNotice && (
+        <Alert
+          severity="success"
+          onClose={() => { setToolNotice(''); setLastIgnoreAction(null) }}
+          action={lastIgnoreAction ? <Button color="inherit" size="small" disabled={batchIgnoring} onClick={() => void undoLastIgnore()}>撤销</Button> : undefined}
+        >
+          {toolNotice}
+        </Alert>
+      )}
       {health?.status === 'Failed' && <Alert severity="error">最近健康检查失败：{health.errorMessage || '请重试健康检查。'}</Alert>}
 
       {category && category !== 'orphans' && category !== 'duplicates' && (
@@ -391,7 +471,7 @@ export default function SmartOrganizationPage() {
                 <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
                   {data.categories.find(item => item.key === category)?.label}
                 </Typography>
-                <HelpTip title="「资料不完整」仅统计标准媒体库中缺少核心资料的影片；「图片异常」对标准媒体库检查 Poster/Fanart，对普通与文件夹媒体库只要有有效截图或封面即视为正常；资料同步与缺图修复均默认开启全站深度重试。每类列表最多展示前 500 项。" />
+                <HelpTip title="「资料不完整」仅统计标准媒体库中缺少核心资料且未被忽略的影片；「图片异常」对标准媒体库检查封面/背景图，对普通与文件夹媒体库只要有有效截图或封面即视为正常；资料同步与缺图修复均默认开启全站深度重试。每类列表最多展示前 500 项。" />
                 {health && health.status !== 'Failed' && (
                   <Typography variant="caption" color="text.secondary" sx={{ ml: { sm: 0.75 } }}>
                     · 最近检查：{health.status === 'Running' ? `检查中 (${health.completedChecks}/${health.totalChecks})` : (health.finishedAtUtc ? new Date(health.finishedAtUtc).toLocaleString() : '尚未完成')}
@@ -404,7 +484,14 @@ export default function SmartOrganizationPage() {
                   <Button variant="outlined" size="small" onClick={() => navigate('/media?health=missing-media')}>在影片墙查看</Button>
                 </>}
                 {category === 'metadata' && <>
-                  <Button variant="contained" size="small" startIcon={<SyncRoundedIcon/>} disabled={selectedMeta.length === 0 || batchSyncing} onClick={() => void syncSelectedMovies()}>{batchSyncing ? '同步入队中…' : `深度同步选中 (${selectedMeta.length})`}</Button>
+                  {metadataSubFilter !== 'ignored' ? (
+                    <>
+                      <Button variant="contained" size="small" startIcon={<SyncRoundedIcon/>} disabled={selectedMeta.length === 0 || batchSyncing || batchIgnoring} onClick={() => void syncSelectedMovies()}>{batchSyncing ? '同步入队中…' : `深度同步选中 (${selectedMeta.length})`}</Button>
+                      <Button variant="outlined" color="inherit" size="small" disabled={selectedMeta.length === 0 || batchIgnoring || batchSyncing} onClick={() => void ignoreMovies(selectedMeta)} sx={{ color: 'text.secondary', borderColor: 'divider' }}>{batchIgnoring ? '忽略中…' : `忽略选中 (${selectedMeta.length})`}</Button>
+                    </>
+                  ) : (
+                    <Button variant="contained" size="small" disabled={selectedMeta.length === 0 || batchIgnoring} onClick={() => void unignoreMovies(selectedMeta)}>{batchIgnoring ? '恢复中…' : `取消忽略选中 (${selectedMeta.length})`}</Button>
+                  )}
                   <Button variant="outlined" size="small" disabled={numberRepairBusy} onClick={() => void openNumberRepairPreview()}>{numberRepairBusy ? '扫描番号中…' : '批量修复番号'}</Button>
                   <Button variant="outlined" size="small" disabled={suffixTagBusy} onClick={() => setAutoTagPromptOpen(true)}>{suffixTagBusy ? '补全标签中…' : '补全后缀自定义标签'}</Button>
                   <Button variant="text" size="small" onClick={() => navigate('/media?health=incomplete-all')}>影片墙</Button>
@@ -435,9 +522,18 @@ export default function SmartOrganizationPage() {
               <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} sx={{ alignItems: { md: 'center' }, justifyContent: 'space-between', pt: 0.75, borderTop: 1, borderColor: 'divider' }}>
                 <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, alignItems: 'center' }}>
                   {category === 'metadata' && <>
-                    <Chip clickable size="small" color={metadataSubFilter === 'all' ? 'primary' : 'default'} variant={metadataSubFilter === 'all' ? 'filled' : 'outlined'} label={`全部 (${metadataUnscrapedCount + metadataPartialCount})`} onClick={() => setMetadataSubFilter('all')}/>
-                    <Chip clickable size="small" color={metadataSubFilter === 'unscraped' ? 'primary' : 'default'} variant={metadataSubFilter === 'unscraped' ? 'filled' : 'outlined'} label={`未同步 (${metadataUnscrapedCount})`} onClick={() => setMetadataSubFilter('unscraped')}/>
-                    <Chip clickable size="small" color={metadataSubFilter === 'partial' ? 'primary' : 'default'} variant={metadataSubFilter === 'partial' ? 'filled' : 'outlined'} label={`缺核心资料 (${metadataPartialCount})`} onClick={() => setMetadataSubFilter('partial')}/>
+                    <Chip clickable size="small" color={metadataSubFilter === 'all' ? 'primary' : 'default'} variant={metadataSubFilter === 'all' ? 'filled' : 'outlined'} label={`全部 (${metadataUnscrapedCount + metadataPartialCount})`} onClick={() => switchMetadataSubFilter('all')}/>
+                    <Chip clickable size="small" color={metadataSubFilter === 'unscraped' ? 'primary' : 'default'} variant={metadataSubFilter === 'unscraped' ? 'filled' : 'outlined'} label={`未同步 (${metadataUnscrapedCount})`} onClick={() => switchMetadataSubFilter('unscraped')}/>
+                    <Chip clickable size="small" color={metadataSubFilter === 'partial' ? 'primary' : 'default'} variant={metadataSubFilter === 'partial' ? 'filled' : 'outlined'} label={`缺核心资料 (${metadataPartialCount})`} onClick={() => switchMetadataSubFilter('partial')}/>
+                    <Chip
+                      clickable
+                      size="small"
+                      color={metadataSubFilter === 'ignored' ? 'primary' : 'default'}
+                      variant={metadataSubFilter === 'ignored' ? 'filled' : 'outlined'}
+                      label={`已忽略 (${ignoredMetaIssues.length})`}
+                      onClick={() => switchMetadataSubFilter('ignored')}
+                      sx={metadataSubFilter === 'ignored' ? undefined : { borderStyle: 'dashed', color: 'text.secondary' }}
+                    />
                     {selectableMetaIds.length > 0 && (
                       <Button size="small" variant="text" onClick={() => setSelectedMeta(current => current.length === selectableMetaIds.length ? [] : selectableMetaIds)} sx={{ minWidth: 0, px: 0.75 }}>
                         {selectedMeta.length === selectableMetaIds.length && selectableMetaIds.length > 0 ? '取消全选' : `全选当前 (${selectableMetaIds.length})`}
@@ -503,11 +599,15 @@ export default function SmartOrganizationPage() {
               onSelectMetadata={id => setSelectedMeta(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id])}
               onSyncMovie={(id) => void syncSingleMovie(id)}
               syncingMovieId={syncingMovieId}
+              isIgnoredMetadataView={category === 'metadata' && metadataSubFilter === 'ignored'}
+              ignoringMovieId={ignoringMovieId}
+              onIgnoreMovie={(id) => void ignoreMovies([id], id)}
+              onUnignoreMovie={(id) => void unignoreMovies([id], id)}
               onScreenshot={(id) => void generateSingleScreenshot(id)}
               screenshotMovieId={screenshotMovieId}
               repairs={repairs}
               onRepair={id => void repair([id])}
-              busy={submitting || repairing}
+              busy={submitting || repairing || batchIgnoring}
             />}
     </Stack>}
 
@@ -676,7 +776,7 @@ function CategoryCard({ item, active, onClick, imageBreakdown }: { item: Organiz
       <CardContent sx={{ bgcolor: 'transparent', '&:last-child': { pb: 2 } }}>
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center', color: item.count ? 'warning.main' : 'success.main' }}>{item.key === 'orphans' ? orphanIcon : icons[item.key]}<Typography sx={{ fontWeight: 800 }}>{item.label}</Typography></Stack>
         <Typography variant="h4" sx={{ mt: 1, fontWeight: 850 }}>{item.count}</Typography>
-        {imageBreakdown && <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>缺 Poster {imageBreakdown.missingPoster} · 缺 Fanart {imageBreakdown.missingFanart}</Typography>}
+        {imageBreakdown && <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>缺封面 {imageBreakdown.missingPoster} · 缺背景图 {imageBreakdown.missingFanart}</Typography>}
         {imageBreakdown && <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>有番号 {imageBreakdown.withNumber} · 无番号 {imageBreakdown.noNumber}{(imageBreakdown.missingLocalCover ?? 0) > 0 ? ` · 缺截图 ${imageBreakdown.missingLocalCover}` : ''}</Typography>}
       </CardContent>
     </CardActionArea>
@@ -693,6 +793,10 @@ function IssueList({
   onSelectMetadata,
   onSyncMovie,
   syncingMovieId,
+  isIgnoredMetadataView,
+  ignoringMovieId,
+  onIgnoreMovie,
+  onUnignoreMovie,
   onScreenshot,
   screenshotMovieId,
   repairs,
@@ -708,6 +812,10 @@ function IssueList({
   onSelectMetadata: (id: number) => void
   onSyncMovie: (id: number) => void
   syncingMovieId?: number
+  isIgnoredMetadataView?: boolean
+  ignoringMovieId?: number
+  onIgnoreMovie?: (id: number) => void
+  onUnignoreMovie?: (id: number) => void
   onScreenshot: (id: number) => void
   screenshotMovieId?: number
   repairs: SmartImageRepairTask[]
@@ -721,7 +829,11 @@ function IssueList({
   const selectedMetadataSet = useMemo(() => new Set(selectedMetadata), [selectedMetadata])
   const totalPages = Math.max(1, Math.ceil(issues.length / pageSize))
   useEffect(() => { if (page > totalPages) setPage(1) }, [page, totalPages])
-  if (!issues.length) return <EmptyState title="未发现需要处理的问题" description="当前检测范围内没有异常项。"/>
+  if (!issues.length) {
+    return isIgnoredMetadataView
+      ? <EmptyState title="暂无已忽略影片" description="在「全部」或「缺核心资料」中点击“忽略”后，对应影片会收在这里并可随时恢复。"/>
+      : <EmptyState title="未发现需要处理的问题" description="当前检测范围内没有异常项。"/>
+  }
   const visible = issues.slice((page - 1) * pageSize, page * pageSize)
   return <Stack spacing={1}>
     {visible.map((item, index) => {
@@ -733,10 +845,25 @@ function IssueList({
       <CardContent sx={{ py: 1.15, '&:last-child': { pb: 1.15 } }}>
         <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
           {canSelectImage && <Checkbox size="small" checked={selectedImageSet.has(item.movieId!)} onChange={() => onSelectImage(item.movieId!)} slotProps={{ input: { 'aria-label': '选择修复图片' } }}/>}
-          {canSelectMetadata && <Checkbox size="small" checked={selectedMetadataSet.has(item.movieId!)} onChange={() => onSelectMetadata(item.movieId!)} slotProps={{ input: { 'aria-label': '选择同步影片' } }}/>}
-          <Chip size="small" color={item.severity === 'error' ? 'error' : 'warning'} label={item.title}/>
+          {canSelectMetadata && <Checkbox size="small" checked={selectedMetadataSet.has(item.movieId!)} onChange={() => onSelectMetadata(item.movieId!)} slotProps={{ input: { 'aria-label': isIgnoredMetadataView ? '选择取消忽略影片' : '选择同步影片' } }}/>}
+          <Chip size="small" color={isIgnoredMetadataView ? 'default' : item.severity === 'error' ? 'error' : 'warning'} variant={isIgnoredMetadataView ? 'outlined' : 'filled'} label={item.title}/>
+          {isIgnoredMetadataView && canSelectMetadata && <Chip size="small" variant="outlined" label="已忽略" sx={{ color: 'text.secondary' }}/>}
           {item.movieId && <Button size="small" onClick={() => onMovie(item.movieId!)}>查看影片</Button>}
-          {canSelectMetadata && <Button size="small" disabled={busy || syncingMovieId === item.movieId} onClick={() => onSyncMovie(item.movieId!)}>{syncingMovieId === item.movieId ? '同步中…' : '深度同步'}</Button>}
+          {canSelectMetadata && !isIgnoredMetadataView && (
+            <>
+              <Button size="small" disabled={busy || syncingMovieId === item.movieId} onClick={() => onSyncMovie(item.movieId!)}>{syncingMovieId === item.movieId ? '同步中…' : '深度同步'}</Button>
+              {onIgnoreMovie && (
+                <Button size="small" color="inherit" disabled={busy || ignoringMovieId === item.movieId} onClick={() => onIgnoreMovie(item.movieId!)} sx={{ color: 'text.secondary' }}>
+                  {ignoringMovieId === item.movieId ? '忽略中…' : '忽略'}
+                </Button>
+              )}
+            </>
+          )}
+          {canSelectMetadata && isIgnoredMetadataView && onUnignoreMovie && (
+            <Button size="small" disabled={busy || ignoringMovieId === item.movieId} onClick={() => onUnignoreMovie(item.movieId!)}>
+              {ignoringMovieId === item.movieId ? '恢复中…' : '取消忽略'}
+            </Button>
+          )}
           {canSelectImage && <Button size="small" disabled={busy} onClick={() => onRepair(item.movieId!)}>深度修复图片</Button>}
           {isLocalShot && <Button size="small" disabled={busy || screenshotMovieId === item.movieId} onClick={() => onScreenshot(item.movieId!)}>{screenshotMovieId === item.movieId ? '生成中…' : '生成截图'}</Button>}
           {repairState && <Chip size="small" label={repairLabel(repairState.status)}/>}

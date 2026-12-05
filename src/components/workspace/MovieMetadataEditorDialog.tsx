@@ -159,6 +159,17 @@ function mergeUniqueStrings(current: string[], additions: string[]): string[] {
   return next
 }
 
+function normalizeUniqueStrings(values: string[]): string[] {
+  return mergeUniqueStrings([], values)
+}
+
+function appendPendingItem(current: string[], pending: string): string[] {
+  const clean = pending.trim()
+  if (!clean) return current
+  if (current.some((item) => item.trim().toLowerCase() === clean.toLowerCase())) return current
+  return [...current, clean]
+}
+
 export function MovieMetadataEditorDialog({
   open,
   movieId,
@@ -186,6 +197,9 @@ export function MovieMetadataEditorDialog({
   const [nfoPolicy, setNfoPolicy] = useState<'separate' | 'overwrite' | 'none'>('separate')
 
   const [suggestions, setSuggestions] = useState<EntitySuggestions>(EMPTY_SUGGESTIONS)
+  const [actorsInput, setActorsInput] = useState('')
+  const [genresInput, setGenresInput] = useState('')
+  const [tagsInput, setTagsInput] = useState('')
   const [imageAssets, setImageAssets] = useState<ImageAsset[]>([])
   const [xmlPreview, setXmlPreview] = useState<{ xml: string; baseXml: string; targetPath?: string }>({ xml: '', baseXml: '' })
   const [xmlLoading, setXmlLoading] = useState(false)
@@ -230,6 +244,9 @@ export function MovieMetadataEditorDialog({
     setError('')
     setStatusMessage('')
     setTab('form')
+    setActorsInput('')
+    setGenresInput('')
+    setTagsInput('')
 
     Promise.all([
       bridge.movieMetadataEditor(movieId, controller.signal),
@@ -508,17 +525,36 @@ export function MovieMetadataEditorDialog({
 
   const handleSave = async (goNext: boolean) => {
     if (!movieId || !draft) return
-    if (!draft.title.trim() && !draft.code.trim()) {
+    const nextActors = appendPendingItem(draft.actors, actorsInput)
+    const nextGenres = appendPendingItem(draft.genres, genresInput)
+    const nextTags = appendPendingItem(draft.tags, tagsInput)
+    const effectiveDraft: EditorDraft = {
+      ...draft,
+      actors: nextActors,
+      genres: nextGenres,
+      tags: nextTags,
+    }
+    const effectiveLocks = new Set(locks)
+    if (baseline && JSON.stringify(nextActors) !== JSON.stringify(baseline.actors)) effectiveLocks.add('Actors')
+    if (baseline && JSON.stringify(nextGenres) !== JSON.stringify(baseline.genres)) effectiveLocks.add('Genres')
+    if (!effectiveDraft.title.trim() && !effectiveDraft.code.trim()) {
       setError('请至少填写影片标题或番号。')
       return
+    }
+    if (actorsInput) setActorsInput('')
+    if (genresInput) setGenresInput('')
+    if (tagsInput) setTagsInput('')
+    if (nextActors !== draft.actors || nextGenres !== draft.genres || nextTags !== draft.tags) {
+      setDraft(effectiveDraft)
+      setLocks(effectiveLocks)
     }
     setSaving(true)
     setError('')
     try {
-      const command = buildSaveCommand(draft, locks, writeNfo, effectivePolicy)
+      const command = buildSaveCommand(effectiveDraft, effectiveLocks, writeNfo, effectivePolicy)
       const result = await bridge.saveMovieMetadataEditor(movieId, command)
-      window.dispatchEvent(new CustomEvent('lmm:user-state-updated', { detail: { movieId, rating: draft.userRating } }))
-      setBaseline(draft)
+      window.dispatchEvent(new CustomEvent('lmm:user-state-updated', { detail: { movieId, rating: effectiveDraft.userRating } }))
+      setBaseline(effectiveDraft)
       setLocks(new Set(result.lockedFields))
       await onSaved(movieId, result.message, goNext)
     } catch (reason) {
@@ -879,7 +915,9 @@ export function MovieMetadataEditorDialog({
                   <Autocomplete
                     freeSolo
                     size="small"
+                    noOptionsText="无匹配项"
                     options={suggestions.studios}
+                    value={draft.studio}
                     inputValue={draft.studio}
                     onInputChange={(_, val) => updateField('studio', val, 'Studio')}
                     renderInput={(params) => <TextField {...params} placeholder="搜索或输入" />}
@@ -894,7 +932,9 @@ export function MovieMetadataEditorDialog({
                   <Autocomplete
                     freeSolo
                     size="small"
+                    noOptionsText="无匹配项"
                     options={suggestions.directors}
+                    value={draft.director}
                     inputValue={draft.director}
                     onInputChange={(_, val) => updateField('director', val, 'Director')}
                     renderInput={(params) => <TextField {...params} placeholder="搜索或输入" />}
@@ -909,7 +949,9 @@ export function MovieMetadataEditorDialog({
                   <Autocomplete
                     freeSolo
                     size="small"
+                    noOptionsText="无匹配项"
                     options={suggestions.series}
+                    value={draft.series}
                     inputValue={draft.series}
                     onInputChange={(_, val) => updateField('series', val, 'Series')}
                     renderInput={(params) => <TextField {...params} placeholder="搜索或输入" />}
@@ -937,11 +979,26 @@ export function MovieMetadataEditorDialog({
                 <Autocomplete
                   multiple
                   freeSolo
+                  clearOnBlur={false}
                   limitTags={12}
                   size="small"
+                  noOptionsText="无匹配项，按回车或失焦后自动添加"
                   options={suggestions.actors}
                   value={draft.actors}
-                  onChange={(_, values) => updateField('actors', values.map((v) => v.trim()).filter(Boolean), 'Actors')}
+                  inputValue={actorsInput}
+                  onInputChange={(_, val, reason) => {
+                    if (reason !== 'reset' || val === '') setActorsInput(val)
+                  }}
+                  onChange={(_, values) => {
+                    updateField('actors', normalizeUniqueStrings(values.map((v) => String(v))), 'Actors')
+                    setActorsInput('')
+                  }}
+                  onBlur={() => {
+                    if (actorsInput.trim()) {
+                      updateField('actors', appendPendingItem(draft.actors, actorsInput), 'Actors')
+                      setActorsInput('')
+                    }
+                  }}
                   slotProps={{
                     chip: {
                       size: 'small',
@@ -994,11 +1051,26 @@ export function MovieMetadataEditorDialog({
                       <Autocomplete
                         multiple
                         freeSolo
+                        clearOnBlur={false}
                         limitTags={12}
                         size="small"
+                        noOptionsText="无匹配项，按回车或失焦后自动添加"
                         options={suggestions.genres}
                         value={draft.genres}
-                        onChange={(_, values) => updateField('genres', values.map((v) => v.trim()).filter(Boolean), 'Genres')}
+                        inputValue={genresInput}
+                        onInputChange={(_, val, reason) => {
+                          if (reason !== 'reset' || val === '') setGenresInput(val)
+                        }}
+                        onChange={(_, values) => {
+                          updateField('genres', normalizeUniqueStrings(values.map((v) => String(v))), 'Genres')
+                          setGenresInput('')
+                        }}
+                        onBlur={() => {
+                          if (genresInput.trim()) {
+                            updateField('genres', appendPendingItem(draft.genres, genresInput), 'Genres')
+                            setGenresInput('')
+                          }
+                        }}
                         slotProps={{
                           chip: {
                             size: 'small',
@@ -1021,11 +1093,26 @@ export function MovieMetadataEditorDialog({
                       <Autocomplete
                         multiple
                         freeSolo
+                        clearOnBlur={false}
                         limitTags={12}
                         size="small"
+                        noOptionsText="无匹配项，按回车或失焦后自动添加"
                         options={suggestions.tags}
                         value={draft.tags}
-                        onChange={(_, values) => updateField('tags', values.map((v) => v.trim()).filter(Boolean))}
+                        inputValue={tagsInput}
+                        onInputChange={(_, val, reason) => {
+                          if (reason !== 'reset' || val === '') setTagsInput(val)
+                        }}
+                        onChange={(_, values) => {
+                          updateField('tags', normalizeUniqueStrings(values.map((v) => String(v))))
+                          setTagsInput('')
+                        }}
+                        onBlur={() => {
+                          if (tagsInput.trim()) {
+                            updateField('tags', appendPendingItem(draft.tags, tagsInput))
+                            setTagsInput('')
+                          }
+                        }}
                         slotProps={{
                           chip: {
                             size: 'small',

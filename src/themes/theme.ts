@@ -205,6 +205,11 @@ export function createLmmTheme(mode: PaletteMode) {
           label: { [mobileMq]: { fontSize: '0.68rem', '&.Mui-selected': { fontSize: '0.7rem' } } },
         },
       },
+      MuiSnackbar: {
+        defaultProps: {
+          anchorOrigin: { vertical: 'top', horizontal: 'center' },
+        },
+      },
     },
   })
 }

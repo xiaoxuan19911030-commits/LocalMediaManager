@@ -1,0 +1,207 @@
+import CheckBoxOutlineBlankRoundedIcon from '@mui/icons-material/CheckBoxOutlineBlankRounded'
+import CheckBoxRoundedIcon from '@mui/icons-material/CheckBoxRounded'
+import { Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, Stack, Typography } from '@mui/material'
+import { alpha, useTheme } from '@mui/material/styles'
+import { useEffect, useMemo, useState } from 'react'
+import type { MetadataHealthField } from '@/types/media'
+
+export interface MetadataHealthFieldOption {
+  key: string
+  label: string
+  group: 'core' | 'optional'
+  defaultEnabled: boolean
+}
+
+export const ALL_METADATA_HEALTH_FIELDS: readonly MetadataHealthFieldOption[] = [
+  { key: 'code', label: '标准化番号', group: 'core', defaultEnabled: true },
+  { key: 'title', label: '标题', group: 'core', defaultEnabled: true },
+  { key: 'releaseDate', label: '发行日期', group: 'core', defaultEnabled: true },
+  { key: 'studio', label: '片商', group: 'core', defaultEnabled: true },
+  { key: 'actors', label: '演员', group: 'core', defaultEnabled: true },
+  { key: 'officialTags', label: '来源标签', group: 'core', defaultEnabled: true },
+  { key: 'poster', label: '封面', group: 'core', defaultEnabled: true },
+  { key: 'fanart', label: '背景图', group: 'core', defaultEnabled: true },
+  { key: 'nfo', label: 'NFO 文件', group: 'core', defaultEnabled: true },
+  { key: 'director', label: '导演', group: 'optional', defaultEnabled: false },
+  { key: 'series', label: '系列', group: 'optional', defaultEnabled: false },
+  { key: 'description', label: '剧情简介', group: 'optional', defaultEnabled: false },
+  { key: 'duration', label: '影片时长', group: 'optional', defaultEnabled: false },
+  { key: 'userTags', label: '我的标签', group: 'optional', defaultEnabled: false },
+  { key: 'preview', label: '剧照 / 预览图', group: 'optional', defaultEnabled: false },
+  { key: 'screenshot', label: '视频截图', group: 'optional', defaultEnabled: false },
+]
+
+export const DEFAULT_METADATA_HEALTH_FIELDS: string[] = ALL_METADATA_HEALTH_FIELDS
+  .filter(item => item.defaultEnabled)
+  .map(item => item.key)
+
+const VALID_KEYS_BY_LOWER = new Map(ALL_METADATA_HEALTH_FIELDS.map(item => [item.key.toLowerCase(), item.key]))
+
+export function normalizeMetadataHealthFields(fields?: readonly string[] | null): string[] {
+  if (!fields) return [...DEFAULT_METADATA_HEALTH_FIELDS]
+  const selected = new Set<string>()
+  for (const raw of fields) {
+    const canonical = VALID_KEYS_BY_LOWER.get(raw.trim().toLowerCase())
+    if (canonical) selected.add(canonical)
+  }
+  return ALL_METADATA_HEALTH_FIELDS.filter(item => selected.has(item.key)).map(item => item.key)
+}
+
+export function resolveMetadataHealthFields(
+  enabledFields?: readonly string[] | null,
+  fields?: readonly MetadataHealthField[] | null,
+): string[] {
+  if (enabledFields) return normalizeMetadataHealthFields(enabledFields)
+  if (fields && fields.length > 0) {
+    return normalizeMetadataHealthFields(fields.filter(item => item.required).map(item => item.key))
+  }
+  return [...DEFAULT_METADATA_HEALTH_FIELDS]
+}
+
+export interface MetadataHealthRulesDialogProps {
+  open: boolean
+  enabledFields: string[]
+  fields?: MetadataHealthField[]
+  mode?: 'immediate' | 'draft'
+  busy?: boolean
+  onClose: () => void
+  onApply: (nextFields: string[]) => void | Promise<void>
+}
+
+export function MetadataHealthRulesDialog({
+  open,
+  enabledFields,
+  fields,
+  mode = 'immediate',
+  busy = false,
+  onClose,
+  onApply,
+}: MetadataHealthRulesDialogProps) {
+  const theme = useTheme()
+  const [draft, setDraft] = useState<string[]>(() => normalizeMetadataHealthFields(enabledFields))
+
+  useEffect(() => {
+    if (open) setDraft(normalizeMetadataHealthFields(enabledFields))
+  }, [enabledFields, open])
+
+  const missingByKey = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const item of fields ?? []) map.set(item.key.toLowerCase(), item.missing)
+    return map
+  }, [fields])
+
+  const draftSet = useMemo(() => new Set(draft), [draft])
+  const toggleField = (key: string) => {
+    setDraft(current => {
+      const next = new Set(current)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return ALL_METADATA_HEALTH_FIELDS.filter(item => next.has(item.key)).map(item => item.key)
+    })
+  }
+
+  const coreOptions = ALL_METADATA_HEALTH_FIELDS.filter(item => item.group === 'core')
+  const optionalOptions = ALL_METADATA_HEALTH_FIELDS.filter(item => item.group === 'optional')
+
+  const renderGrid = (items: readonly MetadataHealthFieldOption[]) => (
+    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(3, minmax(0, 1fr))' }, gap: 1 }}>
+      {items.map(item => {
+        const checked = draftSet.has(item.key)
+        const missingCount = missingByKey.get(item.key.toLowerCase())
+        return (
+          <Box
+            key={item.key}
+            component="button"
+            type="button"
+            disabled={busy}
+            onClick={() => toggleField(item.key)}
+            sx={{
+              appearance: 'none',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 0.75,
+              px: 1.1,
+              py: 0.85,
+              borderRadius: 1.5,
+              border: 1,
+              borderColor: checked ? 'primary.main' : 'divider',
+              bgcolor: checked ? alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.14 : 0.06) : 'transparent',
+              color: 'text.primary',
+              cursor: busy ? 'default' : 'pointer',
+              textAlign: 'left',
+              font: 'inherit',
+              transition: 'border-color 140ms ease, background-color 140ms ease',
+              '&:hover': busy ? undefined : {
+                borderColor: checked ? 'primary.main' : 'text.secondary',
+              },
+            }}
+          >
+            <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
+              <Checkbox
+                size="small"
+                checked={checked}
+                tabIndex={-1}
+                disableRipple
+                icon={<CheckBoxOutlineBlankRoundedIcon fontSize="small" />}
+                checkedIcon={<CheckBoxRoundedIcon fontSize="small" />}
+                sx={{ p: 0 }}
+              />
+              <Typography variant="body2" noWrap sx={{ fontWeight: checked ? 650 : 500, fontSize: '0.82rem' }}>
+                {item.label}
+              </Typography>
+            </Stack>
+            {missingCount !== undefined && (
+              <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
+                {missingCount}
+              </Typography>
+            )}
+          </Box>
+        )
+      })}
+    </Box>
+  )
+
+  return (
+    <Dialog open={open} onClose={busy ? undefined : onClose} maxWidth="sm" fullWidth>
+      <DialogTitle sx={{ pb: 0.75 }}>
+        缺少信息检查项
+        <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.25, fontWeight: 400 }}>
+          取消勾选仅忽略缺失提示与统计，不会修改影片已有资料；当前已选 {draft.length} / {ALL_METADATA_HEALTH_FIELDS.length} 项。
+        </Typography>
+      </DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={2.25}>
+          <Stack spacing={1}>
+            <Typography variant="caption" sx={{ fontWeight: 750, color: 'text.secondary' }}>
+              默认检查项（{coreOptions.length} 项）
+            </Typography>
+            {renderGrid(coreOptions)}
+          </Stack>
+          <Stack spacing={1}>
+            <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+              <Typography variant="caption" sx={{ fontWeight: 750, color: 'text.secondary' }}>
+                已排除的可选项（默认关闭 · {optionalOptions.length} 项）
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                勾选后纳入缺失统计
+              </Typography>
+            </Stack>
+            {renderGrid(optionalOptions)}
+          </Stack>
+        </Stack>
+      </DialogContent>
+      <DialogActions sx={{ px: 2.5, py: 1.5, justifyContent: 'space-between' }}>
+        <Button size="small" color="inherit" disabled={busy} onClick={() => setDraft([...DEFAULT_METADATA_HEALTH_FIELDS])}>
+          恢复默认 (9 项)
+        </Button>
+        <Stack direction="row" spacing={1}>
+          <Button size="small" disabled={busy} onClick={onClose}>取消</Button>
+          <Button size="small" variant="contained" disabled={busy} onClick={() => void onApply(draft)}>
+            {busy ? '应用中…' : mode === 'draft' ? '确定' : '应用规则'}
+          </Button>
+        </Stack>
+      </DialogActions>
+    </Dialog>
+  )
+}

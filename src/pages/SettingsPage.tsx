@@ -38,7 +38,7 @@ import { BrandMark } from '@/components/BrandMark'
 import { HelpTip } from '@/components/HelpTip'
 const ProviderPlayground = lazy(() => import('@/components/ProviderPlayground').then(m => ({ default: m.ProviderPlayground })))
 import { HealthMeter, SurfaceSection } from '@/components/ProductComponents'
-import { DiagnosticsCardWall } from '@/components/settings/DiagnosticsCardWall'
+import { ALL_METADATA_HEALTH_FIELDS, DEFAULT_METADATA_HEALTH_FIELDS, MetadataHealthRulesDialog, normalizeMetadataHealthFields } from '@/components/workspace/MetadataHealthRulesDialog'
 import { DangerConfirmDialog } from '@/components/workspace/DangerConfirmDialog'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage } from '@/components/workspace/Workspace'
@@ -192,6 +192,23 @@ function formatCompactNextRun(value?: string | null) {
   const d = new Date(value)
   if (!Number.isFinite(d.getTime())) return '未安排'
   const pad2 = (n: number) => String(n).padStart(2, '0')
+  const offsetMatch = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/i.exec(value.trim())
+  if (offsetMatch) {
+    const [, yyyy, mm, dd, hh, mi, offsetToken] = offsetMatch
+    let serverOffsetMinutes = 0
+    let offsetLabel = 'UTC'
+    if (offsetToken.toUpperCase() !== 'Z') {
+      const sign = offsetToken.startsWith('-') ? -1 : 1
+      const [oh, om] = offsetToken.slice(1).split(':').map(Number)
+      serverOffsetMinutes = sign * ((oh || 0) * 60 + (om || 0))
+      const absH = Math.trunc(Math.abs(serverOffsetMinutes) / 60)
+      const absM = Math.abs(serverOffsetMinutes) % 60
+      offsetLabel = `UTC${sign >= 0 ? '+' : '-'}${absH}${absM > 0 ? `:${pad2(absM)}` : ''}`
+    }
+    const browserOffsetMinutes = -d.getTimezoneOffset()
+    const baseText = `${yyyy}/${mm}/${dd} ${hh}:${mi}`
+    return serverOffsetMinutes === browserOffsetMinutes ? baseText : `${baseText}（设备 ${offsetLabel}）`
+  }
   return `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
 }
 const automationStatusLabel = (status?: string | null) => ({ Completed: '本周期完成', CompletedWithWarnings: '完成（有提示）', Success: '本周期完成', Running: '正在执行', Preparing: '准备中', Failed: '执行失败', Blocked: '已阻塞', Cancelled: '已取消', Skipped: '已跳过', Pending: '等待执行', Paused: '已暂停' }[status || ''] || '尚未执行')
@@ -517,7 +534,6 @@ export default function SettingsPage() {
   const [createMediaRootOpen, setCreateMediaRootOpen] = useState(false)
   const [restoreDefaultsOpen, setRestoreDefaultsOpen] = useState(false)
   const [leavePromptOpen, setLeavePromptOpen] = useState(false)
-  const [pendingPluginTarget, setPendingPluginTarget] = useState('')
   const allowWindowCloseRef = useRef(false)
   const closingAppRef = useRef(false)
   const hasUnsavedChangesRef = useRef(false)
@@ -572,13 +588,16 @@ export default function SettingsPage() {
     ])
       .then(([all, defaultValues, clientPlayback]) => {
         coldRetryCountRef.current = 0
-        let synced = all
+        let synced: UnifiedSettings = {
+          ...all,
+          metadataHealth: { enabledFields: normalizeMetadataHealthFields(all.metadataHealth?.enabledFields) },
+        }
         if (clientPlayback) {
           const trimmedPlayer = clientPlayback.playerPath.trim()
           synced = {
-            ...all,
+            ...synced,
             playback: {
-              ...all.playback,
+              ...synced.playback,
               useSystemDefault: clientPlayback.useSystemDefault || trimmedPlayer.length === 0,
               playerPath: trimmedPlayer,
             },
@@ -586,24 +605,28 @@ export default function SettingsPage() {
         } else if (capabilities.isWeb) {
           const webPlayer = loadWebDesktopPlayerConfig()
           synced = {
-            ...all,
+            ...synced,
             playback: {
-              ...all.playback,
+              ...synced.playback,
               webPlayerKind: webPlayer.kind,
               webCustomPlayerTemplate: webPlayer.customTemplate,
             },
           }
         }
-        const normalizedDefaults = capabilities.isWeb
+        const normalizedDefaults: UnifiedSettings = capabilities.isWeb
           ? {
               ...defaultValues,
+              metadataHealth: { enabledFields: normalizeMetadataHealthFields(defaultValues.metadataHealth?.enabledFields) },
               playback: {
                 ...defaultValues.playback,
                 webPlayerKind: 'default' as const,
                 webCustomPlayerTemplate: '',
               },
             }
-          : defaultValues
+          : {
+              ...defaultValues,
+              metadataHealth: { enabledFields: normalizeMetadataHealthFields(defaultValues.metadataHealth?.enabledFields) },
+            }
         setOriginal(clone(synced)); setDraft(clone(synced)); setDefaults(normalizedDefaults); autoSaveReadyRef.current = true; setSaveState('idle')
         setMode(synced.appearance.themeMode)
         if (capabilities.canOpenLocalFolder && synced.mediaStorage.usingFallbackDefault && window.localStorage.getItem(mediaStorageFallbackNoticeKey) !== 'shown') {
@@ -866,9 +889,9 @@ export default function SettingsPage() {
         : <StatusBadge tone="success" label="已保存"/>
 
   const activeCategorySection = <>
-    {category === 'general' && <GeneralSection system={draft.system} setSystem={(value) => updateDraft('system', value)} search={draft.search} setSearch={(value) => updateDraft('search', value)}/>}
+    {category === 'general' && <GeneralSection system={draft.system} setSystem={(value) => updateDraft('system', value)} search={draft.search} setSearch={(value) => updateDraft('search', value)} metadataHealth={draft.metadataHealth ?? { enabledFields: DEFAULT_METADATA_HEALTH_FIELDS }} setMetadataHealth={(value) => updateDraft('metadataHealth', value)}/>}
     {category === 'dataServer' && <DataServerSection onRuntimeReady={() => void load()}/>}
-    {category === 'plugins' && <PluginsSection amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3, siteCookies: { javDb: '', javBus: '', javLibrary: '', dmm: '', fc2: '' } }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} setNotice={setNotice} onSave={() => saveAll()} onSaveAmane={(nextAmane) => saveAll(false, { amane: nextAmane })} onApplyScraperPreset={(nextAmane, nextMetaTube) => saveAll(false, { amane: nextAmane, metaTube: nextMetaTube })} initialConfigureKey={pendingPluginTarget} onInitialConfigureHandled={() => setPendingPluginTarget('')}/>}
+    {category === 'plugins' && <PluginsSection amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3, siteCookies: { javDb: '', javBus: '', javLibrary: '', dmm: '', fc2: '' } }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} setNotice={setNotice} onSave={() => saveAll()} onSaveAmane={(nextAmane) => saveAll(false, { amane: nextAmane })} onApplyScraperPreset={(nextAmane, nextMetaTube) => saveAll(false, { amane: nextAmane, metaTube: nextMetaTube })}/>}
     {category === 'rename' && <RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/>}
     {category === 'mediaStorage' && <Stack spacing={2}>
       <MediaStorageSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} runtimeStorage={runtimeStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/>
@@ -884,12 +907,6 @@ export default function SettingsPage() {
     {category === 'data' && <DataSection overview={overview ?? emptyDataSafetyOverview} dataBackup={draft.dataBackup} setDataBackup={(value) => updateDraft('dataBackup', value)} backupPath={backupPath} setBackupPath={setBackupPath} validation={backupValidation} setValidation={setBackupValidation} setNotice={setNotice} onBackup={() => setConfirm('backup')} onRestore={() => setConfirm('restore')}/>}
     {category === 'automation' && <AutomationSection/>}
     {category === 'diagnostics' && <Stack spacing={2}>
-      <DiagnosticsCardWall onConfigure={(key) => {
-        setPendingPluginTarget(key)
-        setCategory('plugins')
-        if (isMobile) setMobileSettingsLevel('detail')
-        scrollMainTo(0, 'auto')
-      }}/>
       <LogsSection diagnostics={diagnostics} runDiagnostics={() => { void bridge.settingsDiagnostics().then(setDiagnostics).catch((reason: Error) => setError(reason.message)) }}/>
       <PerformanceDiagnosticsSection/>
       <Suspense fallback={<Box sx={{ py: 3, display: 'grid', placeItems: 'center' }}><CircularProgress size={24}/></Box>}><ProviderPlayground/></Suspense>
@@ -1032,7 +1049,7 @@ function DataServerSection({ onRuntimeReady }: { onRuntimeReady?: () => void } =
   const [url, setUrl] = useState(runtime.serverUrl)
   const [info, setInfo] = useState<BridgeHealth & Partial<{ version: string; platform: string; databaseSchemaVersion: number }>>()
   const [message, setMessage] = useState('')
-  if (!canConfigure) return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1}><Typography variant="h6">数据服务器</Typography><Typography>当前通过 fnOS Unified Gateway 连接服务器。</Typography><Typography color="text.secondary">浏览器模式不需要配置 ClientRuntime，也不会保存 NAS 访问 Token。</Typography></Stack></Paper>
+  if (!canConfigure) return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1}><Typography variant="h6">数据服务器</Typography><Typography>当前通过 NAS 网页网关连接服务器。</Typography><Typography color="text.secondary">浏览器模式会自动连接当前服务器，无需手动配置连接地址，也不会保存 NAS 访问凭据。</Typography></Stack></Paper>
   const normalizedUrl = url.trim().replace(/\/+$/, '')
   const isHttpsUrl = /^https:\/\/[^\s]+$/i.test(normalizedUrl)
   const openCaCert = async () => {
@@ -1073,7 +1090,10 @@ function DataServerSection({ onRuntimeReady }: { onRuntimeReady?: () => void } =
   return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1.5}><Typography variant="h6">数据服务器</Typography><Typography>运行方式：{runtime.serverMode === 'Remote' ? 'Docker / NAS Server' : '本机服务'}</Typography><Stack direction="row" spacing={1}><Button variant={runtime.serverMode === 'Local' ? 'contained' : 'outlined'} onClick={() => void local()}>本机服务</Button><Button variant={runtime.serverMode === 'Remote' ? 'contained' : 'outlined'} onClick={() => { setRuntime({ ...runtime, serverMode: 'Remote' }); if (/^https?:\/\/(?:127\.0\.0\.1|localhost):47831\/?$/i.test(url.trim())) setUrl('') }}>Docker / NAS Server</Button></Stack><TextField label="服务器地址" placeholder="https://192.168.1.50:47931" value={url} onChange={e => setUrl(e.target.value)} disabled={runtime.serverMode !== 'Remote'} fullWidth helperText={runtime.serverMode === 'Remote' ? '建议使用稳定主机名（例如 my-nas.local）或当前局域网地址；地址变更后可直接修改并测试连接。' : undefined}/><Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><Button variant="outlined" onClick={() => void test()} disabled={runtime.serverMode !== 'Remote'}>测试连接</Button><Button variant="outlined" startIcon={<CloudDownloadRoundedIcon/>} onClick={() => void openCaCert()} disabled={runtime.serverMode !== 'Remote' || !isHttpsUrl}>下载 NAS 证书</Button></Stack>{runtime.serverMode === 'Remote' && <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}><Stack spacing={0.5}><Typography variant="subtitle2" sx={{ fontWeight: 700 }}>首次 HTTPS 连接证书说明（装一次管 20 年）</Typography><Typography variant="body2" color="text.secondary">1. 填写 https://&lt;NAS地址&gt;:47931 后点击「下载 NAS 证书」，在浏览器放行首次提示并下载 lmm-local-ca.crt（会同时把你的 NAS 局域网 IP 自动签入服务端证书）。</Typography><Typography variant="body2" color="text.secondary">2. 双击 lmm-local-ca.crt → 安装证书 → 将所有的证书都放入下列存储 → 受信任的根证书颁发机构 → 完成。</Typography><Typography variant="body2" color="text.secondary">3. 回到这里点击「测试连接」。后续 NAS 升级或更换局域网 IP 均无需重装证书；仅使用本机服务或 NAS 网页版时不需要安装证书。</Typography></Stack></Paper>}{runtime.serverMode === 'Remote' && <Typography variant="body2" color="text.secondary">Remote 仅允许局域网访问，不使用设备配对、访问令牌或令牌刷新。</Typography>}{info && <Typography color="success.main">已连接 · {info.version} · {info.platform} · Schema {info.databaseSchemaVersion}</Typography>}{message && <Alert severity={message.startsWith('地址可达') || message.startsWith('已切换') ? 'success' : message.startsWith('已在浏览器打开') ? 'info' : 'error'}>{message}</Alert>}</Stack></Paper>
 }
 
-function GeneralSection({ system, setSystem, search, setSearch }: { system: SystemSettings; setSystem: (value: SystemSettings) => void; search: SearchSettings; setSearch: (value: SearchSettings) => void }) {
+function GeneralSection({ system, setSystem, search, setSearch, metadataHealth, setMetadataHealth }: { system: SystemSettings; setSystem: (value: SystemSettings) => void; search: SearchSettings; setSearch: (value: SearchSettings) => void; metadataHealth: { enabledFields: string[] }; setMetadataHealth: (value: { enabledFields: string[] }) => void }) {
+  const [rulesOpen, setRulesOpen] = useState(false)
+  const enabledFields = normalizeMetadataHealthFields(metadataHealth.enabledFields)
+  const enabledLabels = ALL_METADATA_HEALTH_FIELDS.filter(item => enabledFields.includes(item.key)).map(item => item.label)
   return <Stack spacing={2}>
     <SurfaceSection title="系统" description="应用界面语言与窗口关闭行为。语言设置只影响 Local Media Manager 界面，不影响同步、元数据或字幕语言。">
       <Stack spacing={1.5}>
@@ -1082,6 +1102,43 @@ function GeneralSection({ system, setSystem, search, setSearch }: { system: Syst
         <SettingRow label="启动后最小化到托盘" description="保存后下次启动生效。" control={<SettingSwitch checked={system.startMinimizedToTray} onChange={event => setSystem({ ...system, startMinimizedToTray: event.target.checked })}/>}/>
         <Typography variant="body2" color="text.secondary">托盘菜单包含显示主窗口、隐藏主窗口和退出。退出会结束主程序及 Bridge 子进程。</Typography>
       </Stack>
+    </SurfaceSection>
+    <SurfaceSection
+      title="资料完整性检查"
+      description="自定义哪些字段纳入「缺少信息」提示与统计，未勾选的字段不会触发缺失告警。"
+      action={
+        <Button
+          size="small"
+          variant="text"
+          startIcon={<TuneRoundedIcon sx={{ fontSize: 16 }} />}
+          onClick={() => setRulesOpen(true)}
+          sx={{
+            color: 'text.secondary',
+            fontWeight: 600,
+            minWidth: 0,
+            px: 1,
+            py: 0.35,
+            borderRadius: 1.5,
+            '&:hover': { color: 'text.primary', bgcolor: 'action.hover' },
+          }}
+        >
+          检测项 {enabledFields.length}/{ALL_METADATA_HEALTH_FIELDS.length}
+        </Button>
+      }
+    >
+      <Typography variant="body2" color="text.secondary">
+        当前规则：{enabledLabels.length > 0 ? enabledLabels.join('、') : '未启用任何检查项（全部视为已完整）'}
+      </Typography>
+      <MetadataHealthRulesDialog
+        open={rulesOpen}
+        enabledFields={enabledFields}
+        mode="draft"
+        onClose={() => setRulesOpen(false)}
+        onApply={(nextFields) => {
+          setMetadataHealth({ enabledFields: normalizeMetadataHealthFields(nextFields) })
+          setRulesOpen(false)
+        }}
+      />
     </SurfaceSection>
     <SearchSection search={search} setSearch={setSearch}/>
   </Stack>
@@ -2119,12 +2176,12 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     {!capabilities.canManageLocalDockerScrapers && fnosScraper !== undefined && !fnosScraper.supported && (
       <SurfaceSection
         title="NAS 独立部署同步服务模板（Amane + MetaTube）"
-        description="如果你使用群晖 / 绿联 / 威联通等通用 NAS，或希望手工管理容器，可按下方模板在 Docker Compose 新建独立项目 `lmm-scraper`。"
+        description="如果你使用群晖 / 绿联 / 威联通等通用 NAS，或希望手工管理容器，可按下方模板在 Docker Compose 新建独立项目「lmm-scraper」。"
       >
         <Stack spacing={1.5}>
           <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: 'action.hover' }}>
             <Typography variant="caption" color="text.secondary" component="div">
-              • <strong>推荐项目名称：</strong>`lmm-scraper`（与 LMM 主程序完全独立，互不影响）。<br/>
+              • <strong>推荐项目名称：</strong>「lmm-scraper」（与 LMM 主程序完全独立，互不影响）。<br/>
               • <strong>Amane（默认端口 18086）</strong>：多源增强同步 · <strong>MetaTube（默认端口 8080）</strong>：备用同步源。
             </Typography>
           </Paper>
@@ -2182,7 +2239,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             />
           )}
           <Typography variant="caption" color="text.secondary">
-            使用方法：在 NAS Docker「Compose」新建项目（项目名称建议填 `lmm-scraper`）粘贴模板或导入下载的 `docker-compose.yml` 启动；Amane Token 保存在项目目录下的 `{normalizedComposeDataDir}/amane-data/token` 文件中，回到下方填入 `http://&lt;NAS_IP&gt;:{composeAmanePort || '18086'}/`、Token 与 `http://&lt;NAS_IP&gt;:{composeMetaTubePort || '8080'}/` 并测试保存即可。
+            使用方法：在 NAS Docker「Compose」新建项目（项目名称建议填「lmm-scraper」）粘贴模板或导入下载的 docker-compose.yml 启动；Amane Token 保存在项目目录下的 {normalizedComposeDataDir}/amane-data/token 文件中，回到下方填入 http://&lt;NAS_IP&gt;:{composeAmanePort || '18086'}/、Token 与 http://&lt;NAS_IP&gt;:{composeMetaTubePort || '8080'}/ 并测试保存即可。
           </Typography>
         </Stack>
       </SurfaceSection>
@@ -2304,7 +2361,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
           </Paper>
           <TextField size="small" fullWidth type="password" label="Cookie" value={javBus.cookie} autoComplete="new-password" helperText="修改或清空后点击保存，会替换或删除已保存的 Cookie。" onChange={event => setJavBus({ ...javBus, cookie: event.target.value, cookieUpdateRequested: true })}/>
           <Typography variant="caption" color="text.secondary" component="div">
-            遇到验证页或 Cookie 失效时：1) 在电脑浏览器打开当前 JavBus 域名并完成一次人机验证；2) 按 `F12` → Network → 刷新首页 → 复制任意文档请求头中的 `Cookie` 整行值；3) 粘贴到上方保存，或补充可用镜像域名后点「批量测通镜像池」。
+            遇到验证页或 Cookie 失效时：1) 在电脑浏览器打开当前 JavBus 域名并完成一次人机验证；2) 按 F12 → Network → 刷新首页 → 复制任意文档请求头中的 Cookie 整行值；3) 粘贴到上方保存，或补充可用镜像域名后点「批量测通镜像池」。
           </Typography>
           {javBus.cookie && <Button size="small" variant="text" color="warning" sx={{ alignSelf: 'flex-start' }} onClick={() => setJavBus({ ...javBus, cookie: '', cookieUpdateRequested: true })}>清除已保存 Cookie</Button>}
           <MirrorField label="镜像域名" value={javBus.mirrorUrls} onChange={mirrorUrls => setJavBus({ ...javBus, mirrorUrls })}/>
@@ -2493,10 +2550,10 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
           <Stack spacing={0.5}>
             <Typography variant="body2" sx={{ fontWeight: 700 }}>代理接入说明</Typography>
             <Typography variant="caption" color="text.secondary" component="div">
-              • 代理工具独立运行在软件外部，无需放进 LMM 目录；此处仅支持 `http://` 或 `https://` 协议地址（不支持 `socks5://`）。<br/>
-              • Windows 本机使用：开启代理软件的系统代理后选「系统代理」，或选「手动代理」填本机 HTTP 端口（例如 `http://127.0.0.1:7890`）。<br/>
-              • NAS / Docker 使用：请开放代理容器的局域网 HTTP 端口并选「手动代理」，填 `http://&lt;NAS_IP&gt;:&lt;端口&gt;`（例如 `http://192.168.1.50:7890`）。<br/>
-              • 代理仅用于外网同步与图片下载；局域网服务（`127.0.0.1`、`localhost`、`192.168.x.x`、`10.x.x.x` 等，如局域网部署的 Amane / MetaTube）会自动直连，不会被代理误转发。
+              • 代理工具独立运行在软件外部，无需放进 LMM 目录；此处仅支持 http:// 或 https:// 协议地址（不支持 socks5://）。<br/>
+              • Windows 本机使用：开启代理软件的系统代理后选「系统代理」，或选「手动代理」填本机 HTTP 端口（例如 http://127.0.0.1:7890）。<br/>
+              • NAS / Docker 使用：请开放代理容器的局域网 HTTP 端口并选「手动代理」，填 http://&lt;NAS_IP&gt;:&lt;端口&gt;（例如 http://192.168.1.50:7890）。<br/>
+              • 代理仅用于外网同步与图片下载；局域网服务（127.0.0.1、localhost、192.168.x.x、10.x.x.x 等，如局域网部署的 Amane / MetaTube）会自动直连，不会被代理误转发。
             </Typography>
           </Stack>
         </Paper>
@@ -2642,15 +2699,33 @@ function ImagesSection({ cachePreview, setCachePreview, onClean, onThumbs }: { c
 function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, runtimeStorage, setMediaStorage, setNotice }: { metaTube: MetaTubeSettings; setMetaTube: (value: MetaTubeSettings) => void; mediaStorage: MediaStorageSettings; defaults: MediaStorageSettings; runtimeStorage?: RuntimeStorageInfo; setMediaStorage: (v: MediaStorageSettings) => void; setNotice: (v: string) => void }) {
   const [visibleRootPath, setVisibleRootPath] = useState('')
   const [authorizedRoots, setAuthorizedRoots] = useState<MediaDirectoryListing>()
+  const [authorizedRootsLoading, setAuthorizedRootsLoading] = useState(false)
+  const [authorizedRootsError, setAuthorizedRootsError] = useState('')
   const mappingsVersion = useVisiblePathMappings()
   const capabilities = clientCapabilities()
   const remoteServerMode = capabilities.isWeb || capabilities.isRemoteServer
+  const reloadAuthorizedRoots = useCallback(async (signal?: AbortSignal) => {
+    if (!remoteServerMode) return
+    setAuthorizedRootsLoading(true)
+    setAuthorizedRootsError('')
+    try {
+      const value = await bridge.mediaDirectories('/media-roots')
+      if (!signal?.aborted) setAuthorizedRoots(value)
+    } catch (reason) {
+      if (!signal?.aborted) {
+        setAuthorizedRoots(undefined)
+        setAuthorizedRootsError(reason instanceof Error ? reason.message : '')
+      }
+    } finally {
+      if (!signal?.aborted) setAuthorizedRootsLoading(false)
+    }
+  }, [remoteServerMode])
   useEffect(() => {
     if (!remoteServerMode) return
-    let active = true
-    void bridge.mediaDirectories('/media-roots').then(value => { if (active) setAuthorizedRoots(value) }).catch(() => { if (active) setAuthorizedRoots(undefined) })
-    return () => { active = false }
-  }, [remoteServerMode])
+    const controller = new AbortController()
+    void reloadAuthorizedRoots(controller.signal)
+    return () => { controller.abort() }
+  }, [remoteServerMode, runtimeStorage?.changeMethod, reloadAuthorizedRoots])
   useEffect(() => {
     if (!remoteServerMode || !mediaStorage.rootPath) {
       setVisibleRootPath('')
@@ -2722,11 +2797,18 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
         ? '请在 Docker Compose 的 volumes 中挂载宿主目录到 /media-roots/<名称>，例如 /volume1/movies:/media-roots/movies。'
         : '建议一次性授权顶层媒体根文件夹（或在 fnOS 应用设置 → 访问权限中勾选），授权后系统会自动同步挂载。'} />}>
       <Stack spacing={1}>
-        {authorizedRoots?.available
-          ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>{authorizedRoots.directories.map(item => <Chip key={item.path} label={item.name}/>)}</Stack>
-          : <Typography variant="body2" color="text.secondary">{authorizedRoots?.message || (runtimeStorage?.changeMethod === 'DockerCompose'
-            ? '尚未检测到挂载到 /media-roots/ 的媒体目录。请在 Docker Compose 中配置挂载并重启容器。'
-            : '尚未读取到已授权的媒体根目录。可点击下方「授权新媒体目录」一次性授权顶层媒体文件夹，授权后系统会自动同步挂载。')}</Typography>}
+        {authorizedRootsLoading
+          ? <Typography variant="body2" color="text.secondary">正在检测挂载目录…</Typography>
+          : authorizedRoots?.available && authorizedRoots.directories.length > 0
+            ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>{authorizedRoots.directories.map(item => <Chip key={item.path} label={item.name}/>)}</Stack>
+            : <Typography variant="body2" color="text.secondary">{authorizedRoots?.message || authorizedRootsError || (runtimeStorage?.changeMethod === 'DockerCompose'
+              ? '尚未检测到挂载到 /media-roots/ 的媒体目录。请在 Docker Compose 中配置挂载并重启容器。'
+              : '尚未读取到已授权的媒体根目录。可点击下方「授权新媒体目录」一次性授权顶层媒体文件夹，授权后系统会自动同步挂载。')}</Typography>}
+        {!authorizedRootsLoading && (
+          <Box>
+            <Button size="small" variant="text" onClick={() => void reloadAuthorizedRoots()}>重新检测挂载目录</Button>
+          </Box>
+        )}
         {runtimeStorage?.fnosManaged && capabilities.isWeb && (
           <Stack spacing={1}>
             <Box>
@@ -3185,7 +3267,7 @@ function DataSection({ overview, dataBackup, setDataBackup, backupPath, setBacku
         {backupSchedule && <SettingRow label="定时自动备份" description={`每天按设定时间执行，自动备份最多保留最近 ${dataBackup.retentionCount} 份有效备份。`} control={<Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}><SettingSwitch checked={backupPlanEnabled && backupSchedule.isEnabled} disabled={backupScheduleBusy} onChange={(_, value) => void toggleScheduledBackup(value)}/><Button size="small" onClick={() => { setBackupRunAt(backupSchedule.runAt || '10:00'); setBackupScheduleOpen(true) }}>配置</Button></Stack>}/>}
         <SettingRow label="备份频率" description="自动备份数据库和配置的间隔。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 156, sm: 220 } }}><SegmentedControl label="" value={String(dataBackup.frequencyDays)} options={[{ value: '1', label: '每天' }, { value: '3', label: '每 3 天' }, { value: '7', label: '每 7 天' }]} onChange={next => setDataBackup({ ...dataBackup, frequencyDays: Number(next) as DataBackupSettings['frequencyDays'] })}/></Box>}/>
         <SettingRow label="保留数量" description="自动备份最多保留的份数。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 156, sm: 220 } }}><SegmentedControl label="" value={String(dataBackup.retentionCount)} options={[5, 10, 20].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setDataBackup({ ...dataBackup, retentionCount: Number(next) as DataBackupSettings['retentionCount'] })}/></Box>}/>
-        <SettingRow label="备份目录" description={remoteServerMode ? '选择后保存，fnOS 会由应用中心更新 `/backup-storage` 挂载；已有备份不会自动搬迁。' : '新创建的备份保存到此目录；已有备份保持原位置不移动。'} control={<Stack direction="row" spacing={1} sx={{ width: { xs: '100%', sm: 420 } }}><TextField size="small" fullWidth label="备份目录" value={visibleBackupDirectory || (backupDirectory ? '正在读取目录名称…' : '未返回')} slotProps={{ input: { readOnly: true } }}/><Button variant="outlined" onClick={chooseBackupDirectory}>选择</Button><Button variant="text" onClick={() => setDataBackup({ ...dataBackup, backupDirectory: '' })}>默认</Button></Stack>}/>
+        <SettingRow label="备份目录" description={remoteServerMode ? '选择后保存，fnOS 会由应用中心更新「/backup-storage」挂载；已有备份不会自动搬迁。' : '新创建的备份保存到此目录；已有备份保持原位置不移动。'} control={<Stack direction="row" spacing={1} sx={{ width: { xs: '100%', sm: 420 } }}><TextField size="small" fullWidth label="备份目录" value={visibleBackupDirectory || (backupDirectory ? '正在读取目录名称…' : '未返回')} slotProps={{ input: { readOnly: true } }}/><Button variant="outlined" onClick={chooseBackupDirectory}>选择</Button><Button variant="text" onClick={() => setDataBackup({ ...dataBackup, backupDirectory: '' })}>默认</Button></Stack>}/>
         <Typography variant="body2" color="text.secondary">已有备份文件：{overview.backupCount ?? 0} 个　最近备份：{overview.lastBackupAt ? new Date(overview.lastBackupAt).toLocaleString() : '暂无'}</Typography>
       </Stack>
     </SurfaceSection>
@@ -3676,7 +3758,7 @@ function RenameSettingsSection({ value, setValue }: { value: RenameSettings; set
   })
 
   return <Stack spacing={2}>
-    <SurfaceSection title="基础" description="重命名继续使用 Dry Run 预检、直接改名与确认执行；标题首尾空格清理、同步干净标题和关联自定义演员默认开启。">
+    <SurfaceSection title="基础" description="重命名继续使用预览检查、直接改名与确认执行；标题首尾空格清理、同步干净标题和关联自定义演员默认开启。">
       <Stack spacing={1}>
         <SettingRow label="添加已收藏标签后自动重命名" description="收藏标签变化后按当前规则重命名。" control={<SettingSwitch checked={value.renameAfterFavorite} onChange={event => setValue({ ...value, renameAfterFavorite: event.target.checked })}/>}/>
         <SettingRow label="分隔符" description="统一用于字段之间以及标签、演员列表内容之间（+ / - / 空格均完整生效）。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 156, sm: 220 } }}><SegmentedControl label="" value={renameSeparatorChoices.some(item => item.value === value.informationSeparator) ? value.informationSeparator : ' - '} options={renameSeparatorChoices.map(item => ({ value: item.value, label: item.label }))} onChange={separator => setValue({ ...value, informationSeparator: separator, listSeparator: separator })}/></Box>}/>

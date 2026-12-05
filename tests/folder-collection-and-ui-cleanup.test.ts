@@ -18,15 +18,12 @@ test('AppShell hides AI Provider sidebar entry while keeping route registered', 
   assert.match(router, /ai-providers/)
 })
 
-test('SettingsPage removes duplicate DiagnosticsCardWall from plugins tab while keeping diagnostics tab', () => {
+test('SettingsPage removes duplicate DiagnosticsCardWall from both plugins and diagnostics tabs', () => {
   const settings = read('src/pages/SettingsPage.tsx')
   const diagnosticsIdx = settings.indexOf("category === 'diagnostics'")
   const pluginsIdx = settings.indexOf('function PluginsSection(')
   assert.ok(diagnosticsIdx > 0 && pluginsIdx > diagnosticsIdx)
-  const pluginsBody = settings.slice(pluginsIdx)
-  assert.doesNotMatch(pluginsBody, /<DiagnosticsCardWall/)
-  const diagnosticsBlock = settings.slice(diagnosticsIdx, settings.indexOf("category === 'about'", diagnosticsIdx))
-  assert.match(diagnosticsBlock, /<DiagnosticsCardWall/)
+  assert.doesNotMatch(settings, /<DiagnosticsCardWall/)
 })
 
 test('LibrariesPage provides unified top scan-all buttons and moves single-library scan to card menu', () => {

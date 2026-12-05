@@ -110,6 +110,8 @@ function resolveHeroImageUrl(movie: MovieDetail | undefined, imageAssets: ImageA
   return fanart ?? screenshot ?? landscape ?? preview ?? generatedCard ?? poster ?? movie?.coverUrl
 }
 
+type ActorAutocompleteOption = NamedItem & { isCreateOption?: boolean }
+
 type MovieDetailCacheEntry = { movie: MovieDetail; imageAssets: ImageAsset[]; expiresAt: number }
 const MOVIE_DETAIL_CACHE_TTL_MS = 30_000
 const MOVIE_DETAIL_CACHE_MAX = 16
@@ -266,12 +268,13 @@ function DetailActorRail({ actors, onOpen, onEdit }: { actors: NamedItem[]; onOp
   </Box>
 }
 
-function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedImages, activeImageUrl, onImageTabChange, onSelect, onOpenViewer, onScreenshotContextMenu, onSetScreenshotTarget, busy }: {
+function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedImages, activeImageUrl, defaultHeroUrl, onImageTabChange, onSelect, onOpenViewer, onScreenshotContextMenu, onSetScreenshotTarget, busy }: {
   imageTab: 'stills' | 'screenshots'
   stillsCount: number
   screenshotsCount: number
   displayedImages: ImageAsset[]
   activeImageUrl?: string
+  defaultHeroUrl?: string
   onImageTabChange: (_: unknown, value: 'stills' | 'screenshots' | null) => void
   onSelect: (asset: ImageAsset) => void
   onOpenViewer: (index: number) => void
@@ -383,6 +386,7 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
       {displayedImages.length ? displayedImages.map((asset, index) => {
         const isActive = Boolean(activeImageUrl && asset.url === activeImageUrl)
         const isPinnedUserShot = asset.type === 'Screenshot' && (asset.locked || asset.ownership === 'User')
+        const isDefaultHeroThumb = imageTab === 'stills' && index === 0 && Boolean(defaultHeroUrl && asset.url === defaultHeroUrl)
         return <Box
           key={`${asset.type}-${asset.id}`}
           data-active-thumb={isActive ? 'true' : undefined}
@@ -416,6 +420,29 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
           }}
         >
         <SmartImage src={asset.thumbnailUrl || asset.url} alt={asset.type}/>
+        {isDefaultHeroThumb && !isPinnedUserShot && (
+          <Box
+            component="span"
+            className="cover-role-badge"
+            sx={{
+              position: 'absolute',
+              top: 6,
+              left: 6,
+              zIndex: 3,
+              px: 0.75,
+              py: 0.2,
+              borderRadius: 999,
+              bgcolor: 'rgba(10, 14, 22, 0.74)',
+              color: '#fff',
+              fontSize: '0.68rem',
+              fontWeight: 750,
+              lineHeight: 1.3,
+              pointerEvents: 'none',
+            }}
+          >
+            封面
+          </Box>
+        )}
         {isPinnedUserShot && (
           <Box
             sx={{
@@ -733,6 +760,7 @@ export default function MovieDetailPage() {
   const [actorSearch, setActorSearch] = useState('')
   const [movieActorRecs, setMovieActorRecs] = useState<ActorRecommendation[]>([])
   const [creatingInlineActor, setCreatingInlineActor] = useState(false)
+  const [savingActors, setSavingActors] = useState(false)
 
   const [deleteCommand, setDeleteCommand] = useState<SafeDeletePreviewCommand>()
   const [serverDeleteCaps, setServerDeleteCaps] = useState<{ permanentDelete: boolean; recycleBin: boolean }>({ permanentDelete: !capabilities.canRevealLocalFile, recycleBin: capabilities.canRevealLocalFile })
@@ -1047,7 +1075,19 @@ export default function MovieDetailPage() {
     return () => window.removeEventListener('keydown', onViewerKeyDown)
   }, [viewerItems.length])
 
-  const stills = useMemo(() => imageAssets.filter(asset => asset.type === 'Preview' && asset.url), [imageAssets])
+  const stills = useMemo(() => {
+    const seenHashes = new Set<string>()
+    const seenUrls = new Set<string>()
+    return imageAssets.filter((asset) => {
+      if (asset.type !== 'Preview' || !asset.url) return false
+      if (seenUrls.has(asset.url)) return false
+      const hash = asset.fileHash?.trim().toLowerCase() ?? ''
+      if (hash && seenHashes.has(hash)) return false
+      seenUrls.add(asset.url)
+      if (hash) seenHashes.add(hash)
+      return true
+    })
+  }, [imageAssets])
   const screenshots = useMemo(() => imageAssets.filter(asset => asset.type === 'Screenshot' && asset.url), [imageAssets])
 
   useEffect(() => {
@@ -1078,12 +1118,20 @@ export default function MovieDetailPage() {
       fileSize: 0,
     }
   }, [heroImageUrl, imageAssets])
-  const displayedImages = imageTab === 'stills'
-    ? [
-      ...(defaultHeroAsset ? [defaultHeroAsset] : []),
-      ...stills.filter((asset) => asset.url !== heroImageUrl),
-    ]
-    : screenshots
+  const defaultHeroHash = defaultHeroAsset?.fileHash?.trim().toLowerCase() ?? ''
+  const displayedImages = useMemo(() => (
+    imageTab === 'stills'
+      ? [
+        ...(defaultHeroAsset ? [defaultHeroAsset] : []),
+        ...stills.filter((asset) => {
+          if (asset.url === heroImageUrl) return false
+          const assetHash = asset.fileHash?.trim().toLowerCase() ?? ''
+          if (defaultHeroHash && assetHash && assetHash === defaultHeroHash) return false
+          return true
+        }),
+      ]
+      : screenshots
+  ), [defaultHeroAsset, defaultHeroHash, heroImageUrl, imageTab, screenshots, stills])
   useEffect(() => {
     if (heroOverrideUrl && !displayedImages.some((asset) => asset.url === heroOverrideUrl)) setHeroOverrideUrl(undefined)
   }, [displayedImages, heroOverrideUrl])
@@ -1186,12 +1234,12 @@ export default function MovieDetailPage() {
     { label: '截图', complete: screenshots.length > 0 },
   ] : [
     { label: '元数据', complete: movie.scraped || movie.metadataStatus?.state === 'complete' },
-    { label: 'Poster', complete: hasImageType('Poster') || Boolean(movie.coverUrl) },
-    { label: 'Fanart', complete: hasImageType('Fanart') },
+    { label: '封面', complete: hasImageType('Poster') || Boolean(movie.coverUrl) },
+    { label: '背景图', complete: hasImageType('Fanart') },
     { label: '演员', complete: movie.actors.length > 0 || metadataComplete(value => value.includes('actor') || value.includes('演员')) },
     { label: '剧照', complete: stills.length > 0 },
     { label: '截图', complete: screenshots.length > 0 },
-    { label: 'NFO', complete: Boolean(movie.nfoPath) || metadataComplete(value => value.includes('nfo')) },
+    { label: 'NFO 文件', complete: Boolean(movie.nfoPath) || metadataComplete(value => value.includes('nfo')) },
   ]) : []
 
   const openFilteredWall = (param: string, nameParam: string, item: NamedItem) => {
@@ -1573,6 +1621,7 @@ export default function MovieDetailPage() {
       setSelectedActors(curr => curr.some(a => a.id === existingId) ? curr : [...curr, next])
       setActorOptions(curr => curr.some(a => a.id === existingId) ? curr : [next, ...curr])
       setMovieActorRecs(curr => curr.filter(r => r.name !== name))
+      if (actorSearch.trim().toLowerCase() === cleanName.toLowerCase()) setActorSearch('')
       return
     }
     setCreatingInlineActor(true)
@@ -1590,10 +1639,43 @@ export default function MovieDetailPage() {
       setCreatingInlineActor(false)
     }
   }
-  const saveActors = () => {
-    if (!movie) return
-    mutate(bridge.setMovieActors(movie.id, selectedActors.map((item) => item.id)), true)
-    setActorDialog(false)
+  const saveActors = async () => {
+    if (!movie || savingActors || creatingInlineActor) return
+    setSavingActors(true)
+    setBusy(true)
+    try {
+      const targetMovieId = movie.id
+      let finalActors = [...selectedActors]
+      const pendingName = actorSearch.trim()
+      if (pendingName && !finalActors.some(a => a.name.toLowerCase() === pendingName.toLowerCase())) {
+        let matched = actorOptions.find(o => o.name.toLowerCase() === pendingName.toLowerCase())
+        if (!matched) {
+          const searchResult = await bridge.entities('actors', pendingName, 'name', 20, 0).catch(() => ({ items: [] as NamedItem[] }))
+          matched = searchResult.items.find(item => item.name.toLowerCase() === pendingName.toLowerCase())
+        }
+        if (matched) {
+          finalActors = [...finalActors, matched]
+        } else {
+          const created = await bridge.createActor({ name: pendingName, autoLinkMatchedMovies: true })
+          const createdActor = { id: created.id, name: pendingName }
+          finalActors = [...finalActors, createdActor]
+          setActorOptions(curr => curr.some(a => a.id === createdActor.id) ? curr : [createdActor, ...curr])
+        }
+      }
+      setActorSearch('')
+      setSelectedActors(finalActors)
+      await bridge.setMovieActors(targetMovieId, finalActors.map((item) => item.id))
+      invalidateMovieDetailCache(targetMovieId)
+      const fresh = await bridge.movie(targetMovieId)
+      if (movieRef.current?.id === targetMovieId) setMovie(fresh)
+      setNotice('已保存')
+      setActorDialog(false)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '保存演员关系失败。')
+    } finally {
+      setSavingActors(false)
+      setBusy(false)
+    }
   }
   const previewDelete = () => {
     if (!movie) return
@@ -2045,7 +2127,7 @@ export default function MovieDetailPage() {
               )}
             </Box>
           </Tooltip>
-          <DetailImageRail imageTab={imageTab} stillsCount={stills.length} screenshotsCount={screenshots.length} displayedImages={displayedImages} activeImageUrl={displayedHeroImageUrl} onImageTabChange={onImageTabChange} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }} onOpenViewer={(index) => openViewer(displayedImages, index)} onScreenshotContextMenu={(event, asset) => { event.preventDefault(); event.stopPropagation(); setScreenshotContext({ asset, x: event.clientX, y: event.clientY }) }} onSetScreenshotTarget={(asset, target) => void setScreenshotAsDisplay(asset, target)} busy={busy}/>
+          <DetailImageRail imageTab={imageTab} stillsCount={stills.length} screenshotsCount={screenshots.length} displayedImages={displayedImages} activeImageUrl={displayedHeroImageUrl} defaultHeroUrl={heroImageUrl} onImageTabChange={onImageTabChange} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }} onOpenViewer={(index) => openViewer(displayedImages, index)} onScreenshotContextMenu={(event, asset) => { event.preventDefault(); event.stopPropagation(); setScreenshotContext({ asset, x: event.clientX, y: event.clientY }) }} onSetScreenshotTarget={(asset, target) => void setScreenshotAsDisplay(asset, target)} busy={busy}/>
         </Stack>
         <Box
           ref={detailInfoRef}
@@ -2308,14 +2390,14 @@ export default function MovieDetailPage() {
               bottom: 0,
               zIndex: 1,
               flexShrink: 0,
-              px: { xs: 1.5, md: 1.75 },
-              py: 1.25,
+              px: { xs: 1.25, md: 1.25 },
+              py: 1.1,
               bgcolor: 'background.paper',
               borderTop: 1,
               borderColor: 'divider',
             }}
           >
-            <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: { xs: 'wrap', md: 'nowrap' }, width: '100%', minWidth: 0, overflowX: { md: 'auto' }, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' }, '& > *': { flex: { md: '1 0 auto' }, display: 'flex', minWidth: 0 }, '& > span > .MuiButton-root': { flex: '1 1 auto' }, '& .MuiButton-root': { minWidth: 0, px: 1.1, py: 0.65, fontSize: '0.84rem', whiteSpace: 'nowrap' }, '& .MuiButton-startIcon': { mr: 0.45, ml: -0.2 }, '& .MuiButton-endIcon': { ml: 0.35, mr: -0.2 } }}>
+            <Stack direction="row" spacing={0.5} useFlexGap sx={{ alignItems: 'center', flexWrap: { xs: 'wrap', md: 'nowrap' }, width: '100%', minWidth: 0, overflow: 'hidden', '& > *': { flex: { md: '1 1 auto' }, display: 'flex', minWidth: 0 }, '& > span > .MuiButton-root': { flex: '1 1 auto' }, '& .MuiButton-root': { minWidth: 0, px: 0.75, py: 0.6, fontSize: '0.8rem', whiteSpace: 'nowrap' }, '& .MuiButton-startIcon': { mr: 0.3, ml: -0.15, '& > svg': { fontSize: 16 } }, '& .MuiButton-endIcon': { ml: 0.25, mr: -0.15, '& > svg': { fontSize: 16 } } }}>
               <Tooltip title={shortcutsEnabled ? '返回 (Esc)' : ''}><Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)} sx={{ whiteSpace: 'nowrap' }}>返回</Button></Tooltip>
               <Tooltip title={shortcutsEnabled ? '播放影片 (P)' : ''}><Button variant="contained" startIcon={<PlayArrowRoundedIcon/>} onClick={play} sx={{ whiteSpace: 'nowrap' }}>播放影片</Button></Tooltip>
               {!isNonStandardLibrary && <>
@@ -2401,7 +2483,7 @@ export default function MovieDetailPage() {
           <Divider orientation="vertical" flexItem sx={{ mx: .25, my: .25, display: { xs: 'none', sm: 'block' } }}/>
           <Button variant="outlined" size="small" startIcon={<EditRoundedIcon/>} onClick={() => setMetadataEditorOpen(true)}>编辑 / NFO</Button>
           <Button variant="outlined" size="small" startIcon={<CameraAltRoundedIcon/>} disabled={busy || isGeneratingScreenshots} onClick={generateScreenshots}>{screenshotButtonLabel}</Button>
-          <Tooltip title={isReadOnlyLibrary ? '只读资料库禁止重命名或移动原文件' : ''}>
+          <Tooltip placement="top" title={isReadOnlyLibrary ? '只读资料库禁止重命名或移动原文件' : ''}>
             <span>
               <Button variant="outlined" size="small" startIcon={<DriveFileRenameOutlineRoundedIcon/>} disabled={busy || playableFiles.length === 0 || isReadOnlyLibrary} onClick={openRenameDialog}>重命名</Button>
             </span>
@@ -2667,7 +2749,7 @@ export default function MovieDetailPage() {
       <DialogActions><Button sx={{ mr: 'auto' }} onClick={() => { setTagDialog(false); navigate('/tags/custom') }}>标签管理</Button><Button onClick={() => setTagDialog(false)}>取消</Button><Button variant="contained" onClick={saveTags}>保存</Button></DialogActions>
     </Dialog>
 
-    <Dialog open={actorDialog} onClose={() => setActorDialog(false)} fullWidth maxWidth="sm">
+    <Dialog open={actorDialog} onClose={() => { if (!savingActors && !creatingInlineActor) setActorDialog(false) }} fullWidth maxWidth="sm">
       <DialogTitle>编辑演员关系</DialogTitle>
       <DialogContent dividers>
         <Stack spacing={1.25}>
@@ -2695,17 +2777,61 @@ export default function MovieDetailPage() {
               </Box>
             </Paper>
           )}
-          <Autocomplete
+          <Autocomplete<ActorAutocompleteOption, true, false, true>
             multiple
+            freeSolo
+            clearOnBlur={false}
+            handleHomeEndKeys
+            selectOnFocus
             limitTags={12}
-            filterOptions={(options) => options}
+            noOptionsText="无匹配演员，按回车或点保存可直接新建"
+            filterOptions={(options, params) => {
+              const trimmed = params.inputValue.trim()
+              const filtered: ActorAutocompleteOption[] = [...options]
+              if (
+                trimmed.length >= 1
+                && !selectedActors.some(a => a.name.toLowerCase() === trimmed.toLowerCase())
+                && !options.some(o => o.name.toLowerCase() === trimmed.toLowerCase())
+              ) {
+                filtered.push({ id: -1, name: trimmed, isCreateOption: true })
+              }
+              return filtered
+            }}
             options={actorOptions}
             value={selectedActors}
-            isOptionEqualToValue={(a, b) => a.id === b.id}
-            getOptionLabel={(option) => option.name}
+            isOptionEqualToValue={(a, b) => typeof a !== 'string' && typeof b !== 'string' && a.id === b.id}
+            getOptionLabel={(option) => (typeof option === 'string' ? option : option.name)}
+            renderOption={(props, option) => {
+              const { key, ...rest } = props
+              return (
+                <li key={key} {...rest}>
+                  {option.isCreateOption ? `＋ 新建并添加「${option.name}」` : option.name}
+                </li>
+              )
+            }}
             inputValue={actorSearch}
-            onInputChange={(_, value) => setActorSearch(value)}
-            onChange={(_, value) => setSelectedActors(value)}
+            onInputChange={(_, value, reason) => {
+              if (reason !== 'reset' || value === '') setActorSearch(value)
+            }}
+            onChange={(_, value) => {
+              const nextExisting: ActorAutocompleteOption[] = []
+              let pendingToAdd: string | undefined
+              for (const item of value) {
+                if (typeof item === 'string') {
+                  const clean = item.trim()
+                  if (clean) pendingToAdd = clean
+                } else if (item.isCreateOption) {
+                  pendingToAdd = item.name
+                } else if (!nextExisting.some(existing => existing.id === item.id)) {
+                  nextExisting.push(item)
+                }
+              }
+              setSelectedActors(nextExisting)
+              if (pendingToAdd) {
+                const matched = actorOptions.find(o => o.name.toLowerCase() === pendingToAdd.toLowerCase())
+                void addQuickActor(matched?.name ?? pendingToAdd, matched?.id)
+              }
+            }}
             slotProps={{
               chip: {
                 size: 'small',
@@ -2721,7 +2847,9 @@ export default function MovieDetailPage() {
             }}
             renderInput={(params) => <TextField {...params} autoFocus label="搜索并选择演员（支持输入新演员名）" margin="dense"/>}
           />
-          {actorSearch.trim().length >= 2 && !actorOptions.some(o => o.name.toLowerCase() === actorSearch.trim().toLowerCase()) && (
+          {actorSearch.trim().length >= 1
+            && !actorOptions.some(o => o.name.toLowerCase() === actorSearch.trim().toLowerCase())
+            && !selectedActors.some(o => o.name.toLowerCase() === actorSearch.trim().toLowerCase()) && (
             <Box>
               <Button
                 variant="outlined"
@@ -2738,8 +2866,8 @@ export default function MovieDetailPage() {
       </DialogContent>
       <DialogActions>
         <Button sx={{ mr: 'auto' }} onClick={() => { setActorDialog(false); navigate('/actors/custom') }}>自定义演员管理</Button>
-        <Button onClick={() => setActorDialog(false)}>取消</Button>
-        <Button variant="contained" onClick={saveActors}>保存</Button>
+        <Button disabled={savingActors || creatingInlineActor} onClick={() => setActorDialog(false)}>取消</Button>
+        <Button variant="contained" disabled={savingActors || creatingInlineActor} onClick={() => void saveActors()}>{savingActors || creatingInlineActor ? '保存中…' : '保存'}</Button>
       </DialogActions>
     </Dialog>
 

@@ -494,6 +494,7 @@ public sealed class ProductWriter(string databasePath)
         long audit = await AuditAsync(connection, transaction, "ActorUpdate", "Actor", actorId, before, input);
         await transaction.CommitAsync();
         LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
         return new(true, audit, "演员资料已保存。");
     }
 
@@ -514,6 +515,7 @@ public sealed class ProductWriter(string databasePath)
         long audit = await AuditAsync(connection, transaction, "MovieActors", "Movie", movieId, before, actors);
         await transaction.CommitAsync();
         LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
         return new(true, audit, "演员关系已保存。");
     }
 
@@ -589,6 +591,7 @@ public sealed class ProductWriter(string databasePath)
         await RecordTaskAsync(connection, repairTransaction, "ActorRepair", "Completed", $"已修复 {relations} 条关系。", relations);
         await repairTransaction.CommitAsync();
         LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
         return new(true, audit, $"已修复 {relations} 条 ActorID=0 关系。");
     }
 

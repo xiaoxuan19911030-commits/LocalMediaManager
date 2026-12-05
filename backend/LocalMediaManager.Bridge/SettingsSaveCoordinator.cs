@@ -47,7 +47,8 @@ public sealed record UnifiedSettingsDto(
     WebMetadataSettingsDto? WikipediaJp = null,
     ProviderNetworkSettingsDto? ProviderNetwork = null,
     RenameSettingsDto? Rename = null,
-    AmaneSettingsDto? Amane = null);
+    AmaneSettingsDto? Amane = null,
+    MetadataHealthSettingsDto? MetadataHealth = null);
 
 public sealed record UnifiedSettingsSaveResult(UnifiedSettingsDto Settings, IReadOnlyList<string> ChangedFields, string Message);
 
@@ -98,7 +99,8 @@ public sealed class SettingsSaveCoordinator(
             await metadata.ReadWikipediaJpAsync(),
             await metadata.ReadNetworkAsync(),
             await ReadRenameAsync(token),
-            await metadata.ReadAmaneAsync());
+            await metadata.ReadAmaneAsync(),
+            await ReadMetadataHealthAsync(token));
     }
 
     public UnifiedSettingsDto DefaultSettings()
@@ -142,7 +144,10 @@ public sealed class SettingsSaveCoordinator(
                 string.IsNullOrWhiteSpace(cleanCookies.Fc2) ? beforeCookies.Fc2 : cleanCookies.Fc2);
             cleanAmane = cleanAmane with { SiteCookies = cleanCookies };
         }
-        clean = clean with { Amane = cleanAmane };
+        MetadataHealthSettingsDto resolvedMetadataHealth = input.MetadataHealth is null
+            ? NormalizeMetadataHealth(before.MetadataHealth)
+            : NormalizeMetadataHealth(clean.MetadataHealth);
+        clean = clean with { Amane = cleanAmane, MetadataHealth = resolvedMetadataHealth };
         IReadOnlyList<string> changed = ChangedFields(before, clean);
         if (changed.Count == 0) return new(clean with { JavBus = clean.JavBus with { CookieUpdateRequested = false }, Amane = cleanAmane with { SiteCookiesUpdateRequested = false } }, [], "设置没有变化。");
 
@@ -212,8 +217,13 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "mediaStorage.subtitleAutoManage.enabled", clean.MediaStorage.SubtitleAutoManageEnabled, "boolean", token);
         await StoreAsync(connection, transaction, "mediaStorage.subtitleAutoManage.mode", clean.MediaStorage.SubtitleAutoManageMode, "string", token);
         await StoreAsync(connection, transaction, "rename.settings", clean.Rename!, "json", token);
+        await MetadataHealthRules.WriteEnabledFieldsAsync(connection, transaction, resolvedMetadataHealth.EnabledFields, token);
         await transaction.CommitAsync(token);
         metadata.InvalidateCache();
+        if (changed.Contains("metadataHealth", StringComparer.Ordinal)) {
+            LibraryCacheVersion.BumpMetadata(databasePath);
+            SmartOrganizationReader.Invalidate(databasePath);
+        }
         if (mediaStorageRootChanged)
             MediaStorageLegacyCleanupService.DeleteLegacyDirectories(clean.MediaStorage.RootPath);
         if (mediaStorageRootChanged || changed.Contains("dataBackup", StringComparer.Ordinal))
@@ -327,7 +337,8 @@ public sealed class SettingsSaveCoordinator(
             MetadataProviderSettingsService.NormalizeWeb(input.WikipediaJp ?? SettingsDefaults.WikipediaJp, "Wikipedia JP"),
             MetadataProviderSettingsService.NormalizeNetwork(input.ProviderNetwork ?? ProviderNetworkSettingsDto.Default),
             RenameSettingsService.Normalize(input.Rename ?? RenameSettingsDto.Default),
-            MetadataProviderSettingsService.NormalizeAmane(input.Amane ?? SettingsDefaults.Amane));
+            MetadataProviderSettingsService.NormalizeAmane(input.Amane ?? SettingsDefaults.Amane),
+            NormalizeMetadataHealth(input.MetadataHealth));
     }
 
     private static string NormalizeDirectory(string value, string label)
@@ -738,8 +749,33 @@ public sealed class SettingsSaveCoordinator(
         if (before.Scan != after.Scan) changed.Add("scan");
         if (before.System != after.System) changed.Add("system");
         if (RenameChanged(before.Rename, after.Rename)) changed.Add("rename");
+        if (MetadataHealthChanged(before.MetadataHealth, after.MetadataHealth)) changed.Add("metadataHealth");
         return changed;
     }
+
+    public async Task<MetadataHealthSettingsDto> SaveMetadataHealthRulesAsync(IReadOnlyList<string> enabledFields, CancellationToken token = default)
+    {
+        MetadataHealthSettingsDto clean = NormalizeMetadataHealth(new MetadataHealthSettingsDto(enabledFields));
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
+        await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
+        await MetadataHealthRules.WriteEnabledFieldsAsync(connection, transaction, clean.EnabledFields, token);
+        await transaction.CommitAsync(token);
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
+        return clean;
+    }
+
+    private async Task<MetadataHealthSettingsDto> ReadMetadataHealthAsync(CancellationToken token)
+    {
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
+        return new(await MetadataHealthRules.ReadEnabledFieldsAsync(connection, token));
+    }
+
+    private static MetadataHealthSettingsDto NormalizeMetadataHealth(MetadataHealthSettingsDto? input) =>
+        new(MetadataHealthRules.NormalizeEnabledFields(input?.EnabledFields));
+
+    private static bool MetadataHealthChanged(MetadataHealthSettingsDto? before, MetadataHealthSettingsDto? after) =>
+        !SequenceEqual(NormalizeMetadataHealth(before).EnabledFields, NormalizeMetadataHealth(after).EnabledFields);
 
     private static bool RenameChanged(RenameSettingsDto? before, RenameSettingsDto? after)
     {
@@ -1064,6 +1100,7 @@ public static class SettingsDefaults
     public static WebMetadataSettingsDto Minnano => new(false, 1, MinnanoActorProfileProvider.DefaultBaseUrl, 30, 1, "", true, true);
     public static WebMetadataSettingsDto WikipediaJp => new(false, 2, WikipediaJpActorProfileProvider.DefaultBaseUrl, 30, 1, "", false, true);
     public static ProviderNetworkSettingsDto ProviderNetwork => ProviderNetworkSettingsDto.Default;
+    public static MetadataHealthSettingsDto MetadataHealth => new(MetadataHealthRules.DefaultEnabledFields);
     public static UnifiedSettingsDto Unified => UnifiedForEnvironment(null, null);
 
     public static UnifiedSettingsDto UnifiedForEnvironment(string? installRoot, string? databasePath) => new(
@@ -1082,7 +1119,8 @@ public static class SettingsDefaults
         WikipediaJp,
         ProviderNetwork,
         RenameSettingsDto.Default,
-        Amane);
+        Amane,
+        MetadataHealth);
 
     public static MediaStorageSettingsDto MediaStorageForEnvironment(
         string? installRoot,

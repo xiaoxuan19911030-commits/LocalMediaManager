@@ -70,14 +70,37 @@ export function attachMediaSource(
         onReady?.()
         return () => {
           video.removeEventListener('loadedmetadata', applyStart)
+          try {
+            video.pause()
+            video.removeAttribute('src')
+            video.load()
+          } catch {
+            // ignore cleanup errors
+          }
         }
       }
       onReady?.()
-      return () => undefined
+      return () => {
+        try {
+          video.pause()
+          video.removeAttribute('src')
+          video.load()
+        } catch {
+          // ignore cleanup errors
+        }
+      }
     }
   }
 
   video.src = src
   onReady?.()
-  return () => undefined
+  return () => {
+    try {
+      video.pause()
+      video.removeAttribute('src')
+      video.load()
+    } catch {
+      // ignore cleanup errors
+    }
+  }
 }

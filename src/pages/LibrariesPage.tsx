@@ -33,7 +33,23 @@ import type { MediaDirectoryListing, RuntimeStorageInfo } from '@/types/settings
 
 const blankFolder = (path = ''): LibraryFolderInput => ({ path, includeSubfolders: true, enabled: true, scanMode: 'normal', excludePatterns: [] })
 const blankLibrary = (): LibraryInput => ({ name: '', description: '', enabled: true, folders: [blankFolder()], libraryType: 'Standard', sourceType: 'LocalStorage' })
-const maxSourceFolders = 3
+const maxSourceFolders = 5
+
+function scanStageLabel(value?: string) {
+  if (!value) return '处理中'
+  return ({
+    Pending: '排队中',
+    Preparing: '准备中',
+    Running: '扫描中',
+    Scanning: '扫描中',
+    FetchingMetadata: '同步信息',
+    Retrying: '重试中',
+    Paused: '已暂停',
+    Completed: '已完成',
+    Failed: '失败',
+    Cancelled: '已取消',
+  } as Record<string, string>)[value] ?? value
+}
 
 export default function LibrariesPage() {
   const navigate = useNavigate()
@@ -164,7 +180,7 @@ export default function LibrariesPage() {
     {activeAllScan && <Card variant="outlined" sx={{ mb: 2, borderColor: 'primary.main' }}><CardContent sx={{ py: 1.5, '&:last-child': { pb: 1.5 } }}>
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', mb: .75 }}>
         <Typography variant="body2" color="primary.main" sx={{ fontWeight: 750 }}>
-          {activeAllScan.name}：{activeAllScan.stage || activeAllScan.status}{activeAllScan.totalItems > 0 ? `（${activeAllScan.completedItems}/${activeAllScan.totalItems}）` : ''}
+          {activeAllScan.name}：{scanStageLabel(activeAllScan.stage || activeAllScan.status)}{activeAllScan.totalItems > 0 ? `（${activeAllScan.completedItems}/${activeAllScan.totalItems}）` : ''}
         </Typography>
         <Button size="small" onClick={() => navigate('/tasks')}>查看任务中心</Button>
       </Stack>
@@ -186,11 +202,11 @@ export default function LibrariesPage() {
             <StatusBadge tone={library.enabled ? 'success' : 'neutral'} label={library.enabled ? '已启用' : '已停用'}/>
             <StatusBadge tone={online ? 'success' : 'warning'} label={online ? '在线' : '离线'}/>
             <Button size="small" variant="outlined" onClick={() => navigate(`/media?libraryId=${library.id}&libraryName=${encodeURIComponent(library.name)}`)}>查看影片</Button>
-            {!isMobile && library.libraryType !== 'Folder' && (
-              <Tooltip title={library.libraryType === 'Imported' ? '重新只读扫描原目录中的 .nfo 与图片并安全复制到本软件存储（原影片不复制移动）' : '只读导入原目录中的 MDCX / Emby NFO 与海报/背景图（不改源目录）'}>
+            {!isMobile && library.libraryType === 'Imported' && (
+              <Tooltip title="重新只读扫描原目录中的 .nfo 与图片并安全复制到本软件存储（原影片不复制移动）">
                 <span>
                   <Button size="small" variant="outlined" startIcon={<FolderCopyRoundedIcon/>} disabled={!library.enabled || busy} onClick={() => setSidecarLibrary({ id: library.id, name: library.name })}>
-                    {library.libraryType === 'Imported' ? '刷新本地资料' : '导入资料'}
+                    刷新本地资料
                   </Button>
                 </span>
               </Tooltip>
@@ -208,7 +224,7 @@ export default function LibrariesPage() {
         {activeScan && <Box sx={{ mb: 2 }}>
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', mb: .5 }}>
             <Typography variant="caption" color="primary.main" sx={{ fontWeight: 700 }}>
-              正在扫描：{activeScan.stage || activeScan.name}{activeScan.totalItems > 0 ? `（${activeScan.completedItems}/${activeScan.totalItems}）` : ''}
+              正在扫描：{scanStageLabel(activeScan.stage || activeScan.status) || activeScan.name}{activeScan.totalItems > 0 ? `（${activeScan.completedItems}/${activeScan.totalItems}）` : ''}
             </Typography>
             <Button size="small" onClick={() => navigate('/tasks')}>查看任务</Button>
           </Stack>
@@ -217,15 +233,19 @@ export default function LibrariesPage() {
         {!online && <Alert severity="warning" sx={{ mb: 2 }}>{library.sourceType === 'RemoteMount' ? '远程媒体库上次扫描时不可访问' : 'NAS 本地目录上次扫描时不可访问'}，已跳过该次扫描；现有影片不会删除，已入库影片仍可播放。请重新扫描以更新状态。</Alert>}
         <HealthMeter
           label="文件可用率"
-          value={health}
-          detail={library.missingCount > 0 && staleSecondaryCount > 0
-            ? `${library.missingCount} 部缺失 · ${staleSecondaryCount} 条失效副文件`
-            : library.missingCount > 0
-              ? `${library.missingCount} 个缺失`
-              : staleSecondaryCount > 0
-                ? `${staleSecondaryCount} 条失效副文件记录`
-                : '0 个缺失'}
-          tone={health > 95 && staleSecondaryCount === 0 ? 'success' : health > 80 ? 'warning' : 'error'}
+          value={library.movieCount === 0 && library.missingCount === 0 ? 0 : health}
+          detail={library.movieCount === 0 && library.missingCount === 0
+            ? '暂无影片'
+            : library.missingCount > 0 && staleSecondaryCount > 0
+              ? `${library.missingCount} 部缺失 · ${staleSecondaryCount} 条失效副文件`
+              : library.missingCount > 0
+                ? `${library.missingCount} 个缺失`
+                : staleSecondaryCount > 0
+                  ? `${staleSecondaryCount} 条失效副文件记录`
+                  : '0 个缺失'}
+          tone={library.movieCount === 0 && library.missingCount === 0
+            ? 'neutral'
+            : health > 95 && staleSecondaryCount === 0 ? 'success' : health > 80 ? 'warning' : 'error'}
         />
       </CardContent></Card>
     })}</Stack> : <EmptyState title="没有媒体库" description="新建媒体库并添加至少一个绝对路径来源文件夹，即可开始扫描。"/>)}
@@ -255,10 +275,10 @@ export default function LibrariesPage() {
           <ListItemIcon sx={{ minWidth: 32 }}><RefreshRoundedIcon fontSize="small"/></ListItemIcon>
           <ListItemText primary="单库全量扫描"/>
         </MenuItem>,
-        ...(cardMenu.library.libraryType !== 'Folder' ? [
+        ...(cardMenu.library.libraryType === 'Imported' ? [
           <MenuItem key="import-sidecar" disabled={!cardMenu.library.enabled || busy} onClick={() => { const lib = cardMenu.library; setCardMenu(undefined); setSidecarLibrary({ id: lib.id, name: lib.name }) }}>
             <ListItemIcon sx={{ minWidth: 32 }}><FolderCopyRoundedIcon fontSize="small"/></ListItemIcon>
-            <ListItemText primary={cardMenu.library.libraryType === 'Imported' ? '刷新本地资料' : '导入资料'}/>
+            <ListItemText primary="刷新本地资料"/>
           </MenuItem>,
         ] : []),
         <MenuItem key="purge-missing" disabled={(cardMenu.library.missingCount === 0 && (cardMenu.library.missingFileCount ?? cardMenu.library.missingCount) === 0) || busy} onClick={() => { const lib = cardMenu.library; setCardMenu(undefined); setPurgeMissingLibrary({ id: lib.id, name: lib.name }) }}>
@@ -369,7 +389,7 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, setEditor, upda
   const authorizeFnosFolder = async (index?: number) => {
     if (!editor || authorizing) return
     if (index === undefined && editor.value.folders.length >= maxSourceFolders) {
-      await appAlert({ title: '文件夹数量已达上限', message: '一个媒体库最多只能添加 3 个来源文件夹。' })
+      await appAlert({ title: '文件夹数量已达上限', message: `一个媒体库最多只能添加 ${maxSourceFolders} 个来源文件夹。` })
       return
     }
     setAuthorizing(true)
@@ -396,7 +416,7 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, setEditor, upda
   const chooseFolder = async (index?: number) => {
     if (!editor) return
     if (index === undefined && editor.value.folders.length >= maxSourceFolders) {
-      await appAlert({ title: '文件夹数量已达上限', message: '一个媒体库最多只能添加 3 个来源文件夹。' })
+      await appAlert({ title: '文件夹数量已达上限', message: `一个媒体库最多只能添加 ${maxSourceFolders} 个来源文件夹。` })
       return
     }
     try {
@@ -577,7 +597,7 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, setEditor, upda
             </Stack>
           </Card>
         ))}
-        {editor.value.folders.length >= maxSourceFolders && <Typography variant="caption" color="text.secondary">一个媒体库最多只能添加 3 个来源文件夹。</Typography>}
+        {editor.value.folders.length >= maxSourceFolders && <Typography variant="caption" color="text.secondary">一个媒体库最多只能添加 {maxSourceFolders} 个来源文件夹。</Typography>}
       </Stack>
       <Box sx={{ borderTop: '1px solid', borderColor: 'divider', pt: 0.75 }}>
         <Button
@@ -599,8 +619,16 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, setEditor, upda
                 freeSolo
                 size="small"
                 options={[]}
+                noOptionsText="输入规则后按回车添加"
                 value={folder.excludePatterns}
-                onChange={(_, value) => updateFolder(index, { excludePatterns: value })}
+                onChange={(_, value) => updateFolder(index, { excludePatterns: value.map(v => v.trim()).filter(Boolean) })}
+                onBlur={(event) => {
+                  const inputEl = event.target as HTMLInputElement | null
+                  const pending = inputEl?.value?.trim()
+                  if (pending && !folder.excludePatterns.includes(pending)) {
+                    updateFolder(index, { excludePatterns: [...folder.excludePatterns, pending] })
+                  }
+                }}
                 renderInput={(params) => (
                   <TextField
                     {...params}

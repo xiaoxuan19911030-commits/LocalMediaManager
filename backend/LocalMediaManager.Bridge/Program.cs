@@ -38,7 +38,8 @@ string? fnosStorageHostPaths = Environment.GetEnvironmentVariable("LMM_FNOS_STOR
 bool standardDockerMode = string.Equals(
     Environment.GetEnvironmentVariable("LMM_DEPLOY_MODE")?.Trim(),
     "docker",
-    StringComparison.OrdinalIgnoreCase);
+    StringComparison.OrdinalIgnoreCase)
+    || (!OperatingSystem.IsWindows() && string.IsNullOrWhiteSpace(fnosHostDataPath) && Directory.Exists("/media-roots"));
 
 // A restore plan is intentionally consumed before any hosted service or
 // SQLite writer opens the live files. This prevents the UI's planned restore
@@ -760,8 +761,22 @@ app.MapGet("/api/sqlite-diagnostic-scan/export", (bool? hideMediaFileNames, Sqli
     PerformanceExportResult export = diagnostics.CreateExport(hideMediaFileNames != false);
     return Results.File(export.Path, "application/zip", export.FileName);
 });
-app.MapPut("/api/settings/all", async (UnifiedSettingsDto input, bool? createMissingMediaStorageRoot, SettingsSaveCoordinator coordinator, CancellationToken token) =>
-    Results.Ok(await coordinator.SaveAsync(input, createMissingMediaStorageRoot == true, token)));
+app.MapPut("/api/settings/all", async (UnifiedSettingsDto input, bool? createMissingMediaStorageRoot,
+    SettingsSaveCoordinator coordinator, MetadataHealthAnalysisService healthService, DashboardSnapshotService dashboards, CancellationToken token) => {
+    UnifiedSettingsSaveResult result = await coordinator.SaveAsync(input, createMissingMediaStorageRoot == true, token);
+    if (result.ChangedFields.Contains("metadataHealth", StringComparer.Ordinal)) {
+        healthService.Invalidate();
+        dashboards.Invalidate();
+    }
+    return Results.Ok(result);
+});
+app.MapPut("/api/settings/metadata-health/rules", async (MetadataHealthSettingsDto input,
+    SettingsSaveCoordinator coordinator, MetadataHealthAnalysisService healthService, DashboardSnapshotService dashboards, CancellationToken token) => {
+    MetadataHealthSettingsDto saved = await coordinator.SaveMetadataHealthRulesAsync(input.EnabledFields, token);
+    healthService.Invalidate();
+    dashboards.Invalidate();
+    return Results.Ok(saved);
+});
 app.MapPut("/api/settings/providers/metatube", async (MetaTubeSettingsDto input, MetadataProviderSettingsService settings) =>
     Results.Ok(await settings.SaveMetaTubeAsync(input)));
 app.MapPost("/api/settings/providers/amane/test", async (AmaneSettingsDto input, AmaneProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) =>
@@ -1235,6 +1250,30 @@ app.MapGet("/api/smart-organization", async Task<IResult> (string? category, int
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
     return await SmartOrganizationHttp.RespondAsync(() => SmartOrganizationReader.ReadAsync(databasePath, category,
         Math.Clamp(limit ?? 200, 1, 500), CancellationToken.None, refresh == true), token);
+});
+app.MapPost("/api/smart-organization/metadata/ignore", async (MetadataHealthIgnoreCommand command,
+    MetadataHealthAnalysisService healthService, DashboardSnapshotService dashboards, CancellationToken token) => {
+    if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
+    MetadataHealthIgnoreResult result = await MetadataHealthRules.UpdateIgnoredMovieIdsAsync(databasePath, command.MovieIds, true, token);
+    if (result.Changed) {
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
+        healthService.Invalidate();
+        dashboards.Invalidate();
+    }
+    return Results.Ok(result);
+});
+app.MapPost("/api/smart-organization/metadata/unignore", async (MetadataHealthIgnoreCommand command,
+    MetadataHealthAnalysisService healthService, DashboardSnapshotService dashboards, CancellationToken token) => {
+    if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
+    MetadataHealthIgnoreResult result = await MetadataHealthRules.UpdateIgnoredMovieIdsAsync(databasePath, command.MovieIds, false, token);
+    if (result.Changed) {
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
+        healthService.Invalidate();
+        dashboards.Invalidate();
+    }
+    return Results.Ok(result);
 });
 
 app.MapGet("/api/metadata/health", async (MetadataHealthAnalysisService service, CancellationToken token) => File.Exists(databasePath)

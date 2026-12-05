@@ -713,7 +713,7 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual(m.run('daemon'), 0)
         self.assertEqual(seen, [False, True])
 
-    def test_compose_sets_shanghai_timezone_for_core_services(self):
+    def test_compose_inherits_host_localtime_for_core_services(self):
         for path in (ROOT / 'fnos/app/docker/docker-compose.yaml', ROOT / 'fnos/cmd/media-auth.compose.yaml'):
             text = path.read_text()
             blocks = re.findall(
@@ -724,7 +724,8 @@ class ControllerTests(unittest.TestCase):
             for service in ('localmediamanager-server', 'localmediamanager-gateway-proxy', 'localmediamanager-remote-edge'):
                 with self.subTest(path=path.name, service=service):
                     self.assertIn(service, by_service)
-                    self.assertRegex(by_service[service], r'(?m)^      TZ: Asia/Shanghai\s*$')
+                    self.assertRegex(by_service[service], r'(?m)^      - /etc/localtime:/etc/localtime:ro\s*$')
+                    self.assertNotRegex(by_service[service], r'(?m)^      TZ:\s*Asia/Shanghai\s*$')
 
     def test_ambiguous_service_rejected(self):
         with patch.object(self.c, 'docker', return_value='one\ntwo\n'), self.assertRaises(m.SyncError):

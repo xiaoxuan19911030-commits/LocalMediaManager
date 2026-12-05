@@ -39,7 +39,7 @@ services:
       DOTNET_GCDynamicAdaptationMode: "1"
       DOTNET_GCConserveMemory: "5"
       LMM_SQLITE_MMAP_BYTES: "268435456"
-      TZ: ${TZ:-Asia/Shanghai}
+      # 默认跟随宿主机 /etc/localtime；如需手动覆盖时区可设置 TZ，例如 TZ: Asia/Shanghai
     volumes:
       - ${LMM_DATA_DIR:-./data}:/data
       - ${LMM_MEDIA_DIR:-./media}:/media-roots/media
@@ -49,6 +49,7 @@ services:
       - lmm-run:/run/localmediamanager
       - lmm-cache:/cache
       - lmm-models:/models
+      - /etc/localtime:/etc/localtime:ro
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:47831/health"]
       interval: 30s
@@ -72,9 +73,9 @@ services:
     environment:
       LMM_BRIDGE_TOKEN_FILE: /run/localmediamanager/bridge-token
       NGINX_ENVSUBST_VARS: LMM_BRIDGE_TOKEN
-      TZ: ${TZ:-Asia/Shanghai}
     volumes:
       - lmm-run:/run/localmediamanager:ro
+      - /etc/localtime:/etc/localtime:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/health"]
       interval: 30s
@@ -107,9 +108,9 @@ services:
       LMM_EDGE_LAN_ONLY: "1"
       DOTNET_gcServer: "0"
       DOTNET_GCConserveMemory: "5"
-      TZ: ${TZ:-Asia/Shanghai}
     volumes:
       - ${LMM_TLS_DIR:-./tls}:/certs
+      - /etc/localtime:/etc/localtime:ro
     healthcheck:
       test: ["CMD", "curl", "--insecure", "--fail", "--silent", "--show-error", "https://127.0.0.1:47931/health"]
       interval: 30s

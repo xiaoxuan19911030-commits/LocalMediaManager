@@ -14,6 +14,7 @@ import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded'
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import TaskAltRoundedIcon from '@mui/icons-material/TaskAltRounded'
+import TuneRoundedIcon from '@mui/icons-material/TuneRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import { Alert, Box, Button, Chip, CircularProgress, Collapse, IconButton, LinearProgress, Paper, Snackbar, Stack, Tooltip, Typography } from '@mui/material'
@@ -21,6 +22,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { MediaCard } from '@/components/MediaCard'
 import { EmptyState, StatCard, SurfaceSection } from '@/components/ProductComponents'
+import { ALL_METADATA_HEALTH_FIELDS, MetadataHealthRulesDialog, resolveMetadataHealthFields } from '@/components/workspace/MetadataHealthRulesDialog'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { bridge, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { isWebClient } from '@/services/clientPlatform'
@@ -117,6 +119,8 @@ export default function HomePage() {
   const [notice, setNotice] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [recommendationsLoading, setRecommendationsLoading] = useState(false)
+  const [rulesDialogOpen, setRulesDialogOpen] = useState(false)
+  const [savingRules, setSavingRules] = useState(false)
   const [onboardingDismissed, setOnboardingDismissed] = useState(() => {
     try { return typeof window !== 'undefined' && window.localStorage.getItem(ONBOARDING_DISMISSED_KEY) === '1' } catch { return false }
   })
@@ -255,7 +259,7 @@ export default function HomePage() {
       organizationAbortController.current = undefined
       organizationInFlight.current = undefined
       organizationLoadedAt.current = 0
-      if (document.visibilityState === 'visible') void load(false, true)
+      if (document.visibilityState === 'visible') void load(false, true, false, true)
     }
     window.addEventListener('focus', refreshWhenVisible)
     window.addEventListener(LMM_DATA_CHANGED_EVENT, refreshAfterChange)
@@ -548,6 +552,32 @@ export default function HomePage() {
 
   const retryDashboard = () => { void load(false, true, false, true) }
 
+  const enabledRuleFields = resolveMetadataHealthFields(dashboardView?.metadataHealth.enabledFields, dashboardView?.metadataHealth.fields)
+  const saveHealthRules = async (nextFields: string[]) => {
+    setSavingRules(true)
+    try {
+      await bridge.saveMetadataHealthRules(nextFields)
+      setRulesDialogOpen(false)
+      await load(false, true, false, true)
+      setNotice(`已更新资料完整性检查项（${nextFields.length}/${ALL_METADATA_HEALTH_FIELDS.length}）`)
+    } catch (reason) {
+      setNotice(reason instanceof Error ? reason.message : '保存检查项失败。')
+    } finally {
+      setSavingRules(false)
+    }
+  }
+  const metadataRulesDialog = dashboardView ? (
+    <MetadataHealthRulesDialog
+      open={rulesDialogOpen}
+      enabledFields={enabledRuleFields}
+      fields={dashboardView.metadataHealth.fields}
+      mode="immediate"
+      busy={savingRules}
+      onClose={() => setRulesDialogOpen(false)}
+      onApply={saveHealthRules}
+    />
+  ) : null
+
   if (isMobile) {
     const issueNum = (key: 'duplicates' | 'missing-media' | 'metadata' | 'images' | 'tasks') => organization?.categories.find(item => item.key === key)?.count ?? 0
     const attentionTotal = organization ? issueNum('duplicates') + issueNum('missing-media') + issueNum('metadata') + issueNum('images') + issueNum('tasks') : undefined
@@ -606,6 +636,18 @@ export default function HomePage() {
           </Stack>
           <Collapse in={mobileOpsOpen}>
             <Stack spacing={1} sx={{ px: 1.1, pb: 1.1 }}>
+              <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                <Typography variant="caption" color="text.secondary">点击下方指标查看对应列表</Typography>
+                <Button
+                  size="small"
+                  variant="text"
+                  startIcon={<TuneRoundedIcon sx={{ fontSize: 15 }} />}
+                  onClick={() => setRulesDialogOpen(true)}
+                  sx={{ color: 'text.secondary', fontSize: '0.72rem', minWidth: 0, px: 0.75, py: 0.2 }}
+                >
+                  检测项 {enabledRuleFields.length}/{ALL_METADATA_HEALTH_FIELDS.length}
+                </Button>
+              </Stack>
               <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 0.6 }}>
                 <Box onClick={() => navigate('/media?health=complete')} sx={{ cursor: 'pointer' }}><StatCard dense label="已同步" value={dashboardView.completeMetadataCount} icon={<TaskAltRoundedIcon fontSize="small"/>} tone="success.main"/></Box>
                 <Box onClick={() => navigate('/media?health=incomplete')} sx={{ cursor: 'pointer' }}><StatCard dense label="缺少信息" value={dashboardView.pendingMetadataCount} icon={<WarningAmberRoundedIcon fontSize="small"/>} tone="warning.main"/></Box>
@@ -622,6 +664,7 @@ export default function HomePage() {
         </Paper>
       </Stack>}
       <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
+      {metadataRulesDialog}
     </Box>
   }
 
@@ -655,14 +698,38 @@ export default function HomePage() {
         <Box onClick={() => navigate('/tasks')} sx={{ cursor: 'pointer' }}><StatCard label="活动任务" value={dashboardView.activeTaskCount} icon={<SyncRoundedIcon/>} tone="warning.main"/></Box>
       </Box>
       </SurfaceSection></Box>
-      <Box sx={{ gridArea: 'materials', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection title="资料状态" description={`覆盖率分母：Standard ${dashboardView.standardMovieCount} 部`}>
+      <Box sx={{ gridArea: 'materials', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection
+        title="资料状态"
+        description={`覆盖率分母：标准库 ${dashboardView.standardMovieCount} 部`}
+        action={
+          <Button
+            size="small"
+            variant="text"
+            startIcon={<TuneRoundedIcon sx={{ fontSize: 16 }} />}
+            onClick={() => setRulesDialogOpen(true)}
+            sx={{
+              color: 'text.secondary',
+              fontWeight: 600,
+              minWidth: 0,
+              px: 1,
+              py: 0.35,
+              borderRadius: 1.5,
+              '&:hover': { color: 'text.primary', bgcolor: 'action.hover' },
+            }}
+          >
+            检测项 {enabledRuleFields.length}/{ALL_METADATA_HEALTH_FIELDS.length}
+          </Button>
+        }
+      >
           <Stack spacing={2}>
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', md: 'repeat(3,minmax(0,1fr))' }, gap: 1 }}>
               <Box onClick={() => navigate('/media?health=complete')} sx={{ cursor: 'pointer' }}><StatCard label="已同步" value={dashboardView.completeMetadataCount} icon={<TaskAltRoundedIcon/>} tone="success.main"/></Box>
               <Box onClick={() => navigate('/media?health=incomplete')} sx={{ cursor: 'pointer' }}><StatCard label="缺少信息" value={dashboardView.pendingMetadataCount} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
               <Box onClick={() => navigate('/media?health=unscraped')} sx={{ cursor: 'pointer' }}><StatCard label="未同步" value={dashboardView.unscrapedCount} icon={<SyncRoundedIcon/>} tone="error.main"/></Box>
             </Box>
-            <Typography variant="caption" color="text.secondary">完整规则：{dashboardView.metadataHealth.completeRule.join('、')}</Typography>
+            <Typography variant="caption" color="text.secondary">
+              完整规则：{dashboardView.metadataHealth.completeRule.length > 0 ? dashboardView.metadataHealth.completeRule.join('、') : '未启用任何检查项（全部视为已完整）'}
+            </Typography>
           </Stack>
       </SurfaceSection></Box>
       <Box sx={{ gridArea: 'need', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection title="需要处理" description="只读检查结果；问题数按类别累加，同一影片可能涉及多个类别。">
@@ -688,6 +755,7 @@ export default function HomePage() {
       </SurfaceSection>
     </Stack>}
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
+    {metadataRulesDialog}
   </Box>
 }
 

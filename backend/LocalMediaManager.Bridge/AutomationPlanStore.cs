@@ -357,7 +357,13 @@ public sealed class AutomationPlanStore
     }
 
     private static AutomationPlan ReadPlan(SqliteDataReader r, IReadOnlyList<AutomationSchedule> schedules) => new(r.GetInt64(0),r.GetString(1),r.GetString(2),r.IsDBNull(3)?null:r.GetString(3),r.GetString(4),r.GetInt64(5)!=0,r.GetInt64(6)!=0,r.GetInt32(7),r.GetString(8),r.IsDBNull(9)?null:r.GetString(9),r.IsDBNull(10)?null:r.GetInt64(10),Date(r,11)??DateTimeOffset.MinValue,Date(r,12)??DateTimeOffset.MinValue,schedules);
-    private static AutomationSchedule ReadSchedule(SqliteDataReader r) => new(r.GetInt64(0),r.GetInt64(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetInt64(5)!=0,r.GetString(6),r.IsDBNull(7)?null:r.GetInt32(7),r.IsDBNull(8)?null:r.GetString(8),r.GetInt32(9),r.GetString(10),Date(r,11),Date(r,12),r.IsDBNull(13)?null:r.GetString(13),r.IsDBNull(14)?null:r.GetString(14),r.IsDBNull(15)?null:r.GetInt64(15),r.GetInt32(16),Date(r,17)??DateTimeOffset.MinValue,Date(r,18)??DateTimeOffset.MinValue);
+    private static AutomationSchedule ReadSchedule(SqliteDataReader r)
+    {
+        DateTimeOffset? nextRunAt = Date(r, 12);
+        if (nextRunAt is { } next)
+            nextRunAt = next.ToOffset(TimeZoneInfo.Local.GetUtcOffset(next));
+        return new(r.GetInt64(0),r.GetInt64(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetInt64(5)!=0,r.GetString(6),r.IsDBNull(7)?null:r.GetInt32(7),r.IsDBNull(8)?null:r.GetString(8),r.GetInt32(9),r.GetString(10),Date(r,11),nextRunAt,r.IsDBNull(13)?null:r.GetString(13),r.IsDBNull(14)?null:r.GetString(14),r.IsDBNull(15)?null:r.GetInt64(15),r.GetInt32(16),Date(r,17)??DateTimeOffset.MinValue,Date(r,18)??DateTimeOffset.MinValue);
+    }
     private static AutomationPlanRun ReadRun(SqliteDataReader r) => new(r.GetInt64(0),r.GetInt64(1),r.GetInt64(2),r.GetString(3),r.GetString(4),r.IsDBNull(5)?null:r.GetInt64(5),r.GetInt32(6),r.GetString(7),Date(r,8),Date(r,9),r.IsDBNull(10)?null:r.GetString(10),Date(r,11)??DateTimeOffset.MinValue,Date(r,12)??DateTimeOffset.MinValue);
     private static DateTimeOffset? Date(SqliteDataReader r,int i) => r.IsDBNull(i)||!DateTimeOffset.TryParse(r.GetString(i),out DateTimeOffset v)?null:v;
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");

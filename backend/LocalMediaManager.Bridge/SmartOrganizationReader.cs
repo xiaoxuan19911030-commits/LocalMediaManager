@@ -7,7 +7,8 @@ public sealed record SmartOrganizationCategoryDto(string Key, string Label, long
 public sealed record SmartOrganizationIssueDto(string Category, string Severity, string Title, string Detail, long? MovieId, long? TaskId);
 public sealed record SmartImageRepairBreakdownDto(long MissingPoster, long MissingFanart, long NoNumber, long WithNumber, long MissingLocalCover = 0);
 public sealed record SmartOrganizationReportDto(IReadOnlyList<SmartOrganizationCategoryDto> Categories, IReadOnlyList<SmartOrganizationIssueDto> Issues,
-    SmartImageRepairBreakdownDto? ImageRepairBreakdown = null);
+    SmartImageRepairBreakdownDto? ImageRepairBreakdown = null,
+    IReadOnlyList<SmartOrganizationIssueDto>? IgnoredMetadataIssues = null);
 
 public static class SmartOrganizationReader
 {
@@ -96,18 +97,25 @@ public static class SmartOrganizationReader
     private static async Task<SmartOrganizationReportDto> BuildAsync(string databasePath)
     {
         var groups = new Dictionary<string, List<SmartOrganizationIssueDto>>(StringComparer.Ordinal);
+        var ignoredMetadataIssues = new List<SmartOrganizationIssueDto>();
         var movieIndex = new Dictionary<(string Category, long MovieId), int>();
-        List<(long Id, string Code, bool HasSource, bool[] DbRequired, bool IsStandard, bool IsLocalOrFolder)> movieRows;
-        List<(long MovieId, string ImageType, string FilePath)> imageRows;
+        List<(long Id, string Code, bool HasSource, Dictionary<string, bool> DbFlags, bool IsStandard, bool IsLocalOrFolder)> movieRows;
+        List<(long MovieId, string ImageType, string FilePath, string SourceProvider)> imageRows;
         List<(long MovieId, string NfoPath)> nfoRows;
+        IReadOnlyList<string> enabledFields;
+        HashSet<long> ignoredMovieIds;
         bool hasNfo;
+        bool hasDirectors;
         bool hasFolderColumn;
 
         await using (var connection = await OpenAsync(databasePath)) {
             await AddMissingMediaAsync(connection, groups, movieIndex);
             hasNfo = await TableExistsAsync(connection, "NfoDocuments");
+            hasDirectors = await TableExistsAsync(connection, "Directors") && await TableExistsAsync(connection, "MovieDirectors");
             hasFolderColumn = await ColumnExistsAsync(connection, "Libraries", "IsFolder");
-            movieRows = await ReadMoviesForAnalysisAsync(connection, hasNfo, hasFolderColumn);
+            enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(connection);
+            ignoredMovieIds = await MetadataHealthRules.ReadIgnoredMovieIdsAsync(connection);
+            movieRows = await ReadMoviesForAnalysisAsync(connection, hasNfo, hasDirectors, hasFolderColumn);
             imageRows = await ReadActiveMovieImagesAsync(connection);
             nfoRows = await ReadStandardMovieNfosAsync(connection, hasNfo, hasFolderColumn);
             await AddTasksAsync(connection, groups, movieIndex);
@@ -119,27 +127,40 @@ public static class SmartOrganizationReader
 
         // Batch-check all unique image and NFO paths outside SQLite (one readdir per unique directory).
         var uniquePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach ((_, _, string path) in imageRows) if (!string.IsNullOrWhiteSpace(path)) uniquePaths.Add(path);
+        foreach ((_, _, string path, _) in imageRows) if (!string.IsNullOrWhiteSpace(path)) uniquePaths.Add(path);
         foreach ((_, string path) in nfoRows) if (MetadataHealthDefinition.ValidNfoPath(path)) uniquePaths.Add(path);
         Dictionary<string, bool> existsMap = MaintenanceReader.CheckPathsBatch(uniquePaths, null, CancellationToken.None);
 
         var hasPoster = new HashSet<long>();
         var hasFanart = new HashSet<long>();
+        var hasPreview = new HashSet<long>();
+        var hasScreenshot = new HashSet<long>();
         var hasAnyLocalVisual = new HashSet<long>();
         var hasExactPoster = new HashSet<long>();
         var hasExactFanart = new HashSet<long>();
         var brokenExactImageMovies = new HashSet<(long MovieId, string ExactType)>();
-        foreach ((long movieId, string imageType, string path) in imageRows) {
+        foreach ((long movieId, string imageType, string path, string sourceProvider) in imageRows) {
             bool exists = !string.IsNullOrWhiteSpace(path) && existsMap.GetValueOrDefault(path);
+            if (imageType.Equals("GeneratedCard", StringComparison.OrdinalIgnoreCase)) {
+                if (exists && (sourceProvider.Equals("ManualDisplay", StringComparison.OrdinalIgnoreCase)
+                    || sourceProvider.Equals("ManualCrop", StringComparison.OrdinalIgnoreCase))) {
+                    hasPoster.Add(movieId);
+                    hasAnyLocalVisual.Add(movieId);
+                }
+                continue;
+            }
             if (exists) {
                 hasAnyLocalVisual.Add(movieId);
                 if (imageType.Equals("Poster", StringComparison.OrdinalIgnoreCase)) { hasPoster.Add(movieId); hasExactPoster.Add(movieId); }
                 else if (imageType.Equals("Fanart", StringComparison.OrdinalIgnoreCase)) { hasFanart.Add(movieId); hasExactFanart.Add(movieId); }
                 else if (imageType.Equals("BigPic", StringComparison.OrdinalIgnoreCase)
                     || imageType.Equals("Thumbnail", StringComparison.OrdinalIgnoreCase)) hasFanart.Add(movieId);
+                else if (imageType.Equals("Preview", StringComparison.OrdinalIgnoreCase)
+                    || imageType.Equals("ExtraPic", StringComparison.OrdinalIgnoreCase)) hasPreview.Add(movieId);
+                else if (imageType.Equals("Screenshot", StringComparison.OrdinalIgnoreCase)) hasScreenshot.Add(movieId);
             } else if (imageType.Equals("Poster", StringComparison.OrdinalIgnoreCase)
                 || imageType.Equals("Fanart", StringComparison.OrdinalIgnoreCase)) {
-                brokenExactImageMovies.Add((movieId, imageType.Equals("Poster", StringComparison.OrdinalIgnoreCase) ? "Poster" : "Fanart"));
+                brokenExactImageMovies.Add((movieId, imageType.Equals("Poster", StringComparison.OrdinalIgnoreCase) ? "封面" : "背景图"));
             }
         }
         var hasNfoPhysical = new HashSet<long>();
@@ -147,21 +168,32 @@ public static class SmartOrganizationReader
             if (MetadataHealthDefinition.ValidNfoPath(path) && existsMap.GetValueOrDefault(path))
                 hasNfoPhysical.Add(movieId);
 
-        string[] dbLabels = ["标准化番号", "标题", "发行日期", "片商", "演员", "Provider 标签"];
+        var enabledSet = new HashSet<string>(enabledFields, StringComparer.OrdinalIgnoreCase);
         long missingPoster = 0, missingFanart = 0, noNumber = 0, withNumber = 0, missingLocalCover = 0;
         var standardActiveIds = new HashSet<long>(movieRows.Count);
-        foreach ((long id, string code, bool hasSource, bool[] dbRequired, bool isStandard, bool isLocalOrFolder) in movieRows) {
+        foreach ((long id, string code, bool hasSource, Dictionary<string, bool> dbFlags, bool isStandard, bool isLocalOrFolder) in movieRows) {
             bool posterOk = hasPoster.Contains(id);
             bool fanartOk = hasFanart.Contains(id);
             if (isStandard) {
                 bool nfoOk = hasNfoPhysical.Contains(id);
-                if (!(dbRequired[0] && dbRequired[1] && dbRequired[2] && dbRequired[3] && dbRequired[4] && dbRequired[5] && posterOk && fanartOk && nfoOk)) {
-                    var missing = new List<string>(9);
-                    for (int i = 0; i < dbLabels.Length; i++) if (!dbRequired[i]) missing.Add(dbLabels[i]);
-                    if (!posterOk) missing.Add("Poster");
-                    if (!fanartOk) missing.Add("Fanart");
-                    if (!nfoOk) missing.Add("NFO");
-                    string displayCode = string.IsNullOrWhiteSpace(code) ? "未识别番号" : code;
+                var missing = new List<string>(enabledFields.Count);
+                foreach (string key in enabledFields) {
+                    bool ok = key switch {
+                        "poster" => posterOk,
+                        "fanart" => fanartOk,
+                        "nfo" => nfoOk,
+                        "preview" => hasPreview.Contains(id),
+                        "screenshot" => hasScreenshot.Contains(id),
+                        _ => dbFlags.GetValueOrDefault(key, true),
+                    };
+                    if (!ok) missing.Add(MetadataHealthRules.LabelFor(key));
+                }
+                string displayCode = string.IsNullOrWhiteSpace(code) ? "未识别番号" : code;
+                if (ignoredMovieIds.Contains(id)) {
+                    string missingDesc = missing.Count > 0 ? $"当前缺项：{string.Join("、", missing)}。" : "当前启用规则已完整。";
+                    ignoredMetadataIssues.Add(new("metadata", "warning", "已忽略",
+                        $"番号：{displayCode}；{missingDesc}已手动忽略，不计入首页缺少信息。", id, null));
+                } else if (missing.Count > 0) {
                     string detail = $"番号：{displayCode}；缺少：{string.Join("、", missing)}。"
                         + (hasSource ? "已有同步或 NFO 记录。" : "尚无成功的同步或 NFO 导入记录。");
                     Add(groups, movieIndex, new("metadata", "warning", hasSource ? "缺少核心资料" : "未同步", detail, id, null));
@@ -180,23 +212,23 @@ public static class SmartOrganizationReader
             if (!posterOk || !fanartOk) {
                 if (!posterOk) missingPoster++;
                 if (!fanartOk) missingFanart++;
-                string missing = !posterOk && !fanartOk ? "Poster、Fanart" : posterOk ? "Fanart" : "Poster";
+                string missing = !posterOk && !fanartOk ? "封面、背景图" : posterOk ? "背景图" : "封面";
                 bool hasNumber = !string.IsNullOrWhiteSpace(code);
                 if (hasNumber) withNumber++; else noNumber++;
                 string numberHint = !hasNumber
                     ? " 未保存番号，此图片修复入口会跳过；请先在影片详情核对番号，或上传图片。"
                     : string.Empty;
-                Add(groups, movieIndex, new("images", "warning", posterOk ? "缺少 Fanart" : "缺少 Poster",
+                Add(groups, movieIndex, new("images", "warning", posterOk ? "缺少背景图" : "缺少封面",
                     $"没有可访问的 {missing} 文件。{numberHint}", id, null));
             }
         }
         var reportedBrokenMovies = new HashSet<long>();
         foreach ((long movieId, string exactType) in brokenExactImageMovies) {
             if (!standardActiveIds.Contains(movieId) || reportedBrokenMovies.Contains(movieId)) continue;
-            bool hasUsable = exactType == "Poster" ? hasExactPoster.Contains(movieId) : hasExactFanart.Contains(movieId);
+            bool hasUsable = exactType == "封面" ? hasExactPoster.Contains(movieId) : hasExactFanart.Contains(movieId);
             if (!hasUsable) {
                 reportedBrokenMovies.Add(movieId);
-                Add(groups, movieIndex, new("images", "warning", "图片文件丢失", "数据库已有 Poster 或 Fanart 记录，但对应图片文件不存在。", movieId, null));
+                Add(groups, movieIndex, new("images", "warning", "图片文件丢失", "数据库已有封面或背景图记录，但对应图片文件不存在。", movieId, null));
             }
         }
 
@@ -208,58 +240,63 @@ public static class SmartOrganizationReader
             Category("images", "图片异常", groups),
             Category("tasks", "失败任务", groups),
         };
-        return new(categories, groups.Values.SelectMany(value => value).ToList(), imageRepairBreakdown);
+        return new(categories, groups.Values.SelectMany(value => value).ToList(), imageRepairBreakdown, ignoredMetadataIssues);
     }
 
-    private static async Task<List<(long Id, string Code, bool HasSource, bool[] DbRequired, bool IsStandard, bool IsLocalOrFolder)>> ReadMoviesForAnalysisAsync(
-        SqliteConnection connection, bool hasNfo, bool hasFolderColumn)
+    private static async Task<List<(long Id, string Code, bool HasSource, Dictionary<string, bool> DbFlags, bool IsStandard, bool IsLocalOrFolder)>> ReadMoviesForAnalysisAsync(
+        SqliteConnection connection, bool hasNfo, bool hasDirectors, bool hasFolderColumn)
     {
         string active = MetadataHealthDefinition.ActiveMovie("m");
         string standard = MetadataHealthDefinition.StandardMovie("m", hasFolderColumn);
         string localOrFolder = MetadataHealthDefinition.LocalOrFolderOnlyMovie("m", hasFolderColumn);
         string source = hasNfo ? "(COALESCE(m.IsScraped,0)=1 OR EXISTS(SELECT 1 FROM NfoDocuments n WHERE n.MovieId=m.Id))" : "COALESCE(m.IsScraped,0)=1";
-        string[] predicates = [
-            MetadataHealthDefinition.Number("m"),
-            MetadataHealthDefinition.Title("m"),
-            MetadataHealthDefinition.ReleaseDate("m"),
-            MetadataHealthDefinition.Studios("m"),
-            MetadataHealthDefinition.Actors("m"),
-            MetadataHealthDefinition.ProviderTags("m"),
+        (string Key, string Sql)[] predicates = [
+            ("code", MetadataHealthDefinition.Number("m")),
+            ("title", MetadataHealthDefinition.Title("m")),
+            ("releaseDate", MetadataHealthDefinition.ReleaseDate("m")),
+            ("studio", MetadataHealthDefinition.Studios("m")),
+            ("actors", MetadataHealthDefinition.Actors("m")),
+            ("officialTags", MetadataHealthDefinition.ProviderTags("m")),
+            ("director", MetadataHealthDefinition.Directors("m", hasDirectors)),
+            ("series", MetadataHealthDefinition.Series("m")),
+            ("description", MetadataHealthDefinition.Description("m")),
+            ("duration", MetadataHealthDefinition.Duration("m")),
+            ("userTags", MetadataHealthDefinition.UserTags("m")),
         ];
-        var rows = new List<(long, string, bool, bool[], bool, bool)>();
+        var rows = new List<(long, string, bool, Dictionary<string, bool>, bool, bool)>();
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT m.Id, COALESCE(TRIM(m.Code),''),
                    CASE WHEN {source} THEN 1 ELSE 0 END,
                    CASE WHEN {standard} THEN 1 ELSE 0 END,
                    CASE WHEN {localOrFolder} THEN 1 ELSE 0 END,
-                   {string.Join(",", predicates.Select(p => $"CASE WHEN {p} THEN 1 ELSE 0 END"))}
+                   {string.Join(",", predicates.Select(p => $"CASE WHEN {p.Sql} THEN 1 ELSE 0 END"))}
               FROM Movies m
              WHERE {active}
              ORDER BY m.Id
             """;
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync()) {
-            var dbRequired = new bool[predicates.Length];
-            for (int i = 0; i < predicates.Length; i++) dbRequired[i] = reader.GetInt64(i + 5) == 1;
-            rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2) == 1, dbRequired, reader.GetInt64(3) == 1, reader.GetInt64(4) == 1));
+            var dbFlags = new Dictionary<string, bool>(predicates.Length, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < predicates.Length; i++) dbFlags[predicates[i].Key] = reader.GetInt64(i + 5) == 1;
+            rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2) == 1, dbFlags, reader.GetInt64(3) == 1, reader.GetInt64(4) == 1));
         }
         return rows;
     }
 
-    private static async Task<List<(long MovieId, string ImageType, string FilePath)>> ReadActiveMovieImagesAsync(SqliteConnection connection)
+    private static async Task<List<(long MovieId, string ImageType, string FilePath, string SourceProvider)>> ReadActiveMovieImagesAsync(SqliteConnection connection)
     {
-        var rows = new List<(long, string, string)>();
+        var rows = new List<(long, string, string, string)>();
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
-            SELECT i.MovieId, i.ImageType, i.FilePath
+            SELECT i.MovieId, i.ImageType, i.FilePath, COALESCE(i.SourceProvider,'')
               FROM Images i JOIN Movies m ON m.Id=i.MovieId
              WHERE {MetadataHealthDefinition.ActiveMovie("m")}
                AND trim(COALESCE(i.FilePath,''))<>''
-               AND i.ImageType IN ('Poster','Fanart','BigPic','Thumbnail','Screenshot','GeneratedCard')
+               AND i.ImageType IN ('Poster','Fanart','BigPic','Thumbnail','Preview','ExtraPic','Screenshot','GeneratedCard')
             """;
         await using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync()) rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetString(2)));
+        while (await reader.ReadAsync()) rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)));
         return rows;
     }
 
@@ -284,10 +321,14 @@ public static class SmartOrganizationReader
     private static SmartOrganizationReportDto Project(SmartOrganizationReportDto report, string? category, int limit)
     {
         string selected = NormalizeCategory(category);
+        int safeLimit = Math.Clamp(limit, 1, 500);
         IEnumerable<SmartOrganizationIssueDto> issues = selected == "all"
             ? report.Issues
             : report.Issues.Where(item => item.Category.Equals(selected, StringComparison.Ordinal));
-        return report with { Issues = issues.Take(Math.Clamp(limit, 1, 500)).ToList() };
+        IReadOnlyList<SmartOrganizationIssueDto>? ignored = (selected is "all" or "metadata")
+            ? (report.IgnoredMetadataIssues ?? []).Take(safeLimit).ToList()
+            : [];
+        return report with { Issues = issues.Take(safeLimit).ToList(), IgnoredMetadataIssues = ignored };
     }
 
     private static SmartOrganizationCategoryDto Category(string key, string label, IReadOnlyDictionary<string, List<SmartOrganizationIssueDto>> groups) =>
@@ -331,7 +372,7 @@ public static class SmartOrganizationReader
     public static async Task<long[]> ReadImageIssueIdsAsync(string path, CancellationToken token = default)
     {
         var activeIds = new List<long>();
-        List<(long MovieId, string ImageType, string FilePath)> imageRows;
+        List<(long MovieId, string ImageType, string FilePath, string SourceProvider)> imageRows;
         await using (var db = await OpenAsync(path)) {
             bool hasFolderColumn = await ColumnExistsAsync(db, "Libraries", "IsFolder");
             string localOrFolder = MetadataHealthDefinition.LocalOrFolderOnlyMovie("m", hasFolderColumn);
@@ -344,13 +385,17 @@ public static class SmartOrganizationReader
             imageRows = await ReadActiveMovieImagesAsync(db);
         }
         var uniquePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach ((_, _, string filePath) in imageRows) if (!string.IsNullOrWhiteSpace(filePath)) uniquePaths.Add(filePath);
+        foreach ((_, _, string filePath, _) in imageRows) if (!string.IsNullOrWhiteSpace(filePath)) uniquePaths.Add(filePath);
         Dictionary<string, bool> existsMap = MaintenanceReader.CheckPathsBatch(uniquePaths, null, token);
         var hasPoster = new HashSet<long>();
         var hasFanart = new HashSet<long>();
-        foreach ((long movieId, string imageType, string filePath) in imageRows) {
+        foreach ((long movieId, string imageType, string filePath, string sourceProvider) in imageRows) {
             if (!existsMap.GetValueOrDefault(filePath)) continue;
-            if (imageType.Equals("Poster", StringComparison.OrdinalIgnoreCase)) hasPoster.Add(movieId);
+            if (imageType.Equals("Poster", StringComparison.OrdinalIgnoreCase)
+                || (imageType.Equals("GeneratedCard", StringComparison.OrdinalIgnoreCase)
+                    && (sourceProvider.Equals("ManualDisplay", StringComparison.OrdinalIgnoreCase)
+                        || sourceProvider.Equals("ManualCrop", StringComparison.OrdinalIgnoreCase))))
+                hasPoster.Add(movieId);
             else if (imageType.Equals("Fanart", StringComparison.OrdinalIgnoreCase)
                 || imageType.Equals("BigPic", StringComparison.OrdinalIgnoreCase)
                 || imageType.Equals("Thumbnail", StringComparison.OrdinalIgnoreCase)) hasFanart.Add(movieId);

@@ -123,6 +123,9 @@ export interface MediaStorageSettings {
   subtitleAutoManageEnabled?: boolean
   subtitleAutoManageMode?: 'copy' | 'move'
 }
+export interface MetadataHealthSettings {
+  enabledFields: string[]
+}
 export interface UnifiedSettings {
   amane?: AmaneSettings
   metaTube: MetaTubeSettings
@@ -140,6 +143,7 @@ export interface UnifiedSettings {
   scan: ScanSettings
   system: SystemSettings
   rename: RenameSettings
+  metadataHealth?: MetadataHealthSettings
 }
 
 export interface RuntimeStorageInfo {

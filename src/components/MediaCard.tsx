@@ -185,10 +185,14 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
         if (onOpen) onOpen(item)
       }} sx={{ overflow: 'hidden', minWidth: 0, cursor: onOpen ? 'pointer' : 'default', position: 'relative', borderRadius: 2.25, borderColor: selected && !isCollection ? 'primary.main' : undefined,
         transition: 'transform .24s cubic-bezier(.2,.8,.2,1), border-color .22s ease, box-shadow .24s ease',
-        '&:hover': onOpen ? { transform: isMobile ? 'none' : 'translateY(-6px) scale(1.01)', borderColor: 'primary.main', boxShadow: (theme) => `0 20px 42px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? .52 : .16)}` } : undefined,
-        '&:hover .media-play': { opacity: 1 },
-        '&:hover .media-image': { transform: isMobile ? 'none' : 'scale(1.05)' },
-        '&:hover .media-vignette': { opacity: 1 },
+        ...(!isMobile && onOpen ? {
+          '@media (hover: hover) and (pointer: fine)': {
+            '&:hover': { transform: 'translateY(-6px) scale(1.01)', borderColor: 'primary.main', boxShadow: (theme) => `0 20px 42px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? .52 : .16)}` },
+            '&:hover .media-play': { opacity: 1 },
+            '&:hover .media-image': { transform: 'scale(1.05)' },
+            '&:hover .media-vignette': { opacity: 1 },
+          },
+        } : undefined),
         '@media (prefers-reduced-motion: reduce)': { transition: 'none', '& .media-image, & .media-play, & .media-vignette': { transition: 'none' } } }}>
       <Box sx={{ position: 'relative', aspectRatio: movieWallAspectRatio[display.posterOrientation], bgcolor: 'action.hover', overflow: 'hidden' }}>
         {coverUrl && !coverFailed ? (
@@ -221,9 +225,10 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
             gap: isMobile ? .35 : .5,
             alignItems: 'center',
             justifyContent: 'center',
-            flexWrap: 'wrap',
+            flexWrap: 'nowrap',
+            overflow: 'hidden',
             pointerEvents: 'none',
-            '& > *': { pointerEvents: 'auto' },
+            '& > *': { pointerEvents: 'auto', flexShrink: 1, minWidth: 0 },
           }}
         >
           {isCollection && (
@@ -247,7 +252,10 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
               label={isMobile ? '新' : '新加入'}
               sx={{
                 ...overlayBadgeSx,
-                display: (isMobile && ((item.fileCount ?? 1) > 1 || (item.segmentCount ?? 0) > 1)) ? 'none' : 'inline-flex',
+                display: (
+                  (isMobile && ((item.fileCount ?? 1) > 1 || (item.segmentCount ?? 0) > 1))
+                  || (!isMobile && ((item.fileCount ?? 1) > 1 || (item.segmentCount ?? 0) > 1) && metadataStatus.state !== 'complete')
+                ) ? 'none' : 'inline-flex',
               }}
             />
           )}

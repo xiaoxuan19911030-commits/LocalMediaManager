@@ -94,7 +94,7 @@ public sealed partial class SafeDeleteWorkflowService(
         int sharedVideoCount = items.SelectMany(item => item.Files).Count(file => file.Kind == "Video" && !file.WillDelete && file.Status == "Shared");
         var warnings = new List<string> {
             mode == "metadata"
-                ? "删除信息只移除数据库中的影片记录与关联关系，不删除原始媒体文件；明确归属该影片的受控图片与缓存将同步清理。"
+                ? "仅移除数据库中的影片记录与关联关系，不删除原始媒体文件；明确归属该影片的受控图片与缓存将同步清理。"
                 : mode == "permanent"
                     ? (sharedVideoCount > 0 && willDeleteVideoCount == 0
                         ? "不会删除物理视频文件，仅清理多余资料库记录；共享同一路径的原视频文件完整保留。"

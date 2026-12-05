@@ -208,6 +208,6 @@ export default function OrphanResourcePanel() {
         {error && <Alert severity="error">{error}</Alert>}
       </Stack></DialogContent><DialogActions><Button disabled={busy} onClick={() => setConfirmMissingOpen(false)}>取消</Button><Button color="warning" disabled={busy || !selectedCount} onClick={() => void action(async () => { const result = await bridge.cleanMissingOrphanHistory(allMatching ? [] : selected, allMatching, kind, excluded, isUnknownTab ? 'Unknown' : 'Missing'); setNotice(result.message); setConfirmMissingOpen(false); setSelected([]); setAllMatching(false); setExcluded([]); await load() })}>{isUnknownTab ? '确认清理登记' : '确认清理记录'}</Button></DialogActions>
     </Dialog>
-    <Snackbar open={Boolean(toastMessage)} autoHideDuration={4500} onClose={() => setToastMessage('')} anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }} message={toastMessage}/>
+    <Snackbar open={Boolean(toastMessage)} autoHideDuration={4500} onClose={() => setToastMessage('')} message={toastMessage}/>
   </Stack>
 }

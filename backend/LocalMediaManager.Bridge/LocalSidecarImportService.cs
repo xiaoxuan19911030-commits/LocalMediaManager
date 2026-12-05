@@ -188,6 +188,7 @@ public sealed class LocalSidecarImportService(
         if (existingTaskId > 0) return null;
 
         string compactPayload = JsonSerializer.Serialize(new {
+            LibraryId = options.LibraryId,
             options,
             ReadyCount = plan.ReadyItems.Count,
             MovieIds = plan.ReadyItems.Select(item => item.Movie.Id).Take(500).ToArray(),
@@ -392,6 +393,7 @@ public sealed class LocalSidecarImportService(
             throw new InvalidOperationException($"已有目录导入任务正在运行（任务 #{activeTaskId}）。");
 
         string compactPayload = JsonSerializer.Serialize(new {
+            LibraryId = cached.Plan.Options.LibraryId,
             cached.Plan.Options,
             ReadyCount = cached.Plan.ReadyItems.Count,
             MovieIds = cached.Plan.ReadyItems.Select(item => item.Movie.Id).Take(500).ToArray(),
@@ -547,7 +549,7 @@ public sealed class LocalSidecarImportService(
             }
             completed++;
             double progress = total == 0 ? 100 : Math.Round(completed * 100d / total, 2);
-            await UpdateProgressAsync(taskId, total, completed, progress, item.Movie.Code, token);
+            await UpdateProgressAsync(taskId, total, completed, progress, "本地 NFO/图片", token);
         }
 
         if (imported > 0) {
@@ -611,6 +613,9 @@ public sealed class LocalSidecarImportService(
         }
 
         NfoData? nfo = item.NfoData;
+        // 方案 A：Emby/MDCX NFO 仅含 <tag> 而无 <genre> 时，自动将 <tag> 写入「来源标签」以防误判缺项，且不重复塞入「我的标签」。
+        bool tagsFallbackToGenres = nfo is not null && nfo.Genres.Count == 0 && nfo.Tags.Count > 0;
+        IReadOnlyList<string> importedGenres = tagsFallbackToGenres ? nfo!.Tags : (nfo?.Genres ?? []);
         string code = !string.IsNullOrWhiteSpace(item.Movie.Code)
             ? item.Movie.Code
             : (!string.IsNullOrWhiteSpace(nfo?.Code) ? nfo.Code : MetadataNamingPolicy.NormalizeMovieNumber(item.Movie.Code, item.Movie.Id));
@@ -628,7 +633,7 @@ public sealed class LocalSidecarImportService(
             DurationSeconds: nfo?.RuntimeMinutes is > 0 ? nfo.RuntimeMinutes.Value * 60 : null,
             ReleaseDate: nfo?.ReleaseDate,
             WebUrl: null,
-            Genres: nfo?.Genres ?? [],
+            Genres: importedGenres,
             Actors: nfo?.Actors ?? [],
             Images: [],
             Rating: nfo?.Rating is { } r ? (decimal)r : null,
@@ -674,7 +679,9 @@ public sealed class LocalSidecarImportService(
             placeholderTitle: Path.GetFileNameWithoutExtension(item.Movie.FileName));
 
         if (managedNfoPath is not null && managedNfoHash is not null && item.NfoData is not null) {
-            await RegisterSidecarNfoAndTagsAsync(item.Movie.Id, managedNfoPath, managedNfoHash, item.NfoData, options.OverwriteExisting, token);
+            await RegisterSidecarNfoAndTagsAsync(
+                item.Movie.Id, managedNfoPath, managedNfoHash, item.NfoData,
+                options.OverwriteExisting, token, skipTagsImport: tagsFallbackToGenres);
         }
 
         await logs.EnqueueDetachedAsync(taskId, "Info",
@@ -791,7 +798,8 @@ public sealed class LocalSidecarImportService(
         string hash,
         NfoData nfoData,
         bool overwriteExisting,
-        CancellationToken token)
+        CancellationToken token,
+        bool skipTagsImport = false)
     {
         string at = Now();
         bool existingInsideStorage = false;
@@ -829,7 +837,7 @@ public sealed class LocalSidecarImportService(
                 UpdatedAt=excluded.UpdatedAt
             """, token, ("$movie", movieId), ("$path", managedNfoPath), ("$hash", hash), ("$at", at));
 
-        if (nfoData.Tags.Count > 0) {
+        if (!skipTagsImport && nfoData.Tags.Count > 0) {
             HashSet<long> excludedTagIds = await MovieManualEditLocks.ReadExcludedTagIdsAsync(connection, transaction, movieId, token);
             foreach (string rawTag in nfoData.Tags) {
                 string clean = rawTag.Trim();
@@ -885,9 +893,10 @@ public sealed class LocalSidecarImportService(
         Check("Director", "导演", !string.IsNullOrWhiteSpace(nfo.Director), !movie.HasDirector);
         Check("Studio", "厂商", !string.IsNullOrWhiteSpace(nfo.Studio) || !string.IsNullOrWhiteSpace(nfo.Publisher), !movie.HasStudio);
         Check("Series", "系列", nfo.Series.Count > 0, !movie.HasSeries);
+        bool tagsFallbackToGenres = nfo.Genres.Count == 0 && nfo.Tags.Count > 0;
         Check("Actors", "演员", nfo.Actors.Count > 0, !movie.HasActors);
-        Check("Genres", "类型标签", nfo.Genres.Count > 0, !movie.HasGenres);
-        if (nfo.Tags.Count > 0) fields.Add("标签");
+        Check("Genres", "来源标签", nfo.Genres.Count > 0 || tagsFallbackToGenres, !movie.HasGenres);
+        if (!tagsFallbackToGenres && nfo.Tags.Count > 0) fields.Add("我的标签");
         return fields.Distinct(StringComparer.Ordinal).ToList();
     }
 

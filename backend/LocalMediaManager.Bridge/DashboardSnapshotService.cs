@@ -39,8 +39,9 @@ public sealed class DashboardSnapshotService : IAsyncDisposable
     {
         lock (gate) {
             DashboardDto? current = snapshot;
-            bool fresh = !force && current is not null && DateTimeOffset.UtcNow - completedAt < FreshFor;
-            if (!fresh && refreshTask is null) refreshTask = Task.Run(() => RefreshAsync(force));
+            bool metadataChanged = LibraryCacheVersion.MetadataVersion != metadataVersion;
+            bool fresh = !force && !metadataChanged && current is not null && DateTimeOffset.UtcNow - completedAt < FreshFor;
+            if (!fresh && refreshTask is null) refreshTask = Task.Run(() => RefreshAsync(force || metadataChanged));
             return current;
         }
     }
@@ -48,6 +49,14 @@ public sealed class DashboardSnapshotService : IAsyncDisposable
     internal Task? RefreshTaskForTests { get { lock (gate) return refreshTask; } }
     internal Task? CacheFileCheckTaskForTests { get { lock (gate) return cacheFileCheckTask; } }
     internal int RefreshCountForTests => Volatile.Read(ref refreshCount);
+
+    public void Invalidate()
+    {
+        lock (gate) {
+            completedAt = DateTimeOffset.MinValue;
+            revision = null;
+        }
+    }
 
     public void RemoveRecommendationAndInvalidate(long movieId)
     {
@@ -64,24 +73,28 @@ public sealed class DashboardSnapshotService : IAsyncDisposable
 
     public async Task<DashboardDto?> GetSnapshotAsync(bool force, CancellationToken token = default)
     {
-        Task? pending;
-        lock (gate) {
-            string currentRevision = DatabaseRevision(databasePath);
-            bool metadataChanged = LibraryCacheVersion.MetadataVersion != metadataVersion;
-            bool databaseChanged = snapshot is not null && revision is not null &&
-                !string.Equals(revision, currentRevision, StringComparison.Ordinal) &&
-                (metadataChanged || !LibraryCacheVersion.IsUserStateOnlyDashboardRevision(databasePath, currentRevision));
-            DashboardDto? current = GetSnapshotAndRefresh(force || databaseChanged);
-            // A stale snapshot is still a valid first paint. Start a single
-            // background refresh and return it immediately; only an explicit
-            // refresh or a cold start waits for the rebuilt response.
-            if (!force && current is not null) return current;
-            pending = refreshTask;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            Task? pending;
+            bool shouldWait;
+            lock (gate) {
+                string currentRevision = DatabaseRevision(databasePath);
+                bool metadataChanged = LibraryCacheVersion.MetadataVersion != metadataVersion;
+                bool databaseChanged = snapshot is not null && revision is not null &&
+                    !string.Equals(revision, currentRevision, StringComparison.Ordinal) &&
+                    (metadataChanged || !LibraryCacheVersion.IsUserStateOnlyDashboardRevision(databasePath, currentRevision));
+                DashboardDto? current = GetSnapshotAndRefresh(force || metadataChanged || databaseChanged);
+                // A stale snapshot is still a valid first paint unless metadata changed or
+                // the caller explicitly requested a refresh; wait for the rebuild in those cases.
+                if (!force && !metadataChanged && current is not null) return current;
+                pending = refreshTask;
+                shouldWait = pending is not null;
+            }
+            if (!shouldWait || pending is null) break;
+            await pending.WaitAsync(token);
+            bool stillStale;
+            lock (gate) stillStale = LibraryCacheVersion.MetadataVersion != metadataVersion;
+            if (!stillStale) break;
         }
-        // A requested refresh or cold start must not return the old counters as
-        // a completed response. Concurrent requests share the same build rather
-        // than repeat the query.
-        if (pending is not null) await pending.WaitAsync(token);
         lock (gate) return snapshot;
     }
 
@@ -110,7 +123,10 @@ public sealed class DashboardSnapshotService : IAsyncDisposable
                 if (!force && snapshot is not null && revision == currentRevision && DateTimeOffset.UtcNow - completedAt < FreshFor)
                     return;
             }
-            MetadataHealthSummary? health = healthService.TryGetSnapshot();
+            if (force) healthService.Invalidate();
+            MetadataHealthSummary? health = force
+                ? await healthService.GetAsync(CancellationToken.None)
+                : healthService.TryGetSnapshot();
             if (health is null) {
                 healthService.Start();
                 // Do not leave a cold start permanently in HTTP 202. Build a

@@ -451,6 +451,58 @@ public sealed class Batch2ScrapeEnhancementsTests : IAsyncLifetime
         Assert.Equal(beforeSnapshot, SnapshotDirectoryHashes(embyRoot));
     }
 
+    [Fact]
+    public async Task SidecarImportPromotesTagsToProviderGenresWhenGenreElementsAreAbsent()
+    {
+        string embyRoot = Path.Combine(root, "EmbyTagsOnly");
+        string movieDir = Path.Combine(embyRoot, "IPX-888");
+        Directory.CreateDirectory(movieDir);
+        string videoPath = Path.Combine(movieDir, "IPX-888.mp4");
+        string nfoPath = Path.Combine(movieDir, "IPX-888.nfo");
+        await File.WriteAllBytesAsync(videoPath, new byte[4096]);
+        await File.WriteAllTextAsync(nfoPath, """
+            <?xml version="1.0" encoding="utf-8"?>
+            <movie>
+              <num>IPX-888</num>
+              <title>Emby Tags Only</title>
+              <tag>单体作品</tag>
+              <tag>丝袜</tag>
+              <actor><name>TestActor</name></actor>
+            </movie>
+            """, Encoding.UTF8);
+
+        await using (SqliteConnection conn = await OpenAsync()) {
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await ExecuteAsync(conn, "INSERT OR REPLACE INTO AppSettings(Key,ValueJson,ValueType,UpdatedAt) VALUES('mediaStorage.rootPath',$json,'string',$at)",
+                ("$json", System.Text.Json.JsonSerializer.Serialize(MediaStorage)), ("$at", at));
+            await ExecuteAsync(conn, "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,LibraryType,IsFolder,CreatedAt,UpdatedAt) VALUES(21,'EmbyTagsLib',1,0,'Standard',0,$at,$at)", ("$at", at));
+            await ExecuteAsync(conn, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(91,'IPX-888','IPX-888',0,0,'pending','Test',$at,$at)", ("$at", at));
+            await ExecuteAsync(conn, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(91,21,$p,$p,'IPX-888.mp4','Video','Local',1,'Present',$at,$at)", ("$p", videoPath), ("$at", at));
+        }
+
+        var resolver = new MediaStoragePathResolver(Database, MediaStorage);
+        var health = new MetadataHealthAnalysisService(Database, resolver);
+        var service = new LocalSidecarImportService(Database, resolver, new MetadataWriteService(Database), health, new TaskLogService(Database));
+
+        SidecarImportPreviewDto preview = await service.PreviewAsync(new(LibraryId: 21, ImportNfo: true, ImportImages: false, OverwriteExisting: false));
+        SidecarImportPreviewItemDto item = Assert.Single(preview.Items, i => i.MovieId == 91);
+        Assert.Contains("来源标签", item.WillWriteFields);
+
+        SidecarImportLaunchResult launch = await service.ExecuteConfirmedAsync(new(preview.ConfirmationToken), CancellationToken.None);
+        Assert.True(await service.RunOnePendingForTestsAsync(CancellationToken.None));
+
+        MovieDetailDto? detail = await ProductReader.ReadMovieAsync(Database, "http://127.0.0.1:47831", 91);
+        Assert.NotNull(detail);
+        Assert.Contains(detail.Genres, g => g.Name == "单体作品");
+        Assert.Contains(detail.Genres, g => g.Name == "丝袜");
+        Assert.DoesNotContain(detail.Tags, t => t.Name == "单体作品" || t.Name == "丝袜");
+
+        TaskPageDto taskPage = await ProductReader.ReadTasksPageAsync(Database, 20, 0, "all", "SidecarImport");
+        TaskDto taskRow = Assert.Single(taskPage.Items, t => t.Id == launch.TaskId);
+        Assert.Equal("EmbyTagsLib", taskRow.Name);
+        Assert.Equal("本地 NFO/图片", taskRow.Provider);
+    }
+
     private async Task<SqliteConnection> OpenAsync()
     {
         var conn = new SqliteConnection($"Data Source={Database}");

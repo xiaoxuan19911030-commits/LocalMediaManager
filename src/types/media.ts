@@ -493,6 +493,7 @@ export interface MetadataHealthSummary {
   totalMovies: number; completeMovies: number; incompleteMovies: number; completeRate: number
   fields: MetadataHealthField[]; analysisDurationMs: number; analyzedAt: string
   scope: MetadataHealthScope; coverage: MetadataHealthCoverage; completeRule: string[]
+  enabledFields?: string[]
 }
 export interface MetadataRepairScanCommand {
   poster: boolean; fanart: boolean; preview: boolean; screenshot: boolean; nfo: boolean
@@ -634,7 +635,19 @@ export type SmartOrganizationCategoryKey = 'duplicates' | 'missing-media' | 'met
 export interface SmartOrganizationCategory { key: SmartOrganizationCategoryKey; label: string; count: number }
 export interface SmartOrganizationIssue { category: SmartOrganizationCategoryKey; severity: 'error' | 'warning'; title: string; detail: string; movieId?: number; taskId?: number }
 export interface SmartImageRepairBreakdown { missingPoster: number; missingFanart: number; noNumber: number; withNumber: number; missingLocalCover?: number }
-export interface SmartOrganizationReport { categories: SmartOrganizationCategory[]; issues: SmartOrganizationIssue[]; imageRepairBreakdown?: SmartImageRepairBreakdown }
+export interface SmartOrganizationReport {
+  categories: SmartOrganizationCategory[]
+  issues: SmartOrganizationIssue[]
+  imageRepairBreakdown?: SmartImageRepairBreakdown
+  ignoredMetadataIssues?: SmartOrganizationIssue[]
+}
+export interface MetadataHealthIgnoreResult {
+  changed: boolean
+  updatedCount: number
+  totalIgnoredCount: number
+  ignoredMovieIds: number[]
+  message: string
+}
 export interface BatchNumberRepairCandidate {
   movieId: number
   fileName: string
@@ -726,7 +739,7 @@ export interface DuplicateDeletePreview {
 export interface ImageAsset {
   id: number; type: string; url?: string; thumbnailUrl?: string; ownership: string; locked: boolean; derived: boolean
   primary: boolean; validationStatus: string; width: number; height: number; fileSize: number
-  provider?: string; downloadedAt?: string; directory?: string
+  provider?: string; downloadedAt?: string; directory?: string; fileHash?: string
 }
 export interface ImageMutationResult { changed: boolean; message: string }
 export type PlaybackUnavailableReason = 'MissingFile' | 'RemoteUnsupported' | 'ServerUnreachable' | 'NoSource'

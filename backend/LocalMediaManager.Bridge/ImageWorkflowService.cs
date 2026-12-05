@@ -420,6 +420,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
                 if (await pathResolver.IsInsideMediaStorageAsync(oldPath, cancellationToken)) TryDelete(oldPath);
             }
             LibraryCacheVersion.BumpMetadata(databasePath);
+            SmartOrganizationReader.Invalidate(databasePath);
             await InvalidateMovieCacheAsync(connection, movieId, cancellationToken);
             return new(true, false, $"已将所选截图设为{targetLabel}，原截图保持不变。");
         } catch {
@@ -552,6 +553,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         }
         await transaction.CommitAsync(cancellationToken);
         LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
         await InvalidateMovieCacheAsync(connection, movieId, cancellationToken);
     }
 

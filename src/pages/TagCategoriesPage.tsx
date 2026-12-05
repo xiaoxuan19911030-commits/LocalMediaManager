@@ -144,7 +144,7 @@ export default function TagCategoriesPage() {
   const headerSearch = <UnifiedSearchField value={input} onChange={setInput} onSubmit={() => { setPage(1); setQuery(input.trim()) }} onClear={clearSearch} placeholder={`搜索${meta.noun}`} sx={{ width: '100%', minWidth: 0, maxWidth: '100%' }}/>
   const filters = <Stack direction="row" spacing={.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'nowrap', minWidth: 0, overflowX: 'visible' }}>
     <TextField select size="small" label="媒体库" value={libraryId} onChange={(event) => { setPage(1); setLibraryId(Number(event.target.value)) }} sx={{ width: 148, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}>
-      <MenuItem value={0}>全部标准库</MenuItem>
+      <MenuItem value={0}>全部媒体库</MenuItem>
       {libraries.map((library) => <MenuItem key={library.id} value={library.id}>{library.name}</MenuItem>)}
     </TextField>
     <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value as SortKey) }} sx={{ width: 140, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}>
@@ -195,7 +195,7 @@ export default function TagCategoriesPage() {
           </ToggleButtonGroup>
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 0.75, pt: 0.45 }}>
             <TextField select size="small" label="媒体库" value={libraryId} onChange={(event) => { setPage(1); setLibraryId(Number(event.target.value)) }} sx={{ minWidth: 0, '& .MuiInputBase-root': { height: 32 } }}>
-              <MenuItem value={0}>全部标准库</MenuItem>
+              <MenuItem value={0}>全部媒体库</MenuItem>
               {libraries.map((library) => <MenuItem key={library.id} value={library.id}>{library.name}</MenuItem>)}
             </TextField>
             <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value as SortKey) }} sx={{ minWidth: 0, '& .MuiInputBase-root': { height: 32 } }}>

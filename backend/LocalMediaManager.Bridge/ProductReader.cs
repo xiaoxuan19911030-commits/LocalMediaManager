@@ -163,7 +163,9 @@ public static class ProductReader
         // Keep Home counters identical to the movie-wall metadata filters. The
         // previous health snapshot could be stale or use a different inventory
         // phase, so its counters diverged from the numbers users see after click.
-        (long complete, long pending, long unscraped) = await ReadMetadataCountsAsync(connection);
+        (long complete, long pending, long unscraped) = await ReadMetadataCountsAsync(connection, token);
+        IReadOnlyList<string> enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(connection, token);
+        IReadOnlyList<string> ruleLabels = MetadataHealthRules.LabelsFor(enabledFields);
         long actors = await ScalarAsync(connection, "SELECT COUNT(*) FROM Actors");
         long directors = hasDirectors ? await ScalarAsync(connection, "SELECT COUNT(*) FROM Directors") : 0;
         long tags = await ScalarAsync(connection, "SELECT COUNT(*) FROM Tags");
@@ -174,7 +176,24 @@ public static class ProductReader
         // Health analysis can take a long time on a cold start. Keep the dashboard
         // usable while it runs; the coverage fields remain explicitly incomplete
         // until the background analysis publishes its first snapshot.
-        MetadataHealthSummary healthValue = health ?? PendingHealthSummary(scope, complete, pending, unscraped);
+        double completeRate = scope.StandardMovies == 0 ? 100 : complete * 100d / scope.StandardMovies;
+        bool healthMatchesLive = health is not null
+            && health.TotalMovies == scope.StandardMovies
+            && health.CompleteMovies == complete
+            && health.IncompleteMovies == pending + unscraped
+            && (health.EnabledFields ?? MetadataHealthRules.DefaultEnabledFields).SequenceEqual(enabledFields, StringComparer.OrdinalIgnoreCase);
+        MetadataHealthSummary healthValue = health is null
+            ? PendingHealthSummary(scope, complete, pending, unscraped, enabledFields, ruleLabels)
+            : healthMatchesLive
+                ? health
+                : health with {
+                    TotalMovies = scope.StandardMovies,
+                    CompleteMovies = complete,
+                    IncompleteMovies = pending + unscraped,
+                    CompleteRate = completeRate,
+                    CompleteRule = ruleLabels,
+                    EnabledFields = enabledFields,
+                };
         long missingImages = health?.Coverage.MissingCoreImageMovies ?? 0;
         long missingNfo = health is null ? 0 : Math.Max(0, health.TotalMovies - health.Coverage.Nfo.PhysicalMovies);
         DashboardMetadataCompletionDto metadataCompletion = await ReadMetadataCompletionDashboardAsync(connection);
@@ -212,8 +231,14 @@ public static class ProductReader
             topTags, topActors, topDirectors, topStudios, topSeries, recommendations, recentImports, recentPlays);
     }
 
-    private static MetadataHealthSummary PendingHealthSummary(MetadataHealthScope scope, long complete, long pending, long unscraped) =>
-        new(scope.AllMovies, complete, pending + unscraped, scope.AllMovies == 0 ? 0 : (double)complete / scope.AllMovies,
+    private static MetadataHealthSummary PendingHealthSummary(
+        MetadataHealthScope scope,
+        long complete,
+        long pending,
+        long unscraped,
+        IReadOnlyList<string>? enabledFields = null,
+        IReadOnlyList<string>? ruleLabels = null) =>
+        new(scope.StandardMovies, complete, pending + unscraped, scope.StandardMovies == 0 ? 100 : complete * 100d / scope.StandardMovies,
             [], 0, "pending", scope,
             new MetadataHealthCoverage(0, 0, 0, 0, 0, 0, 0,
                 new MetadataResourceCoverage(0, 0, 0, 0),
@@ -221,7 +246,8 @@ public static class ProductReader
                 new MetadataResourceCoverage(0, 0, 0, 0),
                 new MetadataResourceCoverage(0, 0, 0, 0),
                 new MetadataNfoCoverage(0, 0, 0, 0, 0), 0, 0, 0, false),
-            MetadataHealthDefinition.CompleteRule);
+            ruleLabels ?? MetadataHealthDefinition.CompleteRule,
+            enabledFields ?? MetadataHealthRules.DefaultEnabledFields);
 
     public static async Task<DashboardDto> RefreshDashboardUserStateAsync(
         string databasePath, DashboardDto snapshot, CancellationToken token = default)
@@ -237,11 +263,21 @@ public static class ProductReader
         await using var connection = await OpenAsync(databasePath);
         var scope = await ReadDashboardScopeAsync(connection, token);
         var (favorites, played) = await ReadDashboardUserStateCountsAsync(connection, token);
-        (long complete, long pending, long unscraped) = await ReadMetadataCountsAsync(connection);
+        (long complete, long pending, long unscraped) = await ReadMetadataCountsAsync(connection, token);
+        IReadOnlyList<string> enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(connection, token);
+        double completeRate = scope.StandardMovies == 0 ? 100 : complete * 100d / scope.StandardMovies;
         return snapshot with { MovieCount = scope.AllMovies, StandardMovieCount = scope.StandardMovies,
             LocalMovieCount = scope.LocalMovies, UnassignedMovieCount = scope.UnassignedMovies,
             FavoriteCount = favorites, PlayedCount = played,
             CompleteMetadataCount = complete, PendingMetadataCount = pending, UnscrapedCount = unscraped,
+            MetadataHealth = snapshot.MetadataHealth with {
+                TotalMovies = scope.StandardMovies,
+                CompleteMovies = complete,
+                IncompleteMovies = pending + unscraped,
+                CompleteRate = completeRate,
+                CompleteRule = MetadataHealthRules.LabelsFor(enabledFields),
+                EnabledFields = enabledFields,
+            },
             Maintenance = snapshot.Maintenance with {
                 HealthyMovies = complete,
                 PendingMovies = pending,
@@ -672,12 +708,14 @@ public static class ProductReader
         }
         var movies = new List<MediaCardDto>(matchedIds.Count);
         if (matchedIds.Count > 0) {
+            IReadOnlyList<string> enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(connection);
+            HashSet<long> ignoredMovieIds = await MetadataHealthRules.ReadIgnoredMovieIdsAsync(connection);
             await using var command = connection.CreateCommand();
             command.CommandText = $"""
                 SELECT m.Id,COALESCE(NULLIF(m.Code,''),NULLIF(m.Title,''),CAST(m.Id AS TEXT)),COALESCE(m.Title,''),
                        COALESCE(f.FilePath,''),COALESCE(s.UserRating,0),CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5 THEN 1 ELSE 0 END,
                        COALESCE(m.ReleaseDate,''),COALESCE(m.ImportedAt,m.CreatedAt,''),
-                       EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id),
+                       EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND trim(COALESCE(i.FilePath,''))<>'' AND COALESCE(i.ValidationStatus,'') NOT IN ('Missing','Corrupt','Invalid') AND i.ImageType<>'GIF'),
                        {MetadataColumnsSql(hasDirectors, hasNfoDocuments, allowNetworkAccess: false)},
                        COALESCE((SELECT MAX(i.Id) FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL),0)
                   FROM Movies m
@@ -688,7 +726,7 @@ public static class ProductReader
                 """;
             command.Parameters.AddWithValue("$matchedIds", JsonSerializer.Serialize(matchedIds));
             await using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync()) movies.Add(Card(reader, bridgeUrl, "poster", coverRevisionColumn: 9 + 14));
+            while (await reader.ReadAsync()) movies.Add(Card(reader, bridgeUrl, "poster", coverRevisionColumn: 9 + 17, enabledFields: enabledFields, ignoredMovieIds: ignoredMovieIds));
             var orderIndex = new Dictionary<long, int>(matchedIds.Count);
             for (int i = 0; i < matchedIds.Count; i++) orderIndex[matchedIds[i]] = i;
             movies.Sort((left, right) => orderIndex[left.DataId].CompareTo(orderIndex[right.DataId]));
@@ -988,9 +1026,10 @@ public static class ProductReader
             }
         }
 
+        const string validCoverImageSql = "EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND trim(COALESCE(i.FilePath,''))<>'' AND COALESCE(i.ValidationStatus,'') NOT IN ('Missing','Corrupt','Invalid') AND i.ImageType<>'GIF')";
         string hasCoverSql = await TableExistsCachedAsync(connection, databasePath, "GeneratedCoverInfo")
-            ? "(EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL) OR EXISTS(SELECT 1 FROM GeneratedCoverInfo g WHERE g.MovieId=m.Id AND g.GeneratedCoverPath IS NOT NULL))"
-            : "EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL)";
+            ? $"({validCoverImageSql} OR EXISTS(SELECT 1 FROM GeneratedCoverInfo g WHERE g.MovieId=m.Id AND trim(COALESCE(g.GeneratedCoverPath,''))<>''))"
+            : validCoverImageSql;
 
         if (await TableExistsCachedAsync(connection, databasePath, "FolderCollectionCovers")) {
             await using var customCmd = connection.CreateCommand();
@@ -1324,7 +1363,7 @@ public static class ProductReader
             try {
                 if (payloads[task.Id] is not string payload) continue;
                 using var json = System.Text.Json.JsonDocument.Parse(payload);
-                if (json.RootElement.TryGetProperty("LibraryId", out var library) && library.TryGetInt64(out var id)) libraryIds.Add(id);
+                if (TryExtractLibraryId(json.RootElement, out long id)) libraryIds.Add(id);
                 if (json.RootElement.TryGetProperty("MovieId", out var movie) && movie.TryGetInt64(out id)) movieIds.Add(id);
             } catch (System.Text.Json.JsonException) { }
         }
@@ -1338,6 +1377,20 @@ public static class ProductReader
             Name = TaskName(task.Type, payloads[task.Id], libraryNames, movieNames, task.CurrentMovieId),
             LibraryId = TaskLibraryId(payloads[task.Id]),
         }).ToArray();
+    }
+
+    private static bool TryExtractLibraryId(System.Text.Json.JsonElement root, out long libraryId)
+    {
+        if ((root.TryGetProperty("LibraryId", out var library) || root.TryGetProperty("libraryId", out library))
+            && library.TryGetInt64(out libraryId))
+            return true;
+        if ((root.TryGetProperty("Options", out var options) || root.TryGetProperty("options", out options))
+            && options.ValueKind == System.Text.Json.JsonValueKind.Object
+            && (options.TryGetProperty("LibraryId", out var nested) || options.TryGetProperty("libraryId", out nested))
+            && nested.TryGetInt64(out libraryId))
+            return true;
+        libraryId = 0;
+        return false;
     }
 
     private static SyncFailureSummary? ClassifyTaskFailure(string type, string status, string? errorMessage)
@@ -1400,7 +1453,7 @@ public static class ProductReader
         if (string.IsNullOrWhiteSpace(payload)) return null;
         try {
             using var json = System.Text.Json.JsonDocument.Parse(payload);
-            if (json.RootElement.TryGetProperty("LibraryId", out var library) && library.TryGetInt64(out long libraryId))
+            if (TryExtractLibraryId(json.RootElement, out long libraryId))
                 return libraryId;
         } catch (System.Text.Json.JsonException) { }
         return null;
@@ -1421,7 +1474,7 @@ public static class ProductReader
                         && full.ValueKind == System.Text.Json.JsonValueKind.True;
                     return fullScan ? "全部媒体库全量扫描" : "全部媒体库增量扫描";
                 }
-                if (json.RootElement.TryGetProperty("LibraryId", out var library) && library.TryGetInt64(out long libraryId))
+                if (TryExtractLibraryId(json.RootElement, out long libraryId))
                     return libraryNames.GetValueOrDefault(libraryId, "媒体库任务");
                 if (json.RootElement.TryGetProperty("MovieId", out var movie) && movie.TryGetInt64(out long movieId))
                     return movieNames.GetValueOrDefault(movieId, type);
@@ -1431,7 +1484,19 @@ public static class ProductReader
                 }
             } catch (System.Text.Json.JsonException) { }
         }
-        return type switch { "ActorRepair" => "演员关系修复", "ActorProfileComplete" => "演员信息补全", _ => type };
+        return type switch {
+            "ActorRepair" => "演员关系修复",
+            "ActorProfileComplete" => "演员信息补全",
+            "SidecarImport" => "导入本地资料",
+            "OrphanResourceScan" => "扫描孤立资源",
+            "DeleteResources" => "清理孤立资源",
+            "MetadataCompletion" => "元数据补全",
+            "MetadataRepair" => "元数据修复",
+            "ImageCacheRebuild" => "图片缓存重建",
+            "GeneratedCover" => "备用封面生成",
+            "Scan" => "媒体库扫描",
+            _ => type,
+        };
     }
 
     public static async Task<EntityPageDto> ReadEntitiesPageAsync(string databasePath, string bridgeUrl,
@@ -1700,9 +1765,10 @@ public static class ProductReader
         string isFolderItemExpr = $"CASE WHEN l.Id IS NOT NULL AND {folderLibExpr} AND instr(COALESCE(f.FolderRelativePath,''), '/') > 0 THEN 1 ELSE 0 END";
         string topFolderExpr = $"CASE WHEN l.Id IS NOT NULL AND {folderLibExpr} AND instr(COALESCE(f.FolderRelativePath,''), '/') > 0 THEN substr(f.FolderRelativePath, 1, instr(f.FolderRelativePath, '/') - 1) ELSE '' END";
         string subFolderExpr = $"CASE WHEN l.Id IS NOT NULL AND {folderLibExpr} AND instr(COALESCE(f.FolderRelativePath,''), '/') > 0 AND instr(substr(f.FolderRelativePath, instr(f.FolderRelativePath, '/') + 1), '/') > 0 THEN substr(substr(f.FolderRelativePath, instr(f.FolderRelativePath, '/') + 1), 1, instr(substr(f.FolderRelativePath, instr(f.FolderRelativePath, '/') + 1), '/') - 1) ELSE '' END";
+        const string validCoverImageSql = "EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND trim(COALESCE(i.FilePath,''))<>'' AND COALESCE(i.ValidationStatus,'') NOT IN ('Missing','Corrupt','Invalid') AND i.ImageType<>'GIF')";
         string hasCoverExpr = hasGeneratedCover
-            ? "CASE WHEN (EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL) OR EXISTS(SELECT 1 FROM GeneratedCoverInfo g WHERE g.MovieId=m.Id AND g.GeneratedCoverPath IS NOT NULL)) THEN 1 ELSE 0 END"
-            : "CASE WHEN EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL) THEN 1 ELSE 0 END";
+            ? $"CASE WHEN ({validCoverImageSql} OR EXISTS(SELECT 1 FROM GeneratedCoverInfo g WHERE g.MovieId=m.Id AND trim(COALESCE(g.GeneratedCoverPath,''))<>'')) THEN 1 ELSE 0 END"
+            : $"CASE WHEN {validCoverImageSql} THEN 1 ELSE 0 END";
         string sizeExpr = includeFileCounts
             ? "COALESCE((SELECT SUM(sf.FileSize) FROM MediaFiles sf WHERE sf.MovieId=m.Id AND sf.MediaType='Video' AND sf.ExistsState<>'Missing' AND sf.FileSize>0), 0)"
             : "COALESCE(f.FileSize, 0)";
@@ -2084,7 +2150,7 @@ public static class ProductReader
         AddRatingCondition(conditions, parameters, parsed.Rating, parsed.Unrated, ratingFilter, ratingMin);
         AddYearCondition(conditions, parameters, parsed.Year);
         if (metadata == "complete") conditions.Add("m.IsScraped=1"); else if (metadata == "missing") conditions.Add("m.IsScraped=0");
-        AddMetadataStatusCondition(conditions, metadataStatus, hasDirectors, hasNfoDocuments);
+        await AddMetadataStatusConditionAsync(databasePath, existingConnection, conditions, metadataStatus, hasDirectors, hasNfoDocuments);
         string normalizedImageStatus = (imageStatus ?? "all").Trim().ToLowerInvariant();
         if (normalizedImageStatus == "missing-screenshot") {
             conditions.Add($"NOT ({MetadataHealthDefinition.ImagePhysical("m", "Screenshot")})");
@@ -2319,7 +2385,10 @@ public static class ProductReader
         bool hasNfoDocuments = await TableExistsAsync(connection, "NfoDocuments");
         string standard = MetadataHealthDefinition.StandardMovie("m");
         string sourceEvidence = MetadataSourceEvidenceSql("m", hasNfoDocuments);
-        string completeCondition = MetadataHealthDefinition.Complete("m", hasNfoDocuments);
+        IReadOnlyList<string> enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(connection);
+        HashSet<long> ignoredIds = await MetadataHealthRules.ReadIgnoredMovieIdsAsync(connection);
+        string completeCondition = MetadataHealthDefinition.Complete("m", enabledFields, hasNfoDocuments, hasDirectors);
+        string ignoredCondition = MetadataHealthRules.IgnoredMovieIdsSqlCondition("m", ignoredIds);
 
         long total = 0, scraped = 0, complete = 0, pending = 0, unscraped = 0;
         long missingTitle = 0, missingCover = 0, missingFanart = 0, missingPreview = 0;
@@ -2332,9 +2401,9 @@ public static class ProductReader
                 SELECT
                     COUNT(*),
                     COALESCE(SUM(CASE WHEN ({sourceEvidence}) THEN 1 ELSE 0 END),0),
-                    COALESCE(SUM(CASE WHEN ({sourceEvidence}) AND ({completeCondition}) THEN 1 ELSE 0 END),0),
-                    COALESCE(SUM(CASE WHEN ({sourceEvidence}) AND NOT ({completeCondition}) THEN 1 ELSE 0 END),0),
-                    COALESCE(SUM(CASE WHEN NOT ({sourceEvidence}) THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN ({ignoredCondition}) OR (({sourceEvidence}) AND ({completeCondition})) THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN NOT ({ignoredCondition}) AND ({sourceEvidence}) AND NOT ({completeCondition}) THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN NOT ({ignoredCondition}) AND NOT ({sourceEvidence}) THEN 1 ELSE 0 END),0),
                     COALESCE(SUM(CASE WHEN NOT ({MetadataHealthDefinition.Title("m")}) THEN 1 ELSE 0 END),0),
                     COALESCE(SUM(CASE WHEN {MissingCoverSql()} THEN 1 ELSE 0 END),0),
                     COALESCE(SUM(CASE WHEN {MissingFanartSql()} THEN 1 ELSE 0 END),0),
@@ -2693,6 +2762,8 @@ public static class ProductReader
         string detailImageSource = await ReadImageSourceSettingAsync(connection, databasePath, "movieWall.detailImageSource", "fanart");
         bool hasDirectors = await TableExistsCachedAsync(connection, databasePath, "Directors") && await TableExistsCachedAsync(connection, databasePath, "MovieDirectors");
         bool hasNfoDocuments = await TableExistsCachedAsync(connection, databasePath, "NfoDocuments");
+        IReadOnlyList<string> enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(connection);
+        HashSet<long> ignoredIds = await MetadataHealthRules.ReadIgnoredMovieIdsAsync(connection);
         (long Id,string? Code,string? Title,string? Original,string? Release,long Duration,string? Description,double Provider,bool Scraped,string Status,string? Nfo,string? Imported,string Updated,bool Favorite,double Rating,bool RatingSet,long Plays,string? LastPlayed,long Position,string? Notes,long CoverRevision)? movie = null;
         MetadataStatusDto? metadataStatus = null;
         await using (var command = connection.CreateCommand()) {
@@ -2707,7 +2778,7 @@ public static class ProductReader
             await using var reader = await command.ExecuteReaderAsync();
             if (await reader.ReadAsync()) {
                 movie = (reader.GetInt64(0),Text(reader,1),Text(reader,2),Text(reader,3),Text(reader,4),reader.GetInt64(5),Text(reader,6),reader.GetDouble(7),reader.GetInt64(8)==1,reader.GetString(9),Text(reader,10),Text(reader,11),reader.GetString(12),reader.GetInt64(13)==1,reader.GetDouble(14),reader.GetInt64(15)==1,reader.GetInt64(16),Text(reader,17),reader.GetInt64(18),Text(reader,19),reader.GetInt64(20));
-                metadataStatus = MetadataStatusFromReader(reader, 21);
+                metadataStatus = MetadataStatusFromReader(reader, 21, enabledFields, ignoredIds.Contains(reader.GetInt64(0)));
             }
         }
         if (movie is null) return null;
@@ -3047,9 +3118,10 @@ public static class ProductReader
             await HasDirectorsAsync(connection),
             await TableExistsAsync(connection, "NfoDocuments"),
             allowNetworkAccess);
+        const string validCoverImageSql = "EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND trim(COALESCE(i.FilePath,''))<>'' AND COALESCE(i.ValidationStatus,'') NOT IN ('Missing','Corrupt','Invalid') AND i.ImageType<>'GIF')";
         string displayCover = await TableExistsAsync(connection, "GeneratedCoverInfo")
-            ? "(EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL) OR EXISTS(SELECT 1 FROM GeneratedCoverInfo g WHERE g.MovieId=m.Id AND g.GeneratedCoverPath IS NOT NULL))"
-            : "EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL)";
+            ? $"({validCoverImageSql} OR EXISTS(SELECT 1 FROM GeneratedCoverInfo g WHERE g.MovieId=m.Id AND trim(COALESCE(g.GeneratedCoverPath,''))<>''))"
+            : validCoverImageSql;
         await using var command=connection.CreateCommand();
         string playedFilter = playedOnly
             ? "COALESCE(s.PlayCount,0)>0 AND s.LastPlayedAt IS NOT NULL AND datetime(s.LastPlayedAt) >= $playedSince"
@@ -3063,8 +3135,10 @@ public static class ProductReader
              WHERE f.ExistsState<>'Missing' AND {playedFilter} ORDER BY {orderBy} LIMIT $limit
             """;
         if (playedOnly) command.Parameters.AddWithValue("$playedSince", DateTimeOffset.UtcNow.AddDays(-30).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+        IReadOnlyList<string> enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(connection, token);
+        HashSet<long> ignoredMovieIds = await MetadataHealthRules.ReadIgnoredMovieIdsAsync(connection, token);
         command.Parameters.AddWithValue("$limit",limit);
-        var items=new List<MediaCardDto>(); await using var reader=await command.ExecuteReaderAsync(token); while(await reader.ReadAsync(token)) items.Add(Card(reader,bridgeUrl,"poster", coverRevisionColumn: 9 + 14)); return items;
+        var items=new List<MediaCardDto>(); await using var reader=await command.ExecuteReaderAsync(token); while(await reader.ReadAsync(token)) items.Add(Card(reader,bridgeUrl,"poster", coverRevisionColumn: 9 + 17, enabledFields: enabledFields, ignoredMovieIds: ignoredMovieIds)); return items;
     }
     private static bool ReferencesAlias(string sql, string alias)
     {
@@ -3088,11 +3162,14 @@ public static class ProductReader
         string cardImageSource = await ReadImageSourceSettingAsync(connection, databasePath, "movieWall.wallImageSource", "poster");
         string globalCoverCropMode = await ReadCoverCropModeSettingAsync(connection, databasePath);
         bool hasCoverCropSettings = await TableExistsCachedAsync(connection, databasePath, "MovieCoverCropSettings");
+        const string validCoverImageSql = "EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND trim(COALESCE(i.FilePath,''))<>'' AND COALESCE(i.ValidationStatus,'') NOT IN ('Missing','Corrupt','Invalid') AND i.ImageType<>'GIF')";
         string displayCover = await TableExistsCachedAsync(connection, databasePath, "GeneratedCoverInfo")
-            ? "(EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL) OR EXISTS(SELECT 1 FROM GeneratedCoverInfo g WHERE g.MovieId=m.Id AND g.GeneratedCoverPath IS NOT NULL))"
-            : "EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL)";
+            ? $"({validCoverImageSql} OR EXISTS(SELECT 1 FROM GeneratedCoverInfo g WHERE g.MovieId=m.Id AND trim(COALESCE(g.GeneratedCoverPath,''))<>''))"
+            : validCoverImageSql;
         bool hasDirectors = await TableExistsCachedAsync(connection, databasePath, "Directors") && await TableExistsCachedAsync(connection, databasePath, "MovieDirectors");
         bool hasNfoDocuments = await TableExistsCachedAsync(connection, databasePath, "NfoDocuments");
+        IReadOnlyList<string> enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(connection, token);
+        HashSet<long> ignoredMovieIds = await MetadataHealthRules.ReadIgnoredMovieIdsAsync(connection, token);
         string metadataColumns = MetadataColumnsSql(hasDirectors, hasNfoDocuments, allowNetworkAccess: false);
         string orderPrefix = FilePresenceOrderPrefix(filePresenceFirst);
         bool needsMediaJoinForFilter = filePresenceFirst || ReferencesAlias(condition, "f");
@@ -3197,7 +3274,7 @@ public static class ProductReader
             bool hasRow = firstRowReturned;
             while (hasRow) {
                 long mapStarted = measurePhases ? Stopwatch.GetTimestamp() : 0;
-                items.Add(Card(reader, bridgeUrl, cardImageSource, 9 + 14, globalCoverCropMode, coverRevisionColumn: 9 + 14 + 5));
+                items.Add(Card(reader, bridgeUrl, cardImageSource, 9 + 17, globalCoverCropMode, coverRevisionColumn: 9 + 17 + 5, enabledFields: enabledFields, ignoredMovieIds: ignoredMovieIds));
                 if (measurePhases) cardMappingElapsedMs += Stopwatch.GetElapsedTime(mapStarted).TotalMilliseconds;
                 if (measurePhases) sqlStarted = Stopwatch.GetTimestamp();
                 hasRow = await reader.ReadAsync(token);
@@ -3225,11 +3302,13 @@ public static class ProductReader
         }
         return new(items, total, limit, offset);
     }
-    private static MediaCardDto Card(SqliteDataReader reader,string bridgeUrl,string imageSource, int aggregateStart = -1, string globalCoverCropMode = "AutoFace", int coverRevisionColumn = -1)
+    private static MediaCardDto Card(SqliteDataReader reader,string bridgeUrl,string imageSource, int aggregateStart = -1, string globalCoverCropMode = "AutoFace", int coverRevisionColumn = -1, IReadOnlyCollection<string>? enabledFields = null, HashSet<long>? ignoredMovieIds = null)
     {
+        long movieId = reader.GetInt64(0);
         long coverRevision = coverRevisionColumn >= 0 && !reader.IsDBNull(coverRevisionColumn) ? reader.GetInt64(coverRevisionColumn) : 0;
         string wallVersionTag = coverRevision > 0 ? $"wall-v6-{coverRevision}" : "wall-thumbnail-v6";
-        MediaCardDto card = new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetDouble(4),reader.GetInt64(5)==1,reader.GetString(6),reader.GetString(7),reader.GetInt64(8)==1?$"{bridgeUrl}/api/images/{reader.GetInt64(0)}/primary?variant=thumbnail&source={imageSource}&v={wallVersionTag}":null,MetadataStatusFromReader(reader,9));
+        bool isIgnored = ignoredMovieIds is not null && ignoredMovieIds.Contains(movieId);
+        MediaCardDto card = new(movieId,reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetDouble(4),reader.GetInt64(5)==1,reader.GetString(6),reader.GetString(7),reader.GetInt64(8)==1?$"{bridgeUrl}/api/images/{movieId}/primary?variant=thumbnail&source={imageSource}&v={wallVersionTag}":null,MetadataStatusFromReader(reader,9,enabledFields,isIgnored));
         if (aggregateStart >= 0) {
             CoverCropDto? crop = null;
             int modeIndex = aggregateStart + 2;
@@ -3508,12 +3587,15 @@ public static class ProductReader
         CASE WHEN {MissingDirectorSql(hasDirectors)} THEN 0 ELSE 1 END AS MetadataDirectors,
         CASE WHEN {MetadataHealthDefinition.Series("m")} THEN 1 ELSE 0 END AS MetadataSeries,
         CASE WHEN {MetadataHealthDefinition.ProviderTags("m")} THEN 1 ELSE 0 END AS MetadataTags,
-        CASE WHEN {MetadataHealthDefinition.Description("m")} THEN 1 ELSE 0 END AS MetadataDescription
+        CASE WHEN {MetadataHealthDefinition.Description("m")} THEN 1 ELSE 0 END AS MetadataDescription,
+        CASE WHEN {MetadataHealthDefinition.Duration("m")} THEN 1 ELSE 0 END AS MetadataDuration,
+        CASE WHEN {MetadataHealthDefinition.UserTags("m")} THEN 1 ELSE 0 END AS MetadataUserTags,
+        CASE WHEN {MetadataHealthDefinition.ImagePhysical("m", "Screenshot", allowNetworkAccess)} THEN 1 ELSE 0 END AS MetadataScreenshot
         """;
 
     private static string MissingImageSql(string type, bool allowNetworkAccess) =>
         $"NOT ({MetadataHealthDefinition.ImagePhysical("m", type, allowNetworkAccess)})";
-    private static MetadataStatusDto MetadataStatusFromReader(SqliteDataReader reader, int start)
+    private static MetadataStatusDto MetadataStatusFromReader(SqliteDataReader reader, int start, IReadOnlyCollection<string>? enabledFields = null, bool isIgnored = false)
     {
         var checks = new List<MetadataCheckDto> {
             new("code","标准番号",reader.GetInt64(start + 1)==1),
@@ -3522,25 +3604,37 @@ public static class ProductReader
             new("studio","片商",reader.GetInt64(start + 4)==1),
             new("cover","封面",reader.GetInt64(start + 5)==1),
             new("fanart","背景图",reader.GetInt64(start + 6)==1),
-            new("preview","预览图",reader.GetInt64(start + 7)==1),
-            new("nfo","NFO",reader.GetInt64(start + 8)==1),
+            new("preview","剧照 / 预览图",reader.GetInt64(start + 7)==1),
+            new("nfo","NFO 文件",reader.GetInt64(start + 8)==1),
             new("actors","演员",reader.GetInt64(start + 9)==1),
             new("directors","导演",reader.GetInt64(start + 10)==1),
             new("series","系列",reader.GetInt64(start + 11)==1),
-            new("tags","Provider 标签",reader.GetInt64(start + 12)==1),
-            new("description","简介",reader.GetInt64(start + 13)==1)
+            new("tags","来源标签",reader.GetInt64(start + 12)==1),
+            new("description","剧情简介",reader.GetInt64(start + 13)==1),
+            new("duration","影片时长",reader.GetInt64(start + 14)==1),
+            new("userTags","我的标签",reader.GetInt64(start + 15)==1),
+            new("screenshot","视频截图",reader.GetInt64(start + 16)==1),
         };
         bool scraped = reader.GetInt64(start) == 1;
-        return MetadataStatus(scraped, checks);
+        return MetadataStatus(scraped, checks, enabledFields, isIgnored);
     }
-    private static MetadataStatusDto MetadataStatus(bool scraped, IReadOnlyList<MetadataCheckDto> checks)
+    private static MetadataStatusDto MetadataStatus(bool scraped, IReadOnlyList<MetadataCheckDto> checks, IReadOnlyCollection<string>? enabledFields = null, bool isIgnored = false)
     {
-        var required = new HashSet<string>(["code","title","releaseDate","studio","cover","fanart","nfo","actors","tags"]);
+        if (isIgnored) return new("complete", "✓", "已同步", [], checks);
+        IReadOnlyList<string> effective = MetadataHealthRules.NormalizeEnabledFields(enabledFields);
+        var required = new HashSet<string>(effective.Select(MapRuleKeyToCheckKey), StringComparer.OrdinalIgnoreCase);
         var missing = checks.Where(item => !item.Complete && required.Contains(item.Key)).Select(item => item.Label).ToList();
         if (!scraped) return new("unscraped","✕","未同步",missing,checks);
         if (missing.Count == 0) return new("complete","✓","已同步",missing,checks);
         return new("partial","⚠","缺少信息",missing,checks);
     }
+    private static string MapRuleKeyToCheckKey(string ruleKey) => ruleKey switch
+    {
+        "poster" => "cover",
+        "officialTags" => "tags",
+        "director" => "directors",
+        _ => ruleKey,
+    };
     private static async Task<string> ReadCoverCropModeSettingAsync(SqliteConnection connection, string databasePath)
     {
         if (!await TableExistsCachedAsync(connection, databasePath, "AppSettings")) return "AutoFace";
@@ -3579,28 +3673,45 @@ public static class ProductReader
 
     private static async Task<MetadataStatusDto> ReadMetadataStatusAsync(SqliteConnection connection, long movieId)
     {
+        IReadOnlyList<string> enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(connection);
+        HashSet<long> ignoredMovieIds = await MetadataHealthRules.ReadIgnoredMovieIdsAsync(connection);
         await using var command = connection.CreateCommand();
         command.CommandText = $"SELECT {MetadataColumnsSql(
             await HasDirectorsAsync(connection),
             await TableExistsAsync(connection, "NfoDocuments"))} FROM Movies m WHERE m.Id=$id";
         command.Parameters.AddWithValue("$id", movieId);
         await using var reader = await command.ExecuteReaderAsync();
-        return await reader.ReadAsync() ? MetadataStatusFromReader(reader, 0) : MetadataStatus(false, []);
+        return await reader.ReadAsync() ? MetadataStatusFromReader(reader, 0, enabledFields, ignoredMovieIds.Contains(movieId)) : MetadataStatus(false, [], enabledFields, ignoredMovieIds.Contains(movieId));
     }
-    private static void AddMetadataStatusCondition(
+    private static async Task AddMetadataStatusConditionAsync(
+        string databasePath,
+        SqliteConnection? existingConnection,
         List<string> conditions,
         string metadataStatus,
         bool hasDirectors,
         bool hasNfoDocuments)
     {
-        string complete = MetadataHealthDefinition.Complete("m", hasNfoDocuments);
+        IReadOnlyList<string> enabledFields = MetadataHealthRules.DefaultEnabledFields;
+        HashSet<long> ignoredIds = [];
+        if (metadataStatus is "complete" or "incomplete" or "incomplete-all" or "unscraped") {
+            SqliteConnection? owned = existingConnection is null ? await OpenAsync(databasePath) : null;
+            try {
+                SqliteConnection lookup = existingConnection ?? owned!;
+                enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(lookup);
+                ignoredIds = await MetadataHealthRules.ReadIgnoredMovieIdsAsync(lookup);
+            } finally {
+                if (owned is not null) await owned.DisposeAsync();
+            }
+        }
+        string complete = MetadataHealthDefinition.Complete("m", enabledFields, hasNfoDocuments, hasDirectors);
         string sourceEvidence = MetadataSourceEvidenceSql("m", hasNfoDocuments);
+        string ignoredCondition = MetadataHealthRules.IgnoredMovieIdsSqlCondition("m", ignoredIds);
         if (metadataStatus != "all" && metadataStatus != "missing-media") conditions.Add(MetadataHealthDefinition.StandardMovie("m"));
         switch (metadataStatus) {
-            case "complete": conditions.Add($"({sourceEvidence}) AND ({complete})"); break;
-            case "incomplete": conditions.Add($"({sourceEvidence}) AND NOT ({complete})"); break;
-            case "incomplete-all": conditions.Add($"NOT ({complete})"); break;
-            case "unscraped": conditions.Add($"NOT ({sourceEvidence})"); break;
+            case "complete": conditions.Add($"(({ignoredCondition}) OR (({sourceEvidence}) AND ({complete})))"); break;
+            case "incomplete": conditions.Add($"(NOT ({ignoredCondition}) AND ({sourceEvidence}) AND NOT ({complete}))"); break;
+            case "incomplete-all": conditions.Add($"(NOT ({ignoredCondition}) AND NOT ({complete}))"); break;
+            case "unscraped": conditions.Add($"(NOT ({ignoredCondition}) AND NOT ({sourceEvidence}))"); break;
             case "missing-images": conditions.Add($"({MissingCoverSql()} OR {MissingFanartSql()} OR {MissingPreviewSql()})"); break;
             case "missing-poster": conditions.Add(MissingCoverSql()); break;
             case "missing-fanart": conditions.Add(MissingFanartSql()); break;
@@ -3617,23 +3728,27 @@ public static class ProductReader
             case "missing-media": conditions.Add("COALESCE(f.ExistsState,'Missing')='Missing'"); break;
         }
     }
-    private static async Task<(long Complete, long Pending, long Unscraped)> ReadMetadataCountsAsync(SqliteConnection connection)
+    private static async Task<(long Complete, long Pending, long Unscraped)> ReadMetadataCountsAsync(SqliteConnection connection, CancellationToken token = default)
     {
         bool hasNfoDocuments = await TableExistsAsync(connection, "NfoDocuments");
+        bool hasDirectors = await HasDirectorsAsync(connection);
+        IReadOnlyList<string> enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(connection, token);
+        HashSet<long> ignoredIds = await MetadataHealthRules.ReadIgnoredMovieIdsAsync(connection, token);
         string standard = MetadataHealthDefinition.StandardMovie("m");
-        string completeCondition = MetadataHealthDefinition.Complete("m", hasNfoDocuments);
+        string completeCondition = MetadataHealthDefinition.Complete("m", enabledFields, hasNfoDocuments, hasDirectors);
         string sourceEvidence = MetadataSourceEvidenceSql("m", hasNfoDocuments);
+        string ignoredCondition = MetadataHealthRules.IgnoredMovieIdsSqlCondition("m", ignoredIds);
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT
-                COALESCE(SUM(CASE WHEN ({sourceEvidence}) AND ({completeCondition}) THEN 1 ELSE 0 END),0),
-                COALESCE(SUM(CASE WHEN ({sourceEvidence}) AND NOT ({completeCondition}) THEN 1 ELSE 0 END),0),
-                COALESCE(SUM(CASE WHEN NOT ({sourceEvidence}) THEN 1 ELSE 0 END),0)
+                COALESCE(SUM(CASE WHEN ({ignoredCondition}) OR (({sourceEvidence}) AND ({completeCondition})) THEN 1 ELSE 0 END),0),
+                COALESCE(SUM(CASE WHEN NOT ({ignoredCondition}) AND ({sourceEvidence}) AND NOT ({completeCondition}) THEN 1 ELSE 0 END),0),
+                COALESCE(SUM(CASE WHEN NOT ({ignoredCondition}) AND NOT ({sourceEvidence}) THEN 1 ELSE 0 END),0)
               FROM Movies m
              WHERE {standard}
             """;
-        await using var reader = await command.ExecuteReaderAsync();
-        if (!await reader.ReadAsync()) return (0, 0, 0);
+        await using var reader = await command.ExecuteReaderAsync(token);
+        if (!await reader.ReadAsync(token)) return (0, 0, 0);
         return (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2));
     }
 

@@ -49,7 +49,16 @@ export function SurfaceSection({ title, description, action, children }: { title
   </Paper>
 }
 
-export function HealthMeter({ label, value, detail, tone = 'primary' }: { label: string; value: number; detail: string; tone?: 'primary' | 'success' | 'warning' | 'error' }) {
+export function HealthMeter({ label, value, detail, tone = 'primary' }: { label: string; value: number; detail: string; tone?: 'primary' | 'success' | 'warning' | 'error' | 'neutral' }) {
   return <Box><Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, mb: .75 }}><Typography variant="body2" sx={{ fontWeight: 700 }}>{label}</Typography><Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>{detail}</Typography></Box>
-    <LinearProgress color={tone} variant="determinate" value={Math.max(0, Math.min(100, value))} sx={{ height: 8, borderRadius: 999 }}/></Box>
+    <LinearProgress
+      color={tone === 'neutral' ? 'inherit' : tone}
+      variant="determinate"
+      value={Math.max(0, Math.min(100, value))}
+      sx={{
+        height: 8,
+        borderRadius: 999,
+        ...(tone === 'neutral' ? { color: 'text.disabled', bgcolor: 'action.hover' } : {}),
+      }}
+    /></Box>
 }
