@@ -401,11 +401,10 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(editorDialog, /tagsInput/)
   assert.match(editorDialog, /noOptionsText="无匹配项，按回车或失焦后自动添加"/)
 
-  // Item 8: Home + Settings completeness rule dialog + SmartOrganization ignore/unignore + Chinese labels
+  // Item 8: Home completeness rule dialog + Settings streamlines away duplicate metadataHealth card + SmartOrganization ignore/unignore + Chinese labels
   assert.match(homeOnboardingSource, /MetadataHealthRulesDialog/)
   assert.match(homeOnboardingSource, /检测项/)
-  assert.match(settings, /MetadataHealthRulesDialog/)
-  assert.match(settings, /资料完整性检查/)
+  assert.doesNotMatch(settings, /资料完整性检查/)
   assert.match(smartOrgSource, /ignoreMetadataIssues/)
   assert.match(smartOrgSource, /unignoreMetadataIssues/)
   assert.match(smartOrgSource, /已忽略 \(/)

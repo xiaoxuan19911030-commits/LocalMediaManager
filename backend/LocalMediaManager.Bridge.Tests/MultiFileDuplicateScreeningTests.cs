@@ -93,6 +93,7 @@ public sealed class MultiFileDuplicateScreeningTests : IAsyncLifetime
         // Default quality strategy + bucket=all: excludes clean normal_parts, highlights 1080p in same_edition_dup, highlights 无码 in cross_edition without auto-deleting it.
         MultiFileDuplicateResultsDto defaultRes = await ProductReader.ReadMultiFileDuplicatesAsync(Database, bucket: "all", keepStrategy: "quality");
         Assert.Equal(3, defaultRes.TotalGroups);
+        Assert.Equal(2, defaultRes.ActionableGroups);
         Assert.Equal(1, defaultRes.SameEditionGroups);
         Assert.Equal(1, defaultRes.CrossEditionGroups);
         Assert.Equal(1, defaultRes.SuspectPartGroups);
@@ -258,6 +259,8 @@ public sealed class MultiFileDuplicateScreeningTests : IAsyncLifetime
         }
 
         MultiFileDuplicateResultsDto res = await ProductReader.ReadMultiFileDuplicatesAsync(Database, bucket: "all");
+        Assert.Equal(3, res.TotalGroups);
+        Assert.Equal(2, res.ActionableGroups);
         Assert.DoesNotContain(res.Groups, g => g.MovieId == 80);
         Assert.Contains(res.Groups, g => g.MovieId == 81);
         Assert.Contains(res.Groups, g => g.MovieId == 82);

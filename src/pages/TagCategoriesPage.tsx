@@ -30,7 +30,7 @@ const defaultPageSize = 48
 const stateKey = 'lmm.tags.categoryPage'
 
 type CategoryKey = 'all' | 'directors' | 'genres' | 'series' | 'studios' | 'tags'
-type SortKey = 'count' | 'count-asc' | 'name' | 'name-desc' | 'favorite'
+type SortKey = 'custom' | 'count' | 'count-asc' | 'name' | 'name-desc' | 'favorite'
 type EntityType = 'directors' | 'genres' | 'series' | 'studios' | 'tags'
 type DisplayEntityCard = EntityCard & { categoryKey?: CategoryKey }
 
@@ -84,7 +84,11 @@ export default function TagCategoriesPage() {
   const [total, setTotal] = useState(0)
   const [libraries, setLibraries] = useState<MediaLibrary[]>([])
   const [category, setCategory] = useState<CategoryKey>(initialCategory)
-  const [sort, setSort] = useState<SortKey>(initialCategory === 'tags' && saved.sort === 'favorite' ? 'count' : (saved.sort ?? 'count'))
+  const [sort, setSort] = useState<SortKey>(
+    initialCategory === 'tags'
+      ? (saved.sort === 'favorite' || !saved.sort || saved.sort === 'count' ? 'custom' : saved.sort)
+      : (saved.sort === 'custom' || !saved.sort ? 'count' : saved.sort),
+  )
   const [libraryId, setLibraryId] = useState(saved.libraryId ?? 0)
   const [favoriteOnly, setFavoriteOnly] = useState(Boolean(saved.favoriteOnly && initialCategory !== 'tags'))
   const [input, setInput] = useState(saved.input ?? '')
@@ -164,7 +168,9 @@ export default function TagCategoriesPage() {
     setPage(1)
     if (next === 'tags') {
       if (favoriteOnly) setFavoriteOnly(false)
-      if (sort === 'favorite') setSort('count')
+      if (sort === 'favorite' || sort === 'count') setSort('custom')
+    } else if (sort === 'custom') {
+      setSort('count')
     }
   }
   const clearSearch = () => { setInput(''); setQuery(''); setPage(1) }
@@ -227,6 +233,7 @@ export default function TagCategoriesPage() {
       {libraries.map((library) => <MenuItem key={library.id} value={library.id}>{library.name}</MenuItem>)}
     </TextField>
     <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value as SortKey) }} sx={{ width: 140, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}>
+      {customTabActive && <MenuItem value="custom">自定义顺序</MenuItem>}
       {supportsFavorites && <MenuItem value="favorite">收藏优先</MenuItem>}
       <MenuItem value="count">影片数倒序</MenuItem>
       <MenuItem value="count-asc">影片数正序</MenuItem>
@@ -258,6 +265,7 @@ export default function TagCategoriesPage() {
       sort={sort}
       libraryId={libraryId}
       libraryName={selectedLibrary?.name ?? ''}
+      onSortCustom={() => setSort('custom')}
       onTotalChange={setCustomTagTotal}
       onBusyChange={setCustomTagBusy}
     />
@@ -304,6 +312,7 @@ export default function TagCategoriesPage() {
               {libraries.map((library) => <MenuItem key={library.id} value={library.id}>{library.name}</MenuItem>)}
             </TextField>
             <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value as SortKey) }} sx={{ minWidth: 0, '& .MuiInputBase-root': { height: 32 } }}>
+              {customTabActive && <MenuItem value="custom">自定义顺序</MenuItem>}
               {supportsFavorites && <MenuItem value="favorite">收藏优先</MenuItem>}
               <MenuItem value="count">影片数倒序</MenuItem>
               <MenuItem value="count-asc">影片数正序</MenuItem>

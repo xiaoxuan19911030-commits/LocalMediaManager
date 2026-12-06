@@ -386,7 +386,7 @@ public static class SmartOrganizationReader
         long multiFileGroups = 0;
         try {
             MultiFileDuplicateResultsDto multi = await ProductReader.ReadMultiFileDuplicatesAsync(databasePath, "all", "quality", 5000);
-            multiFileGroups = multi.Groups.Count;
+            multiFileGroups = multi.ActionableGroups;
         } catch {
             // Pre-migration or lightweight schema without multi-file columns.
         }

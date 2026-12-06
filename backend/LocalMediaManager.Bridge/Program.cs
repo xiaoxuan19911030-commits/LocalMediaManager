@@ -1401,6 +1401,7 @@ app.MapPost("/api/tag-categories", async (TagCategoryCommand command, TagCatalog
 app.MapPut("/api/tag-categories/{categoryId:long}", async (long categoryId, TagCategoryCommand command, TagCatalogService catalog) => Results.Ok(await catalog.UpdateCategoryAsync(categoryId, command)));
 app.MapPost("/api/tag-categories/{categoryId:long}/move", async (long categoryId, TagCategoryMoveCommand command, TagCatalogService catalog) => Results.Ok(await catalog.MoveCategoryAsync(categoryId, command)));
 app.MapPut("/api/tag-categories/{categoryId:long}/order", async (long categoryId, TagCategoryOrderCommand command, TagCatalogService catalog) => Results.Ok(await catalog.ReorderCategoryAsync(categoryId, command)));
+app.MapPut("/api/tag-categories/{categoryId:long}/tags/order", async (long categoryId, TagCategoryTagsOrderCommand command, TagCatalogService catalog) => Results.Ok(await catalog.ReorderCategoryTagsAsync(categoryId, command)));
 app.MapDelete("/api/tag-categories/{categoryId:long}", async (long categoryId, TagCatalogService catalog) => Results.Ok(await catalog.DeleteCategoryAsync(categoryId, new(true))));
 app.MapPut("/api/tags/{tagId:long}/category", async (long tagId, TagCategoryAssignmentCommand command, TagCatalogService catalog) => Results.Ok(await catalog.AssignTagAsync(tagId, command)));
 app.MapPost("/api/tags/merge", async (TagMergeCommand command, TagCatalogService catalog) => Results.Ok(await catalog.MergeAsync(command)));

@@ -64,12 +64,13 @@ export interface CustomTagsBoardProps {
   sort?: string
   libraryId?: number
   libraryName?: string
+  onSortCustom?: () => void
   onTotalChange?: (total: number) => void
   onBusyChange?: (state: { suffixBackfilling: boolean; mergeMode: boolean; selectedCount: number }) => void
 }
 
 export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoardProps>(function CustomTagsBoard(
-  { query = '', sort = 'count', libraryId = 0, libraryName = '', onTotalChange, onBusyChange },
+  { query = '', sort = 'count', libraryId = 0, libraryName = '', onSortCustom, onTotalChange, onBusyChange },
   ref,
 ) {
   const theme = useTheme()
@@ -91,7 +92,9 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
   const [mergeDialogOpen, setMergeDialogOpen] = useState(false)
   const [dragCategoryId, setDragCategoryId] = useState<number>()
   const [dragTagId, setDragTagId] = useState<number>()
+  const [dragTagCategoryId, setDragTagCategoryId] = useState<number>()
   const [dragOverCategoryId, setDragOverCategoryId] = useState<number>()
+  const [dragOverTagId, setDragOverTagId] = useState<number>()
   const [deletePreview, setDeletePreview] = useState<{ item: EntityCard; token: string; count: number } | null>(null)
   const [deleteFeedback, setDeleteFeedback] = useState<{ title: string; message: string; canRefreshPreview?: boolean } | null>(null)
   const [deletePending, setDeletePending] = useState(false)
@@ -143,6 +146,7 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
 
   const sortTags = useCallback((tags: TagCategory['tags']) => {
     const copied = [...tags]
+    if (sort === 'custom') return copied
     copied.sort((a, b) => {
       if (sort === 'count-asc') return a.movieCount - b.movieCount || a.name.localeCompare(b.name, 'zh-Hans-CN')
       if (sort === 'name') return a.name.localeCompare(b.name, 'zh-Hans-CN')
@@ -458,9 +462,12 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
                 }}
                 onDrop={(event) => {
                   event.preventDefault()
-                  if (dragTagId) moveTagToCategory(dragTagId, category.id)
+                  if (dragTagId && dragTagCategoryId !== category.id) moveTagToCategory(dragTagId, category.id)
                   else if (dragCategoryId) reorderCategory(dragCategoryId)
                   setDragCategoryId(undefined)
+                  setDragTagId(undefined)
+                  setDragTagCategoryId(undefined)
+                  setDragOverTagId(undefined)
                   setDragOverCategoryId(undefined)
                 }}
                 sx={{
@@ -560,9 +567,56 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
                             onDragStart={(event) => {
                               event.stopPropagation()
                               setDragTagId(tag.id)
+                              setDragTagCategoryId(category.id)
+                            }}
+                            onDragOver={(event) => {
+                              if (!mergeMode && !category.isSystem && dragTagId && dragTagCategoryId === category.id && dragTagId !== tag.id) {
+                                event.preventDefault()
+                                event.stopPropagation()
+                                setDragOverTagId(current => current === tag.id ? current : tag.id)
+                                setDragOverCategoryId(undefined)
+                              }
+                            }}
+                            onDragLeave={() => {
+                              setDragOverTagId(current => current === tag.id ? undefined : current)
+                            }}
+                            onDrop={(event) => {
+                              if (!mergeMode && !category.isSystem && dragTagId && dragTagCategoryId === category.id) {
+                                event.preventDefault()
+                                event.stopPropagation()
+                                if (dragTagId !== tag.id) {
+                                  const baseTags = sortTags(category.tags)
+                                  const fromIdx = baseTags.findIndex(item => item.id === dragTagId)
+                                  const toIdx = baseTags.findIndex(item => item.id === tag.id)
+                                  if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+                                    const nextTags = [...baseTags]
+                                    const [moved] = nextTags.splice(fromIdx, 1)
+                                    nextTags.splice(toIdx, 0, moved)
+                                    const nextIds = nextTags.map(item => item.id)
+                                    const prevCategories = tagCategories
+                                    setTagCategories(current => current.map(cat => cat.id === category.id ? { ...cat, tags: nextTags } : cat))
+                                    onSortCustom?.()
+                                    bridge.reorderCategoryTags(category.id, nextIds)
+                                      .then((result) => {
+                                        invalidateBridgeCache('/api/tags/groups')
+                                        showToast({ message: result.message, severity: 'success' })
+                                      })
+                                      .catch((reason: Error) => {
+                                        setTagCategories(prevCategories)
+                                        showToast({ message: reason.message, severity: 'error' })
+                                      })
+                                  }
+                                }
+                                setDragTagId(undefined)
+                                setDragTagCategoryId(undefined)
+                                setDragOverTagId(undefined)
+                                setDragOverCategoryId(undefined)
+                              }
                             }}
                             onDragEnd={() => {
                               setDragTagId(undefined)
+                              setDragTagCategoryId(undefined)
+                              setDragOverTagId(undefined)
                               setDragOverCategoryId(undefined)
                             }}
                             onClick={() => {
@@ -576,7 +630,10 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
                               position: 'relative',
                               borderRadius: 1.75,
                               border: 1,
-                              borderColor: isSelected ? 'primary.main' : 'divider',
+                              borderColor: isSelected || dragOverTagId === tag.id ? 'primary.main' : 'divider',
+                              outline: dragOverTagId === tag.id ? '2px dashed' : 'none',
+                              outlineColor: 'primary.main',
+                              outlineOffset: '-2px',
                               bgcolor: isSelected ? alpha(theme.palette.primary.main, 0.08) : 'background.paper',
                               px: 1.35,
                               py: 1.15,
@@ -1144,7 +1201,6 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       <DialogTitle>清理 0 部影片的空演员</DialogTitle>
       <DialogContent dividers>
         <Stack spacing={1.25}>
-          <Alert severity="info">仅清理全库真实关联影片数为 0 的演员（离线或停用媒体库中的影片仍计入关联，绝不误删）；关联的独占本地托管头像及缩略图将同步清理，被其他演员共享的头像会保留，占用或失败项将转入「孤立资源」回收。</Alert>
           {emptyCleanError && <Alert severity="error">{emptyCleanError}</Alert>}
           {emptyCleanLoading && !emptyCleanPreview ? (
             <Box sx={{ py: 3, display: 'grid', placeItems: 'center' }}><CircularProgress size={28}/></Box>

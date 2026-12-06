@@ -491,6 +491,108 @@ public sealed class VisualDuplicateServiceTests : IDisposable
         Assert.Empty((await service.GetStatusSyncedAsync(CancellationToken.None)).Groups);
     }
 
+    [Fact]
+    public async Task RunningProgressCapsBelow100AndRunScanLogsCacheHitsAndMissingFiles()
+    {
+        string subRoot = Path.Combine(root, "visual-task-log-root");
+        string dataDir = Path.Combine(subRoot, "data");
+        Directory.CreateDirectory(dataDir);
+        string dbPath = Path.Combine(dataDir, "LocalMediaManager.db");
+        await DatabaseUpgradeRunner.InitializeFreshAsync(subRoot);
+
+        string cachedVideo = Path.Combine(subRoot, "cached.mp4");
+        await File.WriteAllBytesAsync(cachedVideo, new byte[256]);
+        var cachedFi = new FileInfo(cachedVideo);
+        string missingVideo = Path.Combine(subRoot, "missing-removed.mp4");
+        string now = DateTimeOffset.UtcNow.ToString("O");
+
+        await using (var conn = new SqliteConnection($"Data Source={dbPath}"))
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO Libraries(Id, Name, LibraryType, CreatedAt, UpdatedAt)
+                VALUES(1, 'LocalClip', 'Local', $now, $now);
+                INSERT INTO Movies(Id, Code, Title, DurationSeconds, IsScraped, ScrapeStatus, CreatedAt, UpdatedAt, ImportedAt)
+                VALUES(1, '', 'Cached Movie', 600, 0, 'Unmatched', $now, $now, $now),
+                      (2, '', 'Missing Movie', 600, 0, 'Unmatched', $now, $now, $now);
+                INSERT INTO MediaFiles(Id, MovieId, LibraryId, FilePath, NormalizedPath, FileName, Extension, FileSize, MediaType, SourceType, IsPrimary, ExistsState, DurationSeconds, LastSeenAt, CreatedAt, UpdatedAt)
+                VALUES(10, 1, 1, $p1, $p1, 'cached.mp4', '.mp4', 256, 'Video', 'Local', 1, 'Present', 600, $now, $now, $now),
+                      (11, 2, 1, $p2, $p2, 'missing-removed.mp4', '.mp4', 256, 'Video', 'Local', 1, 'Present', 600, $now, $now, $now);
+                """;
+            cmd.Parameters.AddWithValue("$now", now);
+            cmd.Parameters.AddWithValue("$p1", cachedVideo);
+            cmd.Parameters.AddWithValue("$p2", missingVideo);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        SqliteConnection.ClearAllPools();
+
+        var locator = new FfmpegLocator(dbPath, root, searchEnvironmentPath: false);
+        var ffmpegSettings = new FfmpegPluginSettingsService(dbPath, locator);
+        var mediaStorage = new MediaStoragePathResolver(dbPath, root);
+        string cacheDir = await mediaStorage.ResolveVisualFingerprintCacheDirectoryAsync(CancellationToken.None);
+        string binPath = Path.Combine(cacheDir, "fingerprints-v2.bin");
+        var fp = new DenseVideoFingerprint(
+            1, 10, cachedFi.Length, cachedFi.LastWriteTimeUtc.Ticks, 600d, 2,
+            [new(10f, 0x1111111111111111UL), new(20f, 0x2222222222222222UL), new(30f, 0x3333333333333333UL)]);
+        VisualDuplicateService.SaveDenseIndex(cacheDir, binPath, new Dictionary<long, DenseVideoFingerprint> { [10L] = fp });
+
+        var service = new VisualDuplicateService(dbPath, mediaStorage, locator, ffmpegSettings);
+        var createMethod = typeof(VisualDuplicateService).GetMethod("TryCreateVisualTaskAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var updateMethod = typeof(VisualDuplicateService).GetMethod("TryUpdateVisualTaskProgressAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var runMethod = typeof(VisualDuplicateService).GetMethod("RunScanAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+
+        long? taskId = await (Task<long?>)createMethod.Invoke(service, ["VisualDuplicateScan", "测试视觉查重", CancellationToken.None])!;
+        Assert.NotNull(taskId);
+
+        // Even when done == total during active execution, Running task progress must stay < 100.
+        await (Task)updateMethod.Invoke(service, [taskId, "clustering", 2947, 2947, "聚类中"])!;
+        await using (var conn = new SqliteConnection($"Data Source={dbPath}"))
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT Status, Progress FROM Tasks WHERE Id=$id";
+            cmd.Parameters.AddWithValue("$id", taskId.Value);
+            await using var r = await cmd.ExecuteReaderAsync();
+            Assert.True(await r.ReadAsync());
+            Assert.Equal("Running", r.GetString(0));
+            Assert.True(r.GetDouble(1) <= 99d);
+        }
+
+        // End-to-end RunScanAsync with 1 cached video + 1 missing video should log cache hit and reach Completed.
+        await (Task)runMethod.Invoke(service, ["all", null, 10, "cross", 1, "unused-ffmpeg", taskId, CancellationToken.None])!;
+        VisualDuplicateStatusDto status = service.GetStatus();
+        Assert.Equal("Completed", status.State);
+        Assert.Equal(2, status.Processed);
+        Assert.Equal(1, status.CachedHits);
+
+        await using (var conn = new SqliteConnection($"Data Source={dbPath}"))
+        {
+            await conn.OpenAsync();
+            await using var taskCmd = conn.CreateCommand();
+            taskCmd.CommandText = "SELECT Status, Progress, TotalItems, CompletedItems FROM Tasks WHERE Id=$id";
+            taskCmd.Parameters.AddWithValue("$id", taskId.Value);
+            await using (var r = await taskCmd.ExecuteReaderAsync())
+            {
+                Assert.True(await r.ReadAsync());
+                Assert.Equal("Completed", r.GetString(0));
+                Assert.Equal(100d, r.GetDouble(1));
+                Assert.Equal(2, r.GetInt32(2));
+                Assert.Equal(2, r.GetInt32(3));
+            }
+
+            await using var logCmd = conn.CreateCommand();
+            logCmd.CommandText = "SELECT Message FROM TaskLogs WHERE TaskId=$id ORDER BY Id";
+            logCmd.Parameters.AddWithValue("$id", taskId.Value);
+            var logs = new List<string>();
+            await using var lr = await logCmd.ExecuteReaderAsync();
+            while (await lr.ReadAsync()) logs.Add(lr.GetString(0));
+            Assert.Contains(logs, m => m.Contains("缓存命中 1"));
+            Assert.Contains(logs, m => m.Contains("缺失跳过 1"));
+            Assert.Contains(logs, m => m.Contains("扫描完成"));
+        }
+    }
+
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();

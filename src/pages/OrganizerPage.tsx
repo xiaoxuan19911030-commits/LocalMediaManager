@@ -79,10 +79,12 @@ export default function OrganizerPage({ search = '', embedded = false }: { searc
 export function DuplicateOrganizerView({
   search = '',
   embedded = false,
+  initialMultiFileCount,
   onCountsChange,
 }: {
   search?: string
   embedded?: boolean
+  initialMultiFileCount?: number
   onCountsChange?: (counts: Partial<SmartDuplicateBreakdown>) => void
 }) {
   const theme = useTheme()
@@ -332,7 +334,7 @@ export function DuplicateOrganizerView({
     if (!onCountsChange) return
     const next: Partial<SmartDuplicateBreakdown> = {}
     if (data) next.ruleGroups = data.totalGroups
-    if (multiData) next.multiFileGroups = multiData.totalGroups
+    if (multiData) next.multiFileGroups = multiData.actionableGroups ?? multiData.groups.length
     if (visualStatus) next.visualGroups = visualStatus.groups.length
     if (Object.keys(next).length > 0) onCountsChange(next)
   }, [data, multiData, onCountsChange, visualStatus])
@@ -1522,10 +1524,12 @@ export function DuplicateOrganizerView({
     </Stack>
   )
 
+  const displayedMultiFileCount = multiData ? (multiData.actionableGroups ?? multiData.groups.length) : initialMultiFileCount
+
   const modeTabs = (
     <Tabs value={mode} onChange={(_, next: DuplicateTabMode) => setMode(next)} sx={{ borderBottom: 1, borderColor: 'divider', minHeight: 40 }}>
       <Tab value="rules" label={`规则查重${data ? ` (${data.totalGroups})` : ''}`} sx={{ minHeight: 40, py: 0.75 }}/>
-      <Tab value="multiFile" label={`同片多文件排查${multiData ? ` (${multiData.totalGroups})` : ''}`} sx={{ minHeight: 40, py: 0.75 }}/>
+      <Tab value="multiFile" label={`同片多文件排查${displayedMultiFileCount !== undefined ? ` (${displayedMultiFileCount})` : ''}`} sx={{ minHeight: 40, py: 0.75 }}/>
       <Tab value="visual" label={`视觉查重（无番号 / 画质对比）${visualStatus ? ` (${visualStatus.groups.length})` : ''}`} sx={{ minHeight: 40, py: 0.75 }}/>
     </Tabs>
   )

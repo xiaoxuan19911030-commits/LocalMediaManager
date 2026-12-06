@@ -790,6 +790,7 @@ export const bridge = {
   createTagCategory: (name: string) => request<MutationResult & { id: number }>('/api/tag-categories', { method: 'POST', body: JSON.stringify({ name }) }),
   updateTagCategory: (id: number, name: string) => request<MutationResult>(`/api/tag-categories/${id}`, { method: 'PUT', body: JSON.stringify({ name }) }),
   reorderTagCategory: (id: number, sortOrder: number) => request<MutationResult>(`/api/tag-categories/${id}/order`, { method: 'PUT', body: JSON.stringify({ sortOrder }) }),
+  reorderCategoryTags: (categoryId: number, tagIds: number[]) => request<MutationResult>(`/api/tag-categories/${categoryId}/tags/order`, { method: 'PUT', body: JSON.stringify({ tagIds }) }),
   deleteTagCategory: (id: number) => request<MutationResult>(`/api/tag-categories/${id}`, { method: 'DELETE', body: JSON.stringify({ confirm: true }) }),
   moveTag: (tagId: number, categoryId: number) => request<MutationResult>(`/api/tags/${tagId}/category`, { method: 'PUT', body: JSON.stringify({ categoryId }) }),
   mergeTags: (sourceTagIds: number[], targetName: string, categoryId: number) => request<MutationResult & { targetId: number; movieCount: number }>('/api/tags/merge', { method: 'POST', body: JSON.stringify({ sourceTagIds, targetName, categoryId }) }),

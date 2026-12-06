@@ -27,10 +27,13 @@ export function StatCard({ label, value, icon, tone = 'primary.main', dense = fa
   </CardContent></Card>
 }
 
-export function SectionTitle({ title, description, action }: { title: string; description?: string; action?: ReactNode }) {
-  return <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: { xs: 'wrap', sm: 'nowrap' }, gap: { xs: 1, md: 2 }, mb: { xs: 0.75, md: 1.5 } }}>
+export function SectionTitle({ title, titleExtra, description, action, noBottomMargin = false }: { title: string; titleExtra?: ReactNode; description?: string; action?: ReactNode; noBottomMargin?: boolean }) {
+  return <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: noBottomMargin ? 'center' : 'flex-start', flexWrap: { xs: 'wrap', sm: 'nowrap' }, gap: { xs: 1, md: 2 }, mb: noBottomMargin ? 0 : { xs: 0.75, md: 1.5 } }}>
     <Box sx={{ minWidth: 0, flex: '1 1 auto' }}>
-      <Typography variant="h6" sx={{ fontWeight: { xs: 750, md: 800 }, fontSize: { xs: '0.94rem', md: '1.25rem' } }}>{title}</Typography>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+        <Typography variant="h6" sx={{ fontWeight: { xs: 750, md: 800 }, fontSize: { xs: '0.94rem', md: '1.25rem' } }}>{title}</Typography>
+        {titleExtra}
+      </Box>
       {description && <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 680, fontSize: { xs: '0.74rem', md: '0.875rem' } }}>{description}</Typography>}
     </Box>
     {action && <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 1, '& .MuiButton-root': { whiteSpace: 'nowrap' } }}>{action}</Box>}
@@ -43,9 +46,10 @@ export function EmptyState({ title, description }: { title: string; description:
   </Box></CardContent></Card>
 }
 
-export function SurfaceSection({ title, description, action, children }: { title: string; description?: string; action?: ReactNode; children: ReactNode }) {
+export function SurfaceSection({ title, titleExtra, description, action, children }: { title: string; titleExtra?: ReactNode; description?: string; action?: ReactNode; children?: ReactNode }) {
+  const hasChildren = Boolean(children)
   return <Paper variant="outlined" sx={{ p: { xs: 1.1, md: 2, xl: 2.5 }, borderRadius: { xs: 2.25, md: 3 } }}>
-    <SectionTitle title={title} description={description} action={action}/>{children}
+    <SectionTitle title={title} titleExtra={titleExtra} description={description} action={action} noBottomMargin={!hasChildren}/>{children}
   </Paper>
 }
 

@@ -15,7 +15,6 @@ import KeyboardRoundedIcon from '@mui/icons-material/KeyboardRounded'
 import LightModeRoundedIcon from '@mui/icons-material/LightModeRounded'
 import MonitorHeartRoundedIcon from '@mui/icons-material/MonitorHeartRounded'
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
-import PaletteRoundedIcon from '@mui/icons-material/PaletteRounded'
 import PermMediaRoundedIcon from '@mui/icons-material/PermMediaRounded'
 import PlayCircleOutlineRoundedIcon from '@mui/icons-material/PlayCircleOutlineRounded'
 import PublishedWithChangesRoundedIcon from '@mui/icons-material/PublishedWithChangesRounded'
@@ -39,7 +38,7 @@ import { BrandMark } from '@/components/BrandMark'
 import { HelpTip } from '@/components/HelpTip'
 const ProviderPlayground = lazy(() => import('@/components/ProviderPlayground').then(m => ({ default: m.ProviderPlayground })))
 import { HealthMeter, SurfaceSection } from '@/components/ProductComponents'
-import { ALL_METADATA_HEALTH_FIELDS, DEFAULT_METADATA_HEALTH_FIELDS, MetadataHealthRulesDialog, normalizeMetadataHealthFields } from '@/components/workspace/MetadataHealthRulesDialog'
+import { normalizeMetadataHealthFields } from '@/components/workspace/MetadataHealthRulesDialog'
 import { DangerConfirmDialog } from '@/components/workspace/DangerConfirmDialog'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage } from '@/components/workspace/Workspace'
@@ -93,24 +92,23 @@ import { serialPoll } from '@/services/serialPoll'
 import { getCachedUpdateCheckResult, LMM_UPDATE_CHECK_EVENT, openExternalUrl, publishUpdateCheckResult } from '@/services/updateCheck'
 import { buildScraperComposeYaml } from '@/utils/scraperComposeTemplate'
 import type { BridgeHealth } from '@/types/media'
-import type { AmaneCookieTestStatus, AmaneRemoteCookieStatus, AmaneSettings, AmaneSiteCookies, AmaneSiteCookieTestItem, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, FnosScraperDeployAction, FnosScraperDeployStatus, JavBusMirrorBatchTestResult, JavBusSettings, LocalDockerScrapersStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, ScraperServiceVersion, ScraperVersionsOverview, SearchSettings, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
+import type { AmaneCookieTestStatus, AmaneRemoteCookieStatus, AmaneSettings, AmaneSiteCookies, AmaneSiteCookieTestItem, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, FnosScraperDeployAction, FnosScraperDeployStatus, JavBusMirrorBatchTestResult, JavBusSettings, LocalDockerScrapersStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, ScraperServiceVersion, ScraperVersionsOverview, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
 import type { MediaDirectoryListing } from '@/types/settings'
 
 const categories = [
-  ['general', '常规'], ['dataServer', '数据服务器'], ['appearance', '外观'], ['playback', '播放器设置'],
+  ['general', '常规与外观'], ['dataServer', '数据服务器'], ['playback', '播放器'],
   ['plugins', '插件中心'], ['rename', '重命名'], ['mediaStorage', '媒体资源'], ['shortcuts', '快捷键'], ['data', '数据与备份'], ['automation', '自动化任务'], ['diagnostics', '系统诊断'], ['about', '关于'],
 ] as const
 
 type Category = (typeof categories)[number][0]
 
 const mobileCategoryMeta: Record<Category, { subtitle: string; icon: ReactNode; color: string }> = {
-  appearance: { subtitle: '深浅主题、影片墙卡片比例', icon: <PaletteRoundedIcon fontSize="small"/>, color: '#5856D6' },
-  playback: { subtitle: '播放窗口、快进快退与进度', icon: <PlayCircleOutlineRoundedIcon fontSize="small"/>, color: '#0A84FF' },
-  general: { subtitle: '界面语言、关闭行为与默认排序', icon: <TuneRoundedIcon fontSize="small"/>, color: '#64748B' },
+  general: { subtitle: '浅色深色、影片墙、语言与托盘', icon: <TuneRoundedIcon fontSize="small"/>, color: '#5856D6' },
   dataServer: { subtitle: '服务器连接方式与局域网模式', icon: <DnsRoundedIcon fontSize="small"/>, color: '#0EA5E9' },
+  playback: { subtitle: '播放窗口、快进快退与进度', icon: <PlayCircleOutlineRoundedIcon fontSize="small"/>, color: '#0A84FF' },
   plugins: { subtitle: 'Amane / MetaTube / JavBus / FFmpeg', icon: <ExtensionRoundedIcon fontSize="small"/>, color: '#8B5CF6' },
-  mediaStorage: { subtitle: '存储位置、自动同步与缓存清理', icon: <PermMediaRoundedIcon fontSize="small"/>, color: '#F59E0B' },
+  mediaStorage: { subtitle: '存储位置、扫描同步与缓存清理', icon: <PermMediaRoundedIcon fontSize="small"/>, color: '#F59E0B' },
   rename: { subtitle: '有番号/无番号命名模板与词表', icon: <DriveFileRenameOutlineRoundedIcon fontSize="small"/>, color: '#10B981' },
   automation: { subtitle: '定时扫描、清理与运行记录', icon: <ScheduleRoundedIcon fontSize="small"/>, color: '#06B6D4' },
   data: { subtitle: '自动备份、定时备份与恢复', icon: <BackupRoundedIcon fontSize="small"/>, color: '#22C55E' },
@@ -120,7 +118,7 @@ const mobileCategoryMeta: Record<Category, { subtitle: string; icon: ReactNode; 
 }
 
 const mobileCategoryGroups: ReadonlyArray<{ title: string; keys: ReadonlyArray<Category> }> = [
-  { title: '观影与显示', keys: ['appearance', 'playback', 'general'] },
+  { title: '观影与显示', keys: ['general', 'playback'] },
   { title: '服务与媒体', keys: ['dataServer', 'plugins', 'mediaStorage', 'rename'] },
   { title: '维护与系统', keys: ['automation', 'data', 'shortcuts', 'diagnostics', 'about'] },
 ]
@@ -142,7 +140,7 @@ const hasTextualChange = (before: unknown, after: unknown): boolean => {
     return hasTextualChange(left, right)
   })
 }
-function SettingRow({ label, description, control }: { label: string; description?: string; control: ReactNode }) {
+function SettingRow({ label, description, helpTip, helpHeading, control }: { label: string; description?: string; helpTip?: string; helpHeading?: string; control: ReactNode }) {
   return <Box sx={{
     display: { xs: 'flex', md: 'grid' },
     flexWrap: { xs: 'wrap', md: 'nowrap' },
@@ -155,7 +153,10 @@ function SettingRow({ label, description, control }: { label: string; descriptio
     minWidth: 0,
   }}>
     <Box sx={{ flex: { xs: '1 1 165px', md: 'initial' }, minWidth: 0 }}>
-      <Typography variant="body2" sx={{ fontWeight: { xs: 600, md: 700 } }}>{label}</Typography>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexWrap: 'wrap' }}>
+        <Typography variant="body2" sx={{ fontWeight: { xs: 600, md: 700 } }}>{label}</Typography>
+        {helpTip && <HelpTip heading={helpHeading} title={helpTip}/>}
+      </Box>
       {description && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', lineHeight: 1.35 }}>{description}</Typography>}
     </Box>
     <Box sx={{
@@ -396,7 +397,10 @@ function AutomationSection() {
     return [<TableRow key={`${plan.id}-parent`}><TableCell sx={{ pl: 1.5, fontWeight: 700 }}>{plan.name}</TableCell><TableCell colSpan={2}>包含 {plan.schedules.length} 个子调度</TableCell><TableCell>{automationStatusLabel(plan.schedules.find(schedule => schedule.lastStatus)?.lastStatus)}</TableCell><TableCell><SettingSwitch size="small" checked={plan.isEnabled} disabled={busyKeys.length > 0} onChange={(_, value) => void toggle(plan.id, value)}/></TableCell><TableCell>{plan.isEnabled ? '按子调度执行' : '未安排'}</TableCell><TableCell /></TableRow>, ...scheduleRows]
   }
   return <Stack spacing={1.5} sx={{ minWidth: 0 }}>
-    <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><Button size={isMobile ? 'small' : 'medium'} variant={tab === 'builtIn' ? 'contained' : 'outlined'} onClick={() => setTab('builtIn')}>内置计划</Button><Button size={isMobile ? 'small' : 'medium'} variant={tab === 'runs' ? 'contained' : 'outlined'} onClick={() => setTab('runs')}>执行记录</Button></Stack>
+    <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><Button size={isMobile ? 'small' : 'medium'} variant={tab === 'builtIn' ? 'contained' : 'outlined'} onClick={() => setTab('builtIn')}>内置计划</Button><Button size={isMobile ? 'small' : 'medium'} variant={tab === 'runs' ? 'contained' : 'outlined'} onClick={() => setTab('runs')}>执行记录</Button></Stack>
+      <HelpTip heading="自动化任务说明" title={'自动执行开关即时保存；周期与执行时间请在「配置」弹窗中修改。\n所有内置计划均不会删除原始影片，也不会覆盖个人评分、收藏与自定义标签。'}/>
+    </Stack>
     {tab === 'builtIn' && (isMobile ? <Stack spacing={1}>
       {plans.map(plan => <Paper key={plan.id} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
         <Stack spacing={1}>
@@ -563,9 +567,17 @@ export default function SettingsPage() {
   const blocker = useBlocker(hasUnsavedChanges)
 
   useEffect(() => {
-    const requested = searchParams.get('section') as Category | null
-    if (requested && categories.some(([key]) => key === requested)) {
-      setCategory(requested)
+    const requested = searchParams.get('section')
+    if (!requested) return
+    const normalized: Category | undefined = requested === 'appearance'
+      ? 'general'
+      : requested === 'dataServer' && !clientCapabilities().canConfigureRuntime
+        ? 'general'
+        : categories.some(([key]) => key === requested)
+          ? (requested as Category)
+          : undefined
+    if (normalized) {
+      setCategory(normalized)
       setMobileSettingsLevel('detail')
     }
   }, [searchParams])
@@ -719,7 +731,19 @@ export default function SettingsPage() {
     return () => { unlisten?.() }
   }, [])
 
-  const currentTitle = categories.find(([key]) => key === category)?.[1] ?? '设置'
+  const canConfigureRuntime = clientCapabilities().canConfigureRuntime
+  const visibleCategories = useMemo(
+    () => canConfigureRuntime ? categories : categories.filter(([key]) => key !== 'dataServer'),
+    [canConfigureRuntime],
+  )
+  const visibleMobileCategoryGroups = useMemo(
+    () => canConfigureRuntime
+      ? mobileCategoryGroups
+      : mobileCategoryGroups.map(group => ({ ...group, keys: group.keys.filter(key => key !== 'dataServer') })).filter(group => group.keys.length > 0),
+    [canConfigureRuntime],
+  )
+
+  const currentTitle = visibleCategories.find(([key]) => key === category)?.[1] ?? categories.find(([key]) => key === category)?.[1] ?? '设置'
   const updateDraft = <K extends keyof UnifiedSettings>(key: K, value: UnifiedSettings[K]) => {
     setDraft(current => current ? { ...current, [key]: value } : current)
     setSaveState('idle')
@@ -873,7 +897,7 @@ export default function SettingsPage() {
     return <WorkspacePage pageBackground="paper" headerMaxWidth={1146} headerAlign="left" title="设置" description="设置与数据安全中心">
       <Stack spacing={2} sx={{ minWidth: 0, width: '100%', maxWidth: 900, ml: 0 }}>
         <Alert severity="warning" action={<Button color="inherit" size="small" onClick={() => { coldRetryCountRef.current = 0; void load() }}>立即重试</Button>}>
-          Remote 当前不可达。请确认 Windows 与 NAS 在同一局域网，并检查服务器地址。
+          远程连接当前不可达。请确认 Windows 与 NAS 在同一局域网，并检查服务器地址。
         </Alert>
         <DataServerSection onRuntimeReady={() => { coldRetryCountRef.current = 0; void load() }}/>
       </Stack>
@@ -901,20 +925,15 @@ export default function SettingsPage() {
         : <StatusBadge tone="success" label="已保存"/>
 
   const activeCategorySection = <>
-    {category === 'general' && <GeneralSection system={draft.system} setSystem={(value) => updateDraft('system', value)} search={draft.search} setSearch={(value) => updateDraft('search', value)} metadataHealth={draft.metadataHealth ?? { enabledFields: DEFAULT_METADATA_HEALTH_FIELDS }} setMetadataHealth={(value) => updateDraft('metadataHealth', value)}/>}
-    {category === 'dataServer' && <DataServerSection onRuntimeReady={() => void load()}/>}
+    {category === 'general' && <GeneralSection system={draft.system} setSystem={(value) => updateDraft('system', value)} mode={draft.appearance.themeMode} setMode={(value) => updateDraft('appearance', { themeMode: value })} movieWallDisplay={normalizeMovieWallDisplay(draft.movieWallDisplay ?? defaultMovieWallDisplay)} setMovieWallDisplay={(value) => updateDraft('movieWallDisplay', normalizeMovieWallDisplay(value))}/>}
+    {category === 'dataServer' && canConfigureRuntime && <DataServerSection onRuntimeReady={() => void load()}/>}
     {category === 'plugins' && <PluginsSection amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3, siteCookies: { javDb: '', javBus: '', javLibrary: '', dmm: '', fc2: '' } }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} setNotice={setNotice} onSave={() => saveAll()} onSaveAmane={(nextAmane) => saveAll(false, { amane: nextAmane })} onApplyScraperPreset={(nextAmane, nextMetaTube) => saveAll(false, { amane: nextAmane, metaTube: nextMetaTube })}/>}
     {category === 'rename' && <RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/>}
     {category === 'mediaStorage' && <Stack spacing={2}>
-      <MediaStorageSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} runtimeStorage={runtimeStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/>
-      <ScanSection scan={draft.scan} setScan={(value) => updateDraft('scan', value)}/>
+      <MediaStorageSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} scan={draft.scan} setScan={(value) => updateDraft('scan', value)} mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} runtimeStorage={runtimeStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/>
       <ImagesSection cachePreview={cachePreview} setCachePreview={setCachePreview} onClean={() => setConfirm('cache')} onThumbs={() => setConfirm('thumbs')}/>
     </Stack>}
     {category === 'shortcuts' && <ShortcutSection system={draft.system} setSystem={(value) => updateDraft('system', value)}/>}
-    {category === 'appearance' && <Stack spacing={2}>
-      <AppearanceSection mode={draft.appearance.themeMode} setMode={(value) => updateDraft('appearance', { themeMode: value })}/>
-      <MovieWallSection value={normalizeMovieWallDisplay(draft.movieWallDisplay ?? defaultMovieWallDisplay)} setValue={(value) => updateDraft('movieWallDisplay', normalizeMovieWallDisplay(value))}/>
-    </Stack>}
     {category === 'playback' && <PlaybackSection playback={draft.playback} setPlayback={(value) => updateDraft('playback', value)} isMobile={isMobile}/>}
     {category === 'data' && <DataSection overview={overview ?? emptyDataSafetyOverview} dataBackup={draft.dataBackup} setDataBackup={(value) => updateDraft('dataBackup', value)} backupPath={backupPath} setBackupPath={setBackupPath} validation={backupValidation} setValidation={setBackupValidation} setNotice={setNotice} onBackup={() => setConfirm('backup')} onRestore={() => setConfirm('restore')}/>}
     {category === 'automation' && <AutomationSection/>}
@@ -966,13 +985,13 @@ export default function SettingsPage() {
             <Typography variant="h5" sx={{ fontWeight: 800 }}>设置</Typography>
             {saveStatusBadge}
           </Stack>
-          {mobileCategoryGroups.map((group) => (
+          {visibleMobileCategoryGroups.map((group) => (
             <Box key={group.title}>
               <Typography variant="caption" color="text.secondary" sx={{ display: 'block', px: 1, mb: 0.5, fontWeight: 700 }}>{group.title}</Typography>
               <Paper variant="outlined" sx={{ borderRadius: 2.5, overflow: 'hidden' }}>
                 <List disablePadding>
                   {group.keys.map((key, idx) => {
-                    const label = categories.find(([itemKey]) => itemKey === key)?.[1] ?? key
+                    const label = visibleCategories.find(([itemKey]) => itemKey === key)?.[1] ?? key
                     const meta = mobileCategoryMeta[key]
                     return <Box key={key}>
                       {idx > 0 && <Divider sx={{ ml: 6 }}/>}
@@ -1023,21 +1042,24 @@ export default function SettingsPage() {
     </Box>
   }
 
-    return <WorkspacePage pageBackground="paper" headerMaxWidth={1146} headerAlign="left" title="设置" description="统一管理常规、外观、搜索、元数据、插件、媒体资源、快捷键、数据备份和关于信息。" error={error}>
+    return <WorkspacePage pageBackground="paper" headerMaxWidth={1146} headerAlign="left" title="设置" description="管理应用偏好、同步服务与数据安全。" error={error}>
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: '230px minmax(0,1fr)' }, gap: 2, width: '100%', minWidth: 0, alignItems: 'stretch' }}>
       <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: .75, lg: 1 }, minWidth: 0, maxWidth: '100%', overflow: 'hidden', alignSelf: 'stretch', height: '100%', boxSizing: 'border-box', position: { lg: 'sticky' }, top: 16 }}>
-        <List sx={{ display: 'flex', flexDirection: { xs: 'row', lg: 'column' }, overflowX: { xs: 'auto', lg: 'visible' }, gap: { xs: .5, lg: 0 }, px: { xs: .5, lg: 1 }, py: { xs: .5, lg: 1 }, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>{categories.map(([key, label]) => <ListItemButton key={key} selected={category === key} onClick={() => setCategory(key)} sx={{ flexShrink: 0, width: { xs: 'auto', lg: '100%' }, borderRadius: 1.75, mb: { xs: 0, lg: .4 }, px: { xs: 1.5, lg: 2 }, justifyContent: 'center', whiteSpace: 'nowrap' }}>
+        <List sx={{ display: 'flex', flexDirection: { xs: 'row', lg: 'column' }, overflowX: { xs: 'auto', lg: 'visible' }, gap: { xs: .5, lg: 0 }, px: { xs: .5, lg: 1 }, py: { xs: .5, lg: 1 }, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>{visibleCategories.map(([key, label]) => <ListItemButton key={key} selected={category === key} onClick={() => setCategory(key)} sx={{ flexShrink: 0, width: { xs: 'auto', lg: '100%' }, borderRadius: 1.75, mb: { xs: 0, lg: .4 }, px: { xs: 1.5, lg: 2 }, justifyContent: 'center', whiteSpace: 'nowrap' }}>
           <ListItemText primary={label} sx={{ textAlign: 'center', '& .MuiListItemText-primary': { fontSize: { xs: '.9rem', lg: '1rem' }, whiteSpace: 'nowrap' } }}/>
         </ListItemButton>)}</List>
       </Paper>
       <Box sx={{ minWidth: 0, width: '100%', bgcolor: 'background.paper', borderRadius: 3, alignSelf: 'stretch' }}>
       <Stack spacing={2} sx={{ minWidth: 0, width: '100%', maxWidth: 900, ml: 0 }}>
-        <Paper variant="outlined" sx={{ p: { xs: 1.5, md: 2 }, borderRadius: 3, minWidth: 0 }}>
+        <Box sx={{ px: 0.5, pb: 1.25, borderBottom: 1, borderColor: 'divider', minWidth: 0 }}>
           <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between' }}>
-            <Box sx={{ minWidth: 0, flex: '1 1 auto' }}><Typography variant="h5" sx={{ fontWeight: 900 }}>{currentTitle}</Typography><Typography variant="body2" color="text.secondary">{category === 'automation' ? '自动执行开关即时保存；周期及时间请在配置窗口中修改，点击保存后生效。' : '修改会自动保存；如有未保存或失败项，可点击底部按钮手动重试。'}</Typography></Box>
+            <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'baseline', flexWrap: 'wrap', minWidth: 0, flex: '1 1 auto' }}>
+              <Typography variant="h5" sx={{ fontWeight: 900 }}>{currentTitle}</Typography>
+              <Typography variant="caption" color="text.secondary">{category === 'automation' ? '· 自动执行开关即时保存，周期请在配置窗口中修改' : '· 修改会自动保存'}</Typography>
+            </Stack>
             {saveStatusBadge}
           </Stack>
-        </Paper>
+        </Box>
         {activeCategorySection}
     <Paper elevation={4} sx={{ position: 'sticky', bottom: 0, zIndex: 2, px: { xs: 1.5, md: 2 }, py: 1.25, borderTop: 1, borderColor: 'divider', bgcolor: 'background.paper', width: '100%', maxWidth: '100%', boxSizing: 'border-box', borderRadius: 2 }}>
       <Stack direction="row" spacing={1.5} sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1098,75 +1120,54 @@ function DataServerSection({ onRuntimeReady }: { onRuntimeReady?: () => void } =
     }
   }
   const local = async () => { try { const saved = await bridge.saveClientRuntime({ serverMode: 'Local', serverUrl: 'http://127.0.0.1:47831' }); setRuntime(saved); setUrl(saved.serverUrl); setInfo(undefined); setMessage('已切换为本机服务，已立即生效。'); onRuntimeReady?.() } catch (error) { setMessage(`切换失败：${error instanceof Error ? error.message : String(error)}`) } }
-  return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1.5}><Typography variant="h6">数据服务器</Typography><Typography>运行方式：{runtime.serverMode === 'Remote' ? 'Docker / NAS Server' : '本机服务'}</Typography><Stack direction="row" spacing={1}><Button variant={runtime.serverMode === 'Local' ? 'contained' : 'outlined'} onClick={() => void local()}>本机服务</Button><Button variant={runtime.serverMode === 'Remote' ? 'contained' : 'outlined'} onClick={() => { setRuntime({ ...runtime, serverMode: 'Remote' }); if (/^https?:\/\/(?:127\.0\.0\.1|localhost):47831\/?$/i.test(url.trim())) setUrl('') }}>Docker / NAS Server</Button></Stack><TextField label="服务器地址" placeholder="https://192.168.1.50:47931" value={url} onChange={e => setUrl(e.target.value)} disabled={runtime.serverMode !== 'Remote'} fullWidth helperText={runtime.serverMode === 'Remote' ? '建议使用稳定主机名（例如 my-nas.local）或当前局域网地址；地址变更后可直接修改并测试连接。' : undefined}/><Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><Button variant="outlined" onClick={() => void test()} disabled={runtime.serverMode !== 'Remote'}>测试连接</Button><Button variant="outlined" startIcon={<CloudDownloadRoundedIcon/>} onClick={() => void openCaCert()} disabled={runtime.serverMode !== 'Remote' || !isHttpsUrl}>下载 NAS 证书</Button></Stack>{runtime.serverMode === 'Remote' && <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}><Stack spacing={0.5}><Typography variant="subtitle2" sx={{ fontWeight: 700 }}>首次 HTTPS 连接证书说明（装一次管 20 年）</Typography><Typography variant="body2" color="text.secondary">1. 填写 https://&lt;NAS地址&gt;:47931 后点击「下载 NAS 证书」，在浏览器放行首次提示并下载 lmm-local-ca.crt（会同时把你的 NAS 局域网 IP 自动签入服务端证书）。</Typography><Typography variant="body2" color="text.secondary">2. 双击 lmm-local-ca.crt → 安装证书 → 将所有的证书都放入下列存储 → 受信任的根证书颁发机构 → 完成。</Typography><Typography variant="body2" color="text.secondary">3. 回到这里点击「测试连接」。后续 NAS 升级或更换局域网 IP 均无需重装证书；仅使用本机服务或 NAS 网页版时不需要安装证书。</Typography></Stack></Paper>}{runtime.serverMode === 'Remote' && <Typography variant="body2" color="text.secondary">Remote 仅允许局域网访问，不使用设备配对、访问令牌或令牌刷新。</Typography>}{info && <Typography color="success.main">已连接 · {info.version} · {info.platform} · Schema {info.databaseSchemaVersion}</Typography>}{message && <Alert severity={message.startsWith('地址可达') || message.startsWith('已切换') ? 'success' : message.startsWith('已在浏览器打开') ? 'info' : 'error'}>{message}</Alert>}</Stack></Paper>
+  return <SurfaceSection
+    title="数据服务器"
+    titleExtra={<HelpTip heading="远程连接说明" title="远程连接模式仅允许局域网内直连访问，不使用设备配对、访问令牌或令牌刷新机制。" />}
+    description="选择运行本机服务或连接局域网 Docker / NAS 服务器。"
+  >
+    <Stack spacing={1.5}>
+      <SettingRow
+        label="运行方式"
+        description={runtime.serverMode === 'Remote' ? '当前连接：Docker / NAS Server' : '当前连接：本机服务'}
+        control={<Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}><Button size="small" variant={runtime.serverMode === 'Local' ? 'contained' : 'outlined'} onClick={() => void local()}>本机服务</Button><Button size="small" variant={runtime.serverMode === 'Remote' ? 'contained' : 'outlined'} onClick={() => { setRuntime({ ...runtime, serverMode: 'Remote' }); if (/^https?:\/\/(?:127\.0\.0\.1|localhost):47831\/?$/i.test(url.trim())) setUrl('') }}>Docker / NAS Server</Button></Stack>}
+      />
+      <TextField label="服务器地址" placeholder="https://192.168.1.50:47931" value={url} onChange={e => setUrl(e.target.value)} disabled={runtime.serverMode !== 'Remote'} fullWidth helperText={runtime.serverMode === 'Remote' ? '建议使用稳定主机名（例如 my-nas.local）或当前局域网地址；地址变更后可直接修改并测试连接。' : undefined}/>
+      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end' }}>
+        <Button variant="outlined" onClick={() => void test()} disabled={runtime.serverMode !== 'Remote'}>测试连接</Button>
+        <Button variant="outlined" startIcon={<CloudDownloadRoundedIcon/>} onClick={() => void openCaCert()} disabled={runtime.serverMode !== 'Remote' || !isHttpsUrl}>下载 NAS 证书</Button>
+        <HelpTip
+          heading="首次 HTTPS 连接证书说明（装一次管 20 年）"
+          title={'1. 填写 https://<NAS地址>:47931 后点击「下载 NAS 证书」，在浏览器放行首次提示并下载 lmm-local-ca.crt（会同时把你的 NAS 局域网 IP 自动签入服务端证书）。\n2. 双击 lmm-local-ca.crt → 安装证书 → 将所有的证书都放入下列存储 → 受信任的根证书颁发机构 → 完成。\n3. 回到这里点击「测试连接」；后续 NAS 升级或更换局域网 IP 均无需重装证书。仅使用本机服务或 NAS 网页版时不需要安装证书。'}
+        />
+      </Stack>
+      {info && <Typography color="success.main">已连接 · {info.version} · {info.platform} · Schema {info.databaseSchemaVersion}</Typography>}
+      {message && <Alert severity={message.startsWith('地址可达') || message.startsWith('已切换') ? 'success' : message.startsWith('已在浏览器打开') ? 'info' : 'error'}>{message}</Alert>}
+    </Stack>
+  </SurfaceSection>
 }
 
-function GeneralSection({ system, setSystem, search, setSearch, metadataHealth, setMetadataHealth }: { system: SystemSettings; setSystem: (value: SystemSettings) => void; search: SearchSettings; setSearch: (value: SearchSettings) => void; metadataHealth: { enabledFields: string[] }; setMetadataHealth: (value: { enabledFields: string[] }) => void }) {
-  const [rulesOpen, setRulesOpen] = useState(false)
-  const enabledFields = normalizeMetadataHealthFields(metadataHealth.enabledFields)
-  const enabledLabels = ALL_METADATA_HEALTH_FIELDS.filter(item => enabledFields.includes(item.key)).map(item => item.label)
+function GeneralSection({ system, setSystem, mode, setMode, movieWallDisplay, setMovieWallDisplay }: { system: SystemSettings; setSystem: (value: SystemSettings) => void; mode: 'light' | 'dark'; setMode: (value: 'light' | 'dark') => void; movieWallDisplay: MovieWallDisplaySettings; setMovieWallDisplay: (value: MovieWallDisplaySettings) => void }) {
+  const isDesktop = clientCapabilities().isDesktop
   return <Stack spacing={2}>
-    <SurfaceSection title="系统" description="应用界面语言与窗口关闭行为。语言设置只影响 Local Media Manager 界面，不影响同步、元数据或字幕语言。">
+    <SurfaceSection
+      title="系统"
+      titleExtra={<HelpTip heading="语言范围说明" title="语言设置只影响 Local Media Manager 界面，不影响同步、元数据或字幕语言。" />}
+      description={isDesktop ? '设置界面语言与窗口关闭方式。' : '设置界面语言。'}
+    >
       <Stack spacing={1.5}>
         <SettingRow label="应用语言" description="设置界面使用的语言。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 148, sm: 220 }, flexShrink: 0 }}><SegmentedControl label="" value={system.language} options={[{ value: 'system', label: '跟随系统' }, { value: 'zh-CN', label: '简体中文' }]} onChange={language => setSystem({ ...system, language })}/></Box>}/>
-        <SettingRow label="关闭主窗口时" description="关闭窗口后的处理方式。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 148, sm: 220 }, flexShrink: 0 }}><SegmentedControl label="" value={system.closeBehavior} options={[{ value: 'exit', label: '退出应用' }, { value: 'minimizeToTray', label: '最小化到托盘' }]} onChange={closeBehavior => setSystem({ ...system, closeBehavior })}/></Box>}/>
-        <SettingRow label="启动后最小化到托盘" description="保存后下次启动生效。" control={<SettingSwitch checked={system.startMinimizedToTray} onChange={event => setSystem({ ...system, startMinimizedToTray: event.target.checked })}/>}/>
-        <Typography variant="body2" color="text.secondary">托盘菜单包含显示主窗口、隐藏主窗口和退出。退出会结束主程序及 Bridge 子进程。</Typography>
+        {isDesktop && <>
+          <SettingRow label="关闭主窗口时" helpHeading="托盘说明" helpTip="托盘菜单包含显示主窗口、隐藏主窗口和退出；退出会结束主程序及 Bridge 子进程。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 148, sm: 220 }, flexShrink: 0 }}><SegmentedControl label="" value={system.closeBehavior} options={[{ value: 'exit', label: '退出应用' }, { value: 'minimizeToTray', label: '最小化到托盘' }]} onChange={closeBehavior => setSystem({ ...system, closeBehavior })}/></Box>}/>
+          <SettingRow label="启动后最小化到托盘" description="保存后下次启动生效。" control={<SettingSwitch checked={system.startMinimizedToTray} onChange={event => setSystem({ ...system, startMinimizedToTray: event.target.checked })}/>}/>
+        </>}
       </Stack>
     </SurfaceSection>
     <SurfaceSection
-      title="资料完整性检查"
-      description="自定义哪些字段纳入「缺少信息」提示与统计，未勾选的字段不会触发缺失告警。"
-      action={
-        <Button
-          size="small"
-          variant="text"
-          startIcon={<TuneRoundedIcon sx={{ fontSize: 16 }} />}
-          onClick={() => setRulesOpen(true)}
-          sx={{
-            color: 'text.secondary',
-            fontWeight: 600,
-            minWidth: 0,
-            px: 1,
-            py: 0.35,
-            borderRadius: 1.5,
-            '&:hover': { color: 'text.primary', bgcolor: 'action.hover' },
-          }}
-        >
-          检测项 {enabledFields.length}/{ALL_METADATA_HEALTH_FIELDS.length}
-        </Button>
-      }
-    >
-      <Typography variant="body2" color="text.secondary">
-        当前规则：{enabledLabels.length > 0 ? enabledLabels.join('、') : '未启用任何检查项（全部视为已完整）'}
-      </Typography>
-      <MetadataHealthRulesDialog
-        open={rulesOpen}
-        enabledFields={enabledFields}
-        mode="draft"
-        onClose={() => setRulesOpen(false)}
-        onApply={(nextFields) => {
-          setMetadataHealth({ enabledFields: normalizeMetadataHealthFields(nextFields) })
-          setRulesOpen(false)
-        }}
-      />
-    </SurfaceSection>
-    <SearchSection search={search} setSearch={setSearch}/>
-  </Stack>
-}
-function MetadataSection({ metaTube, setMetaTube }: { metaTube: MetaTubeSettings; setMetaTube: (value: MetaTubeSettings) => void }) {
-  return <Stack spacing={2}>
-    <SurfaceSection title="同步行为" description="元数据由 MetaTube、NFO 和同步流程统一维护，普通设置页不暴露内部字段。">
-      <Stack spacing={1}>
-        <SettingRow label="扫描后自动同步" description="扫描完成后自动执行元数据同步。" control={<SettingSwitch checked={metaTube.autoExecute} onChange={event => setMetaTube({ ...metaTube, autoExecute: event.target.checked })}/>}/>
-        <SettingRow label="失败 3 次后暂停自动同步" description="同一番号或资源连续失败后不再自动同步。" control={<SettingSwitch disabled={!metaTube.autoExecute} checked={metaTube.skipRepeatedResourceFailures} onChange={event => setMetaTube({ ...metaTube, skipRepeatedResourceFailures: event.target.checked })}/>}/>
-        <Typography variant="body2" color="text.secondary">仅统计自动同步中的番号不可用、无匹配结果和资源不存在。代理未开启、Docker 未启动、网络或网络盘异常、图片与 NFO 写入失败均不计入；手动同步始终可用。</Typography>
-        <StatusBadge tone="info" label="同步元数据：只补缺"/>
-        <StatusBadge tone="warning" label="重新同步：覆盖同步元数据和同步资源"/>
-        <StatusBadge tone="success" label="收藏、评分、自定义标签、播放记录受保护"/>
-        <Typography variant="body2" color="text.secondary">NFO 固定生成独立 .nfo 文件；若元数据错误，请重新同步或重新导入 NFO。</Typography>
-      </Stack>
-    </SurfaceSection>
+      title="外观"
+      description="浅色或深色主题"
+      action={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 140, sm: 220 } }}><SegmentedControl label="" value={mode} options={[{ value: 'light', label: <><LightModeRoundedIcon sx={{ fontSize: 16, verticalAlign: 'middle', mr: .5 }}/>浅色</> }, { value: 'dark', label: <><DarkModeRoundedIcon sx={{ fontSize: 16, verticalAlign: 'middle', mr: .5 }}/>深色</> }]} onChange={setMode}/></Box>}
+    />
+    <MovieWallSection value={movieWallDisplay} setValue={setMovieWallDisplay}/>
   </Stack>
 }
 
@@ -1896,8 +1897,9 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   return <Stack spacing={2}>
     {capabilities.canManageLocalDockerScrapers && (
       <SurfaceSection
-        title="本机 Docker 同步服务一键部署（Amane + MetaTube）"
-        description="仅 Windows 桌面端本机模式可用。Amane 与 MetaTube 会在独立目录运行，完成后自动回填地址与 Token。"
+        title="本机同步服务部署"
+        titleExtra={<HelpTip heading="本机 Docker 部署说明" title="仅 Windows 桌面端本机模式可用；Amane 与 MetaTube 容器数据放在独立目录，与 LMM 媒体数据隔离。部署完成后自动回填服务地址与 Amane API Token。" />}
+        description="通过 Docker Desktop 在独立目录运行 Amane 与 MetaTube。"
         action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={dockerBusy} onClick={refreshDockerScrapers}>{dockerBusy ? '检测中…' : '重新检测'}</Button>}
       >
         <Stack spacing={1.5}>
@@ -1999,7 +2001,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
               || dockerProxyUrl.trim() !== (dockerStatus!.configuredProxy || '').trim()
             )
             return (
-              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                 {(!dockerDeployed || dockerConfigDirty) && (
                   <Button
                     size="small"
@@ -2136,7 +2138,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
               || fnosProxyUrl.trim() !== (fnosScraper.configuredProxy || '').trim()
             )
             return (
-              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                 {(!fnosDeployed || fnosConfigDirty) && (
                   <Button
                     size="small"
@@ -2227,8 +2229,8 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             onChange={event => setComposeProxyUrl(event.target.value)}
             helperText="留空则直连；NAS 端填局域网 HTTP 代理地址，默认自动带入上方手动代理配置。"
           />
-          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-            <Button size="small" variant="contained" onClick={() => void copyScraperCompose()}>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            <Button size="small" variant="outlined" onClick={() => void copyScraperCompose()}>
               一键复制 Compose 模板
             </Button>
             <Button size="small" variant="outlined" startIcon={<CloudDownloadRoundedIcon/>} onClick={downloadScraperCompose}>
@@ -2257,7 +2259,8 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     )}
     <SurfaceSection
       title="外部同步服务"
-      description="Amane / MetaTube 支持上方一键部署自动接入；JavBus 为内置直连来源，连接检测按需触发。"
+      titleExtra={<HelpTip heading="同步服务说明" title="Amane / MetaTube 支持上方一键部署自动接入；JavBus 为内置直连来源，连接检测按需触发。点击「站点 Cookie」可集中测试并同步 5 站 Cookie 到 Amane。" />}
+      description="管理元数据与图片同步来源开关与连接配置。"
       action={
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
           <Button size="small" variant="outlined" onClick={() => setCookieDialogOpen(true)}>
@@ -2329,7 +2332,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
               </Button>
             </Stack>
           </Paper>
-          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             <Button size="small" variant="outlined" startIcon={<OpenInNewRoundedIcon/>} disabled={amaneWebOpening || !amane.baseUrl.trim()} onClick={() => void openAmaneWebConsole()}>
               {amaneWebOpening ? '打开中…' : '打开 Amane 网页'}
             </Button>
@@ -2338,23 +2341,22 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
         </PluginRow>
         <PluginRow title="MetaTube 同步服务" description="备用同步服务：影片搜索、演员、标签、封面和图片。" status={statusFor('MetaTube', Boolean(metaTube.baseUrl.trim()))} tone={statusTone(statusFor('MetaTube', Boolean(metaTube.baseUrl.trim())))} versionBadge={renderVersionBadge(scraperVersions?.metaTube)} enabled={metaTube.enabled} onEnabledChange={enabled => setMetaTube({ ...metaTube, enabled })} expanded={expandedPlugin === 'metatube'} onToggle={() => setExpandedPlugin(expandedPlugin === 'metatube' ? '' : 'metatube')} onSave={onSave} actions={<Button size="small" variant="outlined" onClick={() => updateTestResult('MetaTube', bridge.testMetaTube(metaTube))}>测试同步</Button>}>
           <TextField size="small" fullWidth label="服务地址" placeholder="http://127.0.0.1:8080/" helperText="一键部署会自动填入；如需手工部署或查看端口说明，请参考安装与配置指南。" value={metaTube.baseUrl} onChange={event => setMetaTube({ ...metaTube, baseUrl: event.target.value })}/>
-          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             <Button size="small" variant="text" onClick={() => openExternalLink('https://github.com/metatube-community/metatube-sdk-go')}>打开 MetaTube 项目页</Button>
           </Stack>
         </PluginRow>
-        <PluginRow title="JavBus 在线数据源" description="影片标题、导演、系列、标签及封面补充。" status={statusFor('JavBus', Boolean((javBus.baseUrl || 'https://www.javbus.com/').trim()))} tone={statusTone(statusFor('JavBus', Boolean((javBus.baseUrl || 'https://www.javbus.com/').trim())))} enabled={javBus.enabled} onEnabledChange={enabled => setJavBus({ ...javBus, enabled })} expanded={expandedPlugin === 'javbus'} onToggle={() => setExpandedPlugin(expandedPlugin === 'javbus' ? '' : 'javbus')} onSave={onSave} actions={<Button size="small" variant="outlined" onClick={() => updateTestResult('JavBus', bridge.testJavBus(javBus))}>测试搜索</Button>}>
-          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
-            <Typography variant="caption" color="text.secondary" component="div">
-              内置直连来源，无需额外下载服务或放入插件目录。如国内直连超时，请在下方「来源网络」配置 HTTP 代理；若遇镜像访问或 Cloudflare 验证，可在此补充镜像域名或浏览器 Cookie。
-            </Typography>
-          </Paper>
+        <PluginRow title="JavBus 在线数据源" description="内置直连：影片标题、导演、系列与封面补充。" status={statusFor('JavBus', Boolean((javBus.baseUrl || 'https://www.javbus.com/').trim()))} tone={statusTone(statusFor('JavBus', Boolean((javBus.baseUrl || 'https://www.javbus.com/').trim())))} enabled={javBus.enabled} onEnabledChange={enabled => setJavBus({ ...javBus, enabled })} expanded={expandedPlugin === 'javbus'} onToggle={() => setExpandedPlugin(expandedPlugin === 'javbus' ? '' : 'javbus')} onSave={onSave} actions={<Button size="small" variant="outlined" onClick={() => updateTestResult('JavBus', bridge.testJavBus(javBus))}>测试搜索</Button>}>
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+            <Typography variant="caption" color="text.secondary">内置直连来源，无需额外下载服务或放入插件目录。</Typography>
+            <HelpTip heading="JavBus 直连与排障说明" title={'内置直连来源，无需额外下载服务或放入插件目录。如国内直连超时，请在下方「来源网络」配置 HTTP 代理。\n\n遇到验证页或 Cookie 失效时：\n1) 在电脑浏览器打开当前 JavBus 域名并完成一次人机验证；\n2) 按 F12 → Network → 刷新首页 → 复制任意文档请求头中的 Cookie 整行值；\n3) 粘贴到下方保存，或补充可用镜像域名后点「批量测通镜像池」。'} />
+          </Stack>
           <TextField size="small" fullWidth label="当前域名" value={javBus.baseUrl} placeholder="https://www.javbus.com/" onChange={event => setJavBus({ ...javBus, baseUrl: event.target.value })}/>
           <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
             <Stack spacing={1}>
               <Typography variant="body2" sx={{ fontWeight: 700 }}>安全更换域名（测通才替换）</Typography>
               <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' } }}>
                 <TextField size="small" fullWidth label="测试新域名" placeholder="https://www.javbus.com/" value={javBusCandidateUrl} onChange={event => setJavBusCandidateUrl(event.target.value)}/>
-                <Button size="small" variant="contained" disabled={javBusUrlTestBusy} onClick={testCandidateJavBusUrl} sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+                <Button size="small" variant="outlined" disabled={javBusUrlTestBusy} onClick={testCandidateJavBusUrl} sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
                   {javBusUrlTestBusy ? '测试中…' : '测通并应用'}
                 </Button>
                 <Button size="small" variant="text" onClick={() => { setJavBus({ ...javBus, baseUrl: 'https://www.javbus.com/' }); setJavBusUrlTestResult(undefined) }} sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
@@ -2371,9 +2373,6 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             </Stack>
           </Paper>
           <TextField size="small" fullWidth type="password" label="Cookie" value={javBus.cookie} autoComplete="new-password" helperText="修改或清空后点击保存，会替换或删除已保存的 Cookie。" onChange={event => setJavBus({ ...javBus, cookie: event.target.value, cookieUpdateRequested: true })}/>
-          <Typography variant="caption" color="text.secondary" component="div">
-            遇到验证页或 Cookie 失效时：1) 在电脑浏览器打开当前 JavBus 域名并完成一次人机验证；2) 按 F12 → Network → 刷新首页 → 复制任意文档请求头中的 Cookie 整行值；3) 粘贴到上方保存，或补充可用镜像域名后点「批量测通镜像池」。
-          </Typography>
           {javBus.cookie && <Button size="small" variant="text" color="warning" sx={{ alignSelf: 'flex-start' }} onClick={() => setJavBus({ ...javBus, cookie: '', cookieUpdateRequested: true })}>清除已保存 Cookie</Button>}
           <MirrorField label="镜像域名" value={javBus.mirrorUrls} onChange={mirrorUrls => setJavBus({ ...javBus, mirrorUrls })}/>
           {javBusMirrorResult && (
@@ -2399,7 +2398,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
               </Stack>
             </Paper>
           )}
-          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             <Button size="small" variant="outlined" disabled={javBusMirrorBusy} onClick={testAllJavBusMirrors}>{javBusMirrorBusy ? '测通中…' : '批量测通镜像池'}</Button>
             <Button size="small" variant="outlined" onClick={() => setNotice('JavBus 网络配置在当前设置区域修改后会自动保存。')}>网络配置</Button>
             <Button size="small" variant="outlined" onClick={() => openExternalLink(javBus.baseUrl || 'https://www.javbus.com/')}>打开网站</Button>
@@ -2547,7 +2546,11 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
         </Button>
       </DialogActions>
     </Dialog>
-    <SurfaceSection title="来源网络" description="代理和 JavBus 镜像设置会在保存后用于同步。">
+    <SurfaceSection
+      title="来源网络"
+      titleExtra={<HelpTip heading="代理接入说明" title={'• 代理工具独立运行在软件外部，无需放进 LMM 目录；此处仅支持 http:// 或 https:// 协议地址（不支持 socks5://）。\n• Windows 本机使用：开启代理软件的系统代理后选「系统代理」，或选「手动代理」填本机 HTTP 端口（例如 http://127.0.0.1:7890）。\n• NAS / Docker 使用：请开放代理容器的局域网 HTTP 端口并选「手动代理」，填 http://<NAS_IP>:<端口>（例如 http://192.168.1.50:7890）。\n• 代理仅用于外网同步与图片下载；局域网服务（127.0.0.1、localhost、192.168.x.x、10.x.x.x 等，如局域网部署的 Amane / MetaTube）会自动直连，不会被代理误转发。'} />}
+      description="配置外网同步与外部图片下载代理。"
+    >
       <Stack spacing={1.5}>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '180px minmax(0,1fr)' }, gap: 1.5 }}>
           <TextField select size="small" label="代理模式" value={network.proxyMode} onChange={event => setProviderNetwork({ ...network, proxyMode: event.target.value as ProviderNetworkSettings['proxyMode'] })}>
@@ -2557,26 +2560,21 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
           </TextField>
           <TextField size="small" label="手动代理地址" placeholder="http://127.0.0.1:7890" value={network.proxyUrl} disabled={network.proxyMode !== 'Manual'} onChange={event => setProviderNetwork({ ...network, proxyUrl: event.target.value })}/>
         </Box>
-        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
-          <Stack spacing={0.5}>
-            <Typography variant="body2" sx={{ fontWeight: 700 }}>代理接入说明</Typography>
-            <Typography variant="caption" color="text.secondary" component="div">
-              • 代理工具独立运行在软件外部，无需放进 LMM 目录；此处仅支持 http:// 或 https:// 协议地址（不支持 socks5://）。<br/>
-              • Windows 本机使用：开启代理软件的系统代理后选「系统代理」，或选「手动代理」填本机 HTTP 端口（例如 http://127.0.0.1:7890）。<br/>
-              • NAS / Docker 使用：请开放代理容器的局域网 HTTP 端口并选「手动代理」，填 http://&lt;NAS_IP&gt;:&lt;端口&gt;（例如 http://192.168.1.50:7890）。<br/>
-              • 代理仅用于外网同步与图片下载；局域网服务（127.0.0.1、localhost、192.168.x.x、10.x.x.x 等，如局域网部署的 Amane / MetaTube）会自动直连，不会被代理误转发。
-            </Typography>
-          </Stack>
-        </Paper>
       </Stack>
     </SurfaceSection>
     {diagnosticsError && <Alert severity="warning">{diagnosticsError}</Alert>}
-    <SurfaceSection title="FFmpeg 截图工具" description="用于截图、缩略图、预览图、GIF 和视频信息读取。">
+    <SurfaceSection
+      title="FFmpeg 截图工具"
+      titleExtra={<HelpTip heading={(capabilities.isWeb || capabilities.isRemoteServer) ? 'NAS 内置 FFmpeg 说明' : 'Windows FFmpeg 安装指引'} title={(capabilities.isWeb || capabilities.isRemoteServer)
+        ? 'Docker / NAS Server 镜像默认内置 FFmpeg。如检测异常，请点击「重新检测」或在 NAS 上检查容器状态。'
+        : '1. 点击「一键下载并配置 FFmpeg」自动安装，或前往官方构建站下载 ffmpeg-release-essentials.zip 解压得到 ffmpeg.exe 与 ffprobe.exe；\n2. 将两个文件放入 plugins\\ffmpeg 目录，或点击「设置」手动选择 ffmpeg.exe；\n3. 点击「重新检测」并开启右上角开关即可使用截图与 GIF 功能；若未检测到，不影响扫描、播放与同步。'} />}
+      description="负责视频截图、缩略图、预览图、GIF 与视频信息读取。"
+    >
       <Stack spacing={1.5}>
         <PluginRow
           showSettingsButton={false}
-          title="FFmpeg 截图工具"
-          description="截图、缩略图、预览图、GIF 和视频信息读取。"
+          title={(capabilities.isWeb || capabilities.isRemoteServer) ? '容器内置 FFmpeg' : '本机 FFmpeg'}
+          description={!ffmpegLoaded && !ffmpegError ? '正在检测 FFmpeg…' : ffmpeg?.found ? `${ffmpeg.message}（来源：${ffmpeg.source}）` : (!capabilities.isWeb && !capabilities.isRemoteServer ? `插件目录：${ffmpeg?.pluginDirectory || 'plugins\\ffmpeg'}` : 'Docker / NAS 内置 FFmpeg')}
           status={!ffmpegLoaded && !ffmpegError ? '检测中…' : (ffmpeg?.found ? '已检测到' : (ffmpegSettings?.enabled ? '未检测到' : '未检测到（默认关闭）'))}
           tone={!ffmpegLoaded && !ffmpegError ? 'info' : (ffmpeg?.found ? 'success' : 'warning')}
           enabled={ffmpegSettings?.enabled ?? false}
@@ -2592,29 +2590,12 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
         </PluginRow>
         {(ffmpegLoaded || Boolean(ffmpegError)) && !ffmpeg?.found && (
           <Alert severity={ffmpegSettings?.enabled ? 'warning' : 'info'}>
-            <Typography variant="body2" sx={{ fontWeight: 700, mb: 0.5 }}>
-              {ffmpegError || ffmpeg?.message || '未检测到 FFmpeg。视频自动截图、缩略图和预览图功能已默认关闭（不影响媒体库扫描、播放与同步）。'}
-            </Typography>
-            <Typography variant="caption" color="text.secondary" component="div">
-              {(capabilities.isWeb || capabilities.isRemoteServer)
-                ? '说明：Docker / NAS Server 镜像默认内置 FFmpeg。如检测异常，请点击「重新检测」或在 NAS 上检查容器状态。'
-                : '安装指引：1. 前往官方构建站下载 Windows 压缩包（例如 ffmpeg-release-essentials.zip），解压得到 ffmpeg.exe 与 ffprobe.exe；2. 将两个文件放入插件目录，或点击上方「设置」手动选择 ffmpeg.exe；3. 点击「重新检测」并开启右上角开关即可使用截图与 GIF 功能。'}
-            </Typography>
+            {ffmpegError || ffmpeg?.message || '未检测到 FFmpeg。视频自动截图、缩略图和预览图功能已默认关闭（不影响媒体库扫描、播放与同步）。'}
           </Alert>
         )}
-        <Stack spacing={0.5}>
-          {ffmpeg?.found && (
-            <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
-              {ffmpeg.message}（来源：{ffmpeg.source}）
-            </Typography>
-          )}
-          {!capabilities.isWeb && !capabilities.isRemoteServer && (
-            <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
-              插件目录：{ffmpeg?.pluginDirectory || 'plugins\\ffmpeg'}
-            </Typography>
-          )}
-        </Stack>
-        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end' }}>
+          {ffmpeg?.version && <Chip size="small" label={ffmpeg.version}/>}
+          {ffmpeg?.probeVersion && <Chip size="small" label={ffmpeg.probeVersion}/>}
           {capabilities.canInstallLocalFfmpeg && (
             <Button
               size="small"
@@ -2636,8 +2617,6 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
           {!capabilities.isWeb && !capabilities.isRemoteServer && (
             <Button size="small" variant="outlined" startIcon={<CloudDownloadRoundedIcon/>} onClick={() => openExternalLink('https://www.gyan.dev/ffmpeg/builds/')}>手动下载主页</Button>
           )}
-          {ffmpeg?.version && <Chip size="small" label={ffmpeg.version}/>}
-          {ffmpeg?.probeVersion && <Chip size="small" label={ffmpeg.probeVersion}/>}
         </Stack>
         {ffmpegInstallBusy && (
           <Stack spacing={0.5}>
@@ -2705,13 +2684,27 @@ function MirrorField({ label, value, onChange }: { label: string; value?: string
   />
 }
 function ImagesSection({ cachePreview, setCachePreview, onClean, onThumbs }: { cachePreview?: ImageCachePreview; setCachePreview: (v: ImageCachePreview) => void; onClean: () => void; onThumbs: () => void }) {
-  return <SurfaceSection title="图片与缓存" description="清理只影响 .lmm-cache 中可重建缩略图，不删除源图。"><Stack spacing={1.5}>{cachePreview && <Alert severity="warning">预计可清理 {cachePreview.entries} 条，{formatBytes(cachePreview.bytes, { empty: '0 MB', decimals: 1 })}，缺失记录 {cachePreview.missingEntries} 条。</Alert>}<Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><Button variant="outlined" onClick={() => bridge.imageCachePreview().then(setCachePreview)}>检查缓存</Button><Button color="error" variant="outlined" disabled={!cachePreview} onClick={onClean}>清理缓存</Button><Button variant="outlined" onClick={onThumbs}>重建 Thumbnail</Button></Stack></Stack></SurfaceSection>
+  return <SurfaceSection
+    title="图片与缓存"
+    titleExtra={<HelpTip heading="缓存安全说明" title="清理只影响 .lmm-cache 中可重建的缩略图缓存，绝不删除海报、背景图、预览图等源图。" />}
+    description="清理或重建可恢复的缩略图缓存。"
+  >
+    <Stack spacing={1.5}>
+      {cachePreview && <Alert severity="warning">预计可清理 {cachePreview.entries} 条，{formatBytes(cachePreview.bytes, { empty: '0 MB', decimals: 1 })}，缺失记录 {cachePreview.missingEntries} 条。</Alert>}
+      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+        <Button variant="outlined" onClick={() => bridge.imageCachePreview().then(setCachePreview)}>检查缓存</Button>
+        <Button color="error" variant="outlined" disabled={!cachePreview} onClick={onClean}>清理缓存</Button>
+        <Button variant="outlined" onClick={onThumbs}>重建缩略图</Button>
+      </Stack>
+    </Stack>
+  </SurfaceSection>
 }
-function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, runtimeStorage, setMediaStorage, setNotice }: { metaTube: MetaTubeSettings; setMetaTube: (value: MetaTubeSettings) => void; mediaStorage: MediaStorageSettings; defaults: MediaStorageSettings; runtimeStorage?: RuntimeStorageInfo; setMediaStorage: (v: MediaStorageSettings) => void; setNotice: (v: string) => void }) {
+function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorage, defaults, runtimeStorage, setMediaStorage, setNotice }: { metaTube: MetaTubeSettings; setMetaTube: (value: MetaTubeSettings) => void; scan: ScanSettings; setScan: (value: ScanSettings) => void; mediaStorage: MediaStorageSettings; defaults: MediaStorageSettings; runtimeStorage?: RuntimeStorageInfo; setMediaStorage: (v: MediaStorageSettings) => void; setNotice: (v: string) => void }) {
   const [visibleRootPath, setVisibleRootPath] = useState('')
   const [authorizedRoots, setAuthorizedRoots] = useState<MediaDirectoryListing>()
   const [authorizedRootsLoading, setAuthorizedRootsLoading] = useState(false)
   const [authorizedRootsError, setAuthorizedRootsError] = useState('')
+  const [layoutDialogOpen, setLayoutDialogOpen] = useState(false)
   const mappingsVersion = useVisiblePathMappings()
   const capabilities = clientCapabilities()
   const remoteServerMode = capabilities.isWeb || capabilities.isRemoteServer
@@ -2801,12 +2794,25 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
     <AuthorizedDirectoryDialog open={pickerOpen} title="选择媒体文件夹" fnosManaged={Boolean(runtimeStorage?.fnosManaged)} onClose={() => setPickerOpen(false)} onSelect={path => setMediaStorage({ ...mediaStorage, rootPath: path })}/>
     {remoteServerMode && <SurfaceSection
       title={runtimeStorage?.changeMethod === 'DockerCompose' ? 'Docker 挂载媒体目录' : '媒体目录授权'}
+      titleExtra={<HelpTip heading={runtimeStorage?.changeMethod === 'DockerCompose' ? 'Docker 挂载说明' : 'fnOS 媒体授权说明'} title={runtimeStorage?.changeMethod === 'DockerCompose'
+        ? '请在 Docker Compose 的 volumes 中挂载宿主目录到 /media-roots/<名称>，例如 /volume1/movies:/media-roots/movies，增减目录后重建容器生效。'
+        : '点击「授权新媒体目录」授权后会在 10～20 秒内自动同步挂载（无需手动重启应用），此后其下新增子目录直接可见。建议一次性授权顶层媒体根文件夹（或在 fnOS 应用设置 → 访问权限中勾选）。'} />}
       description={runtimeStorage?.changeMethod === 'DockerCompose'
-        ? '标准 Docker 模式会自动识别挂载到 /media-roots/ 下的目录，增减目录请修改 Compose volumes 后重建容器。'
-        : 'fnOS 已授权的存储根目录会显示在这里；点击「授权新媒体目录」授权后会在 10～20 秒内自动同步挂载（无需手动重启应用），此后其下新增子目录直接可见。'}
-      action={<HelpTip title={runtimeStorage?.changeMethod === 'DockerCompose'
-        ? '请在 Docker Compose 的 volumes 中挂载宿主目录到 /media-roots/<名称>，例如 /volume1/movies:/media-roots/movies。'
-        : '建议一次性授权顶层媒体根文件夹（或在 fnOS 应用设置 → 访问权限中勾选），授权后系统会自动同步挂载。'} />}>
+        ? '自动识别挂载到 /media-roots/ 下的目录。'
+        : '管理 NAS 已授权访问的媒体根目录。'}
+      action={
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+          {!authorizedRootsLoading && (
+            <Button size="small" variant="text" startIcon={<RefreshRoundedIcon/>} onClick={() => void reloadAuthorizedRoots()}>重新检测</Button>
+          )}
+          {runtimeStorage?.fnosManaged && capabilities.isWeb && (
+            <Button size="small" variant="outlined" disabled={authorizingFnos} onClick={() => void handleAuthorizeFnosFolder()}>
+              {authorizingFnos ? '授权挂载中…' : '授权新媒体目录'}
+            </Button>
+          )}
+        </Stack>
+      }
+    >
       <Stack spacing={1}>
         {authorizedRootsLoading
           ? <Typography variant="body2" color="text.secondary">正在检测挂载目录…</Typography>
@@ -2814,37 +2820,68 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
             ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>{authorizedRoots.directories.map(item => <Chip key={item.path} label={item.name}/>)}</Stack>
             : <Typography variant="body2" color="text.secondary">{authorizedRoots?.message || authorizedRootsError || (runtimeStorage?.changeMethod === 'DockerCompose'
               ? '尚未检测到挂载到 /media-roots/ 的媒体目录。请在 Docker Compose 中配置挂载并重启容器。'
-              : '尚未读取到已授权的媒体根目录。可点击下方「授权新媒体目录」一次性授权顶层媒体文件夹，授权后系统会自动同步挂载。')}</Typography>}
-        {!authorizedRootsLoading && (
-          <Box>
-            <Button size="small" variant="text" onClick={() => void reloadAuthorizedRoots()}>重新检测挂载目录</Button>
-          </Box>
-        )}
-        {runtimeStorage?.fnosManaged && capabilities.isWeb && (
-          <Stack spacing={1}>
-            <Box>
-              <Button size="small" variant="outlined" disabled={authorizingFnos} onClick={() => void handleAuthorizeFnosFolder()}>
-                {authorizingFnos ? '授权挂载中…' : '授权新媒体目录'}
-              </Button>
-            </Box>
-            {authorizingFnos && (
-              <Stack spacing={0.5}>
-                <LinearProgress/>
-                <Typography variant="caption" color="primary.main">{authProgress || '正在自动同步挂载到容器…'}</Typography>
-              </Stack>
-            )}
+              : '尚未读取到已授权的媒体根目录。可点击右上角「授权新媒体目录」一次性授权顶层媒体文件夹。')}</Typography>}
+        {authorizingFnos && (
+          <Stack spacing={0.5}>
+            <LinearProgress/>
+            <Typography variant="caption" color="primary.main">{authProgress || '正在自动同步挂载到容器…'}</Typography>
           </Stack>
         )}
       </Stack>
     </SurfaceSection>}
-    <MetadataSection metaTube={metaTube} setMetaTube={setMetaTube}/>
+    <SurfaceSection
+      title="扫描与同步"
+      titleExtra={<HelpTip heading="同步与数据保护原则" title={'• 同步元数据：只补缺，不覆盖已有内容。\n• 重新同步：覆盖同步元数据和同步资源。\n• 受保护数据：收藏、评分、自定义标签、播放记录始终受保护。\n• NFO 固定生成独立 .nfo 文件；若元数据错误，请重新同步或重新导入 NFO。'} />}
+      description="控制扫描文件过滤、自动同步与失败保护。"
+    >
+      <Stack spacing={1.25}>
+        <SettingRow
+          label="最小影片文件大小（MB）"
+          description="忽略小于此大小的视频文件；0 表示不跳过"
+          helpHeading="文件过滤说明"
+          helpTip="可用于自动跳过广告短片或样片文件，按实际视频体积判断；修改保存后从下次扫描开始生效。"
+          control={
+            <TextField
+              type="number"
+              size="small"
+              value={scan.minFileSizeMb}
+              onChange={event => {
+                const parsed = Number(event.target.value)
+                setScan({ ...scan, minFileSizeMb: Number.isFinite(parsed) ? parsed : 0 })
+              }}
+              slotProps={{ htmlInput: { min: 0, max: 1048576, step: 1 } }}
+              sx={{ width: 140 }}
+            />
+          }
+        />
+        <Divider/>
+        <SettingRow label="扫描后自动同步" description="扫描完成后自动补全元数据" control={<SettingSwitch checked={metaTube.autoExecute} onChange={event => setMetaTube({ ...metaTube, autoExecute: event.target.checked })}/>}/>
+        <SettingRow
+          label="失败 3 次后暂停自动同步"
+          description="连续无匹配或资源不存在后跳过自动重试"
+          helpHeading="失败统计范围"
+          helpTip={'仅统计自动同步中的番号不可用、无匹配结果和资源不存在。\n代理未开启、Docker 未启动、网络或网络盘异常、图片与 NFO 写入失败均不计入；手动同步始终可用。'}
+          control={<SettingSwitch disabled={!metaTube.autoExecute} checked={metaTube.skipRepeatedResourceFailures} onChange={event => setMetaTube({ ...metaTube, skipRepeatedResourceFailures: event.target.checked })}/>}/>
+      </Stack>
+    </SurfaceSection>
     {capabilities.canOpenLocalFolder && mediaStorage.usingFallbackDefault && <Typography variant="caption" color="text.secondary">检测到默认数据目录不可写，当前默认使用“我的文档\Local Media Manager\MediaStorage”。</Typography>}
-    <SurfaceSection title={remoteServerMode ? '媒体资源存储目录' : '媒体资源根目录'} description={remoteServerMode ? '由 Docker 持久卷提供，仅用于存储软件同步的海报、缩略图、背景图、预览图、截图、GIF 和 NFO，不会移动或修改你的电影原文件。' : '仅用于存储软件同步的海报、缩略图、背景图、预览图、截图、GIF 和 NFO，不会移动或修改你的电影原文件。'} action={<HelpTip title={remoteServerMode ? '该目录仅用于保存软件同步生成的图片、NFO 和缓存资源，不会移动原始电影文件；fnOS 会把所选 NAS 目录挂载到 /media-storage。' : '该目录仅用于保存软件同步生成的图片、NFO 和缓存资源，不会移动原始电影文件；更换目录保存时会自动将旧目录中已登记的图片与 NFO 复制迁移到新位置。'} />}>
+    <SurfaceSection
+      title={remoteServerMode ? '媒体资源存储目录' : '媒体资源根目录'}
+      titleExtra={<HelpTip heading={remoteServerMode ? 'NAS 存储挂载说明' : 'Windows 存储目录说明'} title={remoteServerMode ? '由 Docker 持久卷提供，保存同步生成的海报、缩略图、背景图、预览图、截图、GIF、NFO 与托管外挂字幕；fnOS 会把所选 NAS 目录挂载到 /media-storage。' : '仅用于保存软件同步生成的图片、NFO 与托管外挂字幕；更换目录保存时会自动复制迁移已有资源。'} />}
+      description="仅用于存储同步图片与 NFO，不会移动或修改你的电影原文件。"
+      action={
+        <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+          <Button size="small" variant="text" color="inherit" onClick={() => setLayoutDialogOpen(true)}>目录结构</Button>
+          <HelpTip heading="统一资源目录结构" title={'所有软件生成的资源统一放在 <媒体资源根目录>/<影片编号>/ 下：\n• <影片编号>-poster.jpg（海报）\n• <影片编号>-thumb.jpg（缩略图）\n• <影片编号>-fanart.jpg（背景图）\n• <影片编号>-wallcrop.jpg（影片墙裁切图）\n• <影片编号>-preview-01.jpg（预览图）\n• <影片编号>-screenshot-01.jpg（截图）\n• <影片编号>.gif（GIF）\n• <影片编号>.nfo（NFO 元数据）\n• <影片编号>/subtitles/（托管外挂字幕）'} />
+        </Stack>
+      }
+    >
       <Stack spacing={1.5}>
-        {remoteServerMode && <SettingRow label="已选择 NAS 目录" description="这里显示 fnOS 返回的实际可见目录；后台保存的挂载标识不会展示给用户。" control={<TextField size="small" fullWidth label="已选择 NAS 目录" value={visibleRootPath || (mediaStorage.rootPath ? '正在读取目录名称…' : '未选择')} slotProps={{ input: { readOnly: true } }}/>}/>}
+        {remoteServerMode && <SettingRow label="已选择 NAS 目录" helpHeading="显示说明" helpTip="这里显示 fnOS 返回的实际可见目录；后台保存的挂载标识不会展示给用户。" control={<TextField size="small" fullWidth label="已选择 NAS 目录" value={visibleRootPath || (mediaStorage.rootPath ? '正在读取目录名称…' : '未选择')} slotProps={{ input: { readOnly: true } }}/>}/>}
         <SettingRow
           label={remoteServerMode ? '容器实际路径' : '当前位置'}
-          description={remoteServerMode ? 'Server 在容器内始终使用固定路径；fnOS 会把上面的 NAS 目录挂载到这里。' : '可点击「更换文件夹」选择，也可直接输入或粘贴本机目录路径。'}
+          helpHeading={remoteServerMode ? '容器映射说明' : '目录迁移说明'}
+          helpTip={remoteServerMode ? 'Server 在容器内始终使用固定路径；fnOS 会把上面的 NAS 目录挂载到这里。' : '可点击「更换文件夹」选择，也可直接输入或粘贴本机目录路径；更换目录保存时会自动将旧目录中已登记的图片与 NFO 复制迁移到新位置。'}
           control={<TextField
             size="small"
             fullWidth
@@ -2855,7 +2892,7 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
             slotProps={remoteServerMode ? { input: { readOnly: true } } : undefined}
           />}
         />
-        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           <Button variant="outlined" onClick={chooseRoot}>{remoteServerMode ? '选择 NAS 目录' : '更换文件夹'}</Button>
           {capabilities.canOpenLocalFolder && <Button variant="outlined" onClick={openRoot}>打开文件夹</Button>}
           <Button variant="text" onClick={() => setMediaStorage({ ...mediaStorage, rootPath: remoteServerMode ? SERVER_MEDIA_STORAGE_ROOT : defaults.rootPath })}>使用默认路径</Button>
@@ -2863,6 +2900,35 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
         {capabilities.canOpenLocalFolder && mediaStorage.rootPath && <Box component="details"><Typography component="summary" variant="caption" color="text.secondary" sx={{ cursor: 'pointer' }}>高级信息</Typography><Typography variant="caption" color="text.secondary">本机路径：{mediaStorage.rootPath}</Typography></Box>}
       </Stack>
     </SurfaceSection>
+    <Dialog open={layoutDialogOpen} onClose={() => setLayoutDialogOpen(false)} fullWidth maxWidth="sm">
+      <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+        <span>统一资源目录结构</span>
+        <HelpTip title="目录规则固定，保存时仍兼容旧配置字段；新写入和迁移统一使用以下结构。" />
+      </DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={1.25}>
+          <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 700 }}>
+            当前根路径：{remoteServerMode ? `${visibleRootPath || formatVisiblePath(mediaStorage.rootPath || '/media-storage')} > <影片编号>` : `${mediaStorage.rootPath || 'MediaStorage'}/<影片编号>/`}
+          </Typography>
+          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
+            <Box component="ul" sx={{ m: 0, pl: 2.5, color: 'text.secondary', '& li': { mb: 0.5 } }}>
+              {[
+                '<影片编号>-poster.jpg（海报）',
+                '<影片编号>-thumb.jpg（缩略图）',
+                '<影片编号>-fanart.jpg（背景图）',
+                '<影片编号>-wallcrop.jpg（影片墙裁切图）',
+                '<影片编号>-preview-01.jpg（预览图）',
+                '<影片编号>-screenshot-01.jpg（截图）',
+                '<影片编号>.gif（GIF）',
+                '<影片编号>.nfo（NFO 元数据）',
+                '<影片编号>/subtitles/（托管外挂字幕，.srt / .ass / .ssa / .vtt）',
+              ].map(item => <Typography component="li" variant="body2" key={item}>{item}</Typography>)}
+            </Box>
+          </Paper>
+        </Stack>
+      </DialogContent>
+      <DialogActions><Button variant="contained" onClick={() => setLayoutDialogOpen(false)}>关闭</Button></DialogActions>
+    </Dialog>
     <Dialog open={confirmMoveSubtitlesOpen} onClose={() => setConfirmMoveSubtitlesOpen(false)} maxWidth="sm" fullWidth>
       <DialogTitle>确认切换为「迁移托管」？</DialogTitle>
       <DialogContent>
@@ -2884,11 +2950,13 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
     </Dialog>
     <SurfaceSection
       title="外挂字幕统一托管"
-      description="将媒体库中识别到的同目录外挂字幕（.srt / .ass / .ssa / .vtt）自动收纳到媒体资源目录的影片专属文件夹中。电影文件移动后重新扫描关联回原片，字幕仍会跟随影片保留。">
+      description="将同目录外挂字幕收纳到媒体资源目录的影片专属文件夹。">
       <Stack spacing={1.5}>
         <SettingRow
           label="自动托管识别到的外挂字幕"
-          description="默认关闭。开启后将在媒体库扫描（增量或全量扫描）识别到高置信度匹配的外挂字幕时自动执行，并按内容去重避免重复副本。"
+          description="支持 .srt / .ass / .ssa / .vtt，默认关闭"
+          helpHeading="自动托管详情"
+          helpTip="开启后将在媒体库扫描识别到高置信度匹配的外挂字幕时自动执行，并按内容去重避免重复副本。电影文件移动后重新扫描关联回原片，字幕仍会跟随影片保留。"
           control={<SettingSwitch
             checked={subtitleAutoManageEnabled}
             onChange={event => setMediaStorage({
@@ -2900,7 +2968,9 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
           <>
             <SettingRow
               label="托管方式"
-              description="推荐「复制托管」，保留电影目录原字幕；「迁移托管」会在复制校验成功后移除电影目录中的原字幕。"
+              description="推荐「复制托管」，原字幕保留不动"
+              helpHeading="迁移托管风险说明"
+              helpTip="「复制托管」保留电影目录原字幕（软件内自动去重）；「迁移托管」会在复制校验成功后移除电影目录中的原字幕，可能影响 PotPlayer / Emby 读取或 BT / PT 做种校验。"
               control={(
                 <Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 156, sm: 220 } }}>
                   <SegmentedControl
@@ -2925,15 +2995,6 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
         )}
       </Stack>
     </SurfaceSection>
-    <SurfaceSection title="资源目录结构" description="所有软件生成的资源统一放在同一部影片的目录中，目录规则固定，避免维护两套结构。">
-      <Stack spacing={1}>
-        <Typography variant="body2" color="text.secondary">{remoteServerMode ? `${visibleRootPath || formatVisiblePath(mediaStorage.rootPath || '/media-storage')} > <影片编号>` : `${mediaStorage.rootPath || 'MediaStorage'}/<影片编号>/`}</Typography>
-        <Box component="ul" sx={{ m: 0, pl: 3, color: 'text.secondary' }}>
-          {['&lt;影片编号&gt;-poster.jpg（海报）', '&lt;影片编号&gt;-thumb.jpg（缩略图）', '&lt;影片编号&gt;-fanart.jpg（背景图）', '&lt;影片编号&gt;-wallcrop.jpg（影片墙裁切图）', '&lt;影片编号&gt;-preview-01.jpg（预览图）', '&lt;影片编号&gt;-screenshot-01.jpg（截图）', '&lt;影片编号&gt;.gif（GIF）', '&lt;影片编号&gt;.nfo（NFO 元数据）', '&lt;影片编号&gt;/subtitles/（托管外挂字幕，.srt / .ass / .ssa / .vtt）'].map(item => <Typography component="li" variant="body2" key={item} dangerouslySetInnerHTML={{ __html: item }} />)}
-        </Box>
-        <Typography variant="caption" color="text.secondary">保存时仍兼容旧配置字段；新写入和迁移统一使用以上结构。</Typography>
-      </Stack>
-    </SurfaceSection>
   </Stack>
 }
 function PlaybackSection({ playback, setPlayback, isMobile }: { playback: PlaybackSettings; setPlayback: (v: PlaybackSettings) => void; isMobile: boolean }) {
@@ -2951,11 +3012,17 @@ function PlaybackSection({ playback, setPlayback, isMobile }: { playback: Playba
   const webKind = playback.webPlayerKind ?? 'default'
   const webTemplate = playback.webCustomPlayerTemplate ?? ''
   const webTemplateInvalid = webKind === 'custom' && Boolean(webTemplate.trim()) && !buildCustomPlayerHref(webTemplate, 'https://example.invalid/v.mp4')
-  return <SurfaceSection title="播放器设置" description="这些偏好保存在当前 LMM 数据库中，升级时随现有设置保留。"><Stack spacing={1.5}>
+  return <SurfaceSection
+    title="播放器"
+    titleExtra={<HelpTip heading="设置持久化说明" title="这些偏好保存在当前 LMM 数据库中，软件升级时随现有设置保留。" />}
+    description="选择默认播放器并配置内置播放器习惯。"
+  ><Stack spacing={1.5}>
     {capabilities.canUseExternalPlayer && <>
       <SettingRow
         label="自定义播放器"
-        description="指定 Windows 外部播放器（.exe）；未设置时自动使用软件内置播放器，下方所有播放偏好均生效。"
+        description="未设置时使用软件内置播放器"
+        helpHeading="自定义播放器说明"
+        helpTip="可指定 Windows 外部播放器（.exe）；未设置时自动使用软件内置播放器，下方所有播放偏好均生效。"
         control={
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', width: '100%', minWidth: 0 }}>
             <Tooltip title={hasDesktopCustomPlayer ? playback.playerPath : '当前使用软件内置播放器'}>
@@ -2989,7 +3056,9 @@ function PlaybackSection({ playback, setPlayback, isMobile }: { playback: Playba
     {capabilities.isWeb && !isMobile && <>
       <SettingRow
         label="自定义播放器"
-        description="仅对当前电脑浏览器生效；未设置时使用网页内置默认播放器（不影响手机端）。"
+        description="仅对当前电脑浏览器生效，不影响手机端"
+        helpHeading="自定义播放器说明"
+        helpTip="未设置时使用网页内置默认播放器，上方选择外部桌面播放器或自定义 URL 协议唤起本机播放器；下方悬浮窗/快进/进度选项仅在内置播放器播放时生效。"
         control={
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', width: '100%', minWidth: 0 }}>
             <TextField
@@ -3046,10 +3115,10 @@ function PlaybackSection({ playback, setPlayback, isMobile }: { playback: Playba
     <SettingRow label="默认播放模式" description="选择播放器打开时的窗口模式。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 148, sm: 220 } }}><SegmentedControl label="" value={playback.defaultMode} options={[{ value: 'floating', label: '悬浮窗口' }, { value: 'fullscreen', label: '全屏播放' }]} onChange={defaultMode => setPlayback({ ...playback, defaultMode })}/></Box>}/>
     <SettingRow label="快进一次" description="右方向键或快进操作跳过的时间。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(playback.seekForwardSeconds)} options={[5, 10, 20, 30, 60].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setPlayback({ ...playback, seekForwardSeconds: Number(next) })}/></Box>}/>
     <SettingRow label="快退一次" description="左方向键或快退操作返回的时间。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(playback.seekBackwardSeconds)} options={[3, 5, 10, 20, 30].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setPlayback({ ...playback, seekBackwardSeconds: Number(next) })}/></Box>}/>
-    <SettingRow label="记住播放进度" control={<SettingSwitch checked={playback.rememberProgress} onChange={event => setPlayback({ ...playback, rememberProgress: event.target.checked })}/>}/>
+    <SettingRow label="记住播放进度" description="下次打开同一影片时从上次位置继续播放。" control={<SettingSwitch checked={playback.rememberProgress} onChange={event => setPlayback({ ...playback, rememberProgress: event.target.checked })}/>}/>
     <SettingRow label="播完自动播放下一部" description="使用内置播放器播放结束时，自动续播合集下一集、分集下一段或列表下一部影片。" control={<SettingSwitch checked={playback.autoPlayNext} onChange={event => setPlayback({ ...playback, autoPlayNext: event.target.checked })}/>}/>
-    <SettingRow label="记住播放音量" control={<SettingSwitch checked={playback.rememberVolume} onChange={event => setPlayback({ ...playback, rememberVolume: event.target.checked })}/>}/>
-    <SettingRow label="默认静音播放" control={<SettingSwitch checked={playback.defaultMuted} onChange={event => setPlayback({ ...playback, defaultMuted: event.target.checked })}/>}/>
+    <SettingRow label="记住播放音量" description="下次打开播放器时恢复上次音量。" control={<SettingSwitch checked={playback.rememberVolume} onChange={event => setPlayback({ ...playback, rememberVolume: event.target.checked })}/>}/>
+    <SettingRow label="默认静音播放" description="每次打开影片时默认以静音开始播放。" control={<SettingSwitch checked={playback.defaultMuted} onChange={event => setPlayback({ ...playback, defaultMuted: event.target.checked })}/>}/>
   </Stack></SurfaceSection>
 }
 function MovieWallSection({ value, setValue }: { value: MovieWallDisplaySettings; setValue: (value: MovieWallDisplaySettings) => void }) {
@@ -3067,7 +3136,11 @@ function MovieWallSection({ value, setValue }: { value: MovieWallDisplaySettings
     { key: 'thumbnail', label: '缩略图' },
     { key: 'fanart', label: '背景图' },
   ]
-  return <SurfaceSection title="影片墙显示" description="统一调整影片墙卡片密度和海报比例，所有复用 MovieWall 的页面同步生效。">
+  return <SurfaceSection
+    title="影片墙显示"
+    titleExtra={<HelpTip heading="影片墙同步说明" title={'所有复用影片墙的页面会同步使用这里的外观设置。\n默认值：展示墙海报、详情页背景图。'} />}
+    description="调整影片墙卡片尺寸、方向与图片来源。"
+  >
     <Stack spacing={2}>
       <Box>
         <VisualChoiceRow label="影片卡片大小" description="影响卡片视图的海报尺寸和每页可见密度。" options={sizes} value={value.posterSize} onChange={posterSize => setValue({ ...value, posterSize })}/>
@@ -3078,10 +3151,8 @@ function MovieWallSection({ value, setValue }: { value: MovieWallDisplaySettings
       <Stack spacing={1.5}>
         <VisualChoiceRow label="展示墙图片来源" description="影片墙卡片使用的图片来源。" options={imageSources.map(option => ({ key: option.key, label: option.label }))} value={value.wallImageSource} onChange={wallImageSource => setValue({ ...value, wallImageSource })}/>
         <VisualChoiceRow label="详情页图片来源" description="详情页使用的背景图片来源。" options={imageSources.map(option => ({ key: option.key, label: option.label }))} value={value.detailImageSource} onChange={detailImageSource => setValue({ ...value, detailImageSource })}/>
-        <VisualChoiceRow label="默认视图" description="影片墙默认显示方式。" options={[{ key: 'grid', label: '卡片' }, { key: 'list', label: '列表' }]} value={value.defaultViewMode} onChange={defaultViewMode => setValue({ ...value, defaultViewMode })}/>
-        <VisualChoiceRow label="封面裁切" description="控制封面图片的裁切位置。" options={[{ key: 'AutoFace', label: '智能' }, { key: 'Left', label: '居左' }, { key: 'Center', label: '居中' }, { key: 'Right', label: '居右' }]} value={value.coverCropMode} onChange={coverCropMode => setValue({ ...value, coverCropMode })}/>
+        <VisualChoiceRow label="封面裁切" description="控制封面图片的裁切位置。" helpHeading="封面裁切说明" helpTip="控制封面图片的对齐裁切位置；「智能」会优先检测并保留人物面部区域，仅在生成墙图与卡片裁切时生效。" options={[{ key: 'AutoFace', label: '智能' }, { key: 'Left', label: '居左' }, { key: 'Center', label: '居中' }, { key: 'Right', label: '居右' }]} value={value.coverCropMode} onChange={coverCropMode => setValue({ ...value, coverCropMode })}/>
       </Stack>
-      <Typography variant="body2" color="text.secondary">默认值：展示墙海报、详情页背景图、卡片视图。</Typography>
     </Stack>
   </SurfaceSection>
 }
@@ -3097,67 +3168,13 @@ function SegmentedControl<T extends string>({ label, value, options, onChange, d
   </Box>
 }
 
-function VisualChoiceRow<T extends string>({ label, description, options, value, onChange }: { label: string; description: string; options: { key: T; label: string }[]; value: T; onChange: (value: T) => void }) {
-  return <SettingRow label={label} description={description} control={<Box sx={{ width: { xs: options.length > 3 ? '100%' : 'auto', sm: 220 }, minWidth: { xs: options.length > 3 ? 0 : 148, sm: 220 }, flexShrink: 0 }}><SegmentedControl label="" value={value} options={options.map(option => ({ value: option.key, label: option.label }))} onChange={onChange}/></Box>}/>
-}
-function ScanSection({ scan, setScan }: { scan: ScanSettings; setScan: (value: ScanSettings) => void }) {
-  const updateMinimumSize = (value: string) => {
-    const parsed = Number(value)
-    setScan({ ...scan, minFileSizeMb: Number.isFinite(parsed) ? parsed : 0 })
-  }
-  return <SurfaceSection title="扫描设置" description="控制媒体库扫描时如何识别影片文件。设置保存后，下次扫描开始生效。">
-    <Stack spacing={1.5}>
-      <TextField
-        type="number"
-        size="small"
-        label="最小影片文件大小"
-        value={scan.minFileSizeMb}
-        onChange={event => updateMinimumSize(event.target.value)}
-        slotProps={{ htmlInput: { min: 0, max: 1048576, step: 1 } }}
-        helperText="单位 MB。扫描时会忽略小于此大小的视频文件；0 表示不按大小跳过。"
-      />
-    </Stack>
-  </SurfaceSection>
-}
-function SearchSection({ search, setSearch }: { search: SearchSettings; setSearch: (value: SearchSettings) => void }) {
-  const selectSx = {
-    width: { xs: '100%', sm: 220 },
-    flexShrink: 0,
-    '& .MuiOutlinedInput-root': {
-      height: 36,
-      borderRadius: 999,
-    },
-    '& .MuiSelect-select': {
-      textAlign: 'center',
-      paddingTop: '8px',
-      paddingBottom: '8px',
-      paddingLeft: '32px',
-      paddingRight: '36px',
-    },
-    '& .MuiSelect-icon': { display: 'block' },
-  }
-  return <Stack spacing={2}>
-    <SurfaceSection title="搜索与筛选" description="只保留影响影片墙初始体验的正式设置。">
-      <Stack spacing={1.5}>
-        <SettingRow label="默认排序" description="打开影片墙时使用的排序方式。" control={<TextField select size="small" value={search.defaultSort} onChange={event => setSearch({ ...search, defaultSort: event.target.value })} sx={selectSx}>
-          <MenuItem sx={{ justifyContent: 'center', textAlign: 'center', width: '100%' }} value="newest">最近加入</MenuItem>
-          <MenuItem sx={{ justifyContent: 'center', textAlign: 'center', width: '100%' }} value="oldest">最早加入</MenuItem>
-          <MenuItem sx={{ justifyContent: 'center', textAlign: 'center', width: '100%' }} value="release">发行日期</MenuItem>
-          <MenuItem sx={{ justifyContent: 'center', textAlign: 'center', width: '100%' }} value="rating">评分优先</MenuItem>
-          <MenuItem sx={{ justifyContent: 'center', textAlign: 'center', width: '100%' }} value="code">番号</MenuItem>
-          <MenuItem sx={{ justifyContent: 'center', textAlign: 'center', width: '100%' }} value="title">标题</MenuItem>
-        </TextField>}/>
-        <SettingRow label="默认筛选" description="打开影片墙时使用的筛选条件。" control={<TextField select size="small" value={search.defaultFilter} onChange={() => setSearch({ ...search, defaultFilter: 'all' })} sx={selectSx}>
-          <MenuItem sx={{ justifyContent: 'center', textAlign: 'center', width: '100%' }} value="all">全部</MenuItem>
-        </TextField>}/>
-      </Stack>
-    </SurfaceSection>
-  </Stack>
+function VisualChoiceRow<T extends string>({ label, description, helpTip, helpHeading, options, value, onChange }: { label: string; description: string; helpTip?: string; helpHeading?: string; options: { key: T; label: string }[]; value: T; onChange: (value: T) => void }) {
+  return <SettingRow label={label} description={description} helpTip={helpTip} helpHeading={helpHeading} control={<Box sx={{ width: { xs: options.length > 3 ? '100%' : 'auto', sm: 220 }, minWidth: { xs: options.length > 3 ? 0 : 148, sm: 220 }, flexShrink: 0 }}><SegmentedControl label="" value={value} options={options.map(option => ({ value: option.key, label: option.label }))} onChange={onChange}/></Box>}/>
 }
 function ShortcutSection({ system, setSystem }: { system: SystemSettings; setSystem: (value: SystemSettings) => void }) {
   const keys = [
-    ['←', '影片墙上一页', '输入框、弹窗、菜单打开时不触发'],
-    ['→', '影片墙下一页', '输入框、弹窗、菜单打开时不触发'],
+    ['←', '影片墙上一页', '仅列表聚焦且无弹窗/输入框时生效'],
+    ['→', '影片墙下一页', '仅列表聚焦且无弹窗/输入框时生效'],
     ['Space', '播放器播放 / 暂停', '播放器打开时切换播放状态'],
     ['← / →', '播放器快退 / 快进', '按播放器设置中的快退和快进时长调整'],
     ['↑ / ↓', '播放器音量调整', '播放器打开时每次调整 5% 音量（也可用鼠标滚轮）'],
@@ -3170,17 +3187,18 @@ function ShortcutSection({ system, setSystem }: { system: SystemSettings; setSys
     ['Ctrl+F', '聚焦搜索', '作为可管理快捷键列入；当前页面级搜索框不会抢输入焦点'],
     ['Delete', '危险删除', '默认不启用，只能通过 Safe Delete 确认流程'],
   ]
-  return <SurfaceSection title="快捷键" description="输入框、弹窗和菜单打开时不会误触发；可在下方开关全局快捷键。">
+  return <SurfaceSection
+    title="快捷键"
+    titleExtra={<HelpTip heading="防误触说明" title="输入框、弹窗和菜单打开时不会误触发页面级快捷键；可在下方开关全局快捷键。" />}
+    description="管理页面翻页与内置播放器快捷键。"
+  >
     <Stack spacing={1.5}>
-       <SettingRow label="启用全局快捷键" description="关闭后禁用页面级快捷键（播放器内部操作仍可用）。" control={<SettingSwitch checked={system.globalShortcutsEnabled} onChange={event => setSystem({ ...system, globalShortcutsEnabled: event.target.checked })}/>}/>
+       <SettingRow label="启用全局快捷键" description="关闭后禁用页面级快捷键，播放器内部操作仍可用" control={<SettingSwitch checked={system.globalShortcutsEnabled} onChange={event => setSystem({ ...system, globalShortcutsEnabled: event.target.checked })}/>}/>
        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2,minmax(0,1fr))' }, gap: 1 }}>
          {keys.map(([key, label, detail]) => <Card key={key} variant="outlined"><CardContent sx={{ py: 1, '&:last-child': { pb: 1 } }}><Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ justifyContent: 'space-between', alignItems: { sm: 'center' } }}><Box><Typography sx={{ fontWeight: 850 }}>{label}</Typography><Typography variant="caption" color="text.secondary">{detail}</Typography></Box><Box sx={{ width: { xs: 'auto', sm: 96 }, flexShrink: 0, display: 'flex', justifyContent: { xs: 'flex-start', sm: 'center' }, '& .MuiChip-root': { width: 64, justifyContent: 'center' } }}><StatusBadge label={key} tone="info"/></Box></Stack></CardContent></Card>)}
        </Box>
     </Stack>
   </SurfaceSection>
-}
-function AppearanceSection({ mode, setMode }: { mode: 'light' | 'dark'; setMode: (value: 'light' | 'dark') => void }) {
-  return <SurfaceSection title="外观" description="主题预览立即生效并自动保存。"><SettingRow label="主题" description="选择浅色或深色界面。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 140, sm: 220 } }}><SegmentedControl label="" value={mode} options={[{ value: 'light', label: <><LightModeRoundedIcon sx={{ fontSize: 16, verticalAlign: 'middle', mr: .5 }}/>浅色</> }, { value: 'dark', label: <><DarkModeRoundedIcon sx={{ fontSize: 16, verticalAlign: 'middle', mr: .5 }}/>深色</> }]} onChange={setMode}/></Box>}/></SurfaceSection>
 }
 function DataSection({ overview, dataBackup, setDataBackup, backupPath, setBackupPath, validation, setValidation, setNotice, onBackup, onRestore }: {
   overview: DataSafetyOverview
@@ -3272,24 +3290,35 @@ function DataSection({ overview, dataBackup, setDataBackup, backupPath, setBacku
   }, [backupDirectory, remoteServerMode, backupMappingsVersion])
   return <Stack spacing={2}>
     <AuthorizedDirectoryDialog open={pickerOpen} title="选择备份文件夹" onClose={() => setPickerOpen(false)} onSelect={path => setDataBackup({ ...dataBackup, backupDirectory: path })}/>
-    <SurfaceSection title="自动备份" description="退出时备份和定时备份共用同一套安全备份能力，彼此独立保存。">
+    <SurfaceSection
+      title="自动备份"
+      titleExtra={<HelpTip heading="自动备份范围说明" title="退出时备份和定时备份共用同一套安全备份能力，彼此独立保存。仅备份数据库与配置，不包含原始影片与原始图片。" />}
+      description="定期创建数据库与配置备份。"
+    >
       <Stack spacing={1.5}>
-        <SettingRow label="退出时自动备份" description="软件退出时按保留周期创建数据库与配置备份。" control={<SettingSwitch checked={dataBackup.enabled} onChange={event => setDataBackup({ ...dataBackup, enabled: event.target.checked })}/>}/>
-        {backupSchedule && <SettingRow label="定时自动备份" description={`每天按设定时间执行，自动备份最多保留最近 ${dataBackup.retentionCount} 份有效备份。`} control={<Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}><SettingSwitch checked={backupPlanEnabled && backupSchedule.isEnabled} disabled={backupScheduleBusy} onChange={(_, value) => void toggleScheduledBackup(value)}/><Button size="small" onClick={() => { setBackupRunAt(backupSchedule.runAt || '10:00'); setBackupScheduleOpen(true) }}>配置</Button></Stack>}/>}
+        <SettingRow label="退出时自动备份" description="应用退出时按间隔创建备份" control={<SettingSwitch checked={dataBackup.enabled} onChange={event => setDataBackup({ ...dataBackup, enabled: event.target.checked })}/>}/>
+        {backupSchedule && <SettingRow label="定时自动备份" description={`每天按设定时间执行 · 最多保留 ${dataBackup.retentionCount} 份`} control={<Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}><SettingSwitch checked={backupPlanEnabled && backupSchedule.isEnabled} disabled={backupScheduleBusy} onChange={(_, value) => void toggleScheduledBackup(value)}/><Button size="small" onClick={() => { setBackupRunAt(backupSchedule.runAt || '10:00'); setBackupScheduleOpen(true) }}>配置</Button></Stack>}/>}
         <SettingRow label="备份频率" description="自动备份数据库和配置的间隔。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 156, sm: 220 } }}><SegmentedControl label="" value={String(dataBackup.frequencyDays)} options={[{ value: '1', label: '每天' }, { value: '3', label: '每 3 天' }, { value: '7', label: '每 7 天' }]} onChange={next => setDataBackup({ ...dataBackup, frequencyDays: Number(next) as DataBackupSettings['frequencyDays'] })}/></Box>}/>
         <SettingRow label="保留数量" description="自动备份最多保留的份数。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 156, sm: 220 } }}><SegmentedControl label="" value={String(dataBackup.retentionCount)} options={[5, 10, 20].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setDataBackup({ ...dataBackup, retentionCount: Number(next) as DataBackupSettings['retentionCount'] })}/></Box>}/>
-        <SettingRow label="备份目录" description={remoteServerMode ? '选择后保存，fnOS 会由应用中心更新「/backup-storage」挂载；已有备份不会自动搬迁。' : '新创建的备份保存到此目录；已有备份保持原位置不移动。'} control={<Stack direction="row" spacing={1} sx={{ width: { xs: '100%', sm: 420 } }}><TextField size="small" fullWidth label="备份目录" value={visibleBackupDirectory || (backupDirectory ? '正在读取目录名称…' : '未返回')} slotProps={{ input: { readOnly: true } }}/><Button variant="outlined" onClick={chooseBackupDirectory}>选择</Button><Button variant="text" onClick={() => setDataBackup({ ...dataBackup, backupDirectory: '' })}>默认</Button></Stack>}/>
-        <Typography variant="body2" color="text.secondary">已有备份文件：{overview.backupCount ?? 0} 个　最近备份：{overview.lastBackupAt ? new Date(overview.lastBackupAt).toLocaleString() : '暂无'}</Typography>
+        <SettingRow
+          label="备份目录"
+          helpHeading="备份目录说明"
+          helpTip={remoteServerMode ? '选择后保存，fnOS 会由应用中心更新 /backup-storage 挂载；已有历史备份不会自动搬迁。' : '新创建的备份保存到此目录；已有历史备份保持原位置不移动。'}
+          control={<Stack direction="row" spacing={1} sx={{ width: { xs: '100%', sm: 420 } }}><TextField size="small" fullWidth label="备份目录" value={visibleBackupDirectory || (backupDirectory ? '正在读取目录名称…' : '未返回')} slotProps={{ input: { readOnly: true } }}/><Button variant="outlined" onClick={chooseBackupDirectory}>选择</Button><Button variant="text" onClick={() => setDataBackup({ ...dataBackup, backupDirectory: '' })}>默认</Button></Stack>}
+        />
+        <Typography variant="body2" color="text.secondary">已有备份文件：{overview.backupCount ?? 0} 个 · 最近备份：{overview.lastBackupAt ? new Date(overview.lastBackupAt).toLocaleString() : '暂无'}</Typography>
       </Stack>
     </SurfaceSection>
     <Dialog open={backupScheduleOpen} onClose={() => setBackupScheduleOpen(false)} fullWidth maxWidth="sm"><DialogTitle>配置定时自动备份</DialogTitle><DialogContent dividers><Stack spacing={1.5} sx={{ pt: .5 }}><Typography variant="body2" color="text.secondary">每天创建并校验数据库与配置备份，不包含原始影片和原始图片。保存后更新后续调度；自动备份保留最近 {dataBackup.retentionCount} 份有效备份。</Typography><TextField label="执行时间" type="time" value={backupRunAt} onChange={event => setBackupRunAt(event.target.value)} fullWidth/></Stack></DialogContent><DialogActions><Button onClick={() => setBackupScheduleOpen(false)}>取消</Button><Button variant="contained" onClick={() => void saveScheduledBackup()} disabled={backupScheduleBusy}>保存</Button></DialogActions></Dialog>
-    <SurfaceSection title="备份与恢复" description="立即备份会保存数据库和配置；恢复备份会先生成恢复计划，避免运行中替换数据库。">
-      <Stack spacing={1} sx={{ alignItems: 'flex-end' }}>
-        <Button variant="contained" startIcon={<BackupRoundedIcon/>} onClick={onBackup}>立即备份</Button>
-        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-          <Button variant="outlined" onClick={chooseBackup}>选择备份文件</Button>
-          <Button color="error" variant="outlined" startIcon={<RestoreRoundedIcon/>} disabled={!validation?.valid} onClick={onRestore}>恢复备份</Button>
-        </Stack>
+    <SurfaceSection
+      title="备份与恢复"
+      titleExtra={<HelpTip heading="恢复安全机制" title="恢复备份时会先校验文件完整性并创建恢复计划，替换操作在重启流程中完成，避免运行中覆盖数据库。" />}
+      description="手动创建备份或从已有备份文件恢复。"
+    >
+      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+        <Button variant="outlined" startIcon={<BackupRoundedIcon/>} onClick={onBackup}>立即备份</Button>
+        <Button variant="outlined" onClick={chooseBackup}>选择备份文件</Button>
+        <Button color="error" variant="outlined" startIcon={<RestoreRoundedIcon/>} disabled={!validation?.valid} onClick={onRestore}>恢复备份</Button>
       </Stack>
       {backupPath && <Typography variant="body2" color="text.secondary" sx={{ mt: 1, overflowWrap: 'anywhere' }}>已选择：{pathBaseName(backupPath)}</Typography>}
       {validation && <Alert severity={validation.valid ? 'success' : 'error'} sx={{ mt: 1 }}>{validation.valid ? '备份校验通过' : validation.errors.join('；')}</Alert>}
@@ -3344,27 +3373,30 @@ function PerformanceDiagnosticsSection() {
   }
 
   return <Stack spacing={2}>
-    <SurfaceSection title="性能诊断" description="按 Session 记录前端、API、数据库、文件与图片耗时；默认关闭，设置仅保存在本机。">
+    <SurfaceSection
+      title="性能诊断"
+      titleExtra={<HelpTip heading="滚动容量与隐私脱敏" title={'默认关闭，设置仅保存在本机。单文件 10 MB 滚动，总容量 100 MB，最多保留最近 3 个会话。\n导出的诊断包不包含数据库、Token、Cookie、密码、私钥、原始影片或图片。'} />}
+      description="按会话记录前端、接口、数据库与图片耗时。"
+    >
       <Stack spacing={1.5}>
-        <SettingRow label={enabled ? '性能诊断模式已开启' : '性能诊断模式已关闭'} description="按 Session 记录前端、API、数据库、文件与图片耗时。" control={<SettingSwitch checked={enabled} disabled={busy} onChange={event => void toggle(event.target.checked)}/>}/>
+        <SettingRow label={enabled ? '性能诊断模式（已开启）' : '性能诊断模式（已关闭）'} description="设置仅保存在本机，用完建议关闭" control={<SettingSwitch checked={enabled} disabled={busy} onChange={event => void toggle(event.target.checked)}/>}/>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2,minmax(0,1fr))' }, gap: 1 }}>
-          <DiagnosticValue label="当前 Session ID" value={status?.sessionId || '无'}/>
+          <DiagnosticValue label="当前会话 ID" value={status?.sessionId || '无'}/>
           <DiagnosticValue label="开始时间" value={status?.startedAt ? new Date(status.startedAt).toLocaleString() : '未开始'}/>
           <DiagnosticValue label="当前日志大小" value={formatBytes(status?.logBytes, { empty: '0 MB', decimals: 1 })}/>
           <DiagnosticValue label="操作 / 慢操作 / 错误" value={`${status?.operationCount ?? 0} / ${status?.slowOperationCount ?? 0} / ${status?.errorCount ?? 0}`}/>
         </Box>
         <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>最近诊断文件：{status?.recentDiagnosticFile || '无'}</Typography>
         <SettingRow label="导出时隐藏媒体文件名" description="诊断包中不包含原始媒体文件名。" control={<SettingSwitch checked={hideMediaFileNames} onChange={event => setHideMediaFileNames(event.target.checked)}/>}/>
-        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           {clientCapabilities().canOpenLocalFolder && <Button variant="outlined" startIcon={<FolderRoundedIcon/>} disabled={busy} onClick={() => void run(() => bridge.openPerformanceDiagnosticsDirectory(), '已打开日志目录')}>打开日志目录</Button>}
           <Button variant="outlined" disabled={busy || !status?.enabled} onClick={() => void run(() => bridge.generatePerformanceSummary(), '诊断摘要已生成')}>生成诊断摘要</Button>
-          <Button variant="contained" startIcon={<CloudDownloadRoundedIcon/>} disabled={busy || !status?.sessionId} onClick={() => void run(() => bridge.exportPerformanceDiagnostics(hideMediaFileNames), '诊断包已导出')}>导出诊断包</Button>
+          <Button variant="outlined" startIcon={<CloudDownloadRoundedIcon/>} disabled={busy || !status?.sessionId} onClick={() => void run(() => bridge.exportPerformanceDiagnostics(hideMediaFileNames), '诊断包已导出')}>导出诊断包</Button>
           <Button color="error" variant="outlined" disabled={busy} onClick={() => {
-            void appConfirm({ title: '清理旧诊断日志', message: '只会清理旧的性能诊断 Session，不会删除数据库、普通日志或媒体文件。确定继续吗？', confirmText: '确认清理', tone: 'error' })
+            void appConfirm({ title: '清理旧诊断日志', message: '只会清理旧的性能诊断会话，不会删除数据库、普通日志或媒体文件。确定继续吗？', confirmText: '确认清理', tone: 'error' })
               .then((confirmed) => { if (confirmed) void run(() => bridge.cleanupPerformanceDiagnostics(), '旧性能诊断日志已清理') })
           }}>清理旧诊断日志</Button>
         </Stack>
-        <Typography variant="caption" color="text.secondary">单文件 10 MB 滚动，总容量 100 MB，最多保留最近 3 个 Session。诊断包不包含数据库、Token、Cookie、密码、私钥、原始影片或图片。</Typography>
       </Stack>
     </SurfaceSection>
   </Stack>
@@ -3379,8 +3411,9 @@ function LogsSection({ diagnostics, runDiagnostics }: {
   runDiagnostics: () => void
 }) {
   return <SurfaceSection
-    title="诊断"
-    description="诊断包不包含影片、原始图片、Cookie、Token 或完整个人路径列表；历史日志由「自动化任务 → 自动清理」按 30 天周期自动维护。"
+    title="基础诊断"
+    titleExtra={<HelpTip heading="隐私与清理说明" title="诊断检查不会导出或暴露影片列表、原始图片、Cookie、Token 或完整个人路径；历史日志由「自动化任务 → 自动清理」按 30 天周期自动维护。" />}
+    description="检查数据库、存储路径与核心服务运行状态。"
     action={<Button startIcon={<RefreshRoundedIcon/>} size="small" variant="outlined" onClick={runDiagnostics}>执行基础诊断</Button>}
   >
     {diagnostics?.checks.length
@@ -3399,15 +3432,35 @@ function AboutSection({ overview, health, system, setSystem, updateResult, check
   updateResult?: UpdateCheckResult
   checkUpdates: () => void
 }) {
+  const showGatewayStatus = !clientCapabilities().canConfigureRuntime
   return <Stack spacing={2}>
-    <SurfaceSection title="关于" description="本地优先、可维护的现代媒体管理工具。"><Stack spacing={1}><BrandMark/><Typography>软件版本：{buildInfo.version}</Typography><Typography>构建时间：{buildInfo.buildTime}</Typography><HealthMeter label="数据库状态" value={overview.databaseBytes > 0 ? 100 : 0} detail={health?.writeEnabled ? '正常' : '只读'} tone={health?.writeEnabled ? 'success' : 'warning'}/></Stack></SurfaceSection>
-    <SurfaceSection title="检查更新" description="当前仅检查 GitHub Release 并打开官方下载页面，不执行自动下载安装。网络失败不会影响应用启动。">
-      <Stack spacing={1.5}>
-        <FormControlLabel control={<SettingSwitch checked={system.autoCheckUpdates} onChange={event => setSystem({ ...system, autoCheckUpdates: event.target.checked })}/>} label="启动后自动检查更新"/>
+    <SurfaceSection title="关于" description="本地优先、可维护的现代媒体管理工具。">
+      <Stack spacing={1}>
+        <BrandMark/>
+        <Typography>软件版本：{buildInfo.version}</Typography>
+        <Typography>构建时间：{buildInfo.buildTime}</Typography>
+        {showGatewayStatus && (
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+            <Typography>服务器连接：通过 NAS 网页网关自动连接</Typography>
+            <HelpTip heading="网关连接说明" title="浏览器模式通过同源网关连接当前服务器，无需手动配置连接地址，也不会保存长期访问凭据。" />
+          </Stack>
+        )}
+        <HealthMeter label="数据库状态" value={overview.databaseBytes > 0 ? 100 : 0} detail={health?.writeEnabled ? '正常' : '只读'} tone={health?.writeEnabled ? 'success' : 'warning'}/>
+      </Stack>
+    </SurfaceSection>
+    <SurfaceSection
+      title="检查更新"
+      titleExtra={<HelpTip heading="更新机制说明" title="当前仅检查 GitHub Release 并打开官方下载页面，不执行后台静默下载或强制安装；网络不可达时不会影响应用启动。" />}
+      description="检查 GitHub Release 新版本并跳转官方下载页。"
+      action={
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-          <Button variant="contained" onClick={checkUpdates}>检查更新</Button>
-          <Button variant="outlined" onClick={() => openExternalUrl(updateResult?.releaseUrl || 'https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases')}>打开发布页面</Button>
+          <Button size="small" variant="outlined" onClick={checkUpdates}>检查更新</Button>
+          <Button size="small" variant="outlined" onClick={() => openExternalUrl(updateResult?.releaseUrl || 'https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases')}>打开发布页面</Button>
         </Stack>
+      }
+    >
+      <Stack spacing={1.5}>
+        <SettingRow label="启动后自动检查更新" control={<SettingSwitch checked={system.autoCheckUpdates} onChange={event => setSystem({ ...system, autoCheckUpdates: event.target.checked })}/>}/>
         <Typography variant="body2" color="text.secondary">最近检查：{system.lastUpdateCheckAt ? new Date(system.lastUpdateCheckAt).toLocaleString() : '暂无'}</Typography>
         {updateResult && <Alert severity={updateResult.status === 'update-available' ? 'warning' : updateResult.status === 'network-error' ? 'info' : 'success'}>
           {updateResult.message}{updateResult.latestVersion ? ` 最新版本：${updateResult.latestVersion}` : ''}
@@ -3774,14 +3827,22 @@ function RenameSettingsSection({ value, setValue }: { value: RenameSettings; set
   })
 
   return <Stack spacing={2}>
-    <SurfaceSection title="基础" description="重命名继续使用预览检查、直接改名与确认执行；标题首尾空格清理、同步干净标题和关联自定义演员默认开启。">
+    <SurfaceSection
+      title="基础"
+      titleExtra={<HelpTip heading="重命名保护规则" title="重命名继续使用预览检查、直接改名与确认执行；标题首尾空格清理、同步干净标题和关联自定义演员默认开启。" />}
+      description="全局重命名触发条件与字段分隔符。"
+    >
       <Stack spacing={1}>
         <SettingRow label="添加已收藏标签后自动重命名" description="收藏标签变化后按当前规则重命名。" control={<SettingSwitch checked={value.renameAfterFavorite} onChange={event => setValue({ ...value, renameAfterFavorite: event.target.checked })}/>}/>
-        <SettingRow label="分隔符" description="统一用于字段之间以及标签、演员列表内容之间（+ / - / 空格均完整生效）。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 156, sm: 220 } }}><SegmentedControl label="" value={renameSeparatorChoices.some(item => item.value === value.informationSeparator) ? value.informationSeparator : ' - '} options={renameSeparatorChoices.map(item => ({ value: item.value, label: item.label }))} onChange={separator => setValue({ ...value, informationSeparator: separator, listSeparator: separator })}/></Box>}/>
+        <SettingRow label="分隔符" description="统一用于字段与标签之间。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 156, sm: 220 } }}><SegmentedControl label="" value={renameSeparatorChoices.some(item => item.value === value.informationSeparator) ? value.informationSeparator : ' - '} options={renameSeparatorChoices.map(item => ({ value: item.value, label: item.label }))} onChange={separator => setValue({ ...value, informationSeparator: separator, listSeparator: separator })}/></Box>}/>
       </Stack>
     </SurfaceSection>
 
-    <SurfaceSection title="有番号影片规则" description="识别出标准番号的影片使用本规则；可通过拖动芯片或点左右箭头自由调整顺序。">
+    <SurfaceSection
+      title="有番号影片规则"
+      titleExtra={<HelpTip heading="调整方式" title="点击下方按钮增删字段，可通过拖动芯片或点左右箭头自由调整顺序。" />}
+      description="识别出标准番号的影片使用本模板。"
+    >
       <RenameTemplateEditor
         label="有番号重命名规则"
         template={value.template}
@@ -3794,9 +3855,13 @@ function RenameSettingsSection({ value, setValue }: { value: RenameSettings; set
       />
     </SurfaceSection>
 
-    <SurfaceSection title="无番号影片规则（国产 / 欧美 / 文件夹库）" description="无有效番号的影片自动走本规则；支持清空重排与自由调整字段顺序，最终文件名限制在 240 UTF-8 字节内兼容 NAS。">
+    <SurfaceSection
+      title="无番号影片规则"
+      titleExtra={<HelpTip heading="无番号与 NAS 限制" title="适用于国产、欧美及文件夹库无番号影片；支持清空重排与自由调整字段顺序，所有输出文件名均严格限制在 240 UTF-8 字节内以兼容 NAS 文件系统。" />}
+      description="国产、欧美及文件夹库无番号影片使用本模板。"
+    >
       <Stack spacing={1.5}>
-        <SettingRow label="批量整理跳过无番号影片" description="开启后，批量重命名只处理有番号影片（单部详情页手动点击重命名仍允许改名）。" control={<SettingSwitch checked={value.skipUncodedMovies ?? false} onChange={event => setValue({ ...value, skipUncodedMovies: event.target.checked })}/>}/>
+        <SettingRow label="批量整理跳过无番号影片" helpHeading="跳过无番号说明" helpTip="开启后，批量重命名只处理有番号影片；单部详情页手动点击重命名仍允许改名。" control={<SettingSwitch checked={value.skipUncodedMovies ?? false} onChange={event => setValue({ ...value, skipUncodedMovies: event.target.checked })}/>}/>
         <RenameTemplateEditor
           label="无番号重命名规则"
           template={uncodedTemplate}
@@ -3808,8 +3873,8 @@ function RenameSettingsSection({ value, setValue }: { value: RenameSettings; set
           previewValue={`${uncodedPreview || '热带鱼-徐州极品鲍鱼小妹'}.mp4`}
         />
         <Divider />
-        <SettingRow label="自动清理片名杂质" description="自动剥离域名前缀、好色/XVIDEOS/Pornhub/Beeg 等站点水印与画质尾巴，并清除【】「」『』！，和 Emoji 等无用符号（保留欧美点号日期命名）。" control={<SettingSwitch checked={(value.cleanNoiseWords ?? true) || (value.stripMeaninglessSymbols ?? true)} onChange={event => setValue({ ...value, cleanNoiseWords: event.target.checked, stripMeaninglessSymbols: event.target.checked })}/>}/>
-        <SettingRow label="文件夹库自动前置作者文件夹名" description="按作者/系列文件夹整理的无番号影片自动前置文件夹名（已含同名或已匹配自定义演员时自动去重）。" control={<SettingSwitch checked={value.prependFolderForFolderLibrary ?? true} onChange={event => setValue({ ...value, prependFolderForFolderLibrary: event.target.checked })}/>}/>
+        <SettingRow label="自动清理片名杂质" description="剥离域名前缀、站点水印与无用符号" helpHeading="清理细节说明" helpTip="自动剥离域名前缀、好色 / XVIDEOS / Pornhub / Beeg 等站点水印与画质尾巴，并清除【】「」『』！，和 Emoji 等无用符号（保留欧美点号日期命名）。" control={<SettingSwitch checked={(value.cleanNoiseWords ?? true) || (value.stripMeaninglessSymbols ?? true)} onChange={event => setValue({ ...value, cleanNoiseWords: event.target.checked, stripMeaninglessSymbols: event.target.checked })}/>}/>
+        <SettingRow label="文件夹库前置作者文件夹名" description="按作者/系列目录整理时自动加前缀" helpHeading="去重说明" helpTip="已含同名或已匹配自定义演员时会自动去重，避免重复拼接。" control={<SettingSwitch checked={value.prependFolderForFolderLibrary ?? true} onChange={event => setValue({ ...value, prependFolderForFolderLibrary: event.target.checked })}/>}/>
         <SettingRow
           label="标题主体柔和截断上限"
           description="超长国产/欧美片名按词句柔和截断并保护末尾分集号，只影响文件名不改动数据库原标题。"

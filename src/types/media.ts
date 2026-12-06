@@ -1191,6 +1191,7 @@ export interface MultiFileDuplicateGroup {
 
 export interface MultiFileDuplicateResults {
   totalGroups: number
+  actionableGroups?: number
   sameEditionGroups: number
   crossEditionGroups: number
   suspectPartGroups: number

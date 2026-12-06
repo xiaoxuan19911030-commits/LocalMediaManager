@@ -170,6 +170,32 @@ public sealed class RequirementFixesRegressionTests : IDisposable
         Assert.DoesNotContain(mergedGroups, c => c.Name == "骑兵 / 步兵");
     }
 
+    [Fact]
+    public async Task ReorderCategoryTagsAsync_PersistsCustomOrderAndRejectsSystemCategory()
+    {
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var db = new SqliteConnection($"Data Source={Database}"))
+        {
+            await db.OpenAsync();
+            await ExecuteAsync(db,
+                "INSERT INTO TagCategories(Id,Name,NormalizedName,SortOrder,IsSystem,CreatedAt,UpdatedAt) VALUES(21,'自定义排序组','自定义排序组',9,0,$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(db,
+                "INSERT INTO Tags(Id,Name,NormalizedName,Source,CategoryId,CreatedAt,UpdatedAt) VALUES(301,'标签甲','标签甲','User',21,$at,$at),(302,'标签乙','标签乙','User',21,$at,$at),(303,'标签丙','标签丙','User',21,$at,$at)",
+                ("$at", at));
+        }
+
+        var catalog = new TagCatalogService(Database);
+        await catalog.ReorderCategoryTagsAsync(21, new([303L, 301L, 302L]));
+        IReadOnlyList<TagCategoryDto> groups = await catalog.ReadGroupsAsync();
+        TagCategoryDto category = Assert.Single(groups, c => c.Id == 21);
+        Assert.Equal([303L, 301L, 302L], category.Tags.Select(t => t.Id).ToArray());
+
+        TagCategoryDto ratingCat = Assert.Single(groups, c => c.IsSystem);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            catalog.ReorderCategoryTagsAsync(ratingCat.Id, new([301L])));
+    }
+
     // #4: Proxy LAN bypass for BOTH Manual and System modes
     [Theory]
     [InlineData("http://192.168.10.21:5800/api/movies", true)]

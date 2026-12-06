@@ -100,8 +100,8 @@ export function MetadataHealthRulesDialog({
     })
   }
 
-  const coreOptions = ALL_METADATA_HEALTH_FIELDS.filter(item => item.group === 'core')
-  const optionalOptions = ALL_METADATA_HEALTH_FIELDS.filter(item => item.group === 'optional')
+  const enabledOptions = ALL_METADATA_HEALTH_FIELDS.filter(item => draftSet.has(item.key))
+  const excludedOptions = ALL_METADATA_HEALTH_FIELDS.filter(item => !draftSet.has(item.key))
 
   const renderGrid = (items: readonly MetadataHealthFieldOption[]) => (
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(3, minmax(0, 1fr))' }, gap: 1 }}>
@@ -172,23 +172,27 @@ export function MetadataHealthRulesDialog({
       </DialogTitle>
       <DialogContent dividers>
         <Stack spacing={2.25}>
-          <Stack spacing={1}>
-            <Typography variant="caption" sx={{ fontWeight: 750, color: 'text.secondary' }}>
-              默认检查项（{coreOptions.length} 项）
-            </Typography>
-            {renderGrid(coreOptions)}
-          </Stack>
-          <Stack spacing={1}>
-            <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+          {enabledOptions.length > 0 && (
+            <Stack spacing={1}>
               <Typography variant="caption" sx={{ fontWeight: 750, color: 'text.secondary' }}>
-                已排除的可选项（默认关闭 · {optionalOptions.length} 项）
+                已启用检查项（{enabledOptions.length} 项）
               </Typography>
-              <Typography variant="caption" color="text.secondary">
-                勾选后纳入缺失统计
-              </Typography>
+              {renderGrid(enabledOptions)}
             </Stack>
-            {renderGrid(optionalOptions)}
-          </Stack>
+          )}
+          {excludedOptions.length > 0 && (
+            <Stack spacing={1}>
+              <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                <Typography variant="caption" sx={{ fontWeight: 750, color: 'text.secondary' }}>
+                  已排除项（{excludedOptions.length} 项）
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  勾选后纳入缺失统计
+                </Typography>
+              </Stack>
+              {renderGrid(excludedOptions)}
+            </Stack>
+          )}
         </Stack>
       </DialogContent>
       <DialogActions sx={{ px: 2.5, py: 1.5, justifyContent: 'space-between' }}>

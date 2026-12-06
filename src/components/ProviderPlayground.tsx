@@ -5,6 +5,7 @@ import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import { Alert, Box, Button, Chip, Collapse, Divider, LinearProgress, List, ListItemButton, ListItemText, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { HelpTip } from '@/components/HelpTip'
 import { SurfaceSection } from '@/components/ProductComponents'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { bridge } from '@/services/bridge'
@@ -102,7 +103,8 @@ export function ProviderPlayground() {
       {notice && <Alert severity="success">{notice}</Alert>}
       <SurfaceSection
         title="同步源调试"
-        description="按番号在线测试同步源的原始响应、解析结果、合并预览与诊断信息；测试不会写入影片数据库。"
+        titleExtra={<HelpTip heading="调试边界说明" title="仅用于按番号在线排查原始响应、解析结果与字段合并预览，不会写入或修改影片数据库。" />}
+        description="按番号在线测试同步源的原始响应与合并预览。"
         action={
           <Stack direction="row" spacing={1}>
             {expanded && (
@@ -113,7 +115,7 @@ export function ProviderPlayground() {
             )}
             <Button
               size="small"
-              variant={expanded ? 'outlined' : 'contained'}
+              variant="outlined"
               endIcon={expanded ? <ExpandLessRoundedIcon /> : <ExpandMoreRoundedIcon />}
               onClick={() => setExpanded(current => !current)}
             >

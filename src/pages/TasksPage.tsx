@@ -519,7 +519,9 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovi
   const completedWithErrors = ['CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Blocked'].includes(task.status)
   const failedTask = task.status === 'Failed'
   const terminalCompletion = complete || completedWithErrors
-  const progress = terminalCompletion || task.status === 'PreviewReady' ? 100 : Math.max(0, Math.min(100, task.progress))
+  const isActive = activeStates.includes(task.status)
+  const rawProgress = terminalCompletion || task.status === 'PreviewReady' ? 100 : Math.max(0, Math.min(100, task.progress))
+  const progress = isActive ? Math.min(99, Math.floor(rawProgress)) : rawProgress
   const completedItems = terminalCompletion ? Math.max(task.completedItems, task.totalItems) : task.completedItems
   const Icon = complete ? CheckCircleRoundedIcon : completedWithErrors || failedTask ? ErrorRoundedIcon : HourglassTopRoundedIcon
   const controllableTypes = ['Scan', 'Sync', 'Screenshot', 'GIF', 'Organizer', 'DeleteMetadata', 'DeleteMedia', 'OrphanResourceScan', 'DeleteResources', 'ActorProfileComplete', 'ImageCacheRebuild']
@@ -554,8 +556,8 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovi
       </Box>
       <Box sx={{ mt: 0.45, minWidth: 0 }}>
         {task.currentMovieId
-          ? <Typography component="button" type="button" onClick={() => onOpenMovie(task.currentMovieId!)} noWrap title={labelForTaskName(task)} sx={{ appearance: 'none', border: 0, bgcolor: 'transparent', p: 0, m: 0, font: 'inherit', fontSize: '0.78rem', color: 'primary.main', cursor: 'pointer', maxWidth: '100%', textAlign: 'left', display: 'block' }}>{labelForTaskName(task)}</Typography>
-          : <Typography noWrap title={labelForTaskName(task)} sx={{ fontSize: '0.78rem' }}>{labelForTaskName(task)}</Typography>}
+          ? <Typography component="button" type="button" onClick={() => onOpenMovie(task.currentMovieId!)} noWrap title={labelForTaskSubject(task)} sx={{ appearance: 'none', border: 0, bgcolor: 'transparent', p: 0, m: 0, font: 'inherit', fontSize: '0.78rem', color: 'primary.main', cursor: 'pointer', maxWidth: '100%', textAlign: 'left', display: 'block' }}>{labelForTaskSubject(task)}</Typography>
+          : <Typography noWrap title={labelForTaskSubject(task)} sx={{ fontSize: '0.78rem' }}>{labelForTaskSubject(task)}</Typography>}
         <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: '0.68rem' }}>
           {labelForProvider(task)}{task.retryCount ? ` · 重试 ${task.retryCount}` : ''} · {formatDate(task.createdAt)}
         </Typography>
@@ -584,7 +586,7 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovi
     <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', minWidth: 0 }}><Icon color={complete ? 'success' : completedWithErrors ? 'warning' : failedTask ? 'error' : 'primary'}/><Typography noWrap title={labelForType(task.type)} sx={{ fontWeight: 750 }}>{labelForType(task.type)}</Typography></Box>
     <Box sx={{ display: 'flex', alignItems: 'center', minWidth: 0 }}><TaskStatusBadge status={task.status}/></Box>
     <Box sx={{ minWidth: 0 }}>
-      {task.currentMovieId ? <Typography component="button" type="button" onClick={() => onOpenMovie(task.currentMovieId!)} noWrap title={labelForTaskName(task)} sx={{ appearance: 'none', border: 0, bgcolor: 'transparent', p: 0, m: 0, font: 'inherit', color: 'primary.main', cursor: 'pointer', maxWidth: '100%', textAlign: 'left', display: 'block', '&:hover': { textDecoration: 'underline' } }}>{labelForTaskName(task)}</Typography> : <Typography noWrap title={labelForTaskName(task)}>{labelForTaskName(task)}</Typography>}
+      {task.currentMovieId ? <Typography component="button" type="button" onClick={() => onOpenMovie(task.currentMovieId!)} noWrap title={labelForTaskSubject(task)} sx={{ appearance: 'none', border: 0, bgcolor: 'transparent', p: 0, m: 0, font: 'inherit', color: 'primary.main', cursor: 'pointer', maxWidth: '100%', textAlign: 'left', display: 'block', '&:hover': { textDecoration: 'underline' } }}>{labelForTaskSubject(task)}</Typography> : <Typography noWrap title={labelForTaskSubject(task)}>{labelForTaskSubject(task)}</Typography>}
       <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>{labelForProvider(task)}{task.retryCount ? ` · 重试 ${task.retryCount}` : ''}</Typography>
     </Box>
     <Box sx={{ minWidth: 0, pl: 1.5, borderLeft: 1, borderColor: 'divider', display: 'flex', alignItems: 'center' }}>
@@ -657,6 +659,19 @@ function labelForTaskName(task: TaskItem) {
   const raw = task.name?.trim() ?? ''
   if (!raw || raw === task.type || taskNames[raw]) return labelForType(task.type)
   return raw
+}
+
+function labelForTaskSubject(task: TaskItem) {
+  const name = labelForTaskName(task)
+  if (task.currentMovieId || name !== labelForType(task.type)) return name
+  if (task.type === 'VisualDuplicateScan') {
+    if (task.stage === 'extracting') return '视频指纹提取'
+    if (task.stage === 'clustering') return '相似度聚类比对'
+    if (task.status === 'Completed' || task.stage === 'completed') return '全库视觉指纹扫描'
+    return '后台视觉查重'
+  }
+  if (task.type === 'VisualDuplicateVerify') return '多文件画面复核'
+  return name
 }
 
 function labelForProvider(task: TaskItem) {

@@ -9,6 +9,7 @@ public sealed record TagCategoryDeleteCommand(bool Confirm = false);
 public sealed record TagCategoryDto(long Id, string Name, int SortOrder, bool IsSystem, IReadOnlyList<TagOptionDto> Tags);
 public sealed record TagOptionDto(long Id, string Name, long MovieCount, bool IsRating, long CategoryId);
 public sealed record TagCategoryAssignmentCommand(long CategoryId);
+public sealed record TagCategoryTagsOrderCommand(IReadOnlyList<long> TagIds);
 public sealed record TagMergeCommand(IReadOnlyList<long> SourceTagIds, string TargetName, long CategoryId);
 public sealed record TagMergeMutationResult(bool Changed, long AuditId, string Message, long TargetId, long MovieCount);
 
@@ -286,9 +287,43 @@ public sealed class TagCatalogService(string databasePath)
                 list.Add(new(id, name, reader.GetInt64(3), RatingNames.Contains(name, StringComparer.Ordinal), categoryId));
             }
         }
-        return categories.Select(category => new TagCategoryDto(category.Id, category.Name, category.Sort, category.System,
-            tags[category.Id].OrderBy(tag => tag.IsRating ? Array.IndexOf(RatingNames, tag.Name) : 99)
-                .ThenByDescending(tag => tag.MovieCount).ThenBy(tag => tag.Name, StringComparer.Ordinal).ToArray())).ToArray();
+        Dictionary<string, long[]> customTagOrder = await ReadCustomTagOrderAsync(connection);
+        return categories.Select(category =>
+        {
+            customTagOrder.TryGetValue(category.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), out long[]? orderedIds);
+            Dictionary<long, int>? orderLookup = null;
+            if (!category.System && orderedIds is { Length: > 0 })
+            {
+                orderLookup = new Dictionary<long, int>(orderedIds.Length);
+                for (int i = 0; i < orderedIds.Length; i++)
+                    orderLookup.TryAdd(orderedIds[i], i);
+            }
+            return new TagCategoryDto(category.Id, category.Name, category.Sort, category.System,
+                tags[category.Id].OrderBy(tag => tag.IsRating ? Array.IndexOf(RatingNames, tag.Name) : 99)
+                    .ThenBy(tag => orderLookup is not null && orderLookup.TryGetValue(tag.Id, out int idx) ? idx : int.MaxValue)
+                    .ThenByDescending(tag => tag.MovieCount)
+                    .ThenBy(tag => tag.Name, StringComparer.Ordinal)
+                    .ToArray());
+        }).ToArray();
+    }
+
+    private const string CustomTagOrderSettingKey = "tagCatalog.customTagOrder";
+
+    private static async Task<Dictionary<string, long[]>> ReadCustomTagOrderAsync(SqliteConnection connection, System.Data.Common.DbTransaction? tx = null)
+    {
+        if (!await SqlitePriority.TableExistsAsync(connection, "AppSettings", transaction: (SqliteTransaction?)tx))
+            return [];
+        string json = await ScalarStringAsync(connection, tx, "SELECT COALESCE(ValueJson,'') FROM AppSettings WHERE Key=$key", ("$key", CustomTagOrderSettingKey));
+        if (string.IsNullOrWhiteSpace(json))
+            return [];
+        try
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, long[]>>(json) ?? [];
+        }
+        catch
+        {
+            return [];
+        }
     }
 
     public async Task<(long Id, MutationResult Result)> CreateCategoryAsync(TagCategoryCommand input)
@@ -347,6 +382,37 @@ public sealed class TagCatalogService(string databasePath)
         ids.Remove(id); target = Math.Min(target, ids.Count); ids.Insert(target, id);
         for (int index = 0; index < ids.Count; index++) await ExecuteAsync(connection, tx, "UPDATE TagCategories SET SortOrder=$sort,UpdatedAt=$at WHERE Id=$id", ("$sort", baseSort + index), ("$at", Now()), ("$id", ids[index]));
         await tx.CommitAsync(); return new(current != target, 0, current == target ? "分类顺序未改变。" : "分类顺序已更新。");
+    }
+
+    public async Task<MutationResult> ReorderCategoryTagsAsync(long categoryId, TagCategoryTagsOrderCommand input)
+    {
+        await using var connection = await OpenAsync(); await using var tx = await connection.BeginTransactionAsync();
+        if (await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM TagCategories WHERE Id=$id", ("$id", categoryId)) == 0) throw new KeyNotFoundException("分类不存在。");
+        long system = await ScalarAsync(connection, tx, "SELECT IsSystem FROM TagCategories WHERE Id=$id", ("$id", categoryId));
+        if (system == 1) throw new InvalidOperationException("评分分类标签顺序不能修改。");
+        var validIds = new HashSet<long>();
+        await using (var command = connection.CreateCommand())
+        {
+            command.Transaction = (SqliteTransaction)tx;
+            command.CommandText = "SELECT Id FROM Tags WHERE CategoryId=$category";
+            command.Parameters.AddWithValue("$category", categoryId);
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync()) validIds.Add(reader.GetInt64(0));
+        }
+        long[] cleanIds = (input.TagIds ?? []).Distinct().Where(tagId => tagId > 0 && validIds.Contains(tagId)).ToArray();
+        if (await SqlitePriority.TableExistsAsync(connection, "AppSettings", transaction: (SqliteTransaction)tx))
+        {
+            Dictionary<string, long[]> map = await ReadCustomTagOrderAsync(connection, tx);
+            string key = categoryId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (cleanIds.Length > 0) map[key] = cleanIds;
+            else map.Remove(key);
+            string serialized = System.Text.Json.JsonSerializer.Serialize(map);
+            await ExecuteAsync(connection, tx,
+                "INSERT INTO AppSettings(Key,ValueJson,ValueType,UpdatedAt) VALUES($key,$val,'json',$at) ON CONFLICT(Key) DO UPDATE SET ValueJson=excluded.ValueJson,UpdatedAt=excluded.UpdatedAt",
+                ("$key", CustomTagOrderSettingKey), ("$val", serialized), ("$at", Now()));
+        }
+        await tx.CommitAsync();
+        return new(true, 0, "标签顺序已更新。");
     }
 
     public async Task<MutationResult> DeleteCategoryAsync(long id, TagCategoryDeleteCommand input)

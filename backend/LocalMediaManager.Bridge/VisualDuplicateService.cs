@@ -1451,6 +1451,7 @@ public sealed class VisualDuplicateService(
             var extractionTargets = new List<DbMovieRow>();
             int cacheHits = 0;
             int processed = 0;
+            int preMissing = 0;
 
             foreach (DbMovieRow row in rows)
             {
@@ -1459,6 +1460,7 @@ public sealed class VisualDuplicateService(
                 if (!fi.Exists)
                 {
                     processed++;
+                    preMissing++;
                     continue;
                 }
                 if (cache.TryGetValue(row.MediaFileId, out DenseVideoFingerprint? cached)
@@ -1478,11 +1480,14 @@ public sealed class VisualDuplicateService(
                 }
             }
 
+            string startSummary = $"扫描准备就绪：候选 {rows.Count} 个视频（缓存命中 {cacheHits}，待提取 {extractionTargets.Count}{(preMissing > 0 ? $"，缺失跳过 {preMissing}" : "")}）。";
             UpdateStatus(s => s with { Processed = processed, CachedHits = cacheHits });
-            await TryUpdateVisualTaskProgressAsync(taskId, "extracting", rows.Count, processed, null);
+            await TryUpdateVisualTaskProgressAsync(taskId, "extracting", rows.Count, processed, startSummary);
+            await TryAppendVisualTaskLogAsync(taskId, "Info", startSummary);
 
             int newlyExtracted = 0;
             int failed = 0;
+            int missingDuringExtract = 0;
             int extractedInRun = 0;
             var extractSw = Stopwatch.StartNew();
             string? ffprobePath = ResolveSiblingFfprobePath(ffmpegPath);
@@ -1494,13 +1499,36 @@ public sealed class VisualDuplicateService(
                 {
                     await SqlitePriority.WaitForCpuBackgroundTurnAsync(ct);
                     var fi = new FileInfo(row.FilePath);
-                    if (!fi.Exists) return;
+                    if (!fi.Exists)
+                    {
+                        bool writeMissingProgress = false;
+                        int missingDone = 0;
+                        string? missingSummary = null;
+                        lock (cacheLock)
+                        {
+                            processed++;
+                            missingDuringExtract++;
+                            long nowTick = Environment.TickCount64;
+                            if (nowTick - lastTaskProgressAt >= 2000)
+                            {
+                                lastTaskProgressAt = nowTick;
+                                writeMissingProgress = true;
+                                missingDone = processed;
+                                missingSummary = $"提取指纹中：已完成 {processed}/{rows.Count}（缓存命中 {cacheHits}，新提取 {newlyExtracted}，失败 {failed}）";
+                            }
+                            UpdateStatus(s => s with { Processed = processed });
+                        }
+                        if (writeMissingProgress)
+                            await TryUpdateVisualTaskProgressAsync(taskId, "extracting", rows.Count, missingDone, missingSummary);
+                        return;
+                    }
                     DenseVideoFingerprint? extracted = await ExtractDenseFingerprintAsync(
                         ffmpegPath, ffprobePath, row, fi, mode, requestedTier, ct);
 
                     Dictionary<long, DenseVideoFingerprint>? checkpointSnapshot = null;
                     bool shouldWriteTaskProgress = false;
                     int taskDone = 0;
+                    string? progressSummary = null;
                     lock (cacheLock)
                     {
                         processed++;
@@ -1530,6 +1558,7 @@ public sealed class VisualDuplicateService(
                             lastTaskProgressAt = nowTick;
                             shouldWriteTaskProgress = true;
                             taskDone = processed;
+                            progressSummary = $"提取指纹中：已完成 {processed}/{rows.Count}（缓存命中 {cacheHits}，新提取 {newlyExtracted}，失败 {failed}）";
                         }
 
                         double elapsedSec = Math.Max(0.25d, extractSw.Elapsed.TotalSeconds);
@@ -1549,11 +1578,13 @@ public sealed class VisualDuplicateService(
                     if (checkpointSnapshot is not null && !string.IsNullOrEmpty(binIndexPath))
                         SaveDenseIndex(cacheDir, binIndexPath, checkpointSnapshot);
                     if (shouldWriteTaskProgress)
-                        await TryUpdateVisualTaskProgressAsync(taskId, "extracting", rows.Count, taskDone, null);
+                        await TryUpdateVisualTaskProgressAsync(taskId, "extracting", rows.Count, taskDone, progressSummary);
                 });
 
+            string clusteringSummary = $"指纹阶段完成（缓存命中 {cacheHits}，新提取 {newlyExtracted}，失败 {failed}{(missingDuringExtract > 0 ? $"，缺失跳过 {missingDuringExtract}" : "")}），正在聚类比对 {candidates.Count} 组指纹…";
             UpdateStatus(s => s with { Phase = "clustering", EstimatedRemainingSeconds = 0 });
-            await TryUpdateVisualTaskProgressAsync(taskId, "clustering", rows.Count, processed, null);
+            await TryUpdateVisualTaskProgressAsync(taskId, "clustering", rows.Count, processed, clusteringSummary);
+            await TryAppendVisualTaskLogAsync(taskId, "Info", clusteringSummary);
 
             if (scope == "all" && libraryId is null && rows.Count > 0)
             {
@@ -1583,16 +1614,19 @@ public sealed class VisualDuplicateService(
                 Groups = groups,
             });
             string summary = $"扫描完成：共 {rows.Count} 部，命中缓存 {cacheHits}，新提取 {newlyExtracted}，发现 {groups.Count} 组视觉相似影片。";
+            await TryAppendVisualTaskLogAsync(taskId, "Info", summary);
             await TryFinalizeVisualTaskAsync(taskId, "Completed", "completed", rows.Count, processed, summary, null);
         }
         catch (OperationCanceledException)
         {
             UpdateStatus(s => s with { State = "Cancelled", Phase = "idle", EstimatedRemainingSeconds = null, Error = "视觉查重扫描已取消（已保存当前缓存进度）。" });
+            await TryAppendVisualTaskLogAsync(taskId, "Warning", "视觉查重扫描已取消（已保存当前缓存进度）。");
             await TryFinalizeVisualTaskAsync(taskId, "Cancelled", "Cancelled", 0, 0, "视觉查重扫描已取消（已保存当前缓存进度）。", "视觉查重扫描已取消（已保存当前缓存进度）。");
         }
         catch (Exception error)
         {
             UpdateStatus(s => s with { State = "Failed", Phase = "idle", EstimatedRemainingSeconds = null, Error = error.Message });
+            await TryAppendVisualTaskLogAsync(taskId, "Error", $"视觉查重扫描失败：{error.Message}");
             await TryFinalizeVisualTaskAsync(taskId, "Failed", "Failed", 0, 0, error.Message, error.Message);
         }
         finally
@@ -1659,6 +1693,7 @@ public sealed class VisualDuplicateService(
 
             if (toExtract.Count > 0)
             {
+                await TryAppendVisualTaskLogAsync(verifyTaskId, "Info", $"视觉复核准备就绪：缓存命中 {cachedHits} 个文件，待提取 {toExtract.Count} 个文件。");
                 int conc = DefaultConcurrency();
                 await Parallel.ForEachAsync(
                     toExtract,
@@ -1679,6 +1714,10 @@ public sealed class VisualDuplicateService(
                     });
                 if (newlyExtracted > 0)
                     SaveDenseIndex(cacheDir, binIndexPath, cache);
+            }
+            else
+            {
+                await TryAppendVisualTaskLogAsync(verifyTaskId, "Info", $"视觉复核全部命中缓存（{cachedHits} 个文件），直接开始画面比对。");
             }
 
         var movieDtos = new List<MultiFileVisualVerifyMovieDto>(movieIds.Length);
@@ -1786,17 +1825,20 @@ public sealed class VisualDuplicateService(
             movieDtos.Add(new(movieId, verdict, label, summary, maxSim, matchedFrames, estOffset, pairs));
         }
 
-        await TryFinalizeVisualTaskAsync(verifyTaskId, "Completed", "completed", movieDtos.Count, movieDtos.Count,
-            $"视觉复核完成：共 {movieDtos.Count} 部（命中缓存 {cachedHits}，新提取 {newlyExtracted}）。", null);
+        string verifySummary = $"视觉复核完成：共 {movieDtos.Count} 部（命中缓存 {cachedHits}，新提取 {newlyExtracted}）。";
+        await TryAppendVisualTaskLogAsync(verifyTaskId, "Info", verifySummary);
+        await TryFinalizeVisualTaskAsync(verifyTaskId, "Completed", "completed", movieDtos.Count, movieDtos.Count, verifySummary, null);
         return new(true, movieDtos.Count, newlyExtracted, cachedHits, movieDtos);
         }
         catch (OperationCanceledException)
         {
+            await TryAppendVisualTaskLogAsync(verifyTaskId, "Warning", "多文件视觉复核已取消。");
             await TryFinalizeVisualTaskAsync(verifyTaskId, "Cancelled", "Cancelled", movieIds.Length, 0, "多文件视觉复核已取消。", "多文件视觉复核已取消。");
             throw;
         }
         catch (Exception error)
         {
+            await TryAppendVisualTaskLogAsync(verifyTaskId, "Error", $"多文件视觉复核失败：{error.Message}");
             await TryFinalizeVisualTaskAsync(verifyTaskId, "Failed", "Failed", movieIds.Length, 0, error.Message, error.Message);
             throw;
         }
@@ -1841,7 +1883,7 @@ public sealed class VisualDuplicateService(
             bool hasStage = await ColumnExistsAsync(connection, "Tasks", "Stage", CancellationToken.None);
             bool hasSummary = await ColumnExistsAsync(connection, "Tasks", "ResultSummary", CancellationToken.None);
             bool hasUpdated = await ColumnExistsAsync(connection, "Tasks", "UpdatedAt", CancellationToken.None);
-            double progress = total > 0 ? Math.Round(Math.Clamp(done * 100d / total, 0d, 100d), 1) : 0d;
+            double progress = total > 0 ? Math.Round(Math.Clamp(done * 100d / total, 0d, 99d), 1) : 0d;
             var sets = new List<string> { "Progress=$progress", "TotalItems=$total", "CompletedItems=$done" };
             if (hasStage) sets.Add("Stage=$stage");
             if (hasSummary && summary is not null) sets.Add("ResultSummary=$summary");
@@ -1894,6 +1936,27 @@ public sealed class VisualDuplicateService(
         catch
         {
             // Non-fatal: final status update must not fail scan completion.
+        }
+    }
+
+    private async Task TryAppendVisualTaskLogAsync(long? taskId, string level, string message)
+    {
+        if (taskId is not > 0 || !File.Exists(databasePath)) return;
+        try
+        {
+            await using SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, CancellationToken.None);
+            if (!await TableExistsAsync(connection, "TaskLogs", CancellationToken.None)) return;
+            await using SqliteCommand cmd = connection.CreateCommand();
+            cmd.CommandText = "INSERT INTO TaskLogs(TaskId,Level,Message,CreatedAt) VALUES($task,$level,$message,$at)";
+            cmd.Parameters.AddWithValue("$task", taskId.Value);
+            cmd.Parameters.AddWithValue("$level", level);
+            cmd.Parameters.AddWithValue("$message", message);
+            cmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+            await cmd.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+        catch
+        {
+            // Non-fatal: log append must not abort scan.
         }
     }
 

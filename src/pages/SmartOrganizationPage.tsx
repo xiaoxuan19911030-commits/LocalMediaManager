@@ -657,7 +657,7 @@ export default function SmartOrganizationPage() {
           {category === 'orphans' ? (
             <Suspense fallback={embeddedFallback}><OrphanResourcePanel /></Suspense>
           ) : category === 'duplicates' ? (
-            <Suspense fallback={embeddedFallback}><DuplicateOrganizerView embedded onCountsChange={setDuplicateCountsOverride} /></Suspense>
+            <Suspense fallback={embeddedFallback}><DuplicateOrganizerView embedded initialMultiFileCount={data?.duplicateBreakdown?.multiFileGroups} onCountsChange={setDuplicateCountsOverride} /></Suspense>
           ) : (
             <IssueTable
               category={category ?? 'metadata'}

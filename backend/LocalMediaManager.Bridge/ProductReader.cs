@@ -171,7 +171,8 @@ public sealed record MultiFileDuplicateResultsDto(
     long NormalPartGroups,
     long TotalExtraFiles,
     long EstimatedReclaimBytes,
-    IReadOnlyList<MultiFileDuplicateGroupDto> Groups);
+    IReadOnlyList<MultiFileDuplicateGroupDto> Groups,
+    long ActionableGroups = 0);
 
 public static class ProductReader
 {
@@ -3176,6 +3177,7 @@ public static class ProductReader
         long crossEditionGroups = allGroups.LongCount(g => g.Bucket == "cross_edition");
         long suspectPartGroups = allGroups.LongCount(g => g.HasSuspectPart);
         long normalPartGroups = allGroups.LongCount(g => g.Bucket == "normal_parts");
+        long actionableGroups = allGroups.LongCount(g => g.Bucket != "normal_parts" || g.HasSuspectPart);
 
         IEnumerable<MultiFileDuplicateGroupDto> filtered = normalizedBucket switch {
             "same_edition_dup" => allGroups.Where(g => g.Bucket == "same_edition_dup"),
@@ -3207,7 +3209,8 @@ public static class ProductReader
             NormalPartGroups: normalPartGroups,
             TotalExtraFiles: extraFiles,
             EstimatedReclaimBytes: reclaimBytes,
-            Groups: resultGroups);
+            Groups: resultGroups,
+            ActionableGroups: actionableGroups);
     }
 
     private static bool AreMultiFilesLikelySameCluster(
