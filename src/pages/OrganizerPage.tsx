@@ -1,5 +1,4 @@
 import CheckCircleRoundedIcon from '@mui/icons-material/CheckCircleRounded'
-import CleaningServicesRoundedIcon from '@mui/icons-material/CleaningServicesRounded'
 import CompareRoundedIcon from '@mui/icons-material/CompareRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
