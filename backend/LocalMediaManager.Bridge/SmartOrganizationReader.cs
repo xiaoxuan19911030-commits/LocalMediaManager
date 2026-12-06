@@ -7,9 +7,11 @@ public sealed record SmartOrganizationCategoryDto(string Key, string Label, long
 public sealed record SmartOrganizationIssueDto(string Category, string Severity, string Title, string Detail, long? MovieId, long? TaskId,
     string? MovieCode = null, string? MovieTitle = null, IReadOnlyList<string>? MissingFields = null, bool? HasSource = null);
 public sealed record SmartImageRepairBreakdownDto(long MissingPoster, long MissingFanart, long NoNumber, long WithNumber, long MissingLocalCover = 0);
+public sealed record SmartDuplicateBreakdownDto(long RuleGroups, long MultiFileGroups, long VisualGroups = 0);
 public sealed record SmartOrganizationReportDto(IReadOnlyList<SmartOrganizationCategoryDto> Categories, IReadOnlyList<SmartOrganizationIssueDto> Issues,
     SmartImageRepairBreakdownDto? ImageRepairBreakdown = null,
-    IReadOnlyList<SmartOrganizationIssueDto>? IgnoredMetadataIssues = null);
+    IReadOnlyList<SmartOrganizationIssueDto>? IgnoredMetadataIssues = null,
+    SmartDuplicateBreakdownDto? DuplicateBreakdown = null);
 
 public static class SmartOrganizationReader
 {
@@ -124,7 +126,7 @@ public static class SmartOrganizationReader
 
         // Duplicate analysis opens its own short-lived read connection and performs
         // batch filesystem probes; run it after closing the outer SQLite snapshot.
-        await AddDuplicatesAsync(databasePath, groups, movieIndex);
+        SmartDuplicateBreakdownDto duplicateBreakdown = await AddDuplicatesAsync(databasePath, groups, movieIndex);
 
         // Batch-check all unique image and NFO paths outside SQLite (one readdir per unique directory).
         var uniquePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -262,14 +264,26 @@ public static class SmartOrganizationReader
         }
 
         SmartImageRepairBreakdownDto imageRepairBreakdown = new(missingPoster, missingFanart, noNumber, withNumber, missingLocalCover);
+        long totalDuplicateGroups = duplicateBreakdown.RuleGroups + duplicateBreakdown.MultiFileGroups + duplicateBreakdown.VisualGroups;
         var categories = new[] {
-            Category("duplicates", "重复影片", groups),
+            new SmartOrganizationCategoryDto("duplicates", "重复影片", totalDuplicateGroups),
             Category("missing-media", "缺失文件", groups),
             Category("metadata", "资料不完整", groups),
             Category("images", "图片异常", groups),
             Category("tasks", "失败任务", groups),
         };
-        return new(categories, groups.Values.SelectMany(value => value).ToList(), imageRepairBreakdown, ignoredMetadataIssues);
+        return new(categories, groups.Values.SelectMany(value => value).ToList(), imageRepairBreakdown, ignoredMetadataIssues, duplicateBreakdown);
+    }
+
+    public static SmartOrganizationReportDto WithVisualDuplicates(SmartOrganizationReportDto report, int visualGroupCount)
+    {
+        long visual = Math.Max(0, visualGroupCount);
+        SmartDuplicateBreakdownDto breakdown = (report.DuplicateBreakdown ?? new(0, 0, 0)) with { VisualGroups = visual };
+        long total = breakdown.RuleGroups + breakdown.MultiFileGroups + breakdown.VisualGroups;
+        SmartOrganizationCategoryDto[] updatedCategories = report.Categories
+            .Select(c => c.Key == "duplicates" ? c with { Count = total } : c)
+            .ToArray();
+        return report with { Categories = updatedCategories, DuplicateBreakdown = breakdown };
     }
 
     private static async Task<List<(long Id, string Code, string Title, bool HasSource, Dictionary<string, bool> DbFlags, bool IsStandard, bool IsLocalOrFolder)>> ReadMoviesForAnalysisAsync(
@@ -363,12 +377,20 @@ public static class SmartOrganizationReader
     private static SmartOrganizationCategoryDto Category(string key, string label, IReadOnlyDictionary<string, List<SmartOrganizationIssueDto>> groups) =>
         new(key, label, groups.TryGetValue(key, out var items) ? items.Count : 0);
 
-    private static async Task AddDuplicatesAsync(string databasePath, IDictionary<string, List<SmartOrganizationIssueDto>> groups, Dictionary<(string Category, long MovieId), int> movieIndex)
+    private static async Task<SmartDuplicateBreakdownDto> AddDuplicatesAsync(string databasePath, IDictionary<string, List<SmartOrganizationIssueDto>> groups, Dictionary<(string Category, long MovieId), int> movieIndex)
     {
         // Use the same eligibility and grouping rules as the duplicate handling page.
-        DuplicateResultsDto report = await ProductReader.ReadDuplicateResultsAsync(databasePath, "all", 100);
+        DuplicateResultsDto report = await ProductReader.ReadDuplicateResultsAsync(databasePath, "all", 5000);
         foreach (var movie in report.Groups.SelectMany(group => group.Items).GroupBy(item => item.MovieId))
             Add(groups, movieIndex, new("duplicates", "warning", "发现重复影片", "符合重复影片处理页的番号、路径或 hash 规则。", movie.Key, null));
+        long multiFileGroups = 0;
+        try {
+            MultiFileDuplicateResultsDto multi = await ProductReader.ReadMultiFileDuplicatesAsync(databasePath, "all", "quality", 5000);
+            multiFileGroups = multi.Groups.Count;
+        } catch {
+            // Pre-migration or lightweight schema without multi-file columns.
+        }
+        return new(report.Groups.Count, multiFileGroups, 0);
     }
     private static async Task AddMissingMediaAsync(SqliteConnection connection, IDictionary<string, List<SmartOrganizationIssueDto>> groups, Dictionary<(string Category, long MovieId), int> movieIndex)
     {

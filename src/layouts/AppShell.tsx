@@ -22,6 +22,7 @@ import { confirmExitIfTasksRunning, runAutoBackupIfDue } from '@/services/deskto
 import { preloadRoute } from '@/app/router'
 import { copyTextToClipboard } from '@/utils/clipboard'
 import { ensureVisiblePathMappings } from '@/services/visiblePath'
+import { GlobalToastHost } from '@/services/toast'
 
 const defaultPlaybackSettings: PlaybackSettings = { playerPath: '', useSystemDefault: true, rememberPosition: true, rememberSize: true, defaultMode: 'floating', seekForwardSeconds: 30, seekBackwardSeconds: 5, rememberProgress: true, playbackRate: 1, autoPlayNext: false, rememberVolume: true, defaultMuted: false, volume: 1, windowX: 0, windowY: 0, windowWidth: 960, windowHeight: 540 }
 function clampPlayerRect(rect: PlayerWindowRect) { const minWidth=Math.min(360,Math.max(240,window.innerWidth-16));const minHeight=Math.min(240,Math.max(180,window.innerHeight-16));const width=Math.min(Math.max(rect.width,minWidth),Math.max(minWidth,window.innerWidth-16));const height=Math.min(Math.max(rect.height,minHeight),Math.max(minHeight,window.innerHeight-16));return {x:Math.min(Math.max(8,rect.x),Math.max(8,window.innerWidth-width-8)),y:Math.min(Math.max(8,rect.y),Math.max(8,window.innerHeight-height-8)),width,height} }
@@ -445,6 +446,7 @@ export default function AppShell(){
     <Box component="main" sx={isMobile
       ? {flex:1,minHeight:0,overflowY:'auto',overflowX:'hidden',WebkitOverflowScrolling:'touch',pl:'max(8px, env(safe-area-inset-left))',pr:'max(8px, env(safe-area-inset-right))',pt:isMobileLandscape?'calc(6px + env(safe-area-inset-top))':'calc(8px + env(safe-area-inset-top))',pb:isMobileLandscape?'calc(48px + env(safe-area-inset-bottom))':'calc(58px + env(safe-area-inset-bottom))',minWidth:0,bgcolor:pathname.startsWith('/settings')?'background.paper':undefined}
       : {overflowY:'auto',scrollbarGutter:'stable',p:{xs:1.75,lg:2.25,xl:3},minWidth:0,bgcolor:pathname.startsWith('/settings')?'background.paper':undefined,backgroundImage:(theme)=>pathname.startsWith('/settings')?'none':(theme.palette.mode==='dark'?'radial-gradient(ellipse 80% 45% at 50% -10%, rgba(46,134,255,.07), transparent)':'radial-gradient(ellipse 80% 45% at 50% -10%, rgba(0,122,255,.045), transparent)')}}>
+      <GlobalToastHost/>
       {bridgeOnline===false&&<Alert severity="error" sx={{mb:2}}>服务已停止响应。请稍后重试；未完成的持久任务会在下次连接后恢复为可重试状态。</Alert>}
       <Box key={pathname} className="lmm-motion-page" sx={{minWidth:0,animation:'lmmPageEnter .16s ease-out','@media (prefers-reduced-motion: reduce)':{animation:'none'}}}>
         <Outlet/>

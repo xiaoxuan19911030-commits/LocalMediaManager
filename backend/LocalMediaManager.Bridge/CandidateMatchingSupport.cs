@@ -78,19 +78,19 @@ public static partial class CandidateNumberSuggester
     };
 
     private static readonly Regex DomainPrefixRegex = new(
-        @"(?i)(?:https?://)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|xyz|vip|top|cc|me|tv|cn|jp|tw|hk|io|co|la|pw|gg|to|sx|info|site|app|club|pro|one|live|fun|icu|win|bid|stream|online|space|store|tech|wiki|work|moe)(?:[/@_\-\s.]+|(?=$))",
+        @"(?i)(?:https?://)?(?:www\.)?[a-z0-9-]{1,40}(?:\.[a-z0-9-]{1,40}){0,5}\.(?:com|net|org|xyz|vip|top|cc|me|tv|cn|jp|tw|hk|io|co|la|pw|gg|to|sx|info|site|app|club|pro|one|live|fun|icu|win|bid|stream|online|space|store|tech|wiki|work|moe)(?:[/@_\-\s.]+|(?=$))",
         RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromSeconds(2));
 
     private static readonly Regex FilenameTokenRegex = new(
         @"(?i)(?<![A-Z0-9])(?:FC2[\s._-]*(?:PPV[\s._-]*)?\d{5,9}|FC[\s._-]*(?:PPV[\s._-]*)?\d{6,8}|(?:\d{2,4})?[A-Z]{2,10}[-_. ]+\d{2,7}|(?:\d{2,4})?[A-Z]{2,10}\d{3,6})(?![A-Z0-9])",
         RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromSeconds(2));
 
     private static readonly Regex PrefixCodeRegex = new(
         @"^(?<prefix>[A-Z]{2,6})-(?<digits>\d{2,7})$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromSeconds(2));
 
     public static IReadOnlyList<SuggestedCodeDto> Suggest(string? currentCode, string? queryCode, string? originalFileName)
     {

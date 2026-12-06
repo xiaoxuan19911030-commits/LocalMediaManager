@@ -17,7 +17,7 @@ import TaskAltRoundedIcon from '@mui/icons-material/TaskAltRounded'
 import TuneRoundedIcon from '@mui/icons-material/TuneRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
-import { Alert, Box, Button, Chip, CircularProgress, Collapse, IconButton, LinearProgress, Paper, Snackbar, Stack, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Chip, CircularProgress, Collapse, IconButton, LinearProgress, Paper, Stack, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { MediaCard } from '@/components/MediaCard'
@@ -29,6 +29,7 @@ import { isWebClient } from '@/services/clientPlatform'
 import { playMovie } from '@/services/desktopPlayback'
 import { prefetchMovieImageTickets } from '@/services/imageResources'
 import { authorizeAndSelectFnosFolder } from '@/services/pathPicker'
+import { showToast } from '@/services/toast'
 import type { OrphanResourceSummary, DashboardPending, DashboardSummary, MediaItem, SmartOrganizationReport } from '@/types/media'
 import type { RuntimeStorageInfo } from '@/types/settings'
 
@@ -116,7 +117,7 @@ export default function HomePage() {
   const [dashboard, setDashboard] = useState<DashboardSummary>()
   const [organization, setOrganization] = useState<SmartOrganizationReport>()
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
+  const setNotice = useCallback((msg: string) => { if (msg) showToast({ message: msg, severity: 'info' }) }, [])
   const [refreshing, setRefreshing] = useState(false)
   const [recommendationsLoading, setRecommendationsLoading] = useState(false)
   const [rulesDialogOpen, setRulesDialogOpen] = useState(false)
@@ -655,7 +656,7 @@ export default function HomePage() {
                 <Box onClick={() => navigate('/media?health=unscraped')} sx={{ cursor: 'pointer' }}><StatCard dense label="未同步" value={dashboardView.unscrapedCount} icon={<SyncRoundedIcon fontSize="small"/>} tone="error.main"/></Box>
                 <Box onClick={() => navigate('/smart-organization?category=duplicates')} sx={{ cursor: 'pointer' }}><StatCard dense label="重复影片" value={organizationCount('duplicates')} icon={<ContentCopyRoundedIcon fontSize="small"/>} tone="warning.main"/></Box>
                 <Box onClick={() => navigate('/tasks?status=attention')} sx={{ cursor: 'pointer' }}><StatCard dense label="失败任务" value={organizationCount('tasks')} icon={<SyncRoundedIcon fontSize="small"/>} tone="error.main"/></Box>
-                <Box onClick={() => navigate('/smart-organization?category=orphans')} sx={{ cursor: 'pointer' }}><StatCard dense label="孤立资源" value={!orphans || orphans.status === 'Never' ? '待扫描' : orphans.confirmed} icon={<WarningAmberRoundedIcon fontSize="small"/>} tone="warning.main"/></Box>
+                <Box onClick={() => navigate('/smart-organization?category=orphans')} sx={{ cursor: 'pointer' }}><StatCard dense label="孤立资源" value={!orphans || orphans.status === 'Never' ? '待扫描' : (orphans.confirmed + orphans.possible + orphans.unknown)} icon={<WarningAmberRoundedIcon fontSize="small"/>} tone="warning.main"/></Box>
                 <Box onClick={() => navigate('/smart-organization?category=missing-media')} sx={{ cursor: 'pointer' }}><StatCard dense label="缺失文件" value={organizationCount('missing-media')} icon={<FolderOffRoundedIcon fontSize="small"/>} tone="warning.main"/></Box>
                 <Box onClick={() => navigate('/smart-organization?category=metadata')} sx={{ cursor: 'pointer' }}><StatCard dense label="资料不完整" value={organizationCount('metadata')} icon={<DescriptionRoundedIcon fontSize="small"/>} tone="warning.main"/></Box>
                 <Box onClick={() => navigate('/smart-organization?category=images')} sx={{ cursor: 'pointer' }}><StatCard dense label="图片异常" value={organizationCount('images')} icon={<BrokenImageRoundedIcon fontSize="small"/>} tone="warning.main"/></Box>
@@ -664,7 +665,6 @@ export default function HomePage() {
           </Collapse>
         </Paper>
       </Stack>}
-      <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
       {metadataRulesDialog}
     </Box>
   }
@@ -735,7 +735,7 @@ export default function HomePage() {
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', sm: 'repeat(3,minmax(0,1fr))' }, gap: 1.25 }}>
           <Box onClick={() => navigate('/smart-organization?category=duplicates')} sx={{ cursor: 'pointer' }}><StatCard label="重复影片" value={organizationCount('duplicates')} icon={<ContentCopyRoundedIcon/>} tone="warning.main"/></Box>
           <Box onClick={() => navigate('/tasks?status=attention')} sx={{ cursor: 'pointer' }}><StatCard label="失败任务" value={organizationCount('tasks')} icon={<SyncRoundedIcon/>} tone="error.main"/></Box>
-          <Box onClick={() => navigate('/smart-organization?category=orphans')} sx={{ cursor: 'pointer' }}><StatCard label={`孤立资源${orphans?.stale && orphans.status !== 'Never' ? ' · 需更新' : ''}`} value={!orphans || orphans.status === 'Never' ? '待扫描' : orphans.confirmed} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
+          <Box onClick={() => navigate('/smart-organization?category=orphans')} sx={{ cursor: 'pointer' }}><StatCard label={`孤立资源${orphans?.stale && orphans.status !== 'Never' ? ' · 需更新' : ''}`} value={!orphans || orphans.status === 'Never' ? '待扫描' : (orphans.confirmed + orphans.possible + orphans.unknown)} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
         </Box>
       </SurfaceSection></Box>
       <Box sx={{ gridArea: 'data', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection title="数据问题处理" description="与数据问题处理页保持一致，点击卡片可直接查看对应问题。">
@@ -753,7 +753,6 @@ export default function HomePage() {
         {recommendationWall}
       </SurfaceSection>
     </Stack>}
-    <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
     {metadataRulesDialog}
   </Box>
 }

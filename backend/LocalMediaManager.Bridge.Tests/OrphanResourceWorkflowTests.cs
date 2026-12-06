@@ -626,6 +626,56 @@ public sealed partial class SafeDeleteWorkflowTests
         Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM DeleteProtectedPaths WHERE ProtectionKey='prot-stale-9201'"));
     }
 
+    [Fact]
+    public async Task ActionableFilterReturnsConfirmedPossibleAndUnknownExcludingReferenced()
+    {
+        string mediaStorage = Path.Combine(root, "ActionableStorage");
+        Directory.CreateDirectory(mediaStorage);
+        string confirmedFile = Path.Combine(mediaStorage, "MOVIE-950", "MOVIE-950-poster-generated-20261202000001.jpg");
+        string possibleFile = Path.Combine(mediaStorage, "mystery-orphan.jpg");
+        string sharedRef = Path.Combine(mediaStorage, "KEEP-REF.nfo");
+        WriteOrphanTestJpeg(confirmedFile);
+        WriteOrphanTestJpeg(possibleFile);
+        await File.WriteAllTextAsync(sharedRef, "<movie/>");
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var db = await Open())
+        {
+            await Execute(db, """
+                UPDATE Movies SET Code='KEEP-REF', NfoPath=$ref WHERE Id=1;
+                INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,Path,PathKey,UpdatedAt)
+                VALUES(9501,NULL,'NFO',$ref,$ref,$at),
+                      (9502,999,'Preview','/data/MediaStorage/Previews/missing-9502.jpg','/data/MediaStorage/Previews/missing-9502.jpg',$at);
+                """, ("$ref", sharedRef), ("$at", at));
+        }
+
+        using var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), permanentFiles: new OutOfRootBoundaryFiles(), orphanImageRoot: mediaStorage);
+        await service.StartAsync(default);
+        try
+        {
+            var scan = await service.StartOrphanScanAsync();
+            Assert.Equal("Completed", await AwaitDelete(scan.TaskId));
+
+            var actionable = await service.OrphanPageAsync(null, "actionable", 100, 0);
+            Assert.Contains(actionable.Items, i => i.Path == confirmedFile && i.Classification == "Confirmed");
+            Assert.Contains(actionable.Items, i => i.Path == possibleFile && i.Classification == "Possible");
+            Assert.Contains(actionable.Items, i => i.Id == 9502 && i.Classification == "Unknown");
+            Assert.DoesNotContain(actionable.Items, i => i.Path == sharedRef || i.Classification == "Referenced");
+
+            OrphanCleanPreview preview = await service.PreviewOrphanCleanAsync(new([], AllMatching: true, IncludeAllActionable: true));
+            Assert.Contains(preview.Items, i => i.Path == confirmedFile);
+            Assert.Contains(preview.Items, i => i.Path == possibleFile);
+            Assert.DoesNotContain(preview.Items, i => i.Path == sharedRef);
+
+            SafeDeleteLaunchResult exec = await service.ExecuteOrphanCleanAsync(new(preview.ConfirmationToken, preview.Items.Count));
+            Assert.Equal("Completed", await AwaitDelete(exec.TaskId));
+            Assert.False(File.Exists(confirmedFile));
+            Assert.False(File.Exists(possibleFile));
+            Assert.True(File.Exists(sharedRef));
+        }
+        finally { await service.StopAsync(default); }
+    }
+
     private static void WriteOrphanTestJpeg(string path)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);

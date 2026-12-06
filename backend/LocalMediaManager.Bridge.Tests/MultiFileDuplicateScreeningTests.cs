@@ -225,6 +225,44 @@ public sealed class MultiFileDuplicateScreeningTests : IAsyncLifetime
         Assert.False(shortPart.AutoSelectForDelete);
     }
 
+    [Fact]
+    public async Task ImplicitPartOneNullAndPartTwoWithDifferentDurationsIsNotFlagged()
+    {
+        string f1 = Path.Combine(MediaRoot, "FC2-PPV-1837748.mp4");
+        string f2 = Path.Combine(MediaRoot, "FC2-PPV-1837748_2.mp4");
+        string f82a = Path.Combine(MediaRoot, "FC2-PPV-1837750.mp4");
+        string f82b = Path.Combine(MediaRoot, "FC2-PPV-1837750-1.mp4");
+        string f82c = Path.Combine(MediaRoot, "FC2-PPV-1837750-2.mp4");
+        foreach (string p in new[] { f1, f2, f82a, f82b, f82c })
+            await File.WriteAllBytesAsync(p, new byte[128]);
+
+        string now = "2026-12-02T00:00:00Z";
+        await using (var db = new SqliteConnection($"Data Source={Database}")) {
+            await db.OpenAsync();
+            await ExecAsync(db, """
+                INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,LibraryType,IsFolder,CreatedAt,UpdatedAt)
+                VALUES(1,'Main',1,0,'Standard',0,$now,$now);
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt)
+                VALUES(80,'FC2-PPV-1837748','Implicit Part 1 & 2',2600,1,'complete','Test',$now,$now),
+                      (81,'FC2-PPV-1837749','Near Duplicate Duration',2400,1,'complete','Test',$now,$now),
+                      (82,'FC2-PPV-1837750','Explicit Part 1 Conflict',2600,1,'complete','Test',$now,$now);
+                INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,ResolutionWidth,ResolutionHeight,DurationSeconds,MediaType,SourceType,IsPrimary,PartIndex,Edition,ExistsState,CreatedAt,UpdatedAt)
+                VALUES(801,80,1,$f1,$f1,'FC2-PPV-1837748.mp4','.mp4',500,1920,1080,1500,'Video','Local',1,NULL,'无码','Present',$now,$now),
+                      (802,80,1,$f2,$f2,'FC2-PPV-1837748_2.mp4','.mp4',400,1920,1080,1100,'Video','Local',0,2,'无码','Present',$now,$now),
+                      (811,81,1,$f1,$f1,'FC2-PPV-1837749.mp4','.mp4',500,1920,1080,2400,'Video','Local',1,NULL,'无码','Present',$now,$now),
+                      (812,81,1,$f2,$f2,'FC2-PPV-1837749_2.mp4','.mp4',400,1920,1080,2398,'Video','Local',0,2,'无码','Present',$now,$now),
+                      (821,82,1,$f82a,$f82a,'FC2-PPV-1837750.mp4','.mp4',500,1920,1080,1500,'Video','Local',1,NULL,'无码','Present',$now,$now),
+                      (822,82,1,$f82b,$f82b,'FC2-PPV-1837750-1.mp4','.mp4',400,1920,1080,1100,'Video','Local',0,1,'无码','Present',$now,$now),
+                      (823,82,1,$f82c,$f82c,'FC2-PPV-1837750-2.mp4','.mp4',400,1920,1080,900,'Video','Local',0,2,'无码','Present',$now,$now);
+                """, ("$now", now), ("$f1", f1), ("$f2", f2), ("$f82a", f82a), ("$f82b", f82b), ("$f82c", f82c));
+        }
+
+        MultiFileDuplicateResultsDto res = await ProductReader.ReadMultiFileDuplicatesAsync(Database, bucket: "all");
+        Assert.DoesNotContain(res.Groups, g => g.MovieId == 80);
+        Assert.Contains(res.Groups, g => g.MovieId == 81);
+        Assert.Contains(res.Groups, g => g.MovieId == 82);
+    }
+
     private static async Task ExecAsync(SqliteConnection db, string sql, params (string Name, object? Value)[] parameters)
     {
         await using var cmd = db.CreateCommand();

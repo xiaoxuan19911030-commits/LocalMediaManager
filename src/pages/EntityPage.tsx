@@ -2,17 +2,20 @@ import AddRoundedIcon from '@mui/icons-material/AddRounded'
 import CleaningServicesRoundedIcon from '@mui/icons-material/CleaningServicesRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
+import DragIndicatorRoundedIcon from '@mui/icons-material/DragIndicatorRounded'
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
 import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
 import HandymanRoundedIcon from '@mui/icons-material/HandymanRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
+import MergeTypeRoundedIcon from '@mui/icons-material/MergeTypeRounded'
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SettingsSuggestRoundedIcon from '@mui/icons-material/SettingsSuggestRounded'
 import StarBorderRoundedIcon from '@mui/icons-material/StarBorderRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
-import { Alert, Box, Button, Card, CardActionArea, CardActions, CardContent, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, FormControlLabel, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Alert, Box, Button, Card, CardActionArea, CardActions, CardContent, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
+import { alpha, useTheme } from '@mui/material/styles'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
 import { AutoTagBackfillDialog } from '@/components/AutoTagBackfillDialog'
@@ -22,8 +25,9 @@ import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { FloatingPagination } from '@/components/workspace/FloatingPagination'
 import { WorkspacePage, refreshAction, type WorkspaceAction } from '@/components/workspace/Workspace'
 import { useAdaptiveGridPageSize } from '@/components/workspace/useAdaptiveGridPageSize'
-import { bridge } from '@/services/bridge'
+import { bridge, invalidateBridgeCache } from '@/services/bridge'
 import { prefetchActorImageTickets, actorAvatarUrl } from '@/services/imageResources'
+import { showToast } from '@/services/toast'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
 import type { ActorRepairPreview, EmptyActorCleanPreview, EntityCard, FavoriteEntityType, MediaLibrary, TagCategory } from '@/types/media'
@@ -46,6 +50,690 @@ const pageMeta: Record<EntityPageType, { title: string; description: string; sea
   series: { title: '系列', description: '按作品数量或名称浏览系列及其关联影片。', searchPlaceholder: '搜索系列', mediaParam: 'seriesId', mediaNameParam: 'seriesName', noun: '系列' },
   studios: { title: '厂商', description: '按作品数量或名称浏览厂商及其关联影片。', searchPlaceholder: '搜索厂商', mediaParam: 'studioId', mediaNameParam: 'studioName', noun: '厂商' },
 }
+
+export interface CustomTagsBoardHandle {
+  openCreate: () => void
+  openCreateForCategory: (categoryId: number) => void
+  openSuffixBackfill: () => void
+  toggleMergeMode: () => void
+  refresh: () => void
+}
+
+export interface CustomTagsBoardProps {
+  query?: string
+  sort?: string
+  libraryId?: number
+  libraryName?: string
+  onTotalChange?: (total: number) => void
+  onBusyChange?: (state: { suffixBackfilling: boolean; mergeMode: boolean; selectedCount: number }) => void
+}
+
+export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoardProps>(function CustomTagsBoard(
+  { query = '', sort = 'count', libraryId = 0, libraryName = '', onTotalChange, onBusyChange },
+  ref,
+) {
+  const theme = useTheme()
+  const navigate = useNavigate()
+  const [tagCategories, setTagCategories] = useState<TagCategory[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [mergeMode, setMergeMode] = useState(false)
+  const [batchTagIds, setBatchTagIds] = useState<number[]>([])
+  const [editItem, setEditItem] = useState<EntityCard | null>(null)
+  const [editName, setEditName] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [tagCategoryId, setTagCategoryId] = useState<number | '' | 'new'>('')
+  const [categoryName, setCategoryName] = useState('')
+  const [categoryEditId, setCategoryEditId] = useState<number>()
+  const [mergeTagIds, setMergeTagIds] = useState<number[]>([])
+  const [mergeName, setMergeName] = useState('')
+  const [mergeCategoryId, setMergeCategoryId] = useState<number | ''>('')
+  const [mergeDialogOpen, setMergeDialogOpen] = useState(false)
+  const [dragCategoryId, setDragCategoryId] = useState<number>()
+  const [dragTagId, setDragTagId] = useState<number>()
+  const [dragOverCategoryId, setDragOverCategoryId] = useState<number>()
+  const [deletePreview, setDeletePreview] = useState<{ item: EntityCard; token: string; count: number } | null>(null)
+  const [deleteFeedback, setDeleteFeedback] = useState<{ title: string; message: string; canRefreshPreview?: boolean } | null>(null)
+  const [deletePending, setDeletePending] = useState(false)
+  const deletePendingRef = useRef(false)
+  const [suffixBackfilling, setSuffixBackfilling] = useState(false)
+  const [autoTagPromptOpen, setAutoTagPromptOpen] = useState(false)
+  const loadSeqRef = useRef(0)
+
+  const load = useCallback((bypassCache = false) => {
+    const seq = ++loadSeqRef.current
+    if (bypassCache) invalidateBridgeCache('/api/tags/groups')
+    setLoading(true)
+    setError('')
+    bridge.tagGroups()
+      .then((groups) => {
+        if (seq === loadSeqRef.current) setTagCategories(groups)
+      })
+      .catch((reason: Error) => {
+        if (seq === loadSeqRef.current) setError(reason.message)
+      })
+      .finally(() => {
+        if (seq === loadSeqRef.current) setLoading(false)
+      })
+  }, [])
+
+  useEffect(() => { load(false) }, [load])
+
+  const visibleCategories = useMemo(
+    () => tagCategories.filter(category => !category.isSystem),
+    [tagCategories],
+  )
+
+  const normalizedQuery = query.trim().toLocaleLowerCase()
+  const filteredTotal = useMemo(
+    () => visibleCategories
+      .flatMap(category => category.tags)
+      .filter(tag => !normalizedQuery || tag.name.toLocaleLowerCase().includes(normalizedQuery))
+      .length,
+    [normalizedQuery, visibleCategories],
+  )
+
+  useEffect(() => {
+    onTotalChange?.(filteredTotal)
+  }, [filteredTotal, onTotalChange])
+
+  useEffect(() => {
+    onBusyChange?.({ suffixBackfilling, mergeMode, selectedCount: batchTagIds.length })
+  }, [batchTagIds.length, mergeMode, onBusyChange, suffixBackfilling])
+
+  const sortTags = useCallback((tags: TagCategory['tags']) => {
+    const copied = [...tags]
+    copied.sort((a, b) => {
+      if (sort === 'count-asc') return a.movieCount - b.movieCount || a.name.localeCompare(b.name, 'zh-Hans-CN')
+      if (sort === 'name') return a.name.localeCompare(b.name, 'zh-Hans-CN')
+      if (sort === 'name-desc') return b.name.localeCompare(a.name, 'zh-Hans-CN')
+      return b.movieCount - a.movieCount || a.name.localeCompare(b.name, 'zh-Hans-CN')
+    })
+    return copied
+  }, [sort])
+
+  const openTagMovies = (tag: { id: number; name: string }) => {
+    const target = new URLSearchParams({
+      customTagId: String(tag.id),
+      customTagName: readable(tag.name),
+    })
+    if (libraryId > 0) {
+      target.set('libraryId', String(libraryId))
+      if (libraryName) target.set('libraryName', libraryName)
+    }
+    navigate(`/media?${target.toString()}`)
+  }
+
+  const startCreate = useCallback((defaultCategoryId?: number) => {
+    setCreating(true)
+    setEditItem({ id: 0, name: '', movieCount: 0 })
+    setEditName('')
+    setTagCategoryId(defaultCategoryId ?? visibleCategories[0]?.id ?? '')
+  }, [visibleCategories])
+
+  const openMergeDialogForSelection = useCallback(() => {
+    if (batchTagIds.length < 2) return
+    setMergeTagIds(batchTagIds)
+    const firstTagName = visibleCategories.flatMap(c => c.tags).find(t => t.id === batchTagIds[0])?.name ?? ''
+    setMergeName(firstTagName)
+    setMergeCategoryId(visibleCategories[0]?.id ?? '')
+    setMergeDialogOpen(true)
+  }, [batchTagIds, visibleCategories])
+
+  const toggleMergeMode = useCallback(() => {
+    if (mergeMode) {
+      if (batchTagIds.length >= 2) {
+        openMergeDialogForSelection()
+        return
+      }
+      setMergeMode(false)
+      setBatchTagIds([])
+      return
+    }
+    setMergeMode(true)
+    setBatchTagIds([])
+  }, [batchTagIds.length, mergeMode, openMergeDialogForSelection])
+
+  useImperativeHandle(ref, () => ({
+    openCreate: () => startCreate(),
+    openCreateForCategory: (categoryId: number) => startCreate(categoryId),
+    openSuffixBackfill: () => setAutoTagPromptOpen(true),
+    toggleMergeMode,
+    refresh: () => load(true),
+  }), [load, startCreate, toggleMergeMode])
+
+  const startEditTag = (item: EntityCard) => {
+    setCreating(false)
+    setEditItem(item)
+    setEditName(readable(item.name))
+  }
+
+  const saveEdit = () => {
+    const value = editName.trim()
+    if (!value) return
+    if (creating && tagCategoryId === 'new') {
+      bridge.createTagCategory(value).then((result) => {
+        invalidateBridgeCache('/api/tags/groups')
+        showToast({ message: result.message, severity: 'success' })
+        setTagCategories(categories => [...categories, { id: Number(result.id), name: value, sortOrder: Math.max(-1, ...categories.map(category => category.sortOrder)) + 1, isSystem: false, tags: [] }])
+        setEditItem(null); setCreating(false); setTagCategoryId('')
+      }).catch((reason: Error) => showToast({ message: reason.message, severity: 'error' }))
+      return
+    }
+    const action = creating
+      ? bridge.createTag({ name: value, categoryId: tagCategoryId === '' || tagCategoryId === 'new' ? undefined : tagCategoryId })
+      : bridge.updateTag(editItem!.id, { name: value })
+    action.then((result) => {
+      invalidateBridgeCache('/api/tags/groups')
+      showToast({ message: result.message, severity: 'success' })
+      setEditItem(null); setCreating(false)
+      if (creating && tagCategoryId !== 'new' && tagCategoryId !== '' && 'id' in result) {
+        setTagCategories(categories => categories.map(category => category.id === tagCategoryId
+          ? { ...category, tags: [...category.tags, { id: Number(result.id), name: value, movieCount: 0, isRating: false, categoryId: tagCategoryId }] }
+          : category))
+      } else if (!creating) {
+        setTagCategories(categories => categories.map(category => ({
+          ...category,
+          tags: category.tags.map(tag => tag.id === editItem?.id ? { ...tag, name: value } : tag),
+        })))
+      } else {
+        load(true)
+      }
+    }).catch((reason: Error) => showToast({ message: reason.message, severity: 'error' }))
+  }
+
+  const saveCategory = () => {
+    const value = categoryName.trim()
+    if (!value) return
+    const action = categoryEditId ? bridge.updateTagCategory(categoryEditId, value) : bridge.createTagCategory(value)
+    action.then((result) => {
+      invalidateBridgeCache('/api/tags/groups')
+      showToast({ message: result.message, severity: 'success' })
+      if (categoryEditId) {
+        setTagCategories(categories => categories.map(category => category.id === categoryEditId ? { ...category, name: value } : category))
+      } else if ('id' in result) {
+        setTagCategories(categories => [...categories, { id: Number(result.id), name: value, sortOrder: Math.max(-1, ...categories.map(category => category.sortOrder)) + 1, isSystem: false, tags: [] }])
+      }
+      setCategoryName(''); setCategoryEditId(undefined)
+    }).catch((reason: Error) => showToast({ message: reason.message, severity: 'error' }))
+  }
+
+  const mergeTags = () => {
+    if (mergeTagIds.length < 2 || !mergeName.trim() || mergeCategoryId === '') return
+    bridge.mergeTags(mergeTagIds, mergeName.trim(), mergeCategoryId).then((result) => {
+      invalidateBridgeCache('/api/tags/groups')
+      showToast({ message: result.message, severity: 'success' })
+      setMergeTagIds([])
+      setBatchTagIds([])
+      setMergeMode(false)
+      setMergeName('')
+      setMergeDialogOpen(false)
+      setTagCategories(categories => {
+        const targetCategory = categories.find(category => category.id === mergeCategoryId)
+        if (!targetCategory) return categories
+        const targetTag = targetCategory.tags.find(tag => tag.id === result.targetId)
+        const replacement = { id: result.targetId, name: mergeName.trim(), movieCount: result.movieCount, isRating: false, categoryId: mergeCategoryId }
+        return categories.map(category => ({
+          ...category,
+          tags: category.tags
+            .filter(tag => !mergeTagIds.includes(tag.id) && tag.id !== result.targetId)
+            .concat(category.id === mergeCategoryId ? [targetTag ? { ...targetTag, name: mergeName.trim(), movieCount: result.movieCount } : replacement] : []),
+        }))
+      })
+    }).catch((reason: Error) => showToast({ message: reason.message, severity: 'error' }))
+  }
+
+  const reorderCategory = (categoryId: number) => {
+    const currentIndex = visibleCategories.findIndex(category => category.id === categoryId)
+    const targetIndex = visibleCategories.findIndex(category => category.id === dragOverCategoryId)
+    if (currentIndex < 0 || targetIndex < 0 || currentIndex === targetIndex) return
+    bridge.reorderTagCategory(categoryId, targetIndex)
+      .then((result) => {
+        invalidateBridgeCache('/api/tags/groups')
+        showToast({ message: result.message, severity: 'success' })
+        const next = [...visibleCategories]
+        const [moved] = next.splice(currentIndex, 1)
+        next.splice(targetIndex, 0, moved)
+        setTagCategories(categories => {
+          const system = categories.filter(category => category.isSystem)
+          return [...system, ...next.map((category, index) => ({ ...category, sortOrder: index + 1 }))]
+        })
+      })
+      .catch((reason: Error) => showToast({ message: reason.message, severity: 'error' }))
+  }
+
+  const moveTagToCategory = (tagId: number, categoryId: number) => {
+    const sourceCategory = tagCategories.find(category => category.tags.some(tag => tag.id === tagId))
+    if (!sourceCategory || sourceCategory.id === categoryId) return
+    bridge.moveTag(tagId, categoryId)
+      .then((result) => {
+        invalidateBridgeCache('/api/tags/groups')
+        showToast({ message: result.message, severity: 'success' })
+        setDragTagId(undefined); setDragOverCategoryId(undefined)
+        setTagCategories(categories => categories.map(category => category.id === categoryId
+          ? {
+              ...category,
+              tags: [
+                ...category.tags,
+                ...categories.flatMap(item => item.tags).filter(tag => tag.id === tagId).map(tag => ({ ...tag, categoryId })),
+              ],
+            }
+          : { ...category, tags: category.tags.filter(tag => tag.id !== tagId) }))
+      })
+      .catch((reason: Error) => {
+        showToast({ message: reason.message, severity: 'error' })
+        setDragTagId(undefined); setDragOverCategoryId(undefined)
+      })
+  }
+
+  const requestDelete = (item: EntityCard) => {
+    setDeleteFeedback(null)
+    bridge.previewDeleteTag(item.id)
+      .then((preview) => setDeletePreview({ item, token: preview.confirmationToken, count: preview.affectedMovies }))
+      .catch((reason: Error) => setDeleteFeedback({ title: '无法删除标签', message: reason.message }))
+  }
+
+  const confirmDelete = () => {
+    if (!deletePreview || deletePendingRef.current) return
+    const target = deletePreview
+    deletePendingRef.current = true
+    setDeletePending(true)
+    bridge.deleteTag(target.item.id, target.token)
+      .then((result) => {
+        invalidateBridgeCache('/api/tags/groups')
+        showToast({
+          message: result.message,
+          severity: 'success',
+          actionLabel: result.auditId ? '撤销' : undefined,
+          onAction: result.auditId ? () => {
+            void bridge.rollbackOperation(result.auditId!).then((r) => {
+              showToast({ message: r.message, severity: 'info' })
+              load(true)
+            }).catch((e: Error) => showToast({ message: e.message, severity: 'error' }))
+          } : undefined,
+        })
+        setBatchTagIds(ids => ids.filter(id => id !== target.item.id))
+        setTagCategories(categories => categories.map(category => ({
+          ...category,
+          tags: category.tags.filter(tag => tag.id !== target.item.id),
+        })))
+        setDeletePreview(null); setDeleteFeedback(null)
+      })
+      .catch((reason: Error) => {
+        const tokenExpired = reason.message.includes('确认令牌无效或已过期')
+        setDeleteFeedback({
+          title: '无法删除标签',
+          message: tokenExpired ? '删除确认已失效或过期。标签尚未删除，请重新获取删除预览后再确认。' : reason.message,
+          canRefreshPreview: tokenExpired,
+        })
+      })
+      .finally(() => { deletePendingRef.current = false; setDeletePending(false) })
+  }
+
+  const refreshDeletePreview = () => {
+    if (!deletePreview || deletePendingRef.current) return
+    const item = deletePreview.item
+    deletePendingRef.current = true
+    setDeletePending(true)
+    setDeleteFeedback(null)
+    bridge.previewDeleteTag(item.id)
+      .then((preview) => setDeletePreview({ item, token: preview.confirmationToken, count: preview.affectedMovies }))
+      .catch((reason: Error) => setDeleteFeedback({ title: '无法重新获取删除预览', message: reason.message, canRefreshPreview: true }))
+      .finally(() => { deletePendingRef.current = false; setDeletePending(false) })
+  }
+
+  const viewRelatedMovies = () => {
+    if (!deletePreview) return
+    const target = new URLSearchParams({ customTagId: String(deletePreview.item.id), customTagName: readable(deletePreview.item.name) })
+    setDeletePreview(null)
+    navigate(`/media?${target.toString()}`)
+  }
+
+  const backfillSuffixTags = () => {
+    if (suffixBackfilling) return
+    setSuffixBackfilling(true)
+    bridge.backfillFilenameSuffixTags()
+      .then((result) => {
+        invalidateBridgeCache('/api/tags/groups')
+        setAutoTagPromptOpen(false)
+        showToast({ message: result.message, severity: 'success' })
+        load(true)
+      })
+      .catch((reason: Error) => {
+        setAutoTagPromptOpen(false)
+        showToast({ message: reason.message, severity: 'error' })
+      })
+      .finally(() => setSuffixBackfilling(false))
+  }
+
+  if (loading && tagCategories.length === 0) {
+    return <Box sx={{ minHeight: 240, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box>
+  }
+
+  if (error && tagCategories.length === 0) {
+    return <Alert severity="error">{error}</Alert>
+  }
+
+  return (
+    <>
+      {mergeMode && (
+        <Paper variant="outlined" sx={{ px: 1.5, py: 0.9, mb: 1.5, borderRadius: 2, borderColor: 'primary.main', bgcolor: alpha(theme.palette.primary.main, 0.05) }}>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
+            <Typography variant="body2" sx={{ fontWeight: 700 }}>
+              合并模式：点选 2 个及以上标签卡片后合并（已选 {batchTagIds.length} 个）
+            </Typography>
+            <Stack direction="row" spacing={0.75}>
+              <Button size="small" variant="contained" disabled={batchTagIds.length < 2} onClick={openMergeDialogForSelection}>
+                合并所选 ({batchTagIds.length})
+              </Button>
+              <Button size="small" variant="outlined" onClick={() => { setMergeMode(false); setBatchTagIds([]) }}>
+                退出合并
+              </Button>
+            </Stack>
+          </Stack>
+        </Paper>
+      )}
+
+      {visibleCategories.length === 0 ? (
+        <EmptyState title="暂无自定义标签分类" description="点击「新建标签」创建第一个分类与标签。"/>
+      ) : (
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'repeat(2, minmax(0, 1fr))' }, gap: 1.5, alignItems: 'stretch' }}>
+          {visibleCategories.map((category) => {
+            const matchedTags = category.tags.filter(tag => !normalizedQuery || tag.name.toLocaleLowerCase().includes(normalizedQuery))
+            const tags = sortTags(matchedTags)
+            const totalLinks = category.tags.reduce((sum, tag) => sum + tag.movieCount, 0)
+            const maxCount = Math.max(1, ...category.tags.map(tag => tag.movieCount))
+            const isDragTarget = dragOverCategoryId === category.id
+
+            return (
+              <Card
+                key={category.id}
+                variant="outlined"
+                onDragOver={(event) => {
+                  event.preventDefault()
+                  setDragOverCategoryId(current => current === category.id ? current : category.id)
+                }}
+                onDragLeave={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOverCategoryId(undefined)
+                }}
+                onDrop={(event) => {
+                  event.preventDefault()
+                  if (dragTagId) moveTagToCategory(dragTagId, category.id)
+                  else if (dragCategoryId) reorderCategory(dragCategoryId)
+                  setDragCategoryId(undefined)
+                  setDragOverCategoryId(undefined)
+                }}
+                sx={{
+                  height: '100%',
+                  minWidth: 0,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  borderRadius: 2.5,
+                  borderColor: isDragTarget ? 'primary.main' : 'divider',
+                  boxShadow: isDragTarget ? 2 : 0,
+                  transition: 'border-color .15s, box-shadow .15s',
+                  '& .cat-actions': { opacity: { xs: 1, md: 0 }, transition: 'opacity .15s' },
+                  '&:hover .cat-actions, &:focus-within .cat-actions': { opacity: 1 },
+                }}
+              >
+                <Box
+                  draggable={categoryEditId !== category.id}
+                  onDragStart={() => setDragCategoryId(category.id)}
+                  onDragEnd={() => { setDragCategoryId(undefined); setDragOverCategoryId(undefined) }}
+                  sx={{
+                    px: 1.75,
+                    py: 1.25,
+                    cursor: categoryEditId === category.id ? 'default' : 'grab',
+                    '&:active': { cursor: 'grabbing' },
+                  }}
+                >
+                  {categoryEditId === category.id ? (
+                    <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                      <TextField autoFocus size="small" value={categoryName} onChange={(event) => setCategoryName(event.target.value)} error={!categoryName.trim()} sx={{ flex: 1 }}/>
+                      <Button size="small" variant="contained" disabled={!categoryName.trim()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); saveCategory() }}>保存</Button>
+                      <Button size="small" onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); setCategoryEditId(undefined); setCategoryName('') }}>取消</Button>
+                    </Stack>
+                  ) : (
+                    <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                      <DragIndicatorRoundedIcon sx={{ fontSize: 16, color: 'text.disabled', flexShrink: 0 }}/>
+                      <Typography noWrap sx={{ fontWeight: 800, fontSize: '0.96rem', minWidth: 0 }} title={category.name}>
+                        {category.name}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary" noWrap sx={{ ml: 0.25 }}>
+                        {category.tags.length} 个标签 · {totalLinks} 次关联
+                      </Typography>
+                      <Box sx={{ flex: 1 }}/>
+                      <Stack className="cat-actions" direction="row" spacing={0.25} sx={{ flexShrink: 0 }}>
+                        <Tooltip title="在此分类下新建标签">
+                          <IconButton size="small" onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); startCreate(category.id) }}>
+                            <AddRoundedIcon sx={{ fontSize: 17 }}/>
+                          </IconButton>
+                        </Tooltip>
+                        <Tooltip title="重命名分类">
+                          <IconButton size="small" onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); setCategoryEditId(category.id); setCategoryName(category.name) }}>
+                            <EditRoundedIcon sx={{ fontSize: 15 }}/>
+                          </IconButton>
+                        </Tooltip>
+                        {category.tags.length === 0 && (
+                          <Tooltip title="删除空分类">
+                            <IconButton
+                              size="small"
+                              color="error"
+                              onMouseDown={(event) => event.stopPropagation()}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                bridge.deleteTagCategory(category.id)
+                                  .then((result) => {
+                                    invalidateBridgeCache('/api/tags/groups')
+                                    showToast({ message: result.message, severity: 'success' })
+                                    setTagCategories(categories => categories.filter(item => item.id !== category.id))
+                                  })
+                                  .catch((reason: Error) => showToast({ message: reason.message, severity: 'error' }))
+                              }}
+                            >
+                              <DeleteOutlineRoundedIcon sx={{ fontSize: 16 }}/>
+                            </IconButton>
+                          </Tooltip>
+                        )}
+                      </Stack>
+                    </Stack>
+                  )}
+                </Box>
+
+                <Divider/>
+
+                <Box sx={{ p: 1.35, flex: 1 }}>
+                  {tags.length === 0 ? (
+                    <Typography variant="body2" color="text.secondary" sx={{ py: 1.5, textAlign: 'center' }}>
+                      {normalizedQuery ? '此分类下没有匹配标签' : '暂无标签'}
+                    </Typography>
+                  ) : (
+                    <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(154px, 1fr))', gap: 1 }}>
+                      {tags.map((tag) => {
+                        const isSelected = mergeMode && batchTagIds.includes(tag.id)
+                        const isZero = tag.movieCount === 0
+                        const barRatio = tag.movieCount > 0 ? Math.max(4, Math.round((tag.movieCount / maxCount) * 100)) : 0
+                        return (
+                          <Box
+                            key={tag.id}
+                            draggable={!mergeMode}
+                            onDragStart={(event) => {
+                              event.stopPropagation()
+                              setDragTagId(tag.id)
+                            }}
+                            onDragEnd={() => {
+                              setDragTagId(undefined)
+                              setDragOverCategoryId(undefined)
+                            }}
+                            onClick={() => {
+                              if (mergeMode) {
+                                setBatchTagIds(current => current.includes(tag.id) ? current.filter(id => id !== tag.id) : [...current, tag.id])
+                                return
+                              }
+                              openTagMovies(tag)
+                            }}
+                            sx={{
+                              position: 'relative',
+                              borderRadius: 1.75,
+                              border: 1,
+                              borderColor: isSelected ? 'primary.main' : 'divider',
+                              bgcolor: isSelected ? alpha(theme.palette.primary.main, 0.08) : 'background.paper',
+                              px: 1.35,
+                              py: 1.15,
+                              cursor: 'pointer',
+                              userSelect: 'none',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 0.75,
+                              minWidth: 0,
+                              transition: 'border-color .15s, background-color .15s, transform .12s',
+                              '& .tag-card-actions': { opacity: { xs: 1, md: 0 }, transition: 'opacity .14s' },
+                              '&:hover': {
+                                borderColor: isSelected ? 'primary.main' : alpha(theme.palette.primary.main, 0.45),
+                                bgcolor: isSelected ? alpha(theme.palette.primary.main, 0.1) : 'action.hover',
+                              },
+                              '&:hover .tag-card-actions, &:focus-within .tag-card-actions': { opacity: 1 },
+                            }}
+                          >
+                            <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5, minWidth: 0 }}>
+                              <Typography
+                                noWrap
+                                title={readable(tag.name)}
+                                sx={{
+                                  flex: 1,
+                                  minWidth: 0,
+                                  fontWeight: 700,
+                                  fontSize: '0.88rem',
+                                  lineHeight: 1.3,
+                                  color: isZero ? 'text.secondary' : 'text.primary',
+                                }}
+                              >
+                                {readable(tag.name)}
+                              </Typography>
+                              {!mergeMode && (
+                                <Stack className="tag-card-actions" direction="row" spacing={0.15} sx={{ flexShrink: 0, mt: -0.35, mr: -0.5 }}>
+                                  <Tooltip title="编辑标签">
+                                    <IconButton
+                                      size="small"
+                                      sx={{ p: 0.25 }}
+                                      onMouseDown={(event) => event.stopPropagation()}
+                                      onClick={(event) => {
+                                        event.stopPropagation()
+                                        startEditTag({ id: tag.id, name: tag.name, movieCount: tag.movieCount })
+                                      }}
+                                    >
+                                      <EditRoundedIcon sx={{ fontSize: 14 }}/>
+                                    </IconButton>
+                                  </Tooltip>
+                                  <Tooltip title="删除标签">
+                                    <IconButton
+                                      size="small"
+                                      color="error"
+                                      sx={{ p: 0.25 }}
+                                      onMouseDown={(event) => event.stopPropagation()}
+                                      onClick={(event) => {
+                                        event.stopPropagation()
+                                        requestDelete({ id: tag.id, name: tag.name, movieCount: tag.movieCount })
+                                      }}
+                                    >
+                                      <DeleteOutlineRoundedIcon sx={{ fontSize: 14 }}/>
+                                    </IconButton>
+                                  </Tooltip>
+                                </Stack>
+                              )}
+                            </Box>
+                            <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.76rem', lineHeight: 1.2 }}>
+                              {tag.movieCount} 部影片
+                            </Typography>
+                            <Box sx={{ height: 3.5, width: '100%', borderRadius: 999, bgcolor: 'action.hover', overflow: 'hidden' }}>
+                              <Box
+                                sx={{
+                                  height: '100%',
+                                  width: `${barRatio}%`,
+                                  minWidth: tag.movieCount > 0 ? 4 : 0,
+                                  borderRadius: 999,
+                                  bgcolor: 'primary.main',
+                                  transition: 'width .2s ease',
+                                }}
+                              />
+                            </Box>
+                          </Box>
+                        )
+                      })}
+                    </Box>
+                  )}
+                </Box>
+              </Card>
+            )
+          })}
+        </Box>
+      )}
+
+      <Dialog open={mergeDialogOpen} onClose={() => setMergeDialogOpen(false)} fullWidth maxWidth="xs">
+        <DialogTitle>合并标签</DialogTitle>
+        <DialogContent dividers>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 0.75 }}>已选择 {mergeTagIds.length} 个标签</Typography>
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, mb: 1.5 }}>
+            {mergeTagIds.map(id => {
+              const tag = tagCategories.flatMap(category => category.tags).find(item => item.id === id)
+              return tag ? <Box key={tag.id} sx={{ px: 1, py: 0.4, border: 1, borderColor: 'divider', borderRadius: 1.5, bgcolor: 'action.hover' }}>{tag.name}</Box> : null
+            })}
+          </Box>
+          <TextField autoFocus fullWidth size="small" label="合并后的新名称" value={mergeName} onChange={(event) => setMergeName(event.target.value)} sx={{ mb: 1.5 }}/>
+          <TextField select fullWidth size="small" label="合并后所属分类" value={mergeCategoryId} onChange={(event) => setMergeCategoryId(Number(event.target.value))}>
+            {visibleCategories.map(category => <MenuItem key={category.id} value={category.id}>{category.name}</MenuItem>)}
+          </TextField>
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>将保留来源标签的全部影片关联，并自动去重。</Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setMergeDialogOpen(false)}>取消</Button>
+          <Button variant="contained" disabled={mergeTagIds.length < 2 || !mergeName.trim() || mergeCategoryId === ''} onClick={mergeTags}>保存</Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={Boolean(editItem)} onClose={() => { setEditItem(null); setCreating(false); setTagCategoryId('') }} fullWidth maxWidth="xs">
+        <DialogTitle>{creating ? (tagCategoryId === 'new' ? '新建主分类' : '新建标签') : '编辑标签'}</DialogTitle>
+        <DialogContent dividers>
+          <TextField autoFocus fullWidth margin="normal" label={creating && tagCategoryId === 'new' ? '主分类名称' : '名称'} placeholder={creating && tagCategoryId === 'new' ? '输入新的主分类名称' : undefined} value={editName} onChange={(event) => setEditName(event.target.value)} slotProps={{ htmlInput: { maxLength: 100 } }}/>
+          {creating && (
+            <TextField select fullWidth margin="normal" label="所属分类" value={tagCategoryId} onChange={(event) => setTagCategoryId(event.target.value === 'new' ? 'new' : Number(event.target.value))}>
+              {visibleCategories.map(category => <MenuItem key={category.id} value={category.id}>{category.name}</MenuItem>)}
+              <MenuItem value="new">＋ 新建主分类</MenuItem>
+            </TextField>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => { setEditItem(null); setCreating(false); setTagCategoryId('') }}>取消</Button>
+          <Button variant="contained" disabled={!editName.trim() || (creating && tagCategoryId === '')} onClick={saveEdit}>保存</Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={Boolean(deletePreview || deleteFeedback)} onClose={() => { if (deletePending) return; setDeletePreview(null); setDeleteFeedback(null) }} fullWidth maxWidth="xs">
+        <DialogTitle>{deleteFeedback?.title ?? (deletePreview && deletePreview.count > 0 ? '无法删除标签' : '确认删除标签')}</DialogTitle>
+        <DialogContent dividers>
+          <DialogContentText>{deletePending ? '正在处理，请稍候…' : deleteFeedback?.message ?? (deletePreview && deletePreview.count > 0 ? `标签“${deletePreview.item.name}”当前关联 ${deletePreview.count} 部影片，不能直接删除。请先处理这些影片的标签关联。` : `确定删除标签“${deletePreview?.item.name ?? ''}”吗？该标签目前没有关联影片。`)}</DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          {deleteFeedback ? (
+            <>
+              <Button disabled={deletePending} onClick={() => { setDeletePreview(null); setDeleteFeedback(null) }}>关闭</Button>
+              {deleteFeedback.canRefreshPreview && <Button variant="contained" disabled={deletePending || !deletePreview} onClick={refreshDeletePreview}>{deletePending ? '正在获取…' : '重新获取删除预览'}</Button>}
+            </>
+          ) : (
+            <>
+              <Button disabled={deletePending} onClick={() => setDeletePreview(null)}>取消</Button>
+              {deletePreview && deletePreview.count > 0
+                ? <Button variant="contained" disabled={deletePending} onClick={viewRelatedMovies}>查看关联影片</Button>
+                : <Button color="error" variant="contained" disabled={deletePending} onClick={confirmDelete}>{deletePending ? '删除中…' : '确认删除'}</Button>}
+            </>
+          )}
+        </DialogActions>
+      </Dialog>
+
+      <AutoTagBackfillDialog open={autoTagPromptOpen} running={suffixBackfilling} onClose={() => setAutoTagPromptOpen(false)} onConfirm={backfillSuffixTags}/>
+    </>
+  )
+})
 
 export default function EntityPage({ type }: { type: EntityPageType }) {
   const actorMode = type === 'actors'
@@ -80,20 +768,13 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const [entityCtxMenu, setEntityCtxMenu] = useState<{ mouseX: number; mouseY: number; item: EntityCard } | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   const [editItem, setEditItem] = useState<EntityCard | null>()
   const [editName, setEditName] = useState('')
-  const [creating, setCreating] = useState(false)
-  const [deletePreview, setDeletePreview] = useState<{ item: EntityCard; token: string; count: number } | null>(null)
-  const [deleteFeedback, setDeleteFeedback] = useState<{ title: string; message: string; canRefreshPreview?: boolean } | null>(null)
-  const [deletePending, setDeletePending] = useState(false)
-  const deletePendingRef = useRef(false)
   const [actorRepair, setActorRepair] = useState<ActorRepairPreview>()
   const [actorAlias, setActorAlias] = useState('')
   const [actorGender, setActorGender] = useState('')
   const [actorBirthDate, setActorBirthDate] = useState('')
   const [actorDescription, setActorDescription] = useState('')
-  const [undoAudit, setUndoAudit] = useState<number>()
   const [profileCompleting, setProfileCompleting] = useState(false)
   const [emptyCleanOpen, setEmptyCleanOpen] = useState(false)
   const [emptyCleanPreview, setEmptyCleanPreview] = useState<EmptyActorCleanPreview | null>(null)
@@ -105,42 +786,27 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const [emptyCleanExcludedIds, setEmptyCleanExcludedIds] = useState<number[]>([])
   const [emptyCleanFilter, setEmptyCleanFilter] = useState('')
   const [emptyCleanError, setEmptyCleanError] = useState('')
-  const [suffixBackfilling, setSuffixBackfilling] = useState(false)
-  const [autoTagPromptOpen, setAutoTagPromptOpen] = useState(false)
   const { isMobile } = useMobileLayout()
   const [mobileMoreAnchor, setMobileMoreAnchor] = useState<HTMLElement | null>(null)
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
-  const [tagCategories, setTagCategories] = useState<TagCategory[]>([])
-  const [batchTagIds, setBatchTagIds] = useState<number[]>([])
-  const [tagCategoryId, setTagCategoryId] = useState<number | '' | 'new'>('')
-  const [categoryName, setCategoryName] = useState('')
-  const [categoryEditId, setCategoryEditId] = useState<number>()
-  const [mergeTagIds, setMergeTagIds] = useState<number[]>([])
-  const [mergeName, setMergeName] = useState('')
-  const [mergeCategoryId, setMergeCategoryId] = useState<number | ''>('')
-  const [mergeDialogOpen, setMergeDialogOpen] = useState(false)
-  const [dragCategoryId, setDragCategoryId] = useState<number>()
-  const [dragTagId, setDragTagId] = useState<number>()
-  const [dragOverCategoryId, setDragOverCategoryId] = useState<number>()
+  const customTagsRef = useRef<CustomTagsBoardHandle>(null)
+  const [customTagState, setCustomTagState] = useState({ suffixBackfilling: false, mergeMode: false, selectedCount: 0 })
 
   const loadSeqRef = useRef(0)
   const load = useCallback(() => {
+    if (customTagMode) {
+      customTagsRef.current?.refresh()
+      return
+    }
     const seq = ++loadSeqRef.current
     setLoading(true)
     setError('')
-    if (customTagMode) {
-      bridge.tagGroups()
-        .then((groups) => { if (seq === loadSeqRef.current) setTagCategories(groups) })
-        .catch((reason: Error) => { if (seq === loadSeqRef.current) setError(reason.message) })
-        .finally(() => { if (seq === loadSeqRef.current) setLoading(false) })
-      return
-    }
     bridge.entities(type, query, sort, pageSize, (page - 1) * pageSize, actorMode && libraryId ? libraryId : undefined, actorMode && actorCategoryId ? actorCategoryId : undefined, Boolean(favoriteEntityType && favoriteOnly))
       .then((result) => { if (seq !== loadSeqRef.current) return; if (actorMode) void prefetchActorImageTickets(result.items.map(item => item.id)); setItems(result.items); setTotal(result.total) })
       .catch((reason: Error) => { if (seq === loadSeqRef.current) setError(reason.message) })
       .finally(() => { if (seq === loadSeqRef.current) setLoading(false) })
   }, [actorCategoryId, actorMode, customTagMode, favoriteEntityType, favoriteOnly, libraryId, page, pageSize, query, sort, type])
-  useEffect(load, [load])
+  useEffect(() => { if (!customTagMode) load() }, [customTagMode, load])
   useEffect(() => {
     if (customTagMode) return
     sessionStorage.setItem(browseStateKey, JSON.stringify({
@@ -167,12 +833,6 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
     if (!actorMode) return
     bridge.libraries().then(setLibraries).catch(() => undefined)
   }, [actorMode])
-  useEffect(() => {
-    if (!customTagMode) return
-    const q = query.trim().toLocaleLowerCase()
-    const count = tagCategories.filter(category => !category.isSystem).flatMap(category => category.tags).filter(tag => !q || tag.name.toLocaleLowerCase().includes(q)).length
-    setTotal(count)
-  }, [customTagMode, query, tagCategories])
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
   useEffect(() => { if (!loading && total > 0 && page > totalPages) setPage(totalPages) }, [loading, page, total, totalPages])
 
@@ -188,7 +848,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
     navigate(`/media?${target.toString()}`)
   }
   const clearSearch = () => { setInput(''); setQuery(''); setPage(1) }
-  const clearFilters = () => { clearSearch(); setSort('count'); setLibraryId(0); setActorCategoryId(0); setFavoriteOnly(false); setBatchTagIds([]) }
+  const clearFilters = () => { clearSearch(); setSort('count'); setLibraryId(0); setActorCategoryId(0); setFavoriteOnly(false) }
   const toggleEntityFavorite = (item: EntityCard) => {
     if (!favoriteEntityType) return
     const nextFavorite = !item.isFavorite
@@ -200,154 +860,57 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
     })
     if (!nextFavorite && favoriteOnly) setTotal(value => Math.max(0, value - 1))
     bridge.setEntityFavorite(favoriteEntityType, item.id, nextFavorite)
-      .then((res) => setNotice(res.message))
+      .then((res) => showToast({ message: res.message, severity: 'success' }))
       .catch((reason: Error) => {
         setItems(prevItems)
         setTotal(prevTotal)
-        setError(reason.message)
+        showToast({ message: reason.message, severity: 'error' })
       })
-  }
-  const matchesCustomQuery = (name: string) => !query.trim() || name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
-  const startCreate = () => { setCreating(true); setEditItem({ id: 0, name: '', movieCount: 0 }); setEditName(''); setTagCategoryId(tagCategories.find(category => !category.isSystem)?.id ?? '') }
-  const saveCategory = () => {
-    const value = categoryName.trim(); if (!value) return
-    const action = categoryEditId ? bridge.updateTagCategory(categoryEditId, value) : bridge.createTagCategory(value)
-    action.then((result) => {
-      setNotice(result.message)
-      if (categoryEditId) setTagCategories(categories => categories.map(category => category.id === categoryEditId ? { ...category, name: value } : category))
-      else if ('id' in result) setTagCategories(categories => [...categories, { id: Number(result.id), name: value, sortOrder: Math.max(-1, ...categories.map(category => category.sortOrder)) + 1, isSystem: false, tags: [] }])
-      setCategoryName(''); setCategoryEditId(undefined)
-    }).catch((reason: Error) => setError(reason.message))
-  }
-  const mergeTags = () => {
-    if (mergeTagIds.length < 2 || !mergeName.trim() || mergeCategoryId === '') return
-    bridge.mergeTags(mergeTagIds, mergeName.trim(), mergeCategoryId).then((result) => {
-      const allTags = tagCategories.flatMap(category => category.tags)
-      const selectedMatches = allTags.filter(tag => mergeTagIds.includes(tag.id) && matchesCustomQuery(tag.name)).length
-      const priorTarget = allTags.find(tag => tag.name.trim().toLocaleLowerCase() === mergeName.trim().toLocaleLowerCase())
-      const priorTargetMatches = priorTarget && !mergeTagIds.includes(priorTarget.id) && matchesCustomQuery(priorTarget.name) ? 1 : 0
-      const newTargetMatches = matchesCustomQuery(mergeName.trim()) ? 1 : 0
-      setNotice(result.message); setMergeTagIds([]); setBatchTagIds(ids => ids.filter(id => !mergeTagIds.includes(id))); setMergeName(''); setMergeDialogOpen(false)
-      setTotal(value => Math.max(0, value - selectedMatches - priorTargetMatches + newTargetMatches))
-      setTagCategories(categories => {
-        const targetCategory = categories.find(category => category.id === mergeCategoryId)
-        if (!targetCategory) return categories
-        const targetTag = targetCategory.tags.find(tag => tag.id === result.targetId)
-        const replacement = { id: result.targetId, name: mergeName.trim(), movieCount: result.movieCount, isRating: false, categoryId: mergeCategoryId }
-        return categories.map(category => ({ ...category, tags: category.tags.filter(tag => !mergeTagIds.includes(tag.id) && tag.id !== result.targetId).concat(category.id === mergeCategoryId ? [targetTag ? { ...targetTag, name: mergeName.trim(), movieCount: result.movieCount } : replacement] : []) }))
-      })
-    }).catch((reason: Error) => setError(reason.message))
-  }
-  const reorderCategory = (categoryId: number) => {
-    const categories = tagCategories.filter(category => !category.isSystem)
-    const currentIndex = categories.findIndex(category => category.id === categoryId)
-    const targetIndex = categories.findIndex(category => category.id === dragOverCategoryId)
-    if (currentIndex < 0 || targetIndex < 0 || currentIndex === targetIndex) return
-    bridge.reorderTagCategory(categoryId, targetIndex)
-      .then((result) => {
-        setNotice(result.message)
-        const ordered = tagCategories.filter(category => !category.isSystem)
-        const from = ordered.findIndex(category => category.id === categoryId)
-        const to = ordered.findIndex(category => category.id === dragOverCategoryId)
-        if (from >= 0 && to >= 0) { const next = [...ordered]; const [moved] = next.splice(from, 1); next.splice(to, 0, moved); setTagCategories(categories => { const system = categories.filter(category => category.isSystem); return [...system, ...next.map((category, index) => ({ ...category, sortOrder: index + 1 }))] }) }
-      })
-      .catch((reason: Error) => setError(reason.message))
-  }
-  const moveTagToCategory = (tagId: number, categoryId: number) => {
-    const sourceCategory = tagCategories.find(category => category.tags.some(tag => tag.id === tagId))
-    if (!sourceCategory || sourceCategory.id === categoryId) return
-    bridge.moveTag(tagId, categoryId)
-      .then((result) => { setNotice(result.message); setDragTagId(undefined); setDragOverCategoryId(undefined); setTagCategories(categories => categories.map(category => category.id === categoryId ? { ...category, tags: [...category.tags, ...categories.flatMap(item => item.tags).filter(tag => tag.id === tagId).map(tag => ({ ...tag, categoryId }))].sort((a, b) => b.movieCount - a.movieCount || a.name.localeCompare(b.name)) } : { ...category, tags: category.tags.filter(tag => tag.id !== tagId) })) })
-      .catch((reason: Error) => { setError(reason.message); setDragTagId(undefined); setDragOverCategoryId(undefined) })
   }
   const startEdit = (item: EntityCard) => {
-    setCreating(false)
     setEditItem(item)
     setEditName(readable(item.name))
     if (actorMode) {
       bridge.actor(item.id)
         .then((actor) => { setEditName(actor.name); setActorAlias(actor.alias || ''); setActorGender(actor.gender === undefined ? '' : String(actor.gender)); setActorBirthDate(actor.birthDate || ''); setActorDescription(actor.description || '') })
-        .catch((reason: Error) => setError(reason.message))
+        .catch((reason: Error) => showToast({ message: reason.message, severity: 'error' }))
     }
   }
   const saveEdit = () => {
     const value = editName.trim()
-    if (!value) return
-    if (creating && tagCategoryId === 'new') {
-      bridge.createTagCategory(value).then((result) => {
-        setNotice(result.message); setTagCategories(categories => [...categories, { id: Number(result.id), name: value, sortOrder: Math.max(-1, ...categories.map(category => category.sortOrder)) + 1, isSystem: false, tags: [] }]); setEditItem(null); setCreating(false); setTagCategoryId('')
-      }).catch((reason: Error) => setError(reason.message))
-      return
-    }
-    const action = creating
-      ? bridge.createTag({ name: value, categoryId: tagCategoryId === '' || tagCategoryId === 'new' ? undefined : tagCategoryId })
-      : actorMode
-        ? bridge.updateActor(editItem!.id, { name: value, alias: actorAlias, gender: actorGender === '' ? undefined : Number(actorGender), birthDate: actorBirthDate, description: actorDescription })
-        : bridge.updateTag(editItem!.id, { name: value })
-    action.then((result) => {
-      setNotice(result.message); setEditItem(null); setCreating(false)
-      if (creating && tagCategoryId !== 'new' && tagCategoryId !== '' && 'id' in result) { setTagCategories(categories => categories.map(category => category.id === tagCategoryId ? { ...category, tags: [...category.tags, { id: Number(result.id), name: value, movieCount: 0, isRating: false, categoryId: tagCategoryId }] } : category)); setTotal(count => count + (matchesCustomQuery(value) ? 1 : 0)) }
-      else if (!creating && customTagMode) { setTagCategories(categories => categories.map(category => ({ ...category, tags: category.tags.map(tag => tag.id === editItem?.id ? { ...tag, name: value } : tag) }))); setTotal(count => count + (matchesCustomQuery(value) ? 1 : 0) - (editItem && matchesCustomQuery(editItem.name) ? 1 : 0)) }
-      else if (!creating && actorMode && editItem) { setItems(current => current.map(item => item.id === editItem.id ? { ...item, name: value } : item)) }
-    }).catch((reason: Error) => setError(reason.message))
-  }
-  const requestDelete = (item: EntityCard) => {
-    setDeleteFeedback(null)
-    bridge.previewDeleteTag(item.id)
-      .then((preview) => setDeletePreview({ item, token: preview.confirmationToken, count: preview.affectedMovies }))
-      .catch((reason: Error) => setDeleteFeedback({ title: '无法删除标签', message: reason.message }))
-  }
-  const confirmDelete = () => {
-    if (!deletePreview || deletePendingRef.current) return
-    const target = deletePreview
-    deletePendingRef.current = true
-    setDeletePending(true)
-    bridge.deleteTag(target.item.id, target.token)
-      .then((result) => { setNotice(result.message); setUndoAudit(result.auditId); setBatchTagIds(ids => ids.filter(id => id !== target.item.id)); setTagCategories(categories => categories.map(category => ({ ...category, tags: category.tags.filter(tag => tag.id !== target.item.id) }))); if (matchesCustomQuery(target.item.name)) setTotal(value => Math.max(0, value - 1)); setDeletePreview(null); setDeleteFeedback(null) })
-      .catch((reason: Error) => {
-        const tokenExpired = reason.message.includes('确认令牌无效或已过期')
-        setDeleteFeedback({ title: '无法删除标签', message: tokenExpired ? '删除确认已失效或过期。标签尚未删除，请重新获取删除预览后再确认。' : reason.message, canRefreshPreview: tokenExpired })
+    if (!value || !editItem) return
+    bridge.updateActor(editItem.id, { name: value, alias: actorAlias, gender: actorGender === '' ? undefined : Number(actorGender), birthDate: actorBirthDate, description: actorDescription })
+      .then((result) => {
+        showToast({ message: result.message, severity: 'success' })
+        setEditItem(null)
+        setItems(current => current.map(item => item.id === editItem.id ? { ...item, name: value } : item))
       })
-      .finally(() => { deletePendingRef.current = false; setDeletePending(false) })
+      .catch((reason: Error) => showToast({ message: reason.message, severity: 'error' }))
   }
-  const refreshDeletePreview = () => {
-    if (!deletePreview || deletePendingRef.current) return
-    const item = deletePreview.item
-    deletePendingRef.current = true
-    setDeletePending(true)
-    setDeleteFeedback(null)
-    bridge.previewDeleteTag(item.id)
-      .then((preview) => setDeletePreview({ item, token: preview.confirmationToken, count: preview.affectedMovies }))
-      .catch((reason: Error) => setDeleteFeedback({ title: '无法重新获取删除预览', message: reason.message, canRefreshPreview: true }))
-      .finally(() => { deletePendingRef.current = false; setDeletePending(false) })
-  }
-  const viewRelatedMovies = () => {
-    if (!deletePreview) return
-    const target = new URLSearchParams({ customTagId: String(deletePreview.item.id), customTagName: readable(deletePreview.item.name) })
-    setDeletePreview(null); navigate(`/media?${target.toString()}`)
-  }
-  const undoDelete = () => { if (undoAudit) bridge.rollbackOperation(undoAudit).then((result) => { setNotice(result.message); setUndoAudit(undefined); load() }).catch((reason: Error) => setError(reason.message)) }
   const repairActors = () => bridge.previewActorRepair().then((preview) => {
     if (!preview.affectedRelations) {
-      setNotice(preview.warnings.join(' ') || '未发现需要修复的演员关系。')
+      showToast({ message: preview.warnings.join(' ') || '未发现需要修复的演员关系。', severity: 'info' })
       return
     }
     setActorRepair(preview)
-  }).catch((reason: Error) => setError(reason.message))
+  }).catch((reason: Error) => showToast({ message: reason.message, severity: 'error' }))
   const confirmActorRepair = () => {
     if (!actorRepair) return
-    bridge.applyActorRepair(actorRepair.confirmationToken).then((result) => { setNotice(result.message); setActorRepair(undefined); load() }).catch((reason: Error) => setError(reason.message))
+    bridge.applyActorRepair(actorRepair.confirmationToken).then((result) => {
+      showToast({ message: result.message, severity: 'success' })
+      setActorRepair(undefined)
+      load()
+    }).catch((reason: Error) => showToast({ message: reason.message, severity: 'error' }))
   }
   const completeActorProfiles = () => {
     if (!actorMode || profileCompleting) return
     setProfileCompleting(true)
-    setError('')
-    setNotice('正在创建全部演员资料补全任务...')
+    showToast({ message: '正在创建全部演员资料补全任务…', severity: 'info' })
     bridge.completeActorProfiles(true)
       .then((result) => {
-        setNotice(`${result.message} 可在任务中心查看。`)
+        showToast({ message: `${result.message} 可在任务中心查看。`, severity: 'success' })
       })
-      .catch((reason: Error) => setError(reason.message))
+      .catch((reason: Error) => showToast({ message: reason.message, severity: 'error' }))
       .finally(() => setProfileCompleting(false))
   }
 
@@ -402,37 +965,22 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       .then((res) => {
         setEmptyCleanOpen(false)
         setEmptyCleanPreview(null)
-        setNotice(res.message)
+        showToast({ message: res.message, severity: 'success' })
         load()
       })
       .catch((reason: Error) => setEmptyCleanError(reason.message))
       .finally(() => setEmptyCleanBusy(false))
   }
 
-  const backfillSuffixTags = () => {
-    if (!customTagMode || suffixBackfilling) return
-    setSuffixBackfilling(true)
-    setError('')
-    bridge.backfillFilenameSuffixTags()
-      .then((result) => {
-        setAutoTagPromptOpen(false)
-        setNotice(result.message)
-        load()
-      })
-      .catch((reason: Error) => {
-        setAutoTagPromptOpen(false)
-        setError(reason.message)
-      })
-      .finally(() => setSuffixBackfilling(false))
-  }
-
   const headerSearch = <UnifiedSearchField value={input} onChange={setInput} onSubmit={() => { setPage(1); setQuery(input.trim()) }} onClear={clearSearch} placeholder={meta.searchPlaceholder} sx={customTagMode ? { width: 'min(600px, 100%)', maxWidth: '100%' } : { width: '100%', minWidth: 0, maxWidth: '100%' }}/>
-  const filters = <Box sx={{ display: 'flex', alignItems: 'center', gap: customTagMode ? 1.25 : .65, flexWrap: customTagMode ? 'wrap' : { xs: 'wrap', md: 'nowrap' }, minWidth: 0, width: '100%', overflowX: 'visible' }}>
+  const filters = <Box sx={{ display: 'flex', alignItems: 'center', gap: customTagMode ? 1.25 : 0.65, flexWrap: customTagMode ? 'wrap' : { xs: 'wrap', md: 'nowrap' }, minWidth: 0, width: '100%', overflowX: 'visible' }}>
     {actorMode && <TextField select size="small" label="媒体库" value={libraryId} onChange={(event) => { setPage(1); setLibraryId(Number(event.target.value)) }} sx={{ width: { xs: 'auto', md: 156 }, flex: { xs: '1 1 calc(50% - 4px)', md: '0 0 auto' }, minWidth: 0, '& .MuiInputBase-root': { height: { xs: 32, md: 40 } } }}><MenuItem value={0}>全部媒体库</MenuItem>{libraries.map((library) => <MenuItem key={library.id} value={library.id}>{library.name}</MenuItem>)}</TextField>}
     <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value) }} sx={customTagMode ? { width: 150 } : { width: { xs: 'auto', md: 132 }, flex: { xs: '1 1 calc(50% - 4px)', md: '0 0 auto' }, minWidth: 0, '& .MuiInputBase-root': { height: { xs: 32, md: 40 } } }}>
       {favoriteEntityType && <MenuItem value="favorite">收藏优先</MenuItem>}
-      <MenuItem value="count">作品数量</MenuItem>
-      <MenuItem value="name">名称排序</MenuItem>
+      <MenuItem value="count">{customTagMode ? '影片数倒序' : '作品数量'}</MenuItem>
+      {customTagMode && <MenuItem value="count-asc">影片数正序</MenuItem>}
+      <MenuItem value="name">{customTagMode ? '名称升序' : '名称排序'}</MenuItem>
+      {customTagMode && <MenuItem value="name-desc">名称降序</MenuItem>}
     </TextField>
     {favoriteEntityType && !actorMode && (
       <ToggleButton
@@ -477,7 +1025,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
         sx={{
           flexWrap: 'nowrap',
           flex: '0 0 auto',
-          gap: .6,
+          gap: 0.6,
           '& .MuiToggleButtonGroup-grouped': {
             mx: 0,
             border: 1,
@@ -517,42 +1065,27 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
     ]
     : customTagMode
       ? [
-        { key: 'create', label: '新建标签', icon: <AddRoundedIcon/>, variant: 'outlined', onClick: startCreate },
-        { key: 'suffix-backfill', label: suffixBackfilling ? '识别补全中…' : '按文件名后缀补全标签', icon: <LocalOfferRoundedIcon/>, variant: 'outlined', disabled: suffixBackfilling, onClick: () => setAutoTagPromptOpen(true) },
-        { key: 'merge', label: '合并标签', icon: <GroupsRoundedIcon/>, variant: 'outlined', disabled: batchTagIds.length < 2, onClick: () => { setMergeTagIds(batchTagIds); setMergeCategoryId(tagCategories.find(category => !category.isSystem)?.id ?? ''); setMergeDialogOpen(true) } },
+        { key: 'create', label: '新建标签', icon: <AddRoundedIcon/>, variant: 'contained', onClick: () => customTagsRef.current?.openCreate() },
+        { key: 'suffix-backfill', label: customTagState.suffixBackfilling ? '识别补全中…' : '按文件名后缀补全标签', icon: <LocalOfferRoundedIcon/>, variant: 'outlined', disabled: customTagState.suffixBackfilling, onClick: () => customTagsRef.current?.openSuffixBackfill() },
+        { key: 'merge', label: customTagState.mergeMode ? (customTagState.selectedCount >= 2 ? `合并所选 (${customTagState.selectedCount})` : '退出合并') : '合并标签', icon: <MergeTypeRoundedIcon/>, variant: customTagState.mergeMode && customTagState.selectedCount >= 2 ? 'contained' : 'outlined', onClick: () => customTagsRef.current?.toggleMergeMode() },
       ]
       : movieTagMode
-        ? [{ key: 'custom-tags', label: '自定义标签管理', icon: <SettingsSuggestRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/tags/custom') }]
-      : undefined
+        ? [{ key: 'custom-tags', label: '前往自定义标签', icon: <SettingsSuggestRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/tags?category=tags') }]
+        : undefined
 
   const allActions: WorkspaceAction[] = [...(primaryActions ?? []), refreshAction(load)]
   const activeFilterCount = (query ? 1 : 0) + (sort !== 'count' ? 1 : 0) + (libraryId ? 1 : 0) + (actorCategoryId ? 1 : 0) + (favoriteOnly ? 1 : 0)
   const entityGridAndDialogs = <>
-    {notice && <Alert severity="info" onClose={() => setNotice('')} action={undoAudit ? <Button color="inherit" size="small" onClick={undoDelete}>撤销</Button> : undefined} sx={{ mb: 2 }}>{notice}</Alert>}
-    {customTagMode && <>
-      {batchTagIds.length > 0 && <Alert severity="info" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => setBatchTagIds([])}>清除选择</Button>}>已选择 {batchTagIds.length} 个普通标签。点击“合并标签”可将它们合并。</Alert>}
-      <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'flex-start', overflowX: 'auto', pb: 1, mb: 2 }}>
-        {tagCategories.filter(category => !category.isSystem).map((category) => {
-          const tags = category.tags.filter(tag => !query.trim() || tag.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
-          return <Card key={category.id} onDragOver={(event) => { event.preventDefault(); setDragOverCategoryId(current => current === category.id ? current : category.id) }} onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOverCategoryId(undefined) }} onDrop={(event) => { event.preventDefault(); if (dragTagId) moveTagToCategory(dragTagId, category.id); else if (dragCategoryId) reorderCategory(dragCategoryId); setDragCategoryId(undefined); setDragOverCategoryId(undefined) }} sx={{ width: 250, flex: '0 0 250px', minWidth: 250, border: dragOverCategoryId === category.id ? 2 : 1, borderColor: dragOverCategoryId === category.id ? 'primary.main' : 'divider', transition: 'border-color .15s' }}>
-            <CardContent sx={{ p: 1, '&:last-child': { pb: 1 } }}>
-              <Box draggable={categoryEditId !== category.id} onDragStart={() => setDragCategoryId(category.id)} onDragEnd={() => { setDragCategoryId(undefined); setDragOverCategoryId(undefined) }} sx={{ cursor: categoryEditId === category.id ? 'default' : 'grab', p: 1, mb: 1, borderRadius: 1.5, bgcolor: 'action.hover', '&:active': { cursor: 'grabbing' } }}>
-                {categoryEditId === category.id ? <Stack direction="row" spacing={.5} sx={{ alignItems: 'center' }}><TextField autoFocus size="small" value={categoryName} onChange={(event) => setCategoryName(event.target.value)} error={!categoryName.trim()} sx={{ flex: 1 }} /><Button size="small" disabled={!categoryName.trim()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); saveCategory() }}>保存</Button><Button size="small" onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); setCategoryEditId(undefined); setCategoryName('') }}>取消</Button></Stack> : <Stack direction="row" spacing={.5} sx={{ alignItems: 'center' }}><Box sx={{ flex: 1, minWidth: 0 }}><Typography noWrap sx={{ fontWeight: 900 }} title={category.name}>{category.name}</Typography><Typography variant="caption" color="text.secondary">{category.tags.length} 个标签 · 拖动标题调整顺序</Typography></Box><Tooltip title="改名"><IconButton size="small" onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); setCategoryEditId(category.id); setCategoryName(category.name) }}><EditRoundedIcon sx={{ fontSize: 16 }} /></IconButton></Tooltip>{category.tags.length === 0 && <Tooltip title="删除空分类"><IconButton size="small" color="error" onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); bridge.deleteTagCategory(category.id).then(result => { setNotice(result.message); setTagCategories(categories => categories.filter(item => item.id !== category.id)) }).catch((reason: Error) => setDeleteFeedback({ title: '无法删除分类', message: reason.message })) }}><DeleteOutlineRoundedIcon sx={{ fontSize: 16 }} /></IconButton></Tooltip>}</Stack>}
-              </Box>
-              <Stack spacing={.5}>
-                {tags.map(tag => <Box key={tag.id} draggable onDragStart={(event) => { event.stopPropagation(); setDragTagId(tag.id) }} onDragEnd={() => { setDragTagId(undefined); setDragOverCategoryId(undefined) }} onClick={() => setBatchTagIds(value => value.includes(tag.id) ? value.filter(id => id !== tag.id) : [...value, tag.id])} sx={{ display: 'flex', alignItems: 'center', gap: .5, minHeight: 38, px: .65, py: .25, borderRadius: 1, border: 1, borderColor: batchTagIds.includes(tag.id) ? 'primary.main' : 'divider', bgcolor: batchTagIds.includes(tag.id) ? 'action.selected' : 'background.paper', cursor: 'grab', userSelect: 'none', '&:hover': { bgcolor: 'action.hover' } }}>
-                    <Typography noWrap title={readable(tag.name)} sx={{ flex: 1, minWidth: 0, fontWeight: 700, fontSize: '.86rem' }}>{readable(tag.name)}</Typography><Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>{tag.movieCount}</Typography>
-                    <Tooltip title="编辑"><IconButton size="small" sx={{ p: .35 }} onMouseDown={(event) => event.stopPropagation()} onMouseUp={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); startEdit({ id: tag.id, name: tag.name, movieCount: tag.movieCount }) }}><EditRoundedIcon sx={{ fontSize: 16 }} /></IconButton></Tooltip>
-                    <Tooltip title="删除"><IconButton size="small" sx={{ p: .35 }} color="error" onMouseDown={(event) => event.stopPropagation()} onMouseUp={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); requestDelete({ id: tag.id, name: tag.name, movieCount: tag.movieCount }) }}><DeleteOutlineRoundedIcon sx={{ fontSize: 16 }} /></IconButton></Tooltip>
-                  </Box>)}
-                {!tags.length && <Typography variant="body2" color="text.secondary" sx={{ py: 1 }}>没有匹配标签</Typography>}
-              </Stack>
-            </CardContent>
-          </Card>
-        })}
-      </Box>
-      <Dialog open={mergeDialogOpen} onClose={() => setMergeDialogOpen(false)} fullWidth maxWidth="xs"><DialogTitle>合并标签</DialogTitle><DialogContent dividers><Typography variant="body2" color="text.secondary" sx={{ mb: .75 }}>已选择 {mergeTagIds.length} 个标签</Typography><Box sx={{ display: 'flex', flexWrap: 'wrap', gap: .75, mb: 1.5 }}>{mergeTagIds.map(id => { const tag = tagCategories.flatMap(category => category.tags).find(item => item.id === id); return tag ? <Box key={tag.id} sx={{ px: 1, py: .4, border: 1, borderColor: 'divider', borderRadius: 1.5, bgcolor: 'action.hover' }}>{tag.name}</Box> : null })}</Box><TextField autoFocus fullWidth size="small" label="合并后的新名称" value={mergeName} onChange={(event) => setMergeName(event.target.value)} sx={{ mb: 1.5 }} /><TextField select fullWidth size="small" label="合并后所属分类" value={mergeCategoryId} onChange={(event) => setMergeCategoryId(Number(event.target.value))}>{tagCategories.filter(category => !category.isSystem).map(category => <MenuItem key={category.id} value={category.id}>{category.name}</MenuItem>)}</TextField><Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>将保留来源标签的全部影片关联，并自动去重。</Typography></DialogContent><DialogActions><Button onClick={() => setMergeDialogOpen(false)}>取消</Button><Button variant="contained" disabled={mergeTagIds.length < 2 || !mergeName.trim() || mergeCategoryId === ''} onClick={mergeTags}>保存</Button></DialogActions></Dialog>
-    </>}    {!customTagMode && (items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: actorMode ? { xs: 'repeat(4,minmax(0,1fr))', sm: 'repeat(5,minmax(0,1fr))', md: 'repeat(auto-fill,minmax(min(100%,150px),1fr))' } : { xs: 'repeat(2,minmax(0,1fr))', md: 'repeat(auto-fill,minmax(min(100%,155px),1fr))' }, gap: { xs: 0.65, md: 1.25 }, pb: total > pageSize ? { xs: 9, md: 10 } : 0 }}>
+    {customTagMode && (
+      <CustomTagsBoard
+        ref={customTagsRef}
+        query={query}
+        sort={sort}
+        onTotalChange={setTotal}
+        onBusyChange={setCustomTagState}
+      />
+    )}
+    {!customTagMode && (items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: actorMode ? { xs: 'repeat(4,minmax(0,1fr))', sm: 'repeat(5,minmax(0,1fr))', md: 'repeat(auto-fill,minmax(min(100%,150px),1fr))' } : { xs: 'repeat(2,minmax(0,1fr))', md: 'repeat(auto-fill,minmax(min(100%,155px),1fr))' }, gap: { xs: 0.65, md: 1.25 }, pb: total > pageSize ? { xs: 9, md: 10 } : 0 }}>
       {items.map((item) => <Card key={item.id} sx={{
         position: 'relative',
         display: 'flex',
@@ -601,18 +1134,17 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
             </IconButton>
           </Tooltip>
         )}
-        {(actorMode || customTagMode) && <CardActions sx={{ display: actorMode ? { xs: 'none', md: 'flex' } : 'flex', justifyContent: 'flex-end', pt: 0, pb: { xs: 0.5, md: 1 }, px: { xs: 0.5, md: 1 } }}><Tooltip title="编辑"><IconButton size="small" onClick={() => startEdit(item)}><EditRoundedIcon fontSize="small"/></IconButton></Tooltip>{customTagMode && <Tooltip title="删除"><IconButton size="small" color="error" onClick={() => requestDelete(item)}><DeleteOutlineRoundedIcon fontSize="small"/></IconButton></Tooltip>}</CardActions>}
+        {actorMode && <CardActions sx={{ display: { xs: 'none', md: 'flex' }, justifyContent: 'flex-end', pt: 0, pb: { xs: 0.5, md: 1 }, px: { xs: 0.5, md: 1 } }}><Tooltip title="编辑"><IconButton size="small" onClick={() => startEdit(item)}><EditRoundedIcon fontSize="small"/></IconButton></Tooltip></CardActions>}
       </Card>)}
     </Box> : <EmptyState title={favoriteOnly ? '暂无收藏内容' : '没有匹配内容'} description={favoriteOnly ? `在详情页或本页点亮星标即可收藏${meta.noun}。` : '尝试清除搜索条件。'}/>)}
     {!customTagMode && total > pageSize && <FloatingPagination page={page} totalPages={totalPages} loading={loading} onPageChange={(value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
-    <Dialog open={Boolean(editItem)} onClose={() => { setEditItem(null); setCreating(false); setTagCategoryId('') }} fullWidth maxWidth={actorMode ? 'sm' : 'xs'}><DialogTitle>{creating ? (tagCategoryId === 'new' ? '新建主分类' : '新建标签') : `编辑${actorMode ? '演员' : '标签'}`}</DialogTitle><DialogContent dividers><TextField autoFocus fullWidth margin="normal" label={creating && tagCategoryId === 'new' ? '主分类名称' : '名称'} placeholder={creating && tagCategoryId === 'new' ? '输入新的主分类名称' : undefined} value={editName} onChange={(event) => setEditName(event.target.value)} slotProps={{ htmlInput: { maxLength: 100 } }}/>{customTagMode && creating && <TextField select fullWidth margin="normal" label="所属分类" value={tagCategoryId} onChange={(event) => setTagCategoryId(event.target.value === 'new' ? 'new' : Number(event.target.value))}>{tagCategories.filter(category => !category.isSystem).map(category => <MenuItem key={category.id} value={category.id}>{category.name}</MenuItem>)}<MenuItem value="new">＋ 新建主分类</MenuItem></TextField>}{actorMode && <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 160px' }, gap: 1.5 }}><TextField label="别名" value={actorAlias} onChange={(event) => setActorAlias(event.target.value)}/><TextField select label="性别" value={actorGender} onChange={(event) => setActorGender(event.target.value)}><MenuItem value="">未设置</MenuItem><MenuItem value="0">未知</MenuItem><MenuItem value="1">男</MenuItem><MenuItem value="2">女</MenuItem></TextField><TextField label="生日" type="date" value={actorBirthDate.slice(0, 10)} onChange={(event) => setActorBirthDate(event.target.value)} slotProps={{ inputLabel: { shrink: true } }}/><TextField label="简介" multiline minRows={3} value={actorDescription} onChange={(event) => setActorDescription(event.target.value)} sx={{ gridColumn: { sm: '1 / -1' } }}/></Box>}</DialogContent><DialogActions><Button onClick={() => { setEditItem(null); setCreating(false); setTagCategoryId('') }}>取消</Button><Button variant="contained" disabled={!editName.trim() || (customTagMode && creating && tagCategoryId === '')} onClick={saveEdit}>保存</Button></DialogActions></Dialog>
-    <Dialog open={Boolean(deletePreview || deleteFeedback)} onClose={() => { if (deletePending) return; setDeletePreview(null); setDeleteFeedback(null) }} fullWidth maxWidth="xs"><DialogTitle>{deleteFeedback?.title ?? (deletePreview && deletePreview.count > 0 ? '无法删除标签' : '确认删除标签')}</DialogTitle><DialogContent dividers><DialogContentText>{deletePending ? '正在处理，请稍候…' : deleteFeedback?.message ?? (deletePreview && deletePreview.count > 0 ? `标签“${deletePreview.item.name}”当前关联 ${deletePreview.count} 部影片，不能直接删除。请先处理这些影片的标签关联。` : `确定删除标签“${deletePreview?.item.name ?? ''}”吗？该标签目前没有关联影片。`)}</DialogContentText></DialogContent><DialogActions>{deleteFeedback ? <><Button disabled={deletePending} onClick={() => { setDeletePreview(null); setDeleteFeedback(null) }}>关闭</Button>{deleteFeedback.canRefreshPreview && <Button variant="contained" disabled={deletePending || !deletePreview} onClick={refreshDeletePreview}>{deletePending ? '正在获取…' : '重新获取删除预览'}</Button>}</> : <><Button disabled={deletePending} onClick={() => setDeletePreview(null)}>取消</Button>{deletePreview && deletePreview.count > 0 ? <Button variant="contained" disabled={deletePending} onClick={viewRelatedMovies}>查看关联影片</Button> : <Button color="error" variant="contained" disabled={deletePending} onClick={confirmDelete}>{deletePending ? '删除中…' : '确认删除'}</Button>}</>}</DialogActions></Dialog>
+    {actorMode && <Dialog open={Boolean(editItem)} onClose={() => setEditItem(null)} fullWidth maxWidth="sm"><DialogTitle>编辑演员</DialogTitle><DialogContent dividers><TextField autoFocus fullWidth margin="normal" label="名称" value={editName} onChange={(event) => setEditName(event.target.value)} slotProps={{ htmlInput: { maxLength: 100 } }}/><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 160px' }, gap: 1.5 }}><TextField label="别名" value={actorAlias} onChange={(event) => setActorAlias(event.target.value)}/><TextField select label="性别" value={actorGender} onChange={(event) => setActorGender(event.target.value)}><MenuItem value="">未设置</MenuItem><MenuItem value="0">未知</MenuItem><MenuItem value="1">男</MenuItem><MenuItem value="2">女</MenuItem></TextField><TextField label="生日" type="date" value={actorBirthDate.slice(0, 10)} onChange={(event) => setActorBirthDate(event.target.value)} slotProps={{ inputLabel: { shrink: true } }}/><TextField label="简介" multiline minRows={3} value={actorDescription} onChange={(event) => setActorDescription(event.target.value)} sx={{ gridColumn: { sm: '1 / -1' } }}/></Box></DialogContent><DialogActions><Button onClick={() => setEditItem(null)}>取消</Button><Button variant="contained" disabled={!editName.trim()} onClick={saveEdit}>保存</Button></DialogActions></Dialog>}
     <Dialog open={Boolean(actorRepair)} onClose={() => setActorRepair(undefined)} fullWidth maxWidth="sm"><DialogTitle>修复演员关系？</DialogTitle><DialogContent dividers><Alert severity="warning" sx={{ mb: 1.5 }}>将修复 {actorRepair?.affectedRelations ?? 0} 条 ActorID=0 关系。</Alert>{actorRepair?.warnings.map((warning) => <Typography key={warning} variant="body2">{warning}</Typography>)}</DialogContent><DialogActions><Button onClick={() => setActorRepair(undefined)}>取消</Button><Button color="warning" variant="contained" onClick={confirmActorRepair}>确认修复</Button></DialogActions></Dialog>
     {actorMode && <Dialog open={emptyCleanOpen} onClose={() => { if (!emptyCleanBusy) setEmptyCleanOpen(false) }} fullWidth maxWidth="sm">
       <DialogTitle>清理 0 部影片的空演员</DialogTitle>
       <DialogContent dividers>
         <Stack spacing={1.25}>
-          <Alert severity="info">仅清理全库真实关联影片数为 0 的演员（离线或停用媒体库中的影片仍计入关联，绝不误删）；关联的本地头像文件不会直接硬删，而是转入「孤立资源」受控回收。</Alert>
+          <Alert severity="info">仅清理全库真实关联影片数为 0 的演员（离线或停用媒体库中的影片仍计入关联，绝不误删）；关联的独占本地托管头像及缩略图将同步清理，被其他演员共享的头像会保留，占用或失败项将转入「孤立资源」回收。</Alert>
           {emptyCleanError && <Alert severity="error">{emptyCleanError}</Alert>}
           {emptyCleanLoading && !emptyCleanPreview ? (
             <Box sx={{ py: 3, display: 'grid', placeItems: 'center' }}><CircularProgress size={28}/></Box>
@@ -624,7 +1156,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
                 <Chip size="small" variant="outlined" label={`已保护自定义 ${emptyCleanPreview.customCount} 位`}/>
                 <Chip size="small" variant="outlined" label={`已保护手工编辑资料 ${emptyCleanPreview.userEditedCount} 位`}/>
                 <Chip size="small" variant="outlined" color="warning" label={`已保护收藏 ${emptyCleanPreview.favoriteCount ?? 0} 位`}/>
-                {emptyCleanPreview.avatarFileCount > 0 && <Chip size="small" variant="outlined" color="info" label={`头像转孤立资源 ${emptyCleanPreview.avatarFileCount} 个`}/>}
+                {emptyCleanPreview.avatarFileCount > 0 && <Chip size="small" variant="outlined" color="info" label={`同步清理头像 ${emptyCleanPreview.avatarFileCount} 个`}/>}
               </Stack>
               <Stack direction="column" spacing={0.25}>
                 <FormControlLabel
@@ -653,8 +1185,8 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
                   {emptyCleanPreview.truncated && (
                     <Typography variant="caption" color="text.secondary">共 {emptyCleanPreview.eligibleCount} 位，下方展示前 500 位（确认后将清理全部未取消勾选的匹配项）。</Typography>
                   )}
-                  <Box sx={{ maxHeight: 280, overflowY: 'auto', border: 1, borderColor: 'divider', borderRadius: 1, p: .75 }}>
-                    <Stack spacing={.25}>
+                  <Box sx={{ maxHeight: 280, overflowY: 'auto', border: 1, borderColor: 'divider', borderRadius: 1, p: 0.75 }}>
+                    <Stack spacing={0.25}>
                       {emptyCleanPreview.items
                         .filter(item => {
                           const q = emptyCleanFilter.trim().toLocaleLowerCase()
@@ -663,7 +1195,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
                         })
                         .map(item => {
                           const checked = !emptyCleanExcludedIds.includes(item.id)
-                          return <Box key={item.id} sx={{ display: 'flex', alignItems: 'center', gap: .75, px: .5, py: .25, borderRadius: 1, '&:hover': { bgcolor: 'action.hover' } }}>
+                          return <Box key={item.id} sx={{ display: 'flex', alignItems: 'center', gap: 0.75, px: 0.5, py: 0.25, borderRadius: 1, '&:hover': { bgcolor: 'action.hover' } }}>
                             <Checkbox
                               size="small"
                               checked={checked}
@@ -700,7 +1232,6 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
         </Button>
       </DialogActions>
     </Dialog>}
-    {customTagMode && <AutoTagBackfillDialog open={autoTagPromptOpen} running={suffixBackfilling} onClose={() => setAutoTagPromptOpen(false)} onConfirm={backfillSuffixTags}/>}
     <Menu
       open={Boolean(entityCtxMenu)}
       onClose={() => setEntityCtxMenu(null)}
@@ -758,7 +1289,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   }
 
   return <WorkspacePage listToolbar={!customTagMode} title={meta.title} description={description} stats={stats} headerSearch={headerSearch}
-    filters={filters} activeFilterCount={activeFilterCount} onClearFilters={clearFilters} loading={loading && items.length === 0} error={error}
+    filters={filters} activeFilterCount={activeFilterCount} onClearFilters={clearFilters} loading={!customTagMode && loading && items.length === 0} error={error}
     primaryActions={primaryActions}
     secondaryActions={[refreshAction(load)]}>
     {entityGridAndDialogs}

@@ -12,7 +12,7 @@ import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import FolderCopyRoundedIcon from '@mui/icons-material/FolderCopyRounded'
 import TaskAltRoundedIcon from '@mui/icons-material/TaskAltRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
-import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, CircularProgress, InputAdornment, MenuItem, Paper, Snackbar, Stack, Tab, Tabs, TextField, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, CircularProgress, InputAdornment, MenuItem, Paper, Stack, Tab, Tabs, TextField, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
@@ -23,6 +23,7 @@ import { WorkspacePage } from '@/components/workspace/Workspace'
 import { SidecarImportDialog } from '@/components/workspace/SidecarImportDialog'
 import OrganizerPage from '@/pages/OrganizerPage'
 import { bridge } from '@/services/bridge'
+import { showToast } from '@/services/toast'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { invalidateImageResource, movieThumbnailUrl, prefetchMovieImageTickets } from '@/services/imageResources'
@@ -255,7 +256,7 @@ function ProblemsTab({ query, initialType, onClearQuery }: { query: string; init
   const [movieIssues, setMovieIssues] = useState<MaintenanceIssue[]>()
   const [actorIssues, setActorIssues] = useState<MaintenanceIssue[]>()
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
+  const setNotice = useCallback((msg: string) => { if (msg) showToast({ message: msg, severity: 'info' }) }, [])
   const [status, setStatus] = useState<ProblemStatus>('all')
   const [type, setType] = useState<ProblemType>(initialType)
   const [selected, setSelected] = useState<string[]>([])
@@ -387,7 +388,6 @@ function ProblemsTab({ query, initialType, onClearQuery }: { query: string; init
         })}
         {hasMore && <Button variant="outlined" onClick={() => setVisibleCount((current) => current + 60)}>加载更多（{visibleProblems.length} / {problems.length}）</Button>}
       </Stack> : <ProblemEmptyState query={query} type={type} reportIssueCount={allProblems.length} onScan={load} onClear={clearFilters}/>}
-    <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
   </Stack>
 }
 

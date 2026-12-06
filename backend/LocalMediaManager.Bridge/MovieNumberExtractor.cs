@@ -66,52 +66,52 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
     private static readonly Regex WesternDotDateReleaseRegex = new(
         @"(?i)(?:^|[\s._-])[A-Z][A-Z0-9-]{1,28}\.(?:(?:19|20)\d{2}|\d{2})\.(?:0[1-9]|1[0-2])\.(?:0[1-9]|[12]\d|3[01])\.[A-Z]",
         RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromSeconds(2));
 
     private static readonly Regex WesternDotXxxReleaseRegex = new(
-        @"(?i)(?:[A-Z][A-Z0-9-]+\.){3,}XXX(?:\.|$|[^A-Z0-9])",
+        @"(?i)(?:[A-Z][A-Z0-9-]{0,30}\.){3,10}XXX(?:\.|$|[^A-Z0-9])",
         RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromSeconds(2));
 
     private static readonly Regex WesternCreatorPlatformPrefixRegex = new(
         @"(?i)^(?:91porn|OnlyFans|Fansly|ManyVids|Patreon|JustForFans|LoyalFans|Pornhub|XVideos|XNXX|Chaturbate|MyFreeCams|CamSoda|BongaCams)(?:[\s._@-]+|$)",
         RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromSeconds(2));
 
     private static readonly Regex HyphenYearMonthContinuationRegex = new(
         @"^-(?:0[1-9]|1[0-2])(?=$|[^A-Z0-9])",
         RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromSeconds(2));
 
     private static readonly Regex DotDateContinuationRegex = new(
         @"^\.(?:0[1-9]|1[0-2])\.(?:0[1-9]|[12]\d|3[01])(?=$|[^0-9])",
         RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromSeconds(2));
 
     private static readonly Regex HyphenDateContinuationRegex = new(
         @"^-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?=$|[^0-9])",
         RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromSeconds(2));
 
     private static readonly Regex DotWordContinuationRegex = new(
         @"^\.[A-Za-z]{2,}(?=$|[^A-Za-z0-9])",
         RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromSeconds(2));
 
     private static readonly Regex HyphenWordContinuationRegex = new(
         @"^[-_][A-Za-z]{2,}(?=$|[^A-Za-z0-9])",
         RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromSeconds(2));
 
     private static readonly Regex BracketDelimiterRegex = new(
         @"[\[\]【】()（）]",
         RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromSeconds(2));
 
     private static readonly Regex LegacyTailExplicitPartRegex = new(
         @"(?:[-_\s](?:part|cd|disc|disk)|[-_\s]?分集)[-_\s]*(?<part>0?[1-9]|[1-9]\d)$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromSeconds(2));
 
     private static bool IsLikelyWesternOrCreatorRelease(string rawStem) =>
         WesternDotDateReleaseRegex.IsMatch(rawStem)
@@ -133,7 +133,7 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
         if (string.IsNullOrWhiteSpace(providerExternalId))
             return false;
         Match prefixed = Regex.Match(left, @"^\d{2,4}(?<canonical>[A-Z]{2,12}-\d{1,12})$",
-            RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
+            RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
         if (!prefixed.Success) return false;
         string canonical = prefixed.Groups["canonical"].Value;
         if (!canonical.Equals(right, StringComparison.OrdinalIgnoreCase)
@@ -157,26 +157,26 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
             if (!string.IsNullOrWhiteSpace(segment)) text = Uri.UnescapeDataString(segment);
         }
         return Regex.Replace(text, @"^h[-_](?=(?:\d{2,4})?[A-Z]{2,12})", "",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
     }
 
     private static bool AreCanonicallyEquivalent(string left, string right)
     {
         if (Comparable(left).Equals(Comparable(right), StringComparison.OrdinalIgnoreCase)) return true;
         Match leftFc2 = Regex.Match(left, @"^FC2-PPV-(?<digits>\d{5,9})$",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
         if (leftFc2.Success) {
             Match rightFc2 = Regex.Match(right, @"^(?:FC2-PPV-|FC2-|PPV-?)?(?<digits>\d{5,9})$",
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
             if (!rightFc2.Success) return false;
             string fc2LeftDigits = leftFc2.Groups["digits"].Value.TrimStart('0');
             string fc2RightDigits = rightFc2.Groups["digits"].Value.TrimStart('0');
             return fc2LeftDigits.Length > 0 && fc2LeftDigits.Equals(fc2RightDigits, StringComparison.Ordinal);
         }
         Match l = Regex.Match(left, @"^(?<prefix>(?:\d{2,4})?[A-Z]{2,12})-?(?<series>[A-Z])?(?<digits>\d{2,12})$",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
         Match r = Regex.Match(right, @"^(?<prefix>(?:\d{2,4})?[A-Z]{2,12})-?(?<series>[A-Z])?(?<digits>\d{2,12})$",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
         if (!l.Success || !r.Success) return false;
         if (!l.Groups["prefix"].Value.Equals(r.Groups["prefix"].Value, StringComparison.OrdinalIgnoreCase)) return false;
         if (!l.Groups["series"].Value.Equals(r.Groups["series"].Value, StringComparison.OrdinalIgnoreCase)) return false;
@@ -358,7 +358,7 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
     }
 
     private static Regex Compile(string pattern) => new(pattern, RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromMilliseconds(250));
+        TimeSpan.FromSeconds(2));
 
     private static string TrimAnchors(string pattern) => pattern.StartsWith("(?i)^", StringComparison.Ordinal)
         ? "(?i:" + pattern[5..] + ")"

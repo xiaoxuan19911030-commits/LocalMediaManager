@@ -90,7 +90,10 @@ public sealed record EmptyActorCleanResultDto(
     long? AuditId,
     string Message);
 
-public sealed class ActorCatalogService(string databasePath)
+public sealed class ActorCatalogService(
+    string databasePath,
+    string? orphanImageRoot = null,
+    MediaStoragePathResolver? mediaStorageResolver = null)
 {
     private const string IgnoredRecommendationsKey = "actor.recommendations.ignored";
     private const string ActiveMovieExistsSql =
@@ -559,6 +562,7 @@ public sealed class ActorCatalogService(string databasePath)
             throw new InvalidOperationException($"演员“{name}”仍关联 {relationCount} 部影片，请先移除关联、合并或勾选解除关联后删除。");
 
         await using var tx = await connection.BeginTransactionAsync();
+        List<string> actorAssetPaths = await ReadActorManagedCandidatePathsAsync(connection, tx, [actorId]);
         var unlinkedMovieIds = new List<long>();
         if (relationCount > 0) {
             await using (var q = connection.CreateCommand()) {
@@ -573,15 +577,50 @@ public sealed class ActorCatalogService(string databasePath)
         await ExecuteAsync(connection, tx, "DELETE FROM Actors WHERE Id=$id", ("$id", actorId));
         if (await SqlitePriority.TableExistsAsync(connection, "UserEntityFavorites", transaction: tx as SqliteTransaction))
             await ExecuteAsync(connection, tx, "DELETE FROM UserEntityFavorites WHERE EntityType='actor' AND EntityId=$id", ("$id", actorId));
+        if (await SqlitePriority.TableExistsAsync(connection, "Images", transaction: tx as SqliteTransaction))
+            await ExecuteAsync(connection, tx, "DELETE FROM Images WHERE MovieId IS NULL AND ActorId=$id", ("$id", actorId));
+        if (await SqlitePriority.TableExistsAsync(connection, "ImageCacheEntries", transaction: tx as SqliteTransaction))
+            await ExecuteAsync(connection, tx, "DELETE FROM ImageCacheEntries WHERE MovieId IS NULL AND ActorId=$id", ("$id", actorId));
         long audit = await AuditAsync(connection, tx, "CustomActorDelete", "Actor", actorId,
             new { Id = actorId, Name = name, UnlinkedMovieIds = unlinkedMovieIds },
             new { UnlinkedMovieCount = unlinkedMovieIds.Count });
         await tx.CommitAsync();
+        if (actorAssetPaths.Count > 0) {
+            await SafeDeleteWorkflowService.CleanupManagedPathsImmediateAsync(
+                databasePath, orphanImageRoot, mediaStorageResolver, actorAssetPaths);
+        }
         LibraryCacheVersion.BumpMetadata(databasePath);
         string message = unlinkedMovieIds.Count > 0
             ? $"已解除 {unlinkedMovieIds.Count} 部影片关联并删除自定义演员「{name}」。"
             : $"已删除自定义演员「{name}」。";
         return new(true, audit, message);
+    }
+
+    private static async Task<List<string>> ReadActorManagedCandidatePathsAsync(
+        SqliteConnection connection,
+        System.Data.Common.DbTransaction transaction,
+        IReadOnlyList<long> actorIds,
+        CancellationToken token = default)
+    {
+        var paths = new List<string>();
+        if (actorIds.Count == 0) return paths;
+        string idsJson = JsonSerializer.Serialize(actorIds);
+        foreach (var (table, col) in new[] { ("Images", "FilePath"), ("ImageCacheEntries", "CachePath") }) {
+            if (!await SqlitePriority.TableExistsAsync(connection, table, token, transaction as SqliteTransaction)) continue;
+            await using var cmd = connection.CreateCommand();
+            cmd.Transaction = (SqliteTransaction)transaction;
+            cmd.CommandText = $"""
+                SELECT {col}
+                  FROM {table}
+                 WHERE ActorId IN (SELECT value FROM json_each($ids))
+                   AND {col} IS NOT NULL
+                   AND trim({col}) <> ''
+                """;
+            cmd.Parameters.AddWithValue("$ids", idsJson);
+            await using var r = await cmd.ExecuteReaderAsync(token);
+            while (await r.ReadAsync(token)) paths.Add(r.GetString(0));
+        }
+        return paths;
     }
 
     internal static bool HasUserEditedProfileFields(string? sourcesJson)
@@ -861,6 +900,7 @@ public sealed class ActorCatalogService(string databasePath)
         }
 
         long[] eligibleIds = eligible.Select(x => x.Id).ToArray();
+        List<string> avatarCandidatePaths = await ReadActorManagedCandidatePathsAsync(connection, tx, eligibleIds, token);
         int retainedAvatars = await SafeDeleteWorkflowService.RetainActorResourcesAsync(connection, tx, eligibleIds, token);
 
         foreach (long[] idChunk in eligibleIds.Chunk(400)) {
@@ -870,25 +910,47 @@ public sealed class ActorCatalogService(string databasePath)
                     "DELETE FROM UserEntityFavorites WHERE EntityType='actor' AND EntityId IN (SELECT value FROM json_each($ids));",
                     ("$ids", idsJson));
             }
+            if (await SqlitePriority.TableExistsAsync(connection, "Images", token, tx as SqliteTransaction)) {
+                await ExecuteAsync(connection, tx,
+                    "DELETE FROM Images WHERE MovieId IS NULL AND ActorId IN (SELECT value FROM json_each($ids));",
+                    ("$ids", idsJson));
+            }
+            if (await SqlitePriority.TableExistsAsync(connection, "ImageCacheEntries", token, tx as SqliteTransaction)) {
+                await ExecuteAsync(connection, tx,
+                    "DELETE FROM ImageCacheEntries WHERE MovieId IS NULL AND ActorId IN (SELECT value FROM json_each($ids));",
+                    ("$ids", idsJson));
+            }
             await ExecuteAsync(connection, tx,
                 "DELETE FROM MovieActors WHERE ActorId IN (SELECT value FROM json_each($ids)); DELETE FROM Actors WHERE Id IN (SELECT value FROM json_each($ids));",
                 ("$ids", idsJson));
         }
-        if (retainedAvatars > 0)
-            await SafeDeleteWorkflowService.MarkOrphanScanStaleAsync(connection, tx, token);
 
         long audit = await AuditAsync(connection, tx, "EmptyActorsClean", "Actor", null,
             new { SampleNames = eligible.Take(20).Select(x => x.Name).ToArray(), TotalCandidates = candidateRows.Count },
             new { DeletedCount = eligible.Count, SkippedCount = skipped, RetainedAvatarCount = retainedAvatars, command.IncludeCustom, command.IncludeUserEdited });
         await tx.CommitAsync(token);
 
+        (int deletedFiles, int fallbackRetained) = avatarCandidatePaths.Count > 0
+            ? await SafeDeleteWorkflowService.CleanupManagedPathsImmediateAsync(
+                databasePath, orphanImageRoot, mediaStorageResolver, avatarCandidatePaths, token)
+            : (0, 0);
+        if (fallbackRetained > 0) {
+            await using var staleConn = await OpenAsync();
+            await SafeDeleteWorkflowService.MarkOrphanScanStaleAsync(staleConn, null, token);
+        }
+
         LibraryCacheVersion.BumpMetadata(databasePath);
-        string msg = retainedAvatars > 0
-            ? $"已清理 {eligible.Count} 位 0 影片演员（跳过 {skipped} 位；{retainedAvatars} 条头像记录已转入孤立资源池）。"
-            : skipped > 0
-                ? $"已清理 {eligible.Count} 位 0 影片演员（跳过 {skipped} 位）。"
-                : $"已清理 {eligible.Count} 位 0 影片演员。";
-        return new(eligible.Count, skipped, retainedAvatars, audit, msg);
+        string avatarNote = deletedFiles > 0 && fallbackRetained > 0
+            ? $"；已同步删除 {deletedFiles} 个独占头像，{fallbackRetained} 项转入孤立资源兜底"
+            : deletedFiles > 0
+                ? $"；已同步删除 {deletedFiles} 个独占头像文件"
+                : fallbackRetained > 0
+                    ? $"；{fallbackRetained} 条头像已转入孤立资源兜底"
+                    : string.Empty;
+        string msg = skipped > 0
+            ? $"已清理 {eligible.Count} 位 0 影片演员（跳过 {skipped} 位{avatarNote}）。"
+            : $"已清理 {eligible.Count} 位 0 影片演员{avatarNote}。";
+        return new(eligible.Count, skipped, fallbackRetained, audit, msg);
     }
 
     public async Task<IReadOnlyList<ActorRecommendationDto>> ReadRecommendationsAsync(long? movieId = null, int limit = 80)

@@ -96,7 +96,10 @@ builder.Services.AddSingleton(serviceProvider => new MovieNumberManagementServic
 builder.Services.AddSingleton(new ProductWriter(databasePath));
 builder.Services.AddSingleton(new MovieGroupingWorkflowService(databasePath));
 builder.Services.AddSingleton(new TagCatalogService(databasePath));
-builder.Services.AddSingleton(new ActorCatalogService(databasePath));
+builder.Services.AddSingleton(serviceProvider => new ActorCatalogService(
+    databasePath,
+    orphanImageRoot: imageRoot,
+    mediaStorageResolver: serviceProvider.GetRequiredService<MediaStoragePathResolver>()));
 builder.Services.AddSingleton(new PlaybackSettingsService(databasePath, configDatabasePath));
 builder.Services.AddHttpClient("MetadataImages")
     .ConfigurePrimaryHttpMessageHandler(() => ExternalImageHttpClient.CreateSocketsHandler(
@@ -380,7 +383,8 @@ builder.Services.AddSingleton(serviceProvider => new SafeDeleteWorkflowService(
     permanentFiles: permanentFiles,
     orphanImageRoot: imageRoot,
     autoCleanupManagedResources: true,
-    mediaStorageResolver: serviceProvider.GetRequiredService<MediaStoragePathResolver>()));
+    mediaStorageResolver: serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
+    onMoviesDeleted: (movieIds, mediaFileIds) => serviceProvider.GetRequiredService<VisualDuplicateService>().NotifyMoviesDeleted(movieIds, mediaFileIds)));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<SafeDeleteWorkflowService>());
 builder.Services.AddSingleton(serviceProvider => new DuplicateOrganizerWorkflowService(
     databasePath,
@@ -404,7 +408,8 @@ builder.Services.AddSingleton(serviceProvider => new TaskCommandService(database
     serviceProvider.GetRequiredService<MetadataCompletionWorkflow>(),
     serviceProvider.GetRequiredService<MetadataRepairWorkflow>(),
     serviceProvider.GetRequiredService<TaskLogService>(),
-    serviceProvider.GetRequiredService<LocalSidecarImportService>()));
+    serviceProvider.GetRequiredService<LocalSidecarImportService>(),
+    serviceProvider.GetRequiredService<VisualDuplicateService>()));
 
 var app = builder.Build();
 // Register business adapters only after the complete service graph exists. Disabled
@@ -1061,11 +1066,12 @@ app.MapPost("/api/orphan-resources/clean-missing", async (OrphanMissingCleanComm
 app.MapPost("/api/delete/wall-count", async (DeleteWallCountCommand command, CancellationToken ct) => Results.Ok(new { total = await ProductReader.ReadDeleteWallCountAsync(databasePath, command.Filters, command.ExcludedMovieIds, ct) }));
 app.MapPost("/api/delete/missing-movies/preview", async (MissingMoviesPurgePreviewCommand command, LibraryWorkflowService service, CancellationToken token) =>
     Results.Ok(await service.PreviewMissingMoviesPurgeAsync(command, token)));
-app.MapPost("/api/delete/missing-movies/execute", async (MissingMoviesPurgeExecuteCommand command, LibraryWorkflowService service, SafeDeleteWorkflowService safeDelete, CancellationToken token) =>
+app.MapPost("/api/delete/missing-movies/execute", async (MissingMoviesPurgeExecuteCommand command, LibraryWorkflowService service, SafeDeleteWorkflowService safeDelete, VisualDuplicateService visual, CancellationToken token) =>
 {
     MissingMoviesPurgeResult result = await service.ExecuteMissingMoviesPurgeAsync(command, token);
     if (result.DeletedMovieIds is { Count: > 0 }) {
         safeDelete.ScheduleExternalDeletedMovieCleanup(result.DeletedMovieIds);
+        visual.NotifyMoviesDeleted(result.DeletedMovieIds);
     }
     return Results.Ok(result);
 });
@@ -1248,7 +1254,7 @@ app.MapPost("/api/duplicates/multi-file/visual-verify", async (MultiFileVisualVe
 app.MapPost("/api/duplicates/visual/scan", async (VisualDuplicateScanCommand? command, VisualDuplicateService visual, CancellationToken token) => File.Exists(databasePath)
     ? Results.Ok(await visual.StartScanAsync(command, token))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
-app.MapGet("/api/duplicates/visual/status", (VisualDuplicateService visual) => Results.Ok(visual.GetStatus()));
+app.MapGet("/api/duplicates/visual/status", async (VisualDuplicateService visual, CancellationToken token) => Results.Ok(await visual.GetStatusSyncedAsync(token)));
 app.MapPost("/api/duplicates/visual/cancel", (VisualDuplicateService visual) => Results.Ok(visual.Cancel()));
 
 app.MapGet("/api/maintenance/report", async (int? limit, int? offset) => File.Exists(databasePath)
@@ -1261,10 +1267,18 @@ app.MapGet("/api/maintenance/movie-issues", async (CancellationToken token) => F
     ? Results.Ok(await MaintenanceReader.ReadMovieIssuesAsync(databasePath, token))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 
-app.MapGet("/api/smart-organization", async Task<IResult> (string? category, int? limit, bool? refresh, CancellationToken token) => {
+app.MapGet("/api/smart-organization", async Task<IResult> (string? category, int? limit, bool? refresh, VisualDuplicateService visual, CancellationToken token) => {
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
-    return await SmartOrganizationHttp.RespondAsync(() => SmartOrganizationReader.ReadAsync(databasePath, category,
-        Math.Clamp(limit ?? 200, 1, 500), CancellationToken.None, refresh == true), token);
+    return await SmartOrganizationHttp.RespondAsync(async () => {
+        SmartOrganizationReportDto report = await SmartOrganizationReader.ReadAsync(
+            databasePath,
+            category,
+            Math.Clamp(limit ?? 200, 1, 500),
+            CancellationToken.None,
+            refresh == true);
+        VisualDuplicateStatusDto visualStatus = await visual.GetStatusSyncedAsync(CancellationToken.None);
+        return SmartOrganizationReader.WithVisualDuplicates(report, visualStatus.Groups.Count);
+    }, token);
 });
 app.MapPost("/api/smart-organization/metadata/ignore", async (MetadataHealthIgnoreCommand command,
     MetadataHealthAnalysisService healthService, DashboardSnapshotService dashboards, CancellationToken token) => {
@@ -1460,8 +1474,12 @@ app.MapPost("/api/actors/repair", async (ConfirmCommand command, ProductWriter w
 
 app.MapGet("/api/videos/{movieId:long}/delete-preview", async (long movieId, ProductWriter writer) =>
     Results.Ok(await writer.PreviewDeleteMovieAsync(movieId)));
-app.MapPost("/api/videos/{movieId:long}/delete", async (long movieId, ConfirmCommand command, ProductWriter writer) =>
-    Results.Ok(await writer.DeleteMovieAsync(movieId, command)));
+app.MapPost("/api/videos/{movieId:long}/delete", async (long movieId, ConfirmCommand command, ProductWriter writer, SafeDeleteWorkflowService safeDelete, VisualDuplicateService visual) => {
+    MutationResult result = await writer.DeleteMovieAsync(movieId, command);
+    safeDelete.ScheduleExternalDeletedMovieCleanup([movieId]);
+    visual.NotifyMoviesDeleted([movieId]);
+    return Results.Ok(result);
+});
 
 app.MapGet("/api/images/{movieId:long}/primary", async (long movieId, string? variant, string? source, HttpContext context, ResourceAccessTicketService tickets, ImageAssetService images, CancellationToken token) => {
     if (!tickets.Validate(context.Items["LMM.ResourceTicket"] as string ?? string.Empty, movieId, "image", "movie")) return Results.Unauthorized();
@@ -1606,8 +1624,13 @@ app.MapPost("/api/organizer/duplicates/preview-delete", async (DuplicateDeletePl
     Results.Ok(await organizer.PreviewAsync(command, token)));
 app.MapPost("/api/organizer/duplicates/execute-delete", async (DuplicateDeleteExecuteRequest command, DuplicateOrganizerWorkflowService organizer, CancellationToken token) =>
     Results.Ok(await organizer.ExecuteAsync(command, token)));
-app.MapPost("/api/duplicates/rename-kept", async (RenameKeptDuplicateCommand command, ProductWriter writer, CancellationToken token) =>
-    Results.Ok(await writer.RenameKeptDuplicateAsync(command, token)));
+app.MapPost("/api/duplicates/rename-kept", async (RenameKeptDuplicateCommand command, ProductWriter writer, VisualDuplicateService visual, CancellationToken token) => {
+    RenameKeptDuplicateResultDto result = await writer.RenameKeptDuplicateAsync(command, token);
+    if (result.Changed) {
+        visual.UpdateRenamedItem(command.MovieId, command.MediaFileId, result.Title, result.FileName, result.FilePath);
+    }
+    return Results.Ok(result);
+});
 
 if (Environment.GetEnvironmentVariable("LMM_VALIDATION_DIAGNOSTICS") == "1")
 {

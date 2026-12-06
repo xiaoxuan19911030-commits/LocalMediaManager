@@ -46,7 +46,6 @@ import {
   MenuItem,
   Paper,
   Rating,
-  Snackbar,
   Stack,
   TextField,
   ToggleButton,
@@ -57,7 +56,7 @@ import {
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { alpha } from '@mui/material/styles'
 import type { PointerEvent as ReactPointerEvent, ReactNode, WheelEvent, MouseEvent as ReactMouseEvent } from 'react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { FavoriteRatingControl } from '@/components/FavoriteRatingControl'
 import { RenamePreviewDialog } from '@/components/RenamePreviewDialog'
@@ -68,6 +67,7 @@ import { SmartImage, clearImageMemoryCacheForMovie, prefetchSmartImage } from '@
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { copyTextToClipboard } from '@/utils/clipboard'
 import { LMM_DATA_CHANGED_EVENT, bridge } from '@/services/bridge'
+import { showToast } from '@/services/toast'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { LMM_ACTIVE_PLAYBACK_EVENT, getActivePlayback, playMovie, playMovieFile, resolveWebPlaybackStream, type ActivePlaybackState } from '@/services/desktopPlayback'
 import { launchExternalWebPlayer, type ExternalWebPlayerKind } from '@/services/externalPlayerLinks'
@@ -1025,7 +1025,7 @@ export default function MovieDetailPage() {
   const [screenshotTask, setScreenshotTask] = useState<TaskItem>()
   const screenshotTargetMovieIdRef = useRef<number | undefined>(undefined)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
+  const setNotice = useCallback((msg: string) => { if (msg) showToast({ message: msg, severity: 'info' }) }, [])
   const [busy, setBusy] = useState(false)
   const [posterFailed, setPosterFailed] = useState(false)
   const [descriptionExpanded, setDescriptionExpanded] = useState(false)
@@ -3585,7 +3585,5 @@ export default function MovieDetailPage() {
         </MenuItem>,
       ]}
     </Menu>
-
-    <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
   </Box>
 }

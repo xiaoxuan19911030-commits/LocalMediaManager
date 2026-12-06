@@ -2926,7 +2926,13 @@ public static class ProductReader
                         var groupItems = edGroup.ToList();
                         if (groupItems.Count < 2 || !groupItems.Any(g => g.HasExplicitPartMarker)) continue;
                         var partNums = groupItems.Select(g => g.ExplicitPartNumber).ToList();
-                        if (partNums.Any(p => !p.HasValue) || partNums.Select(p => p!.Value).Distinct().Count() < groupItems.Count) {
+                        int nullParts = partNums.Count(p => !p.HasValue);
+                        List<int> nonNullParts = partNums.Where(p => p.HasValue).Select(p => p!.Value).ToList();
+                        bool implicitPartOneSet = nullParts == 1
+                            && nonNullParts.Count == groupItems.Count - 1
+                            && nonNullParts.All(n => n >= 2)
+                            && nonNullParts.Distinct().Count() == nonNullParts.Count;
+                        if (!implicitPartOneSet && (nullParts > 0 || nonNullParts.Distinct().Count() < groupItems.Count)) {
                             groupSuspectReason = "同版本文件分段号重复或残缺，疑似重复副本误标分段";
                             break;
                         }
@@ -2969,8 +2975,12 @@ public static class ProductReader
                 bool validMultiPartSet = !hasSuspectPart && parsedFiles.GroupBy(p => p.EditionKey).All(g => {
                     var items = g.ToList();
                     if (items.Count < 2) return true;
-                    return items.All(i => i.ExplicitPartNumber.HasValue)
-                        && items.Select(i => i.ExplicitPartNumber!.Value).Distinct().Count() == items.Count;
+                    int nullParts = items.Count(i => !i.ExplicitPartNumber.HasValue);
+                    var nonNull = items.Where(i => i.ExplicitPartNumber.HasValue).Select(i => i.ExplicitPartNumber!.Value).ToList();
+                    bool explicitComplete = nullParts == 0 && nonNull.Distinct().Count() == items.Count;
+                    bool implicitPartOne = nullParts == 1 && nonNull.Count == items.Count - 1
+                        && nonNull.All(n => n >= 2) && nonNull.Distinct().Count() == nonNull.Count;
+                    return explicitComplete || implicitPartOne;
                 });
                 if (validMultiPartSet) {
                     movieBucket = "normal_parts";

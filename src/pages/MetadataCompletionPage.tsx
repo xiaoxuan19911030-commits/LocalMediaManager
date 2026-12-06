@@ -8,7 +8,7 @@ import RestoreRoundedIcon from '@mui/icons-material/RestoreRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import {
   Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle,
-  Divider, FormControlLabel, LinearProgress, MenuItem, Paper, Snackbar, Stack, Table, TableBody, TableCell, TableContainer,
+  Divider, FormControlLabel, LinearProgress, MenuItem, Paper, Stack, Table, TableBody, TableCell, TableContainer,
   TableHead, TablePagination, TableRow, TextField, Typography,
 } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -17,6 +17,7 @@ import { HelpTip } from '@/components/HelpTip'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, WorkspaceToolbar, type WorkspaceAction } from '@/components/workspace/Workspace'
 import { bridge } from '@/services/bridge'
+import { showToast } from '@/services/toast'
 import { serialPoll } from '@/services/serialPoll'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
@@ -42,7 +43,7 @@ export default function MetadataCompletionPage({ embedded = false }: { embedded?
   const [taskId, setTaskId] = useState(() => Number(window.localStorage.getItem(taskStorageKey)) || 0)
   const [preview, setPreview] = useState<MetadataCompletionPreview>()
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
+  const setNotice = useCallback((msg: string) => { if (msg) showToast({ message: msg, severity: 'info' }) }, [])
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState<'execute' | 'rollback'>()
   const [query, setQuery] = useState('')
@@ -370,7 +371,6 @@ export default function MetadataCompletionPage({ embedded = false }: { embedded?
       </DialogContent>
       <DialogActions><Button onClick={() => setSelectedItem(undefined)}>关闭</Button></DialogActions>
     </Dialog>
-    <Snackbar open={Boolean(notice)} autoHideDuration={5000} onClose={() => setNotice('')} message={notice}/>
   </>
   return embedded ? content : <WorkspacePage title="定向元数据补全" description="先分析缺失字段并生成 Dry Run，再按 Provider 能力精准补全；默认保护所有已有数据。" primaryActions={pageActions}>{content}</WorkspacePage>
 }

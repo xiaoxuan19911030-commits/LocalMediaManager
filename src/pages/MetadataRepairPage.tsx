@@ -7,7 +7,7 @@ import RestoreRoundedIcon from '@mui/icons-material/RestoreRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import {
   Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle,
-  FormControlLabel, LinearProgress, MenuItem, Paper, Snackbar, Stack, Table, TableBody, TableCell, TableContainer,
+  FormControlLabel, LinearProgress, MenuItem, Paper, Stack, Table, TableBody, TableCell, TableContainer,
   TableHead, TablePagination, TableRow, TextField, Typography,
 } from '@mui/material'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -15,6 +15,7 @@ import { SurfaceSection } from '@/components/ProductComponents'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage } from '@/components/workspace/Workspace'
 import { bridge } from '@/services/bridge'
+import { showToast } from '@/services/toast'
 import { serialPoll } from '@/services/serialPoll'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
@@ -37,7 +38,7 @@ export default function MetadataRepairPage() {
   const [taskId, setTaskId] = useState<number>(() => Number(window.localStorage.getItem(taskStorageKey)) || 0)
   const [preview, setPreview] = useState<MetadataRepairPreview>()
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
+  const setNotice = useCallback((msg: string) => { if (msg) showToast({ message: msg, severity: 'info' }) }, [])
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState<'execute' | 'rollback'>()
   const [statusFilter, setStatusFilter] = useState('all')
@@ -281,7 +282,6 @@ export default function MetadataRepairPage() {
       <DialogContent><DialogContentText>只恢复本 Repair Session 修改的数据库关联，不移动、删除或改写磁盘文件。若关联在修复后又被用户修改，回滚会拒绝覆盖。</DialogContentText></DialogContent>
       <DialogActions><Button onClick={() => setConfirm(undefined)}>取消</Button><Button color="error" variant="contained" startIcon={<RestoreRoundedIcon/>} disabled={busy} onClick={() => void rollback()}>确认回滚</Button></DialogActions>
     </Dialog>
-    <Snackbar open={Boolean(notice)} autoHideDuration={5000} onClose={() => setNotice('')} message={notice}/>
   </WorkspacePage>
 }
 

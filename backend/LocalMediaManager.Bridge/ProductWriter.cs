@@ -1024,10 +1024,15 @@ public sealed class ProductWriter(string databasePath)
         await EnsureMovieAsync(connection, command.MovieId);
 
         string currentTitle = string.Empty;
+        bool isScraped = false;
         await using (var titleCmd = connection.CreateCommand()) {
-            titleCmd.CommandText = "SELECT COALESCE(Title,'') FROM Movies WHERE Id=$id LIMIT 1";
+            titleCmd.CommandText = "SELECT COALESCE(Title,''), COALESCE(IsScraped,0) FROM Movies WHERE Id=$id LIMIT 1";
             titleCmd.Parameters.AddWithValue("$id", command.MovieId);
-            currentTitle = Convert.ToString(await titleCmd.ExecuteScalarAsync(token)) ?? string.Empty;
+            await using var tr = await titleCmd.ExecuteReaderAsync(token);
+            if (await tr.ReadAsync(token)) {
+                currentTitle = tr.GetString(0);
+                isScraped = tr.GetInt64(1) != 0;
+            }
         }
 
         long? targetFileId = null;
@@ -1082,6 +1087,15 @@ public sealed class ProductWriter(string databasePath)
             string stemOnly = Path.GetFileNameWithoutExtension(baseFileName).Trim();
             if (string.IsNullOrWhiteSpace(stemOnly))
                 throw new ArgumentException("文件名主体不能为空。");
+
+            if (requestedTitle is null) {
+                string oldStem = Path.GetFileNameWithoutExtension(currentFileName ?? string.Empty).Trim();
+                if (!isScraped
+                    || string.IsNullOrWhiteSpace(currentTitle)
+                    || string.Equals(currentTitle.Trim(), oldStem, StringComparison.OrdinalIgnoreCase)) {
+                    requestedTitle = stemOnly;
+                }
+            }
 
             finalFileName = stemOnly + srcExt;
             string dir = Path.GetDirectoryName(sourcePath) ?? throw new InvalidOperationException("无法定位文件所在目录。");

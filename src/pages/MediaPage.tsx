@@ -1,4 +1,4 @@
-import { Button, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Snackbar, Stack, Typography } from '@mui/material'
+import { Button, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Stack, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
@@ -6,6 +6,7 @@ import { MovieWall, type MovieWallDefaults } from '@/components/workspace/MovieW
 import { MovieWallContextOverlay, useMovieWallBatchControls } from '@/components/workspace/MovieWallBatchControls'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { bridge, invalidateBridgeCache, isUserStateOrPlaybackPath, LMM_DATA_CHANGED_EVENT } from '@/services/bridge'
+import { showToast } from '@/services/toast'
 import { clearCoverCropCache } from '@/services/coverCropBatch'
 import { serialPoll } from '@/services/serialPoll'
 import { isMetadataHealthFilter, metadataHealthFilters } from '@/features/metadataHealth'
@@ -42,7 +43,7 @@ export default function MediaPage() {
       recentDays ? `最近 ${recentDays} 天新增` : ''
     return { defaults: { actorId, directorId, movieTagId, customTagId, genreId, seriesId, studioId, libraryId, recentDays, metadataStatus: healthFilter, fileStatus: healthFilter === 'missing-media' ? 'missing' : undefined } satisfies MovieWallDefaults, label: healthFilter ? metadataHealthFilters[healthFilter] : label }
   }, [params])
-  const [notice, setNotice] = useState('')
+  const setNotice = useCallback((msg: string) => { if (msg) showToast({ message: msg, severity: 'info' }) }, [])
   const [syncLaunchSummary, setSyncLaunchSummary] = useState<{ previewCount: number; result: FilteredMovieSyncResult }>()
   const [reloadSignal, setReloadSignal] = useState(0)
   const [syncTaskIds, setSyncTaskIds] = useState<number[]>([])
@@ -155,7 +156,6 @@ export default function MediaPage() {
         <MenuItem key="group-append" onClick={() => { controls.closeContextMenu(); void appendMovieGroup() }} disabled={selected.length < 2}>追加到已有聚合</MenuItem>,
         <MenuItem key="group-view" onClick={() => { controls.closeContextMenu(); void openMovieGroup() }} disabled={selected.length !== 1}>查看聚合成员</MenuItem>,
       ]}/>
-    <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
     <Dialog open={Boolean(syncLaunchSummary)} onClose={() => setSyncLaunchSummary(undefined)} fullWidth maxWidth="sm">
       <DialogTitle>本次筛选同步提交结果</DialogTitle>
       <DialogContent dividers>

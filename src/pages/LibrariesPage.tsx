@@ -24,6 +24,7 @@ import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { HelpTip } from '@/components/HelpTip'
 import { bridge } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
+import { showToast } from '@/services/toast'
 import { isWebClient, clientCapabilities } from '@/services/clientPlatform'
 import { describeFolder, selectFolder, authorizeAndSelectFnosFolder } from '@/services/pathPicker'
 import { useVisiblePathMappings } from '@/services/visiblePath'
@@ -55,7 +56,6 @@ export default function LibrariesPage() {
   const navigate = useNavigate()
   const [libraries, setLibraries] = useState<MediaLibrary[]>()
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   const [editor, setEditor] = useState<{ id?: number; value: LibraryInput }>()
   const [editorError, setEditorError] = useState('')
   const [deleting, setDeleting] = useState<LibraryDeletePreview>()
@@ -119,43 +119,43 @@ export default function LibrariesPage() {
   const updateFolder = (index: number, value: Partial<LibraryFolderInput>) => setEditor(current => current ? ({ ...current, value: { ...current.value, folders: current.value.folders.map((folder, folderIndex) => folderIndex === index ? { ...folder, ...value } : folder) } }) : current)
   const save = async () => {
     if (!editor) return
-    setBusy(true); setEditorError(''); setError(''); setNotice('')
+    setBusy(true); setEditorError(''); setError('')
     try {
       const clean = normalizeLibraryInput(editor.value)
       const result = editor.id ? await bridge.updateLibrary(editor.id, clean) : await bridge.createLibrary(clean)
-      setNotice(result.message); setEditor(undefined); setEditorError(''); await load()
+      showToast({ message: result.message, severity: 'success' }); setEditor(undefined); setEditorError(''); await load()
     }
     catch (reason) { setEditorError((reason as Error).message) }
     finally { setBusy(false) }
   }
   const scan = async (libraryId: number, fullScan: boolean) => {
-    setScanning(libraryId); setError(''); setNotice('')
+    setScanning(libraryId); setError('')
     try {
       const result = await bridge.scanLibrary(libraryId, fullScan, true)
-      setNotice(`${result.message}（任务 #${result.taskId}）`)
+      showToast({ message: `${result.message}（任务 #${result.taskId}）`, severity: 'info' })
       hadActiveScansRef.current = true
       void loadActiveScans()
     }
-    catch (reason) { setError((reason as Error).message) }
+    catch (reason) { showToast({ message: (reason as Error).message, severity: 'error' }) }
     finally { setScanning(undefined) }
   }
   const scanAll = async (fullScan: boolean) => {
-    setScanning('all'); setError(''); setNotice('')
+    setScanning('all'); setError('')
     try {
       const result = await bridge.scanAllLibraries(fullScan, true)
-      setNotice(`${result.message}（任务 #${result.taskId}）`)
+      showToast({ message: `${result.message}（任务 #${result.taskId}）`, severity: 'info' })
       hadActiveScansRef.current = true
       void loadActiveScans()
     }
-    catch (reason) { setError((reason as Error).message) }
+    catch (reason) { showToast({ message: (reason as Error).message, severity: 'error' }) }
     finally { setScanning(undefined) }
   }
-  const previewDelete = async (libraryId: number) => { setError(''); try { setDeleting(await bridge.previewDeleteLibrary(libraryId)) } catch (reason) { setError((reason as Error).message) } }
+  const previewDelete = async (libraryId: number) => { setError(''); try { setDeleting(await bridge.previewDeleteLibrary(libraryId)) } catch (reason) { showToast({ message: (reason as Error).message, severity: 'error' }) } }
   const confirmDelete = async () => {
     if (!deleting) return
     setBusy(true); setError('')
-    try { const result = await bridge.deleteLibrary(deleting.libraryId, deleting.confirmationToken); setNotice(result.message); setDeleting(undefined); await load() }
-    catch (reason) { setError((reason as Error).message) }
+    try { const result = await bridge.deleteLibrary(deleting.libraryId, deleting.confirmationToken); showToast({ message: result.message, severity: 'success' }); setDeleting(undefined); await load() }
+    catch (reason) { showToast({ message: (reason as Error).message, severity: 'error' }) }
     finally { setBusy(false) }
   }
 
@@ -176,7 +176,6 @@ export default function LibrariesPage() {
       { key: 'new', label: '新建媒体库', icon: <AddRoundedIcon/>, variant: 'outlined', onClick: () => { setEditorError(''); setEditor({ value: blankLibrary() }) } },
       refreshAction(() => void load()),
     ]}>
-    {notice && <Alert severity="success" onClose={() => setNotice('')} sx={{ mb: 2 }}>{notice}</Alert>}
     {activeAllScan && <Card variant="outlined" sx={{ mb: 2, borderColor: 'primary.main' }}><CardContent sx={{ py: 1.5, '&:last-child': { pb: 1.5 } }}>
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', mb: .75 }}>
         <Typography variant="body2" color="primary.main" sx={{ fontWeight: 750 }}>
@@ -261,7 +260,7 @@ export default function LibrariesPage() {
       onClose={() => setPurgeMissingLibrary(undefined)}
       onCompleted={(result) => {
         setPurgeMissingLibrary(undefined)
-        setNotice(result.message)
+        showToast({ message: result.message, severity: 'success' })
         void load()
       }}
     />

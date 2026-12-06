@@ -339,6 +339,30 @@ public sealed class ProductWriterTests : IAsyncLifetime
         // Read-only library rejects file rename
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             freshWriter.RenameKeptDuplicateAsync(new(1, 101, null, "BLOCKED-NAME.mp4")));
+
+        // Renaming only NewFileName auto-syncs unscraped title, while scraped movie preserves official title
+        await using (var conn = new SqliteConnection($"Data Source={freshDb}")) {
+            await conn.OpenAsync();
+            await Execute(conn, "UPDATE MediaFiles SET LibraryId=10 WHERE Id=101");
+            await Execute(conn, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(2,'SCRAPED-002','Official Scraped Title',0,1,'Complete','Test','2026-01-01','2026-01-01')");
+            string p2 = Path.Combine(videoDir, "SCRAPED-OLD.mp4");
+            await File.WriteAllBytesAsync(p2, [7, 8]);
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(102,2,10,$p,$n,'SCRAPED-OLD.mp4','.mp4',2,'Video','Local',1,'Present','2026-01-01','2026-01-01')";
+            cmd.Parameters.AddWithValue("$p", p2);
+            cmd.Parameters.AddWithValue("$n", p2.ToLowerInvariant());
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        RenameKeptDuplicateResultDto unscrapedSync = await freshWriter.RenameKeptDuplicateAsync(new(1, 101, null, "AUTO-SYNCED-TITLE.mp4"));
+        Assert.True(unscrapedSync.Changed);
+        Assert.Equal("AUTO-SYNCED-TITLE", unscrapedSync.Title);
+        Assert.Equal("AUTO-SYNCED-TITLE.mp4", unscrapedSync.FileName);
+
+        RenameKeptDuplicateResultDto scrapedKeep = await freshWriter.RenameKeptDuplicateAsync(new(2, 102, null, "SCRAPED-RENAMED.mp4"));
+        Assert.True(scrapedKeep.Changed);
+        Assert.Equal("Official Scraped Title", scrapedKeep.Title);
+        Assert.Equal("SCRAPED-RENAMED.mp4", scrapedKeep.FileName);
     }
 
     private async Task<(long Favorite, double Rating, long RatingSet)> State(long movieId)

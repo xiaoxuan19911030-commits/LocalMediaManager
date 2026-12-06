@@ -40,7 +40,8 @@ public sealed partial class SafeDeleteWorkflowService(
     IPermanentFileDeletion? permanentFiles = null,
     string? orphanImageRoot = null,
     bool autoCleanupManagedResources = false,
-    MediaStoragePathResolver? mediaStorageResolver = null) : BackgroundService
+    MediaStoragePathResolver? mediaStorageResolver = null,
+    Action<IReadOnlyCollection<long>, IReadOnlyCollection<long>?>? onMoviesDeleted = null) : BackgroundService
 {
     private static readonly HashSet<string> Modes = new(StringComparer.OrdinalIgnoreCase) { "metadata", "media", "permanent" };
     private readonly ConcurrentDictionary<string, (string Token, DateTimeOffset Expires)> confirmations = new();
@@ -474,6 +475,26 @@ public sealed partial class SafeDeleteWorkflowService(
             }
             try {
                 await CompleteTaskAsync(taskId, payload.Items.Count, results, metrics, token);
+                if (onMoviesDeleted is not null) {
+                    long[]? deletedMediaFileIds = payload.PreserveMovies && payload.MediaFileIds is { Count: > 0 }
+                        ? payload.MediaFileIds.Where(id => id > 0).Distinct().ToArray()
+                        : null;
+                    long[] deletedMovieIds = deletedMediaFileIds is { Length: > 0 }
+                        ? []
+                        : results
+                            .Where(item => item.Status == "Success" && item.MovieId > 0)
+                            .Select(item => item.MovieId)
+                            .Distinct()
+                            .ToArray();
+                    bool hasSucceeded = results.Any(item => item.Status == "Success");
+                    if (hasSucceeded && (deletedMovieIds.Length > 0 || (deletedMediaFileIds?.Length ?? 0) > 0)) {
+                        try {
+                            onMoviesDeleted(deletedMovieIds, deletedMediaFileIds);
+                        } catch {
+                            // Visual duplicate cache pruning must never fail safe delete completion.
+                        }
+                    }
+                }
             } finally {
                 cleanupGate?.TrySetResult();
             }
@@ -750,7 +771,7 @@ public sealed partial class SafeDeleteWorkflowService(
                                     ? new(file.Path, file.Kind, "Missing", "历史失效或不在当前授权目录，已跳过磁盘删除并清理资料库记录。")
                                     : file.Kind == "Video" && file.Status == "Shared"
                                         ? new(file.Path, file.Kind, "Shared", file.Reason ?? "与保留影片指向同一磁盘文件：保留磁盘原文件不动，仅合并用户数据并清理多余数据库记录。")
-                                        : new(file.Path, file.Kind, file.Status == "Shared" ? "Shared" : "Retained", "资源已保留，后续通过孤立资源检查。"));
+                                        : new(file.Path, file.Kind, file.Status == "Shared" ? "Shared" : "Retained", autoCleanupManagedResources && file.Status != "Shared" ? "独占托管资源已在删除完成时同步清理。" : "资源已保留，后续通过孤立资源检查。"));
                                 continue;
                             }
                             if (deleteErrors.TryGetValue(file.Path, out Exception? err) && err is not null) {
@@ -928,7 +949,7 @@ public sealed partial class SafeDeleteWorkflowService(
         foreach (var file in files.DistinctBy(file => ReferenceKey(file.Path))) {
             bool shared = sharedPaths.Contains(ReferenceKey(file.Path));
             if (file.Kind != "Video") {
-                planned.Add(file with { IdentityTicket = null, WillDelete = false, Status = shared ? "Shared" : "Retained", Reason = shared ? "保留共享资源。" : "本次保留，后续通过孤立资源检查。" });
+                planned.Add(file with { IdentityTicket = null, WillDelete = false, Status = shared ? "Shared" : "Retained", Reason = shared ? "保留共享资源。" : autoCleanupManagedResources ? "独占托管资源将在删除完成时同步清理。" : "本次保留，后续通过孤立资源检查。" });
                 continue;
             }
             if (shared && allowSharedVideoRetention) {
@@ -1287,7 +1308,7 @@ public sealed partial class SafeDeleteWorkflowService(
                         ? new(file.Path, file.Kind, "Missing", "历史失效或不在当前授权目录，已跳过磁盘删除并清理资料库记录。")
                         : file.Kind == "Video" && file.Status == "Shared"
                             ? new(file.Path, file.Kind, "Shared", file.Reason ?? "与保留影片指向同一磁盘文件：保留磁盘原文件不动，仅合并用户数据并清理多余数据库记录。")
-                            : new(file.Path, file.Kind, file.Status == "Shared" ? "Shared" : "Retained", "资源已保留，后续通过孤立资源检查。"));
+                            : new(file.Path, file.Kind, file.Status == "Shared" ? "Shared" : "Retained", autoCleanupManagedResources && file.Status != "Shared" ? "独占托管资源已在删除完成时同步清理。" : "资源已保留，后续通过孤立资源检查。"));
                     continue;
                 }
                 if (filesDeletedSoFar > 0) await EnsureRunnableAsync(taskId, token);
@@ -1811,7 +1832,7 @@ public sealed partial class SafeDeleteWorkflowService(
             foreach (var file in files.DistinctBy(f => ReferenceKey(f.Path))) {
                 bool shared = pathOwners.TryGetValue(ReferenceKey(file.Path), out var owners) && owners.Any(o => o != item.MovieId);
                 if (file.Kind != "Video") {
-                    planned.Add(file with { IdentityTicket = null, WillDelete = false, Status = shared ? "Shared" : "Retained", Reason = shared ? "保留共享资源。" : "本次保留，后续通过孤立资源检查。" });
+                    planned.Add(file with { IdentityTicket = null, WillDelete = false, Status = shared ? "Shared" : "Retained", Reason = shared ? "保留共享资源。" : autoCleanupManagedResources ? "独占托管资源将在删除完成时同步清理。" : "本次保留，后续通过孤立资源检查。" });
                     continue;
                 }
                 if (shared && allowSharedVideoRetention) {

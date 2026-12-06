@@ -15,6 +15,7 @@ internal static class SqlitePriority
     private const int QuietWindowMilliseconds = 750;
     private const int BackgroundPollMilliseconds = 100;
     private const int MaximumBackgroundDeferralMilliseconds = 2000;
+    private const int MaximumCpuBackgroundDeferralMilliseconds = 4000;
     internal const int ReadOnlyBusyTimeoutMilliseconds = 750;
     private const int BackgroundWriteBusyTimeoutMilliseconds = 250;
     private const int ForegroundWriteBusyTimeoutMilliseconds = 750;
@@ -60,6 +61,19 @@ internal static class SqlitePriority
         if (elapsed >= BackgroundPollMilliseconds && PerformanceDiagnosticsRuntime.Service?.Enabled == true)
             PerformanceDiagnosticsRuntime.Service.Record("Database", "SQLite", "TASK_QUEUE_WAIT", elapsed,
                 "Deferred", null, new Dictionary<string, object?> { ["queue"] = "background-sqlite" });
+    }
+
+    internal static async Task WaitForCpuBackgroundTurnAsync(CancellationToken token)
+    {
+        if (!ForegroundActive) return;
+        long started = Stopwatch.GetTimestamp();
+        long deadline = Environment.TickCount64 + MaximumCpuBackgroundDeferralMilliseconds;
+        while (ForegroundActive && Environment.TickCount64 < deadline)
+            await Task.Delay(BackgroundPollMilliseconds, token);
+        double elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        if (elapsed >= BackgroundPollMilliseconds && PerformanceDiagnosticsRuntime.Service?.Enabled == true)
+            PerformanceDiagnosticsRuntime.Service.Record("Database", "CPU", "BACKGROUND_YIELD", elapsed,
+                "Deferred", null, new Dictionary<string, object?> { ["queue"] = "background-cpu" });
     }
 
     internal static Task ConfigureConnectionAsync(SqliteConnection connection, SqliteOpenMode mode,

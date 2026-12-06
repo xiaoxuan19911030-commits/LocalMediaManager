@@ -9,7 +9,8 @@ public sealed record OrphanResourceSummary(string Status,long? TaskId,string? Co
 public sealed record OrphanResourceItem(long Id,long? OriginalMovieId,string Kind,string? Path,long Size,string Classification,string Reason,string? IdentityTicket,string? MetadataJson);
 public sealed record OrphanResourcePage(IReadOnlyList<OrphanResourceItem> Items,long Total,int Limit,int Offset);
 public sealed record OrphanCleanCommand(IReadOnlyList<long> ResourceIds, bool AllMatching = false,
-    string? Kind = null, IReadOnlyList<long>? ExcludedIds = null, bool AllowControlledPossible = false);
+    string? Kind = null, IReadOnlyList<long>? ExcludedIds = null, bool AllowControlledPossible = false,
+    bool IncludeAllActionable = false);
 public sealed record OrphanCleanConfirm(string ConfirmationToken,int ConfirmCount);
 public sealed record OrphanCleanPreview(string ConfirmationToken,long EstimatedBytes,IReadOnlyList<OrphanResourceItem> Items);
 public sealed record OrphanMissingCleanCommand(IReadOnlyList<long> ResourceIds, bool AllMatching = false,
@@ -74,7 +75,12 @@ public sealed partial class SafeDeleteWorkflowService
         await using var db=await OpenAsync(SqliteOpenMode.ReadOnly,token);
         string filter="s.ScanTaskId=(SELECT CompletedTaskId FROM OrphanResourceScan WHERE Id=1) AND r.Classification<>'Deleted'";
         if(!string.IsNullOrWhiteSpace(kind) && kind!="all") filter+=" AND r.Kind=$kind";
-        if(!string.IsNullOrWhiteSpace(classification) && classification!="all") filter+=" AND s.Classification=$classification";
+        if(!string.IsNullOrWhiteSpace(classification) && classification!="all") {
+            if(string.Equals(classification,"actionable",StringComparison.OrdinalIgnoreCase))
+                filter+=" AND s.Classification IN ('Confirmed','Possible','Unknown')";
+            else
+                filter+=" AND s.Classification=$classification";
+        }
         await using var q=db.CreateCommand();
         q.Parameters.AddWithValue("$kind",kind??"all");q.Parameters.AddWithValue("$classification",classification??"all");
         q.CommandText=$"SELECT COUNT(*) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE {filter}";
@@ -110,7 +116,7 @@ public sealed partial class SafeDeleteWorkflowService
         var summary=await OrphanSummaryAsync(token);
         if(summary.CompletedAt is null) throw new InvalidOperationException("扫描结果需要更新，请先完成一次资源扫描。");
         var plans=new List<OrphanResourceItem>();
-        IReadOnlyList<string> managedRoots = command.AllowControlledPossible
+        IReadOnlyList<string> managedRoots = (command.AllowControlledPossible || command.IncludeAllActionable)
             ? await ResolveManagedVisualRootsAsync(token)
             : [];
         await using var db=await OpenAsync(SqliteOpenMode.ReadOnly,token);
@@ -118,18 +124,27 @@ public sealed partial class SafeDeleteWorkflowService
         if(command.AllMatching) {
             if(command.ResourceIds.Count>0) throw new ArgumentException("全选当前结果时不能同时提交单独选择的资源。");
             long[] excluded=(command.ExcludedIds??[]).Distinct().Where(id=>id>0).ToArray();
+            string classFilter = command.IncludeAllActionable
+                ? "s.Classification IN ('Confirmed','Possible','Unknown')"
+                : "s.Classification=$targetClass";
             string targetClass = command.AllowControlledPossible ? "Possible" : "Confirmed";
             await using var all=db.CreateCommand();
-            all.CommandText="SELECT r.Id,r.Path FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=(SELECT CompletedTaskId FROM OrphanResourceScan WHERE Id=1) AND s.Classification=$targetClass AND r.Classification<>'Deleted' AND ($kind='' OR r.Kind=$kind) AND r.Id NOT IN (SELECT value FROM json_each($excluded)) ORDER BY r.Id";
+            all.CommandText=$"SELECT r.Id,r.Path,s.Classification FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=(SELECT CompletedTaskId FROM OrphanResourceScan WHERE Id=1) AND {classFilter} AND r.Classification<>'Deleted' AND ($kind='' OR r.Kind=$kind) AND r.Id NOT IN (SELECT value FROM json_each($excluded)) ORDER BY r.Id";
             all.Parameters.AddWithValue("$targetClass", targetClass);
             all.Parameters.AddWithValue("$kind",command.Kind??"");
             all.Parameters.AddWithValue("$excluded",JsonSerializer.Serialize(excluded));
             var matching=new List<long>();
             await using var rows=await all.ExecuteReaderAsync(token);
             while(await rows.ReadAsync(token)) {
-                if (command.AllowControlledPossible) {
-                    string? candidatePath = rows.IsDBNull(1) ? null : rows.GetString(1);
-                    if (!IsPathInsideAnyManagedRoot(candidatePath, managedRoots)) continue;
+                string? candidatePath = rows.IsDBNull(1) ? null : rows.GetString(1);
+                string rowClass = rows.GetString(2);
+                if (command.IncludeAllActionable) {
+                    if (rowClass == "Possible" && !IsPathInsideAnyManagedRoot(candidatePath, managedRoots))
+                        continue;
+                    if (rowClass == "Unknown" && candidatePath is not null && !IsPathInsideAnyManagedRoot(candidatePath, managedRoots) && SafeFileExists(candidatePath))
+                        continue;
+                } else if (command.AllowControlledPossible && !IsPathInsideAnyManagedRoot(candidatePath, managedRoots)) {
+                    continue;
                 }
                 matching.Add(rows.GetInt64(0));
             }
@@ -138,7 +153,9 @@ public sealed partial class SafeDeleteWorkflowService
             ids=command.ResourceIds.Distinct().Where(id=>id>0).ToArray();
             if(ids.Length>500) throw new ArgumentException("单独选择最多 500 项；全选当前结果可覆盖全部已确认资源。");
         }
-        if(ids.Length==0) throw new ArgumentException(command.AllowControlledPossible ? "当前筛选下没有位于受控图片目录内的可能孤立资源。" : "请选择至少 1 项已确认孤立资源。");
+        if(ids.Length==0) throw new ArgumentException(
+            command.IncludeAllActionable ? "当前没有可清理的孤立或遗留资源。" :
+            command.AllowControlledPossible ? "当前筛选下没有位于受控图片目录内的可能孤立资源。" : "请选择至少 1 项已确认孤立资源。");
         string idsJson=JsonSerializer.Serialize(ids);
         var byId=new Dictionary<long,OrphanResourceItem>(ids.Length);
         await using(var q=db.CreateCommand()) {
@@ -160,19 +177,29 @@ public sealed partial class SafeDeleteWorkflowService
         var unprotectedItems = new List<OrphanResourceItem>(ids.Length);
         foreach (long id in ids) {
             if (!byId.TryGetValue(id, out var item)) throw new InvalidOperationException("资源结果已改变，请重新扫描。");
-            bool allowedControlledPossible = command.AllowControlledPossible
+            bool allowedControlledPossible = (command.AllowControlledPossible || command.IncludeAllActionable)
                 && item.Classification == "Possible"
                 && IsPathInsideAnyManagedRoot(item.Path, managedRoots);
-            if (item.Classification != "Confirmed" && !allowedControlledPossible)
+            bool allowedActionableUnknown = command.IncludeAllActionable
+                && item.Classification == "Unknown"
+                && (item.Path is null || IsPathInsideAnyManagedRoot(item.Path, managedRoots) || !SafeFileExists(item.Path));
+            if (item.Classification != "Confirmed" && !allowedControlledPossible && !allowedActionableUnknown)
                 throw new InvalidOperationException("可能孤立或无法确认归属的资源不能自动清理。");
             if (protectedIds.Contains(id)) { plans.Add(item); continue; }
             unprotectedItems.Add(item);
         }
 
         if (unprotectedItems.Count > 0) {
+            var fileItems = new List<OrphanResourceItem>(unprotectedItems.Count);
+            foreach (OrphanResourceItem item in unprotectedItems) {
+                if (item.Path is null) continue;
+                if (!command.IncludeAllActionable || SafeFileExists(item.Path))
+                    fileItems.Add(item);
+            }
+
             using IDisposable globalAdmission = await MediaMutationGuard.AdmissionAsync(databasePath, false, token);
             await MediaMutationGuard.CheckCoreAsync(db, Path.GetFullPath(databasePath), null,
-                unprotectedItems.Select(i => i.Path).Where(p => p is not null), token);
+                fileItems.Select(i => i.Path!), token);
 
             long[] movieIds = unprotectedItems.Where(i => i.OriginalMovieId is > 0).Select(i => i.OriginalMovieId!.Value).Distinct().ToArray();
             var existingMovies = new HashSet<long>();
@@ -185,7 +212,6 @@ public sealed partial class SafeDeleteWorkflowService
             }
             HashSet<string> referencedPaths = await FindReferencedPathsAsync(db, null, unprotectedItems.Select(i => i.Path), token);
 
-            var fileItems = new List<OrphanResourceItem>(unprotectedItems.Count);
             foreach (OrphanResourceItem item in unprotectedItems) {
                 if (item.Kind == "Metadata" && (item.MetadataJson is null || Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(item.MetadataJson))) != item.IdentityTicket))
                     throw new IOException("元数据存档身份已改变，禁止清理。");
@@ -193,7 +219,6 @@ public sealed partial class SafeDeleteWorkflowService
                     throw new IOException("影片仍然有效，禁止清理关联资源。");
                 if (item.Path is not null && referencedPaths.Contains(ReferenceKey(item.Path)))
                     throw new IOException("资源出现新的共享引用，禁止清理。");
-                if (item.Path is not null) fileItems.Add(item);
             }
 
             IReadOnlyDictionary<string, (PermanentFileIdentity? Identity, Exception? Error)>? inspected = null;
@@ -204,16 +229,16 @@ public sealed partial class SafeDeleteWorkflowService
                     token);
             }
 
+            var inspectedKeys = fileItems.Select(i => i.Path!).ToHashSet(StringComparer.Ordinal);
             foreach (OrphanResourceItem item in unprotectedItems) {
-                if (item.Path is not null) {
+                if (item.Path is not null && inspectedKeys.Contains(item.Path)) {
                     var (identity, error) = inspected![item.Path];
                     if (error is not null) throw error;
                     if (identity is null || identity.Ticket == "missing")
                         throw new IOException($"资源 #{item.Id} 已缺失或离线，请重新扫描。");
                     plans.Add(item with { IdentityTicket = identity.Ticket, Size = identity.Size });
-                }
-                else {
-                    plans.Add(item);
+                } else {
+                    plans.Add(item with { IdentityTicket = item.Path is null ? item.IdentityTicket : null });
                 }
             }
         }

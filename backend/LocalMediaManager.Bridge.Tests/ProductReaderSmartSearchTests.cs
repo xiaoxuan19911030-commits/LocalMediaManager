@@ -1158,7 +1158,8 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         SmartOrganizationReportDto summary = await SmartOrganizationReader.ReadAsync(Database, "duplicates", 500);
         Assert.Empty(list.Groups);
         Assert.Empty(summary.Issues);
-        Assert.Equal(list.TotalMovies, summary.Categories.Single(item => item.Key == "duplicates").Count);
+        Assert.Equal(list.Groups.Count, summary.Categories.Single(item => item.Key == "duplicates").Count);
+        Assert.Equal(new SmartDuplicateBreakdownDto(0, 0, 0), summary.DuplicateBreakdown);
     }
 
     [Fact]
@@ -1210,7 +1211,12 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         SmartOrganizationReportDto all = await SmartOrganizationReader.ReadAsync(Database, null, 200);
         SmartOrganizationReportDto tasks = await SmartOrganizationReader.ReadAsync(Database, "tasks", 200);
 
-        Assert.True(all.Categories.Single(item => item.Key == "duplicates").Count >= 2);
+        Assert.Equal(1, all.Categories.Single(item => item.Key == "duplicates").Count);
+        Assert.Equal(new SmartDuplicateBreakdownDto(1, 0, 0), all.DuplicateBreakdown);
+        Assert.True(all.Issues.Count(item => item.Category == "duplicates") >= 2);
+        SmartOrganizationReportDto withVisual = SmartOrganizationReader.WithVisualDuplicates(all, 3);
+        Assert.Equal(4, withVisual.Categories.Single(item => item.Key == "duplicates").Count);
+        Assert.Equal(new SmartDuplicateBreakdownDto(1, 0, 3), withVisual.DuplicateBreakdown);
         Assert.Equal(1, all.Categories.Single(item => item.Key == "missing-media").Count);
         Assert.Contains(all.Issues, item => item.Category == "metadata" && item.MovieId == 6 && item.Title == "未同步");
         Assert.DoesNotContain(all.Issues, item => item.Category == "metadata" && item.TaskId is not null);

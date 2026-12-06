@@ -46,58 +46,58 @@ public sealed class FilenameSuffixTagService
     // so AI-cracked files ("无码破解", "去码", "_restored") are never misclassified as native uncensored ("无码").
     private static readonly Regex StripCrackedPhrasesBeforeUncensoredPattern = new(
         @"(?:AI[-_. ]?破解|无码破解|無碼破解|破解无码|破解無碼|去码|去碼|AI[-_. ]?RESTORED)|(?<![A-Z0-9])(?:CRACKED|HACKED|DECODED|RESTORED)(?![A-Z0-9])",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
 
     private static readonly Regex GlobalCrackedPattern = new(
         @"(?:AI[-_. ]?破解|无码破解|無碼破解|破解无码|破解無碼|破解|去码|去碼|AI[-_. ]?RESTORED)|(?<![A-Z0-9])(?:CRACKED|HACKED|DECODED|RESTORED)(?![A-Z0-9])",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
 
     private static readonly Regex GlobalSubtitlePattern = new(
         @"(?:中文字幕|中字|简中|繁中|硬字幕|内封字幕|外挂字幕)|(?<![A-Z0-9])(?:SUBBED|CHINESE[-_. ]?SUB)(?![A-Z0-9])",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
 
     // Native uncensored / leaked uncensored (never matches 去码/破解 phrases).
     private static readonly Regex GlobalUncensoredPattern = new(
         @"(?:原片无码|原片無碼|无码流出|無碼流出|无码|無碼|无修正|無修正|流出|步兵)|(?<![A-Z0-9])(?:UNCENSORED|UNCUT|LEAKED|DECENSORED)(?![A-Z0-9])",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
 
     private static readonly Regex GlobalCensoredPattern = new(
         @"(?:有码|有碼|骑兵|騎兵)|(?<![A-Z0-9])(?:CENSORED)(?![A-Z0-9])",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
 
     private static readonly Regex IntrinsicUncensoredCodePattern = new(
         @"(?<![A-Z0-9])(?:FC2[-_. ]*(?:PPV)?[-_. ]*\d+|1PONDO|CARIB(?:BEANCOM)?|TOKYO[-_. ]?HOT|HEYZO|10MUSUME|PACOPACOMAMA|MESUBUTA|GACHINCO|H4610|H0930|C0930|1000GIRI|KIN8)(?![A-Z0-9])",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
 
     // Short ASCII suffix tokens are ONLY checked in the tail AFTER the movie code
     // preventing false positives on prefixes like C-2237 or U-123.
     private static readonly Regex TailBothUcPattern = new(
         @"(?:^|(?<=\d)|[-_. \[\]【】()（）+])(?:UC|CU)(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
 
     private static readonly Regex TailSubtitlePattern = new(
         @"(?:^|(?<=\d)|[-_. \[\]【】()（）+])(?:CH|CHS|CHT|SUB)(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])|(?:(?:^|[-_. \[\]【】()（）+]|(?<=\d))(?<![A-Za-z]\s+)C|[\[\【\(（]C[\]\】\)）])(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])(?!\s*(?:カップ|罩杯|cup(?![A-Za-z])))",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
 
     private static readonly Regex TailUncensoredPattern = new(
         @"(?:^|(?<=\d)|[-_. \[\]【】()（）+])(?:UN|UNC|LEAK|WM)(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])|(?:(?:^|[-_.+]|(?<=\d))(?<![A-Za-z]\s+)U|[\[\【\(（]U[\]\】\)）])(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])(?!-(?!(?:C|CH|CHS|CHT|SUB|UC|CU|UN|UNC|LEAK|WM|HD|FHD|UHD|SD|4K|2K|8K|VR|AI|CD|PART|DISC|RESTORED|LTX|UMR|PJ)(?=$|[^A-Z0-9]))[A-Za-z]{2,})",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
 
     private static readonly Regex CodecSpanNoisePattern = new(
         @"^(?:c?h\.?26[45]|x26[45]|hevc\d*|av1\d*|mp4\d*|aac\d*|ac3\d*)$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
 
     private static readonly Regex TailCodecStripPattern = new(
         @"(?<![A-Z0-9])(?:c?h\.?26[45]|x26[45]|hevc)(?![A-Z0-9])",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
 
     private static readonly Regex TailCrackedPattern = new(
         @"(?:^|[-_. \[\]【】()（）+])(?:LTX(?:MAX)?|LXT|UMR|PJ|RESTORED)(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])|(?<=[0-9A-Za-z])LTX(?:MAX)?(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])|(?<=\p{IsCJKUnifiedIdeographs})LTX(?:MAX)?(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
 
     private static readonly Regex CodeSpanPattern = new(
         @"(?i)(?<![A-Z0-9])(?:FC2[\s._-]*(?:PPV[\s._-]*)?\d{5,9}|(?:\d{2,4})?[A-Z]{2,12}[-_. ]+(?:[A-Z]\d{2,4}|\d{2,12})|(?:\d{2,4})?[A-Z]{2,12}\d{3,6})",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+        RegexOptions.Compiled | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
 
     private static readonly HashSet<string> SubtitleGenreKeywords = new(
         ["字幕", "中文字幕", "中字", "中文", "简中", "繁中"],

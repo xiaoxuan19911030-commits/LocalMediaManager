@@ -645,11 +645,13 @@ export type SmartOrganizationCategoryKey = 'duplicates' | 'missing-media' | 'met
 export interface SmartOrganizationCategory { key: SmartOrganizationCategoryKey; label: string; count: number }
 export interface SmartOrganizationIssue { category: SmartOrganizationCategoryKey; severity: 'error' | 'warning'; title: string; detail: string; movieId?: number; taskId?: number; movieCode?: string | null; movieTitle?: string | null; missingFields?: string[] | null; hasSource?: boolean | null }
 export interface SmartImageRepairBreakdown { missingPoster: number; missingFanart: number; noNumber: number; withNumber: number; missingLocalCover?: number }
+export interface SmartDuplicateBreakdown { ruleGroups: number; multiFileGroups: number; visualGroups: number }
 export interface SmartOrganizationReport {
   categories: SmartOrganizationCategory[]
   issues: SmartOrganizationIssue[]
   imageRepairBreakdown?: SmartImageRepairBreakdown
   ignoredMetadataIssues?: SmartOrganizationIssue[]
+  duplicateBreakdown?: SmartDuplicateBreakdown
 }
 export interface MetadataHealthIgnoreResult {
   changed: boolean
@@ -1064,6 +1066,7 @@ export interface VisualDuplicateStatus {
   phase?: string
   itemsPerSecond?: number
   estimatedRemainingSeconds?: number | null
+  taskId?: number | null
 }
 
 export interface MultiFileVisualVerifyPair {

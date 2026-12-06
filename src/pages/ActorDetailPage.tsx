@@ -50,13 +50,12 @@ import {
   Menu,
   MenuItem,
   Paper,
-  Snackbar,
   Stack,
   TextField,
   Tooltip,
   Typography,
 } from '@mui/material'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { SmartImage } from '@/components/SmartImage'
@@ -64,6 +63,7 @@ import { MovieWall } from '@/components/workspace/MovieWall'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { bridge } from '@/services/bridge'
+import { showToast } from '@/services/toast'
 import { chooseAndReplaceActorAvatar } from '@/services/imageReplacement'
 import { actorAvatarUrl, invalidateActorAvatar, invalidateImageResource, prefetchMovieImageTickets } from '@/services/imageResources'
 import type { ActorCategory, ActorDetail, ActorProfileCandidate, ActorProfileFieldSource, MediaItem } from '@/types/media'
@@ -1042,7 +1042,7 @@ export default function ActorDetailPage() {
   const [avatarVersion, setAvatarVersion] = useState(0)
   const [candidateDialog, setCandidateDialog] = useState<ActorProfileCandidate[]>()
   const [editOpen, setEditOpen] = useState(false)
-  const [notice, setNotice] = useState('')
+  const setNotice = useCallback((msg: string) => { if (msg) showToast({ message: msg, severity: 'info' }) }, [])
   const [linkingMatched, setLinkingMatched] = useState(false)
   const [uploadingAvatar, setUploadingAvatar] = useState(false)
   const [coverPickerOpen, setCoverPickerOpen] = useState(false)
@@ -1841,6 +1841,5 @@ export default function ActorDetailPage() {
       }}
       onError={(message) => { setCompletionTone('error'); setCompletionMessage(message) }}
     />
-    <Snackbar open={Boolean(notice)} autoHideDuration={2500} onClose={() => setNotice('')} message={notice}/>
   </Stack>
 }

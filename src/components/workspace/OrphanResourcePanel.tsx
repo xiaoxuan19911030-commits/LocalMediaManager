@@ -1,16 +1,19 @@
+import CancelRoundedIcon from '@mui/icons-material/CancelRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
-import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, LinearProgress, Pagination, Paper, Snackbar, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, Pagination, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tooltip, Typography } from '@mui/material'
 import { alpha, useTheme } from '@mui/material/styles'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { HelpTip } from '@/components/HelpTip'
 import { EmptyState } from '@/components/ProductComponents'
 import { bridge, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
+import { showToast } from '@/services/toast'
 import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import { formatBytes } from '@/utils/format'
 import { scrollMainTo } from '@/utils/mainScroll'
+import { formatTaskStatusLabel } from '@/utils/taskStatusLabel'
 import type { OrphanCleanPreview, OrphanResourcePage, OrphanResourceSummary, TaskItem } from '@/types/media'
 
 const kinds: Record<string, string> = {
@@ -25,6 +28,7 @@ const kinds: Record<string, string> = {
   MetadataFile: '元数据文件',
 }
 const pageSize = 50
+const isTaskActive = (task?: TaskItem) => Boolean(task && ['Pending', 'Running', 'Paused'].includes(task.status))
 
 export default function OrphanResourcePanel() {
   const theme = useTheme()
@@ -39,14 +43,13 @@ export default function OrphanResourcePanel() {
   const [preview, setPreview] = useState<OrphanCleanPreview>()
   const [task, setTask] = useState<TaskItem>()
   const [trackedIds, setTrackedIds] = useState<number[]>([])
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
+  const [previewError, setPreviewError] = useState('')
   const [busy, setBusy] = useState(false)
 
   const load = useCallback(async () => {
     const [snapshot, resources] = await Promise.all([
       bridge.orphanSummary(),
-      bridge.orphanResources('', 'Confirmed', pageSize, (page - 1) * pageSize),
+      bridge.orphanResources('', 'actionable', pageSize, (page - 1) * pageSize),
     ])
     setSummary(snapshot)
     setData(resources)
@@ -56,63 +59,70 @@ export default function OrphanResourcePanel() {
     }
   }, [page])
 
-  useEffect(() => { void load().catch((e: Error) => setError(e.message)) }, [load])
+  useEffect(() => {
+    void load().catch((e: Error) => showToast({ message: e.message, severity: 'error' }))
+  }, [load])
   useEffect(() => { if (!allMatching) setSelected([]) }, [page, allMatching])
   useEffect(() => {
-    if (!task || !['Pending', 'Running', 'Paused'].includes(task.status)) return
+    if (!isTaskActive(task)) return
     const controller = new AbortController()
     const stop = serialPoll(async () => {
       try {
-        const results = await Promise.all((trackedIds.length ? trackedIds : [task.id]).map(id => bridge.orphanTask(id, controller.signal)))
+        const results = await Promise.all((trackedIds.length ? trackedIds : [task!.id]).map(id => bridge.orphanTask(id, controller.signal)))
         const next = results.find(item => ['Pending', 'Running', 'Paused'].includes(item.status))
           ?? results.find(item => item.status !== 'Completed')
           ?? results[0]
         if (controller.signal.aborted) return
         setTask(next)
         if (!['Pending', 'Running', 'Paused'].includes(next.status)) {
-          setNotice(next.resultSummary || `任务状态：${next.status}`)
-          if (next.errorMessage) setError(next.errorMessage)
           setTrackedIds([])
           await load()
           window.dispatchEvent(new CustomEvent(LMM_DELETION_CHANGED_EVENT, { detail: { taskId: next.id } }))
+          const statusLabel = formatTaskStatusLabel(next.status)
+          showToast({
+            message: next.errorMessage || next.resultSummary || `任务${statusLabel}`,
+            severity: next.errorMessage || ['Failed', 'CompletedWithErrors'].includes(next.status)
+              ? 'error'
+              : next.status === 'Cancelled'
+                ? 'warning'
+                : 'success',
+          })
         }
       } catch (e) {
-        if (!controller.signal.aborted) setError((e as Error).message)
+        if (!controller.signal.aborted) showToast({ message: (e as Error).message, severity: 'error' })
       }
     }, 1500)
     return () => { controller.abort(); stop() }
   }, [task?.id, task?.status, trackedIds, load])
 
-  const action = async (run: () => Promise<void>) => {
+  const action = async (run: () => Promise<void>, inDialog = false) => {
     setBusy(true)
-    setError('')
-    try { await run() } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
+    if (inDialog) setPreviewError('')
+    try { await run() }
+    catch (e) {
+      const message = (e as Error).message
+      if (inDialog) setPreviewError(message)
+      else showToast({ message, severity: 'error' })
+    } finally {
+      setBusy(false)
+    }
   }
-
-  const feedbackRef = useRef<HTMLDivElement | null>(null)
-  const [toastMessage, setToastMessage] = useState('')
-  useEffect(() => {
-    const activeMessage = error || notice
-    if (!activeMessage) return
-    setToastMessage(activeMessage)
-    feedbackRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-  }, [error, notice])
 
   const totalItems = data?.total ?? 0
   const selectedCount = allMatching ? Math.max(0, totalItems - excluded.length) : selected.length
+  const actionableTotal = summary ? (summary.confirmed + summary.possible + summary.unknown) : 0
+  const taskRunning = isTaskActive(task)
+  const scanRunning = taskRunning && task?.type === 'OrphanResourceScan'
+  const cleanRunning = taskRunning && task?.type !== 'OrphanResourceScan'
+  const progressSuffix = task && task.totalItems > 0 ? ` ${Math.min(100, Math.round(task.progress))}%` : ''
 
   return (
     <Stack spacing={1.25}>
-      <Box ref={feedbackRef}>
-        {error && <Alert severity="error" onClose={() => setError('')} sx={{ mb: notice ? 1 : 0 }}>{error}</Alert>}
-        {notice && <Alert severity="info" onClose={() => setNotice('')}>{notice}</Alert>}
-      </Box>
-
       <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
           <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
-            <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>可安全清理资源</Typography>
-            <HelpTip title="仅展示确认未再被任何有效影片、演员或进行中任务引用的孤立图片、NFO 与缓存文件。正常在用文件受保护，清理前会再次核对引用关系。" />
+            <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>可安全清理孤立资源</Typography>
+            <HelpTip title="仅展示未再被任何有效影片、演员或进行中任务引用的确认孤立、疑似冗余及待核查资源；正常在用文件受保护，清理前会再次核对引用关系。" />
             {summary?.stale && summary.status !== 'Never' && (
               <Tooltip title="上次扫描后媒体库或图片发生过变更，建议清理前先重新扫描">
                 <Chip size="small" color="warning" variant="outlined" label="需重新扫描"/>
@@ -121,7 +131,7 @@ export default function OrphanResourcePanel() {
             <Typography variant="caption" color="text.secondary">
               {!summary || summary.status === 'Never'
                 ? '尚未执行盘点扫描'
-                : `共 ${summary.confirmed} 项（${formatBytes(summary.estimatedBytes, { empty: '0 MB' })}） · 正常在用 ${summary.referenced ?? 0} 项已受保护`}
+                : `共 ${actionableTotal} 项（${formatBytes(summary.estimatedBytes, { empty: '0 MB' })}） · 正常在用 ${summary.referenced ?? 0} 项已受保护`}
             </Typography>
           </Stack>
 
@@ -132,27 +142,47 @@ export default function OrphanResourcePanel() {
                 size="small"
                 color="error"
                 startIcon={<DeleteOutlineRoundedIcon/>}
-                disabled={busy || !selectedCount}
+                disabled={busy || cleanRunning || !selectedCount}
                 onClick={() => void action(async () => {
-                  setPreview(await bridge.previewOrphanCleanup(allMatching ? [] : selected, allMatching, '', excluded, false))
+                  setPreviewError('')
+                  setPreview(await bridge.previewOrphanCleanup(allMatching ? [] : selected, allMatching, '', excluded, true, true))
                 })}
               >
-                清理所选 ({selectedCount})
+                {cleanRunning ? `清理中${progressSuffix}` : `清理所选 (${selectedCount})`}
               </Button>
             )}
             <Button
               variant="outlined"
               size="small"
               startIcon={<RefreshRoundedIcon/>}
-              disabled={busy}
+              disabled={busy || scanRunning}
               onClick={() => void action(async () => {
                 const result = await bridge.scanOrphans()
                 setTask(await bridge.orphanTask(result.taskId))
+                showToast({ message: result.message || '已启动孤立资源扫描', severity: 'info' })
                 await load()
               })}
             >
-              重新扫描
+              {scanRunning ? `扫描中${progressSuffix || '…'}` : '重新扫描'}
             </Button>
+            {taskRunning && task && (
+              <Button
+                variant="outlined"
+                size="small"
+                color="warning"
+                startIcon={<CancelRoundedIcon/>}
+                disabled={busy}
+                onClick={() => void action(async () => {
+                  await bridge.cancelTask(task.id, true)
+                  const updated = await bridge.orphanTask(task.id)
+                  setTask(updated)
+                  showToast({ message: `已取消任务（${formatTaskStatusLabel(updated.status)}）`, severity: 'warning' })
+                  await load()
+                })}
+              >
+                停止
+              </Button>
+            )}
             <Button variant="outlined" size="small" disabled={busy} onClick={() => navigate('/tasks')}>
               任务中心
             </Button>
@@ -177,23 +207,8 @@ export default function OrphanResourcePanel() {
         )}
       </Paper>
 
-      {task && (
-        <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
-          <Stack spacing={0.75}>
-            <Typography variant="body2">任务 #{task.id} · {task.status} · {task.completedItems}/{task.totalItems} · {task.resultSummary}</Typography>
-            <LinearProgress variant="determinate" value={Math.min(100, task.progress)}/>
-            <Stack direction="row" spacing={1}>
-              {['Pending', 'Running'].includes(task.status) && <Button size="small" disabled={busy} onClick={() => void action(async () => { await bridge.pauseTask(task.id, true); setTask(await bridge.orphanTask(task.id)) })}>暂停</Button>}
-              {task.status === 'Paused' && <Button size="small" disabled={busy} onClick={() => void action(async () => { await bridge.resumeTask(task.id, true); setTask(await bridge.orphanTask(task.id)) })}>继续</Button>}
-              {['Pending', 'Running', 'Paused'].includes(task.status) && <Button size="small" disabled={busy} onClick={() => void action(async () => { await bridge.cancelTask(task.id, true); setTask(await bridge.orphanTask(task.id)); await load() })}>取消</Button>}
-              {['Failed', 'Cancelled', 'CompletedWithErrors'].includes(task.status) && <Button size="small" disabled={busy} onClick={() => void action(async () => { await bridge.retryTask(task.id, true); setTask(await bridge.orphanTask(task.id)) })}>安全重试</Button>}
-            </Stack>
-          </Stack>
-        </Paper>
-      )}
-
       {!data?.items.length ? (
-        <EmptyState title="暂无可清理的孤立资源" description="当前没有确认冗余的图片、NFO 或缓存文件；有效影片关联资源受保护。"/>
+        <EmptyState title="暂无可清理的孤立资源" description="当前没有未引用的孤立图片、NFO、元数据存档或缓存文件；有效影片关联资源受保护。"/>
       ) : (
         <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
           <Table size="small">
@@ -284,7 +299,7 @@ export default function OrphanResourcePanel() {
             <Typography>
               确定永久清理本次选中的 {preview?.items.length ?? 0} 项孤立资源吗？预计释放 {formatBytes(preview?.estimatedBytes ?? 0, { empty: '0 MB' })}。清理前会再次核对是否被任何有效影片、演员或任务引用，一旦删除不可撤销。
             </Typography>
-            {error && <Alert severity="error">{error}</Alert>}
+            {previewError && <Alert severity="error">{previewError}</Alert>}
           </Stack>
         </DialogContent>
         <DialogActions>
@@ -298,20 +313,18 @@ export default function OrphanResourcePanel() {
               const result = await bridge.executeOrphanCleanup(preview.confirmationToken, preview.items.length)
               setTrackedIds(result.taskId > 0 ? result.taskIds ?? [result.taskId] : [])
               setTask(result.taskId > 0 ? await bridge.orphanTask(result.taskId) : undefined)
-              setNotice(result.message)
+              showToast({ message: result.message || '已提交孤立资源清理任务', severity: 'success' })
               setPreview(undefined)
               setSelected([])
               setAllMatching(false)
               setExcluded([])
               await load()
-            })}
+            }, true)}
           >
             确认清理
           </Button>
         </DialogActions>
       </Dialog>
-
-      <Snackbar open={Boolean(toastMessage)} autoHideDuration={4500} onClose={() => setToastMessage('')} message={toastMessage}/>
     </Stack>
   )
 }

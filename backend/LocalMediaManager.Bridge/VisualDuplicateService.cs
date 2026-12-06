@@ -66,7 +66,8 @@ public sealed record VisualDuplicateStatusDto(
     int Concurrency = 2,
     string Phase = "idle",
     double ItemsPerSecond = 0,
-    int? EstimatedRemainingSeconds = null);
+    int? EstimatedRemainingSeconds = null,
+    long? TaskId = null);
 
 public sealed record DenseFrameSample(float Second, ulong Hash);
 
@@ -173,9 +174,22 @@ public sealed class VisualDuplicateService(
     private Task? activeTask;
     private VisualDuplicateStatusDto latestStatus = new(
         "Idle", "uncoded", null, 10, 0, 0, 0, 0, 0, true, null, null, [],
-        Mode: "cross", Concurrency: DefaultConcurrency(), Phase: "idle", ItemsPerSecond: 0, EstimatedRemainingSeconds: null);
+        Mode: "cross", Concurrency: DefaultConcurrency(), Phase: "idle", ItemsPerSecond: 0, EstimatedRemainingSeconds: null, TaskId: null);
 
-    internal static int DefaultConcurrency() => Math.Clamp(Environment.ProcessorCount / 2, 2, 6);
+    internal static int DefaultConcurrency() => Math.Clamp(Environment.ProcessorCount / 3, 1, 4);
+
+    private static void TryLowerProcessPriority(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+                process.PriorityClass = ProcessPriorityClass.BelowNormal;
+        }
+        catch
+        {
+            // Non-fatal: containerized or restricted environments may disallow priority changes.
+        }
+    }
 
     internal static string NormalizeMode(string? mode) =>
         (mode ?? string.Empty).Trim().ToLowerInvariant() switch {
@@ -196,6 +210,254 @@ public sealed class VisualDuplicateService(
             return latestStatus;
     }
 
+    public async Task<VisualDuplicateStatusDto> GetStatusSyncedAsync(CancellationToken token = default)
+    {
+        VisualDuplicateStatusDto current = GetStatus();
+        if (current.State != "Completed" || current.Groups.Count == 0 || !File.Exists(databasePath))
+            return current;
+
+        long[] movieIds = current.Groups.SelectMany(g => g.Items).Select(i => i.MovieId).Distinct().ToArray();
+        if (movieIds.Length == 0) return current;
+
+        var liveMovies = new Dictionary<long, string>(movieIds.Length);
+        var liveFiles = new Dictionary<long, (long MovieId, string FileName, string FilePath)>();
+        var primaryFileByMovie = new Dictionary<long, (long FileId, string FileName, string FilePath)>();
+
+        try
+        {
+            await using SqliteConnection connection = await SqlitePriority.OpenReadOnlyAsync(databasePath, token);
+            string idsJson = JsonSerializer.Serialize(movieIds);
+            await using (SqliteCommand mq = connection.CreateCommand())
+            {
+                mq.CommandText = "SELECT Id, COALESCE(Title,'') FROM Movies WHERE Id IN (SELECT value FROM json_each($ids))";
+                mq.Parameters.AddWithValue("$ids", idsJson);
+                await using SqliteDataReader mr = await mq.ExecuteReaderAsync(token);
+                while (await mr.ReadAsync(token))
+                    liveMovies[mr.GetInt64(0)] = mr.GetString(1);
+            }
+
+            await using (SqliteCommand fq = connection.CreateCommand())
+            {
+                fq.CommandText = """
+                    SELECT Id, MovieId, COALESCE(FileName,''), COALESCE(FilePath,''), IsPrimary
+                      FROM MediaFiles
+                     WHERE MovieId IN (SELECT value FROM json_each($ids))
+                       AND MediaType='Video'
+                       AND COALESCE(ExistsState,'')<>'Missing'
+                     ORDER BY IsPrimary DESC, Id ASC
+                    """;
+                fq.Parameters.AddWithValue("$ids", idsJson);
+                await using SqliteDataReader fr = await fq.ExecuteReaderAsync(token);
+                while (await fr.ReadAsync(token))
+                {
+                    long fid = fr.GetInt64(0);
+                    long mid = fr.GetInt64(1);
+                    string fn = fr.GetString(2);
+                    string fp = fr.GetString(3);
+                    liveFiles[fid] = (mid, fn, fp);
+                    primaryFileByMovie.TryAdd(mid, (fid, fn, fp));
+                }
+            }
+        }
+        catch
+        {
+            return current;
+        }
+
+        lock (stateLock)
+        {
+            if (latestStatus.State != "Completed" || latestStatus.Groups.Count == 0)
+                return latestStatus;
+
+            bool changed = false;
+            var nextGroups = new List<VisualDuplicateGroupDto>(latestStatus.Groups.Count);
+            foreach (VisualDuplicateGroupDto group in latestStatus.Groups)
+            {
+                var nextItems = new List<VisualDuplicateItemDto>(group.Items.Count);
+                foreach (VisualDuplicateItemDto item in group.Items)
+                {
+                    if (!liveMovies.TryGetValue(item.MovieId, out string? dbTitle))
+                    {
+                        changed = true;
+                        continue;
+                    }
+                    if (!liveFiles.TryGetValue(item.MediaFileId, out var fileRow) || fileRow.MovieId != item.MovieId)
+                    {
+                        if (!primaryFileByMovie.TryGetValue(item.MovieId, out var primaryRow))
+                        {
+                            changed = true;
+                            continue;
+                        }
+                        if (primaryRow.FileId != item.MediaFileId || dbTitle != item.Title || primaryRow.FileName != item.FileName || primaryRow.FilePath != item.FilePath)
+                        {
+                            changed = true;
+                            nextItems.Add(item with { MediaFileId = primaryRow.FileId, Title = dbTitle, FileName = primaryRow.FileName, FilePath = primaryRow.FilePath });
+                        }
+                        else
+                        {
+                            nextItems.Add(item);
+                        }
+                    }
+                    else if (dbTitle != item.Title || fileRow.FileName != item.FileName || fileRow.FilePath != item.FilePath)
+                    {
+                        changed = true;
+                        nextItems.Add(item with { Title = dbTitle, FileName = fileRow.FileName, FilePath = fileRow.FilePath });
+                    }
+                    else
+                    {
+                        nextItems.Add(item);
+                    }
+                }
+
+                if (nextItems.Count < 2)
+                {
+                    if (nextItems.Count != group.Items.Count) changed = true;
+                    continue;
+                }
+                if (nextItems.Count != group.Items.Count) changed = true;
+                nextGroups.Add(nextItems.Count == group.Items.Count && !changed
+                    ? group
+                    : group with { Items = nextItems, Count = nextItems.Count });
+            }
+
+            if (changed)
+                latestStatus = latestStatus with { Groups = nextGroups };
+            return latestStatus;
+        }
+    }
+
+    public void UpdateRenamedItem(long movieId, long? mediaFileId, string newTitle, string? newFileName, string? newFilePath)
+    {
+        if (movieId <= 0) return;
+        lock (stateLock)
+        {
+            if (latestStatus.Groups.Count == 0) return;
+            bool anyChanged = false;
+            var nextGroups = new List<VisualDuplicateGroupDto>(latestStatus.Groups.Count);
+            foreach (VisualDuplicateGroupDto group in latestStatus.Groups)
+            {
+                bool groupChanged = false;
+                var nextItems = new List<VisualDuplicateItemDto>(group.Items.Count);
+                foreach (VisualDuplicateItemDto item in group.Items)
+                {
+                    bool matches = item.MovieId == movieId && (!mediaFileId.HasValue || item.MediaFileId == mediaFileId.Value);
+                    if (!matches)
+                    {
+                        nextItems.Add(item);
+                        continue;
+                    }
+                    groupChanged = true;
+                    anyChanged = true;
+                    nextItems.Add(item with
+                    {
+                        Title = string.IsNullOrWhiteSpace(newTitle) ? item.Title : newTitle,
+                        FileName = string.IsNullOrWhiteSpace(newFileName) ? item.FileName : newFileName,
+                        FilePath = string.IsNullOrWhiteSpace(newFilePath) ? item.FilePath : newFilePath,
+                    });
+                }
+                nextGroups.Add(groupChanged ? group with { Items = nextItems } : group);
+            }
+            if (anyChanged)
+                latestStatus = latestStatus with { Groups = nextGroups };
+        }
+    }
+
+    public void NotifyMoviesDeleted(IReadOnlyCollection<long> movieIds, IReadOnlyCollection<long>? mediaFileIds = null)
+    {
+        HashSet<long> deletedMovieSet = movieIds is { Count: > 0 }
+            ? movieIds.Where(id => id > 0).ToHashSet()
+            : [];
+        HashSet<long> deletedFileSet = mediaFileIds is { Count: > 0 }
+            ? mediaFileIds.Where(id => id > 0).ToHashSet()
+            : [];
+        if (deletedMovieSet.Count == 0 && deletedFileSet.Count == 0) return;
+
+        lock (stateLock)
+        {
+            if (latestStatus.Groups.Count > 0)
+            {
+                bool changed = false;
+                var nextGroups = new List<VisualDuplicateGroupDto>(latestStatus.Groups.Count);
+                foreach (VisualDuplicateGroupDto group in latestStatus.Groups)
+                {
+                    var surviving = new List<VisualDuplicateItemDto>(group.Items.Count);
+                    foreach (VisualDuplicateItemDto item in group.Items)
+                    {
+                        bool drop = deletedFileSet.Count > 0
+                            ? deletedFileSet.Contains(item.MediaFileId)
+                            : deletedMovieSet.Contains(item.MovieId);
+                        if (drop) changed = true;
+                        else surviving.Add(item);
+                    }
+                    if (surviving.Count >= 2)
+                        nextGroups.Add(surviving.Count == group.Items.Count ? group : group with { Items = surviving, Count = surviving.Count });
+                    else if (surviving.Count != group.Items.Count)
+                        changed = true;
+                }
+                if (changed)
+                    latestStatus = latestStatus with { Groups = nextGroups };
+            }
+        }
+
+        _ = Task.Run(() => CleanupCacheForDeletedAsync(deletedMovieSet, deletedFileSet));
+    }
+
+    private async Task CleanupCacheForDeletedAsync(HashSet<long> deletedMovieIds, HashSet<long> deletedFileIds)
+    {
+        try
+        {
+            string cacheDir = await mediaStorage.ResolveVisualFingerprintCacheDirectoryAsync(CancellationToken.None);
+            string frameDir = Path.Combine(cacheDir, "frames");
+            if (Directory.Exists(frameDir))
+            {
+                foreach (string file in Directory.EnumerateFiles(frameDir, "*.jpg"))
+                {
+                    string name = Path.GetFileNameWithoutExtension(file);
+                    string trimmed = name.StartsWith("v2-", StringComparison.OrdinalIgnoreCase) ? name[3..] : name;
+                    string[] parts = trimmed.Split('-', 3, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length < 2 || !long.TryParse(parts[0], out long mid)) continue;
+                    bool shouldDelete = deletedFileIds.Count > 0
+                        ? long.TryParse(parts[1], out long fid) && deletedFileIds.Contains(fid)
+                        : deletedMovieIds.Contains(mid);
+                    if (shouldDelete)
+                    {
+                        try { File.Delete(file); } catch { }
+                    }
+                }
+            }
+
+            bool scanRunning;
+            lock (stateLock)
+                scanRunning = activeTask is not null && !activeTask.IsCompleted;
+            if (!scanRunning)
+            {
+                string binPath = Path.Combine(cacheDir, "fingerprints-v2.bin");
+                if (File.Exists(binPath))
+                {
+                    Dictionary<long, DenseVideoFingerprint> cache = LoadDenseIndex(binPath);
+                    if (cache.Count > 0)
+                    {
+                        var removeKeys = cache
+                            .Where(kv => deletedFileIds.Count > 0
+                                ? deletedFileIds.Contains(kv.Key)
+                                : deletedMovieIds.Contains(kv.Value.MovieId))
+                            .Select(kv => kv.Key)
+                            .ToArray();
+                        if (removeKeys.Length > 0)
+                        {
+                            foreach (long key in removeKeys) cache.Remove(key);
+                            SaveDenseIndex(cacheDir, binPath, cache);
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Non-fatal: cache pruning failure should not disrupt delete completion.
+        }
+    }
+
     public async Task<VisualDuplicateStatusDto> StartScanAsync(VisualDuplicateScanCommand? command, CancellationToken token)
     {
         string scope = string.Equals(command?.Scope, "all", StringComparison.OrdinalIgnoreCase) ? "all" : "uncoded";
@@ -204,6 +466,15 @@ public sealed class VisualDuplicateService(
         string mode = NormalizeMode(command?.Mode);
         int concurrency = Math.Clamp(command?.Concurrency ?? DefaultConcurrency(), 1, 8);
         string? ffmpegPath = await ResolveFfmpegPathAsync(token);
+
+        long? createdTaskId = null;
+        if (ffmpegPath is not null)
+        {
+            createdTaskId = await TryCreateVisualTaskAsync(
+                "VisualDuplicateScan",
+                scope == "all" ? "全局视觉查重" : "无番号视觉查重",
+                CancellationToken.None);
+        }
 
         CancellationTokenSource? previousCts;
         lock (stateLock)
@@ -227,7 +498,8 @@ public sealed class VisualDuplicateService(
                 Concurrency: concurrency,
                 Phase: ffmpegPath is null ? "idle" : "extracting",
                 ItemsPerSecond: 0,
-                EstimatedRemainingSeconds: null);
+                EstimatedRemainingSeconds: null,
+                TaskId: createdTaskId);
 
             if (ffmpegPath is null)
             {
@@ -237,7 +509,7 @@ public sealed class VisualDuplicateService(
             }
 
             CancellationToken scanToken = activeCts.Token;
-            activeTask = Task.Run(() => RunScanAsync(scope, libraryId, maxDistance, mode, concurrency, ffmpegPath, scanToken), CancellationToken.None);
+            activeTask = Task.Run(() => RunScanAsync(scope, libraryId, maxDistance, mode, concurrency, ffmpegPath, createdTaskId, scanToken), CancellationToken.None);
         }
 
         previousCts?.Dispose();
@@ -246,12 +518,19 @@ public sealed class VisualDuplicateService(
 
     public VisualDuplicateStatusDto Cancel()
     {
+        long? taskIdToCancel = null;
         lock (stateLock)
         {
             if (activeCts is not null && activeTask is not null && !activeTask.IsCompleted)
             {
                 try { activeCts.Cancel(); } catch { }
+                taskIdToCancel = latestStatus.TaskId;
                 latestStatus = latestStatus with { State = "Cancelled", Error = "用户已取消视觉查重扫描。" };
+            }
+            if (taskIdToCancel is > 0)
+            {
+                long tid = taskIdToCancel.Value;
+                _ = Task.Run(() => TryFinalizeVisualTaskAsync(tid, "Cancelled", "Cancelled", 0, 0, "用户已取消视觉查重扫描。", "用户已取消视觉查重扫描。"));
             }
             return latestStatus;
         }
@@ -752,31 +1031,112 @@ public sealed class VisualDuplicateService(
             double similarity = Math.Round(Math.Clamp((1d - (avgDist / 64d)) * 100d, 0d, 100d), 1);
             DenseMatchResult? topMatch = relevant.OrderByDescending(m => m.MatchedFrames).ThenBy(m => m.AvgDistance).FirstOrDefault();
 
-            var matchedSecondByFileId = new Dictionary<long, double>(entry.Value.Count);
-            foreach (int idx in entry.Value)
-            {
-                var bestEdge = clusterEdges
-                    .Where(e => e.A == idx || e.B == idx)
-                    .OrderByDescending(e => e.Match.MatchedFrames)
-                    .ThenBy(e => e.Match.AvgDistance)
-                    .FirstOrDefault();
-                if (bestEdge.Match is not null)
-                {
-                    double sec = bestEdge.A == idx ? bestEdge.Match.MatchedSecondA : bestEdge.Match.MatchedSecondB;
-                    if (sec > 0d)
-                        matchedSecondByFileId[items[idx].Row.MediaFileId] = sec;
-                }
-            }
+            List<int> memberIndices = entry.Value;
+            double[] memberDurations = memberIndices.Select(i => items[i].Row.DurationSeconds).Where(d => d > 1d).ToArray();
+            double maxDur = memberDurations.Length > 0 ? memberDurations.Max() : 0d;
+            double minDur = memberDurations.Length > 0 ? memberDurations.Min() : 0d;
+            bool hasDurSpread = memberDurations.Length >= 2 && (maxDur - minDur) > Math.Max(30d, maxDur * 0.15d);
 
-            List<DenseCandidate> ordered = entry.Value
+            List<DenseCandidate> ordered = memberIndices
                 .Select(idx => items[idx])
-                .OrderByDescending(c => (long)Math.Max(0, c.Row.ResolutionWidth) * Math.Max(0, c.Row.ResolutionHeight))
+                .OrderByDescending(c => CompletenessTier(c.Row.DurationSeconds, maxDur, hasDurSpread))
+                .ThenByDescending(c => (long)Math.Max(0, c.Row.ResolutionWidth) * Math.Max(0, c.Row.ResolutionHeight))
                 .ThenByDescending(c => EstimateBitrateKbps(c.Row.FileSize, c.Row.DurationSeconds))
                 .ThenByDescending(c => c.Row.FileSize)
                 .ThenByDescending(c => c.Row.Favorite ? 1 : 0)
                 .ThenByDescending(c => c.Row.Rating)
                 .ThenBy(c => c.Row.MovieId)
                 .ToList();
+
+            var matchedSecondByFileId = new Dictionary<long, double>(memberIndices.Count);
+            int anchorIdx = memberIndices.First(idx => items[idx].Row.MediaFileId == ordered[0].Row.MediaFileId);
+            var anchorEdges = clusterEdges
+                .Where(e => e.A == anchorIdx || e.B == anchorIdx)
+                .OrderByDescending(e => e.Match.MatchedFrames)
+                .ThenBy(e => e.Match.AvgDistance)
+                .ToArray();
+
+            var bestAlignedMap = new Dictionary<int, double>();
+            int bestValidCount = -1;
+            int bestEdgeScore = -1;
+            double[] candidateAnchorSecs = anchorEdges
+                .Select(e => e.A == anchorIdx ? e.Match.MatchedSecondA : e.Match.MatchedSecondB)
+                .Where(s => s > 0d)
+                .Distinct()
+                .ToArray();
+
+            if (candidateAnchorSecs.Length == 0 && ordered[0].Row.DurationSeconds > 2d)
+                candidateAnchorSecs = [Math.Round(ordered[0].Row.DurationSeconds * 0.25d, 1)];
+
+            foreach (double rootSec in candidateAnchorSecs)
+            {
+                var aligned = new Dictionary<int, double> { [anchorIdx] = rootSec };
+                var bfs = new Queue<int>();
+                bfs.Enqueue(anchorIdx);
+                int validReach = 0;
+                int edgeScore = 0;
+
+                while (bfs.Count > 0)
+                {
+                    int u = bfs.Dequeue();
+                    foreach (var e in clusterEdges
+                        .Where(edge => edge.A == u || edge.B == u)
+                        .OrderByDescending(edge => edge.Match.MatchedFrames)
+                        .ThenBy(edge => edge.Match.AvgDistance))
+                    {
+                        int v = e.A == u ? e.B : e.A;
+                        if (aligned.ContainsKey(v)) continue;
+                        double uSec = e.A == u ? e.Match.MatchedSecondA : e.Match.MatchedSecondB;
+                        double vSec = e.A == u ? e.Match.MatchedSecondB : e.Match.MatchedSecondA;
+                        double durV = items[v].Row.DurationSeconds;
+                        double targetV;
+                        if (uSec > 0d && vSec > 0d)
+                        {
+                            double shifted = aligned[u] + (vSec - uSec);
+                            bool inRange = durV <= 2d || (shifted >= 0.2d && shifted <= durV - 0.5d);
+                            targetV = inRange
+                                ? (durV > 2d ? Math.Round(Math.Clamp(shifted, 0.5d, durV - 1.5d), 1) : Math.Round(Math.Max(0.5d, shifted), 1))
+                                : vSec;
+                            if (inRange) validReach++;
+                            edgeScore += e.Match.MatchedFrames;
+                        }
+                        else
+                        {
+                            targetV = vSec > 0d ? vSec : aligned[u];
+                        }
+                        aligned[v] = targetV;
+                        bfs.Enqueue(v);
+                    }
+                }
+
+                if (validReach > bestValidCount || (validReach == bestValidCount && edgeScore > bestEdgeScore))
+                {
+                    bestValidCount = validReach;
+                    bestEdgeScore = edgeScore;
+                    bestAlignedMap = aligned;
+                }
+            }
+
+            foreach (int idx in memberIndices)
+            {
+                if (bestAlignedMap.TryGetValue(idx, out double alignedSec) && alignedSec > 0d)
+                {
+                    matchedSecondByFileId[items[idx].Row.MediaFileId] = alignedSec;
+                }
+                else
+                {
+                    var fallbackEdge = clusterEdges
+                        .Where(e => e.A == idx || e.B == idx)
+                        .OrderByDescending(e => e.Match.MatchedFrames)
+                        .ThenBy(e => e.Match.AvgDistance)
+                        .FirstOrDefault();
+                    if (fallbackEdge.Match is not null)
+                    {
+                        double sec = fallbackEdge.A == idx ? fallbackEdge.Match.MatchedSecondA : fallbackEdge.Match.MatchedSecondB;
+                        if (sec > 0d) matchedSecondByFileId[items[idx].Row.MediaFileId] = sec;
+                    }
+                }
+            }
 
             DenseCandidate best = ordered[0];
             DenseCandidate runnerUp = ordered[1];
@@ -975,9 +1335,15 @@ public sealed class VisualDuplicateService(
             double avgDist = relevantDistances.Length > 0 ? relevantDistances.Average() : 0d;
             double similarity = Math.Round(Math.Clamp((1d - (avgDist / 64d)) * 100d, 0d, 100d), 1);
 
+            double[] groupDurations = entry.Value.Select(idx => items[idx].DurationSeconds).Where(d => d > 1d).ToArray();
+            double maxDur = groupDurations.Length > 0 ? groupDurations.Max() : 0d;
+            double minDur = groupDurations.Length > 0 ? groupDurations.Min() : 0d;
+            bool hasDurSpread = groupDurations.Length >= 2 && (maxDur - minDur) > Math.Max(30d, maxDur * 0.15d);
+
             List<VisualDuplicateCandidate> ordered = entry.Value
                 .Select(idx => items[idx])
-                .OrderByDescending(c => (long)Math.Max(0, c.ResolutionWidth) * Math.Max(0, c.ResolutionHeight))
+                .OrderByDescending(c => CompletenessTier(c.DurationSeconds, maxDur, hasDurSpread))
+                .ThenByDescending(c => (long)Math.Max(0, c.ResolutionWidth) * Math.Max(0, c.ResolutionHeight))
                 .ThenByDescending(c => EstimateBitrateKbps(c.FileSize, c.DurationSeconds))
                 .ThenByDescending(c => c.FileSize)
                 .ThenByDescending(c => c.Favorite ? 1 : 0)
@@ -1025,9 +1391,23 @@ public sealed class VisualDuplicateService(
             .ToArray();
     }
 
+    internal static int CompletenessTier(double durationSeconds, double maxDurationSeconds, bool hasDurationSpread)
+    {
+        if (!hasDurationSpread || maxDurationSeconds <= 1d) return 0;
+        if (durationSeconds <= 1d) return 0;
+        double fullThreshold = Math.Max(maxDurationSeconds * 0.85d, maxDurationSeconds - 90d);
+        if (durationSeconds >= fullThreshold) return 100;
+        return (int)Math.Clamp(Math.Floor((durationSeconds / maxDurationSeconds) * 10d) * 10d, 10d, 90d);
+    }
+
     private static IReadOnlyList<string> BuildKeepReasons(VisualDuplicateCandidate best, VisualDuplicateCandidate other)
     {
         var reasons = new List<string>();
+        if (best.DurationSeconds > 1d && other.DurationSeconds > 1d
+            && (best.DurationSeconds - other.DurationSeconds) > Math.Max(30d, best.DurationSeconds * 0.15d))
+        {
+            reasons.Add("时长更完整");
+        }
         long bestPx = (long)Math.Max(0, best.ResolutionWidth) * Math.Max(0, best.ResolutionHeight);
         long otherPx = (long)Math.Max(0, other.ResolutionWidth) * Math.Max(0, other.ResolutionHeight);
         if (bestPx > otherPx) reasons.Add("分辨率更高");
@@ -1045,14 +1425,16 @@ public sealed class VisualDuplicateService(
         return (long)Math.Round((fileSizeBytes * 8d) / (durationSeconds * 1000d));
     }
 
-    private async Task RunScanAsync(string scope, long? libraryId, int maxDistance, string mode, int concurrency, string ffmpegPath, CancellationToken token)
+    private async Task RunScanAsync(string scope, long? libraryId, int maxDistance, string mode, int concurrency, string ffmpegPath, long? taskId, CancellationToken token)
     {
         string cacheDir = string.Empty;
         string binIndexPath = string.Empty;
         var cache = new Dictionary<long, DenseVideoFingerprint>();
         int newlyExtractedSinceSave = 0;
+        bool fullScanPruned = false;
         object cacheLock = new();
         var sw = Stopwatch.StartNew();
+        long lastTaskProgressAt = 0;
 
         try
         {
@@ -1063,6 +1445,7 @@ public sealed class VisualDuplicateService(
             byte requestedTier = TierForMode(mode);
 
             UpdateStatus(s => s with { TotalCandidates = rows.Count, Phase = "extracting" });
+            await TryUpdateVisualTaskProgressAsync(taskId, "extracting", rows.Count, 0, null);
 
             var candidates = new List<DenseCandidate>(rows.Count);
             var extractionTargets = new List<DbMovieRow>();
@@ -1096,6 +1479,7 @@ public sealed class VisualDuplicateService(
             }
 
             UpdateStatus(s => s with { Processed = processed, CachedHits = cacheHits });
+            await TryUpdateVisualTaskProgressAsync(taskId, "extracting", rows.Count, processed, null);
 
             int newlyExtracted = 0;
             int failed = 0;
@@ -1108,12 +1492,15 @@ public sealed class VisualDuplicateService(
                 new ParallelOptions { MaxDegreeOfParallelism = concurrency, CancellationToken = token },
                 async (row, ct) =>
                 {
+                    await SqlitePriority.WaitForCpuBackgroundTurnAsync(ct);
                     var fi = new FileInfo(row.FilePath);
                     if (!fi.Exists) return;
                     DenseVideoFingerprint? extracted = await ExtractDenseFingerprintAsync(
                         ffmpegPath, ffprobePath, row, fi, mode, requestedTier, ct);
 
                     Dictionary<long, DenseVideoFingerprint>? checkpointSnapshot = null;
+                    bool shouldWriteTaskProgress = false;
+                    int taskDone = 0;
                     lock (cacheLock)
                     {
                         processed++;
@@ -1137,6 +1524,14 @@ public sealed class VisualDuplicateService(
                             newlyExtractedSinceSave = 0;
                         }
 
+                        long nowTick = Environment.TickCount64;
+                        if (nowTick - lastTaskProgressAt >= 2000)
+                        {
+                            lastTaskProgressAt = nowTick;
+                            shouldWriteTaskProgress = true;
+                            taskDone = processed;
+                        }
+
                         double elapsedSec = Math.Max(0.25d, extractSw.Elapsed.TotalSeconds);
                         double rate = Math.Round(extractedInRun / elapsedSec, 2);
                         int remaining = Math.Max(0, extractionTargets.Count - extractedInRun);
@@ -1153,9 +1548,26 @@ public sealed class VisualDuplicateService(
 
                     if (checkpointSnapshot is not null && !string.IsNullOrEmpty(binIndexPath))
                         SaveDenseIndex(cacheDir, binIndexPath, checkpointSnapshot);
+                    if (shouldWriteTaskProgress)
+                        await TryUpdateVisualTaskProgressAsync(taskId, "extracting", rows.Count, taskDone, null);
                 });
 
             UpdateStatus(s => s with { Phase = "clustering", EstimatedRemainingSeconds = 0 });
+            await TryUpdateVisualTaskProgressAsync(taskId, "clustering", rows.Count, processed, null);
+
+            if (scope == "all" && libraryId is null && rows.Count > 0)
+            {
+                HashSet<long> liveFileIds = rows.Select(r => r.MediaFileId).ToHashSet();
+                lock (cacheLock)
+                {
+                    foreach (long staleKey in cache.Keys.Where(k => !liveFileIds.Contains(k)).ToArray())
+                    {
+                        cache.Remove(staleKey);
+                        fullScanPruned = true;
+                    }
+                }
+            }
+
             IReadOnlyList<VisualDuplicateGroupDto> groups = ClusterDenseGroups(candidates, maxDistance, mode);
             UpdateStatus(s => s with
             {
@@ -1170,18 +1582,22 @@ public sealed class VisualDuplicateService(
                 ScannedAt = DateTimeOffset.UtcNow.ToString("O"),
                 Groups = groups,
             });
+            string summary = $"扫描完成：共 {rows.Count} 部，命中缓存 {cacheHits}，新提取 {newlyExtracted}，发现 {groups.Count} 组视觉相似影片。";
+            await TryFinalizeVisualTaskAsync(taskId, "Completed", "completed", rows.Count, processed, summary, null);
         }
         catch (OperationCanceledException)
         {
             UpdateStatus(s => s with { State = "Cancelled", Phase = "idle", EstimatedRemainingSeconds = null, Error = "视觉查重扫描已取消（已保存当前缓存进度）。" });
+            await TryFinalizeVisualTaskAsync(taskId, "Cancelled", "Cancelled", 0, 0, "视觉查重扫描已取消（已保存当前缓存进度）。", "视觉查重扫描已取消（已保存当前缓存进度）。");
         }
         catch (Exception error)
         {
             UpdateStatus(s => s with { State = "Failed", Phase = "idle", EstimatedRemainingSeconds = null, Error = error.Message });
+            await TryFinalizeVisualTaskAsync(taskId, "Failed", "Failed", 0, 0, error.Message, error.Message);
         }
         finally
         {
-            if (newlyExtractedSinceSave > 0 && !string.IsNullOrEmpty(binIndexPath))
+            if ((newlyExtractedSinceSave > 0 || fullScanPruned) && !string.IsNullOrEmpty(binIndexPath))
             {
                 Dictionary<long, DenseVideoFingerprint> finalSnapshot;
                 lock (cacheLock)
@@ -1207,59 +1623,63 @@ public sealed class VisualDuplicateService(
         if (ffmpegPath is null)
             return new(false, 0, 0, 0, []);
 
+        long? verifyTaskId = await TryCreateVisualTaskAsync("VisualDuplicateVerify", $"多文件视觉复核（{movieIds.Length} 部）", token);
         string? ffprobePath = ResolveSiblingFfprobePath(ffmpegPath);
         string cacheDir = await mediaStorage.ResolveVisualFingerprintCacheDirectoryAsync(token);
         string binIndexPath = Path.Combine(cacheDir, "fingerprints-v2.bin");
         Dictionary<long, DenseVideoFingerprint> cache = LoadDenseIndex(binIndexPath);
         object cacheLock = new();
 
-        var filesByMovie = await QueryMultiFilesForVerificationAsync(movieIds, token);
-        int newlyExtracted = 0;
-        int cachedHits = 0;
-        var toExtract = new List<DbMovieRow>();
-        var fpByFileId = new ConcurrentDictionary<long, DenseVideoFingerprint>();
-
-        foreach (DbMovieRow row in filesByMovie.SelectMany(kv => kv.Value))
+        try
         {
-            var fi = new FileInfo(row.FilePath);
-            if (!fi.Exists) continue;
-            if (cache.TryGetValue(row.MediaFileId, out DenseVideoFingerprint? cached)
-                && cached.FileSize == fi.Length
-                && cached.LastWriteTicks == fi.LastWriteTimeUtc.Ticks
-                && cached.Tier >= 2
-                && cached.Samples.Count > 0)
-            {
-                cachedHits++;
-                fpByFileId[row.MediaFileId] = cached;
-            }
-            else
-            {
-                toExtract.Add(row);
-            }
-        }
+            var filesByMovie = await QueryMultiFilesForVerificationAsync(movieIds, token);
+            int newlyExtracted = 0;
+            int cachedHits = 0;
+            var toExtract = new List<DbMovieRow>();
+            var fpByFileId = new ConcurrentDictionary<long, DenseVideoFingerprint>();
 
-        if (toExtract.Count > 0)
-        {
-            int conc = DefaultConcurrency();
-            await Parallel.ForEachAsync(
-                toExtract,
-                new ParallelOptions { MaxDegreeOfParallelism = conc, CancellationToken = token },
-                async (row, ct) =>
+            foreach (DbMovieRow row in filesByMovie.SelectMany(kv => kv.Value))
+            {
+                var fi = new FileInfo(row.FilePath);
+                if (!fi.Exists) continue;
+                if (cache.TryGetValue(row.MediaFileId, out DenseVideoFingerprint? cached)
+                    && cached.FileSize == fi.Length
+                    && cached.LastWriteTicks == fi.LastWriteTimeUtc.Ticks
+                    && cached.Tier >= 2
+                    && cached.Samples.Count > 0)
                 {
-                    var fi = new FileInfo(row.FilePath);
-                    if (!fi.Exists) return;
-                    DenseVideoFingerprint? fp = await ExtractDenseFingerprintAsync(ffmpegPath, ffprobePath, row, fi, "cross", 2, ct);
-                    if (fp is null) return;
-                    fpByFileId[row.MediaFileId] = fp;
-                    lock (cacheLock)
+                    cachedHits++;
+                    fpByFileId[row.MediaFileId] = cached;
+                }
+                else
+                {
+                    toExtract.Add(row);
+                }
+            }
+
+            if (toExtract.Count > 0)
+            {
+                int conc = DefaultConcurrency();
+                await Parallel.ForEachAsync(
+                    toExtract,
+                    new ParallelOptions { MaxDegreeOfParallelism = conc, CancellationToken = token },
+                    async (row, ct) =>
                     {
-                        newlyExtracted++;
-                        cache[row.MediaFileId] = fp;
-                    }
-                });
-            if (newlyExtracted > 0)
-                SaveDenseIndex(cacheDir, binIndexPath, cache);
-        }
+                        await SqlitePriority.WaitForCpuBackgroundTurnAsync(ct);
+                        var fi = new FileInfo(row.FilePath);
+                        if (!fi.Exists) return;
+                        DenseVideoFingerprint? fp = await ExtractDenseFingerprintAsync(ffmpegPath, ffprobePath, row, fi, "cross", 2, ct);
+                        if (fp is null) return;
+                        fpByFileId[row.MediaFileId] = fp;
+                        lock (cacheLock)
+                        {
+                            newlyExtracted++;
+                            cache[row.MediaFileId] = fp;
+                        }
+                    });
+                if (newlyExtracted > 0)
+                    SaveDenseIndex(cacheDir, binIndexPath, cache);
+            }
 
         var movieDtos = new List<MultiFileVisualVerifyMovieDto>(movieIds.Length);
         foreach (long movieId in movieIds)
@@ -1366,7 +1786,115 @@ public sealed class VisualDuplicateService(
             movieDtos.Add(new(movieId, verdict, label, summary, maxSim, matchedFrames, estOffset, pairs));
         }
 
+        await TryFinalizeVisualTaskAsync(verifyTaskId, "Completed", "completed", movieDtos.Count, movieDtos.Count,
+            $"视觉复核完成：共 {movieDtos.Count} 部（命中缓存 {cachedHits}，新提取 {newlyExtracted}）。", null);
         return new(true, movieDtos.Count, newlyExtracted, cachedHits, movieDtos);
+        }
+        catch (OperationCanceledException)
+        {
+            await TryFinalizeVisualTaskAsync(verifyTaskId, "Cancelled", "Cancelled", movieIds.Length, 0, "多文件视觉复核已取消。", "多文件视觉复核已取消。");
+            throw;
+        }
+        catch (Exception error)
+        {
+            await TryFinalizeVisualTaskAsync(verifyTaskId, "Failed", "Failed", movieIds.Length, 0, error.Message, error.Message);
+            throw;
+        }
+    }
+
+    private async Task<long?> TryCreateVisualTaskAsync(string taskType, string summary, CancellationToken token)
+    {
+        if (!File.Exists(databasePath)) return null;
+        try
+        {
+            await using SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, token);
+            if (!await TableExistsAsync(connection, "Tasks", token)) return null;
+            bool hasStage = await ColumnExistsAsync(connection, "Tasks", "Stage", token);
+            bool hasSummary = await ColumnExistsAsync(connection, "Tasks", "ResultSummary", token);
+            bool hasUpdated = await ColumnExistsAsync(connection, "Tasks", "UpdatedAt", token);
+            string now = DateTimeOffset.UtcNow.ToString("O");
+            var cols = new List<string> { "TaskType", "Status", "Progress", "TotalItems", "CompletedItems", "CreatedAt", "StartedAt" };
+            var vals = new List<string> { "$type", "'Running'", "0", "0", "0", "$at", "$at" };
+            if (hasStage) { cols.Add("Stage"); vals.Add("'Running'"); }
+            if (hasSummary) { cols.Add("ResultSummary"); vals.Add("$summary"); }
+            if (hasUpdated) { cols.Add("UpdatedAt"); vals.Add("$at"); }
+            await using SqliteCommand cmd = connection.CreateCommand();
+            cmd.CommandText = $"INSERT INTO Tasks({string.Join(",", cols)}) VALUES({string.Join(",", vals)}); SELECT last_insert_rowid();";
+            cmd.Parameters.AddWithValue("$type", taskType);
+            cmd.Parameters.AddWithValue("$at", now);
+            if (hasSummary) cmd.Parameters.AddWithValue("$summary", summary);
+            return Convert.ToInt64(await cmd.ExecuteScalarAsync(token));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task TryUpdateVisualTaskProgressAsync(long? taskId, string stage, int total, int done, string? summary)
+    {
+        if (taskId is not > 0 || !File.Exists(databasePath)) return;
+        try
+        {
+            await using SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, CancellationToken.None);
+            if (!await TableExistsAsync(connection, "Tasks", CancellationToken.None)) return;
+            bool hasStage = await ColumnExistsAsync(connection, "Tasks", "Stage", CancellationToken.None);
+            bool hasSummary = await ColumnExistsAsync(connection, "Tasks", "ResultSummary", CancellationToken.None);
+            bool hasUpdated = await ColumnExistsAsync(connection, "Tasks", "UpdatedAt", CancellationToken.None);
+            double progress = total > 0 ? Math.Round(Math.Clamp(done * 100d / total, 0d, 100d), 1) : 0d;
+            var sets = new List<string> { "Progress=$progress", "TotalItems=$total", "CompletedItems=$done" };
+            if (hasStage) sets.Add("Stage=$stage");
+            if (hasSummary && summary is not null) sets.Add("ResultSummary=$summary");
+            if (hasUpdated) sets.Add("UpdatedAt=$at");
+            await using SqliteCommand cmd = connection.CreateCommand();
+            cmd.CommandText = $"UPDATE Tasks SET {string.Join(", ", sets)} WHERE Id=$id AND Status='Running'";
+            cmd.Parameters.AddWithValue("$progress", progress);
+            cmd.Parameters.AddWithValue("$total", total);
+            cmd.Parameters.AddWithValue("$done", done);
+            cmd.Parameters.AddWithValue("$id", taskId.Value);
+            if (hasStage) cmd.Parameters.AddWithValue("$stage", stage);
+            if (hasSummary && summary is not null) cmd.Parameters.AddWithValue("$summary", summary);
+            if (hasUpdated) cmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+            await cmd.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+        catch
+        {
+            // Non-fatal: task log update must not abort background scan.
+        }
+    }
+
+    private async Task TryFinalizeVisualTaskAsync(long? taskId, string status, string stage, int total, int done, string? summary, string? error)
+    {
+        if (taskId is not > 0 || !File.Exists(databasePath)) return;
+        try
+        {
+            await using SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, CancellationToken.None);
+            if (!await TableExistsAsync(connection, "Tasks", CancellationToken.None)) return;
+            bool hasStage = await ColumnExistsAsync(connection, "Tasks", "Stage", CancellationToken.None);
+            bool hasSummary = await ColumnExistsAsync(connection, "Tasks", "ResultSummary", CancellationToken.None);
+            bool hasUpdated = await ColumnExistsAsync(connection, "Tasks", "UpdatedAt", CancellationToken.None);
+            double progress = status == "Completed" ? 100d : (total > 0 ? Math.Round(Math.Clamp(done * 100d / total, 0d, 100d), 1) : 0d);
+            var sets = new List<string> { "Status=$status", "Progress=$progress", "ErrorMessage=$error", "CompletedAt=$at" };
+            if (total > 0) { sets.Add("TotalItems=$total"); sets.Add("CompletedItems=$done"); }
+            if (hasStage) sets.Add("Stage=$stage");
+            if (hasSummary) sets.Add("ResultSummary=$summary");
+            if (hasUpdated) sets.Add("UpdatedAt=$at");
+            await using SqliteCommand cmd = connection.CreateCommand();
+            cmd.CommandText = $"UPDATE Tasks SET {string.Join(", ", sets)} WHERE Id=$id";
+            cmd.Parameters.AddWithValue("$status", status);
+            cmd.Parameters.AddWithValue("$progress", progress);
+            cmd.Parameters.AddWithValue("$error", (object?)error ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+            cmd.Parameters.AddWithValue("$id", taskId.Value);
+            if (total > 0) { cmd.Parameters.AddWithValue("$total", total); cmd.Parameters.AddWithValue("$done", done); }
+            if (hasStage) cmd.Parameters.AddWithValue("$stage", stage);
+            if (hasSummary) cmd.Parameters.AddWithValue("$summary", (object?)summary ?? DBNull.Value);
+            await cmd.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+        catch
+        {
+            // Non-fatal: final status update must not fail scan completion.
+        }
     }
 
     private async Task<Dictionary<long, List<DbMovieRow>>> QueryMultiFilesForVerificationAsync(long[] movieIds, CancellationToken token)
@@ -1454,6 +1982,7 @@ public sealed class VisualDuplicateService(
             psi.ArgumentList.Add(arg);
         using Process? proc = Process.Start(psi);
         if (proc is null) return 0d;
+        TryLowerProcessPriority(proc);
         try { proc.StandardInput.Close(); } catch { }
         try
         {
@@ -1493,6 +2022,7 @@ public sealed class VisualDuplicateService(
         foreach (double[] chunk in timestamps.Chunk(BatchFrameLimit))
         {
             token.ThrowIfCancellationRequested();
+            await SqlitePriority.WaitForCpuBackgroundTurnAsync(token);
             ulong[]? batchHashes = await SampleBatchFramesPHashAsync(ffmpegPath, row.FilePath, chunk, token);
             if (batchHashes is not null && batchHashes.Length == chunk.Length)
             {
@@ -1546,7 +2076,9 @@ public sealed class VisualDuplicateService(
         startInfo.ArgumentList.Add("-hide_banner");
         startInfo.ArgumentList.Add("-loglevel");
         startInfo.ArgumentList.Add("error");
-        startInfo.ArgumentList.Add("-threads");
+        startInfo.ArgumentList.Add("-filter_threads");
+        startInfo.ArgumentList.Add("1");
+        startInfo.ArgumentList.Add("-filter_complex_threads");
         startInfo.ArgumentList.Add("1");
         startInfo.ArgumentList.Add("-nostdin");
 
@@ -1554,6 +2086,8 @@ public sealed class VisualDuplicateService(
         var concatInputsSb = new StringBuilder();
         for (int i = 0; i < seconds.Length; i++)
         {
+            startInfo.ArgumentList.Add("-threads");
+            startInfo.ArgumentList.Add("1");
             startInfo.ArgumentList.Add("-noaccurate_seek");
             startInfo.ArgumentList.Add("-ss");
             startInfo.ArgumentList.Add(seconds[i].ToString("0.###", CultureInfo.InvariantCulture));
@@ -1578,6 +2112,7 @@ public sealed class VisualDuplicateService(
 
         using Process? process = Process.Start(startInfo);
         if (process is null) return null;
+        TryLowerProcessPriority(process);
         try { process.StandardInput.Close(); } catch { }
 
         int expectedBytes = seconds.Length * PHashByteLength;
@@ -1651,6 +2186,7 @@ public sealed class VisualDuplicateService(
 
         using Process? process = Process.Start(startInfo);
         if (process is null) return 0UL;
+        TryLowerProcessPriority(process);
         try { process.StandardInput.Close(); } catch { }
 
         byte[] buffer = new byte[PHashByteLength];
@@ -1957,7 +2493,7 @@ public sealed class VisualDuplicateService(
         string sizeTag = large ? "lg" : "sm";
         string cacheRoot = await mediaStorage.ResolveVisualFingerprintCacheDirectoryAsync(token);
         string frameDir = Path.Combine(cacheRoot, "frames");
-        string fileName = $"{movieId}-{resolvedFileId}-{(long)Math.Round(sec * 10d)}-{sizeTag}-{fi.Length:x}-{fi.LastWriteTimeUtc.Ticks:x}.jpg";
+        string fileName = $"v2-{movieId}-{resolvedFileId}-{(long)Math.Round(sec * 10d)}-{sizeTag}-{fi.Length:x}-{fi.LastWriteTimeUtc.Ticks:x}.jpg";
         string framePath = Path.Combine(frameDir, fileName);
 
         if (File.Exists(framePath) && new FileInfo(framePath).Length > 0)
@@ -1988,7 +2524,7 @@ public sealed class VisualDuplicateService(
             foreach (string arg in new[]
             {
                 "-hide_banner", "-loglevel", "error", "-threads", "1", "-nostdin",
-                "-noaccurate_seek", "-ss", sec.ToString("0.###", CultureInfo.InvariantCulture),
+                "-ss", sec.ToString("0.###", CultureInfo.InvariantCulture),
                 "-i", filePath,
                 "-frames:v", "1",
                 "-vf", $"scale={width}:-2:flags=fast_bilinear",

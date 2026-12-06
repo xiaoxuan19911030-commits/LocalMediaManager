@@ -4,7 +4,7 @@ using Microsoft.Data.Sqlite;
 namespace LocalMediaManager.Bridge;
 
 public sealed record HealthCheckResultDto(string Key, string Label, string Status, long Total, long Affected, DateTimeOffset GeneratedAtUtc, string? Error = null);
-public sealed record HealthCheckSnapshotDto(long Id, DateTimeOffset StartedAtUtc, DateTimeOffset? FinishedAtUtc, bool IsFull, string Status, string? CurrentCheck, int CompletedChecks, int TotalChecks, IReadOnlyList<HealthCheckResultDto> Results, string? ErrorMessage);
+public sealed record HealthCheckSnapshotDto(long Id, DateTimeOffset StartedAtUtc, DateTimeOffset? FinishedAtUtc, bool IsFull, string Status, string? CurrentCheck, int CompletedChecks, int TotalChecks, IReadOnlyList<HealthCheckResultDto> Results, string? ErrorMessage, long? TaskId = null);
 public sealed record HealthCheckRunCommand(bool Full = true);
 
 /// <summary>Runs the read-only health checks serially and stores the latest durable snapshot.</summary>
@@ -33,6 +33,7 @@ public sealed class HealthCheckService
         {
             DateTimeOffset started = DateTimeOffset.UtcNow;
             long id = await StartSnapshotAsync(started, full, token);
+            long? taskId = await TryCreateHealthTaskAsync(full, token);
             var results = new List<HealthCheckResultDto>();
             SmartOrganizationReportDto? organization = null;
             try
@@ -47,25 +48,32 @@ public sealed class HealthCheckService
                         continue;
                     }
                     await UpdateProgressAsync(id, key, index, results, token);
+                    await TryUpdateHealthTaskAsync(taskId, index, key, token);
                     if (key is "missing-files" or "duplicate-movies" or "metadata" or "images" or "tasks")
                         organization ??= await SmartOrganizationReader.ReadAsync(databasePath, null, 500, token, true);
                     HealthCheckResultDto result = await RunOneAsync(key, full, token, organization);
                     results.Add(result);
                     await UpdateProgressAsync(id, index + 1 == Keys.Length ? null : Keys[index + 1], index + 1, results, token);
+                    await TryUpdateHealthTaskAsync(taskId, index + 1, index + 1 == Keys.Length ? null : Keys[index + 1], token);
                 }
                 await FinishAsync(id, "Completed", DateTimeOffset.UtcNow, results, null, token);
+                long affectedSum = results.Sum(r => r.Affected);
+                await TryFinalizeHealthTaskAsync(taskId, "Completed", results.Count, $"数据问题检查完成：共检测 {results.Count} 项，发现 {affectedSum} 个待关注项。", null);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
                 await FinishAsync(id, "Cancelled", DateTimeOffset.UtcNow, results, "健康检查已取消。", CancellationToken.None);
+                await TryFinalizeHealthTaskAsync(taskId, "Cancelled", results.Count, "数据问题检查已取消。", "健康检查已取消。");
                 throw;
             }
             catch (Exception error)
             {
                 await FinishAsync(id, "Failed", DateTimeOffset.UtcNow, results, error.Message, CancellationToken.None);
+                await TryFinalizeHealthTaskAsync(taskId, "Failed", results.Count, error.Message, error.Message);
                 throw;
             }
-            return (await ReadByIdAsync(id, token))!;
+            HealthCheckSnapshotDto snapshot = (await ReadByIdAsync(id, token))!;
+            return snapshot with { TaskId = taskId };
         }
         finally { Gate.Release(); }
     }
@@ -151,4 +159,84 @@ public sealed class HealthCheckService
     private static async Task<long> ScalarAsync(SqliteConnection c,string sql,CancellationToken token){await using var q=c.CreateCommand();q.CommandText=sql;return Convert.ToInt64(await q.ExecuteScalarAsync(token));}
     private Task<SqliteConnection> OpenAsync(CancellationToken t) => SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, t, foreground: true, busyTimeoutOverrideMs: 750);
     private Task<SqliteConnection> OpenReadOnlyAsync(CancellationToken t) => SqlitePriority.OpenReadOnlyAsync(databasePath, t);
+
+    private async Task<long?> TryCreateHealthTaskAsync(bool full, CancellationToken token)
+    {
+        try
+        {
+            await using SqliteConnection c = await OpenAsync(token);
+            if (!await SqlitePriority.TableExistsAsync(c, "Tasks", token)) return null;
+            bool hasStage = await ColumnExistsAsync(c, "Tasks", "Stage", token);
+            bool hasSummary = await ColumnExistsAsync(c, "Tasks", "ResultSummary", token);
+            bool hasUpdated = await ColumnExistsAsync(c, "Tasks", "UpdatedAt", token);
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            var cols = new List<string> { "TaskType", "Status", "Progress", "TotalItems", "CompletedItems", "CreatedAt", "StartedAt" };
+            var vals = new List<string> { "'HealthCheck'", "'Running'", "0", "$total", "0", "$at", "$at" };
+            if (hasStage) { cols.Add("Stage"); vals.Add("'Running'"); }
+            if (hasSummary) { cols.Add("ResultSummary"); vals.Add("$summary"); }
+            if (hasUpdated) { cols.Add("UpdatedAt"); vals.Add("$at"); }
+            await using SqliteCommand q = c.CreateCommand();
+            q.CommandText = $"INSERT INTO Tasks({string.Join(",", cols)}) VALUES({string.Join(",", vals)}); SELECT last_insert_rowid();";
+            q.Parameters.AddWithValue("$total", Keys.Length);
+            q.Parameters.AddWithValue("$at", at);
+            if (hasSummary) q.Parameters.AddWithValue("$summary", full ? "正在扫描全库数据问题…" : "正在执行增量问题检查…");
+            return Convert.ToInt64(await q.ExecuteScalarAsync(token));
+        }
+        catch { return null; }
+    }
+
+    private async Task TryUpdateHealthTaskAsync(long? taskId, int completed, string? currentKey, CancellationToken token)
+    {
+        if (taskId is not > 0) return;
+        try
+        {
+            await using SqliteConnection c = await OpenAsync(token);
+            bool hasStage = await ColumnExistsAsync(c, "Tasks", "Stage", token);
+            bool hasSummary = await ColumnExistsAsync(c, "Tasks", "ResultSummary", token);
+            bool hasUpdated = await ColumnExistsAsync(c, "Tasks", "UpdatedAt", token);
+            double pct = Math.Round(Math.Clamp(completed * 100d / Keys.Length, 0d, 100d), 1);
+            var sets = new List<string> { "Progress=$p", "CompletedItems=$d" };
+            if (hasStage && currentKey is not null) sets.Add("Stage=$s");
+            if (hasSummary && currentKey is not null) sets.Add("ResultSummary=$sum");
+            if (hasUpdated) sets.Add("UpdatedAt=$at");
+            await using SqliteCommand q = c.CreateCommand();
+            q.CommandText = $"UPDATE Tasks SET {string.Join(", ", sets)} WHERE Id=$id";
+            q.Parameters.AddWithValue("$p", pct);
+            q.Parameters.AddWithValue("$d", completed);
+            q.Parameters.AddWithValue("$id", taskId.Value);
+            if (hasStage && currentKey is not null) q.Parameters.AddWithValue("$s", LabelFor(currentKey));
+            if (hasSummary && currentKey is not null) q.Parameters.AddWithValue("$sum", $"正在检查：{LabelFor(currentKey)}（{completed}/{Keys.Length}）");
+            if (hasUpdated) q.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+            await q.ExecuteNonQueryAsync(token);
+        }
+        catch { }
+    }
+
+    private async Task TryFinalizeHealthTaskAsync(long? taskId, string status, int completed, string summary, string? error)
+    {
+        if (taskId is not > 0) return;
+        try
+        {
+            await using SqliteConnection c = await OpenAsync(CancellationToken.None);
+            bool hasStage = await ColumnExistsAsync(c, "Tasks", "Stage", CancellationToken.None);
+            bool hasSummary = await ColumnExistsAsync(c, "Tasks", "ResultSummary", CancellationToken.None);
+            bool hasUpdated = await ColumnExistsAsync(c, "Tasks", "UpdatedAt", CancellationToken.None);
+            double pct = status == "Completed" ? 100d : Math.Round(Math.Clamp(completed * 100d / Keys.Length, 0d, 100d), 1);
+            var sets = new List<string> { "Status=$st", "Progress=$p", "CompletedItems=$d", "ErrorMessage=$e", "CompletedAt=$at" };
+            if (hasStage) sets.Add("Stage=$st");
+            if (hasSummary) sets.Add("ResultSummary=$sum");
+            if (hasUpdated) sets.Add("UpdatedAt=$at");
+            await using SqliteCommand q = c.CreateCommand();
+            q.CommandText = $"UPDATE Tasks SET {string.Join(", ", sets)} WHERE Id=$id";
+            q.Parameters.AddWithValue("$st", status);
+            q.Parameters.AddWithValue("$p", pct);
+            q.Parameters.AddWithValue("$d", completed);
+            q.Parameters.AddWithValue("$e", (object?)error ?? DBNull.Value);
+            q.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+            q.Parameters.AddWithValue("$id", taskId.Value);
+            if (hasSummary) q.Parameters.AddWithValue("$sum", summary);
+            await q.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+        catch { }
+    }
 }

@@ -4,7 +4,7 @@ import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
 import MovieRoundedIcon from '@mui/icons-material/MovieRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
-import { Alert, Box, Card, CardActionArea, CardContent, Chip, CircularProgress, IconButton, Snackbar, Stack, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Card, CardActionArea, CardContent, Chip, CircularProgress, IconButton, Stack, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
@@ -15,6 +15,7 @@ import { MovieWall, type MovieWallRenderContext } from '@/components/workspace/M
 import { MovieWallContextOverlay, useMovieWallBatchControls } from '@/components/workspace/MovieWallBatchControls'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { bridge, invalidateBridgeCache } from '@/services/bridge'
+import { showToast } from '@/services/toast'
 import { actorAvatarUrl, prefetchActorImageTickets } from '@/services/imageResources'
 import type { EntityCard, FavoriteEntityType, TypedEntityCard } from '@/types/media'
 
@@ -40,7 +41,7 @@ const TAG_TYPE_META: Record<'genres' | 'studios' | 'directors' | 'series', {
 export default function CollectionPage({ kind }: { kind: 'favorites' | 'history' }) {
   const favorite = kind === 'favorites'
   const navigate = useNavigate()
-  const [notice, setNotice] = useState('')
+  const setNotice = useCallback((msg: string) => { if (msg) showToast({ message: msg, severity: 'info' }) }, [])
   const [reloadSignal, setReloadSignal] = useState(0)
   const [clearingHistory, setClearingHistory] = useState(false)
   const [favoriteTab, setFavoriteTab] = useState<FavoriteCollectionTab>('movies')
@@ -334,7 +335,6 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
         )}
       </WorkspacePage>
     )}
-    <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
   </>
 }
 

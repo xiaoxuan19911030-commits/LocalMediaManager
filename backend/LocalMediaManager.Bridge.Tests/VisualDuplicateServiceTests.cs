@@ -386,6 +386,111 @@ public sealed class VisualDuplicateServiceTests : IDisposable
         Assert.Equal(1200.25f, fp.Samples[1].Second, 2);
     }
 
+    [Fact]
+    public void ClusterDenseGroups_PrefersFullLengthWithinToleranceAndAligns3PlusClusterFrames()
+    {
+        ulong baseHash = 0x1111111111111111UL;
+        ulong altHash = 0x2222222222222222UL;
+
+        // Movie 1: 17:37 (1057s), 1080p, high bitrate -> full-length highest quality -> should beat longer blurry 18:35 AND shorter crisp 09:44
+        var crispFull = new VisualDuplicateService.DbMovieRow(1, 10, "", "Full Crisp", "full-crisp.mp4", @"C:\v\full-crisp.mp4",
+            424_000_000, 1920, 1080, 1057, "Local", "Local", null, 0, false, true);
+        // Movie 2: 18:35 (1115s), 480p, low bitrate (longer due to intro/outro padding, still within completeness tolerance of 1115s)
+        var blurryPadded = new VisualDuplicateService.DbMovieRow(2, 20, "", "Blurry Padded", "blurry.mp4", @"C:\v\blurry.mp4",
+            55_000_000, 854, 480, 1115, "Local", "Local", null, 0, false, true);
+        // Movie 3: 09:44 (584s), 1080p, ultra bitrate (incomplete cut -> loses CompletenessTier)
+        var shortCrisp = new VisualDuplicateService.DbMovieRow(3, 30, "", "Short Cut", "short.mp4", @"C:\v\short.mp4",
+            368_000_000, 1920, 1080, 584, "Local", "Local", null, 0, false, true);
+
+        // Offset timeline: crispFull@120s == blurryPadded@150s == shortCrisp@45s
+        DenseCandidate c1 = new(crispFull, new(1, 10, crispFull.FileSize, 1, 1057, 1, [
+            new(120f, baseHash), new(240f, altHash), new(360f, baseHash ^ 0x3UL),
+        ]));
+        DenseCandidate c2 = new(blurryPadded, new(2, 20, blurryPadded.FileSize, 1, 1115, 1, [
+            new(150f, baseHash), new(270f, altHash), new(390f, baseHash ^ 0x3UL),
+        ]));
+        DenseCandidate c3 = new(shortCrisp, new(3, 30, shortCrisp.FileSize, 1, 584, 1, [
+            new(45f, baseHash), new(165f, altHash), new(285f, baseHash ^ 0x3UL),
+        ]));
+
+        IReadOnlyList<VisualDuplicateGroupDto> groups = VisualDuplicateService.ClusterDenseGroups([blurryPaddedCandidate(c2), c3, c1], maxDistance: 10, mode: "all");
+        VisualDuplicateGroupDto group = Assert.Single(groups);
+        Assert.Equal(3, group.Count);
+        Assert.Equal(1, group.Items[0].MovieId);
+
+        IReadOnlyList<VisualDuplicateGroupDto> twoGroups = VisualDuplicateService.ClusterDenseGroups([c3, c1], maxDistance: 10, mode: "all");
+        VisualDuplicateGroupDto twoGroup = Assert.Single(twoGroups);
+        Assert.Equal(1, twoGroup.Items[0].MovieId);
+        Assert.Contains("时长更完整", twoGroup.Items[0].RecommendationReasons);
+
+        var byMovie = group.Items.ToDictionary(i => i.MovieId);
+        // Same offset relationship preserved from BFS anchor alignment
+        double anchorSec = byMovie[1].MatchedSecond!.Value;
+        Assert.Equal(Math.Round(anchorSec + 30d, 1), byMovie[2].MatchedSecond!.Value, 1);
+        Assert.Equal(Math.Round(anchorSec - 75d, 1), byMovie[3].MatchedSecond!.Value, 1);
+
+        static DenseCandidate blurryPaddedCandidate(DenseCandidate c) => c;
+    }
+
+    [Fact]
+    public async Task NotifyMoviesDeleted_PreservesSurvivingMultiFileWhenMediaFileIdsProvidedAndSyncsUpdates()
+    {
+        string subRoot = Path.Combine(root, "sync-prune-root");
+        string dataDir = Path.Combine(subRoot, "data");
+        Directory.CreateDirectory(dataDir);
+        string dbPath = Path.Combine(dataDir, "LocalMediaManager.db");
+        await DatabaseUpgradeRunner.InitializeFreshAsync(subRoot);
+        string now = DateTimeOffset.UtcNow.ToString("O");
+        await using (var conn = new SqliteConnection($"Data Source={dbPath}"))
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO Libraries(Id, Name, LibraryType, CreatedAt, UpdatedAt)
+                VALUES(1, 'LocalClip', 'Local', $now, $now);
+                INSERT INTO Movies(Id, Code, Title, DurationSeconds, IsScraped, ScrapeStatus, CreatedAt, UpdatedAt, ImportedAt)
+                VALUES(1, '', 'Keep Multi', 600, 0, 'Unmatched', $now, $now, $now),
+                      (2, '', 'Other Dup', 600, 0, 'Unmatched', $now, $now, $now);
+                INSERT INTO MediaFiles(Id, MovieId, LibraryId, FilePath, NormalizedPath, FileName, Extension, FileSize, MediaType, SourceType, IsPrimary, ExistsState, DurationSeconds, LastSeenAt, CreatedAt, UpdatedAt)
+                VALUES(10, 1, 1, 'C:\v\keep-a.mp4', 'c:\v\keep-a.mp4', 'keep-a.mp4', '.mp4', 100, 'Video', 'Local', 1, 'Present', 600, $now, $now, $now),
+                      (11, 1, 1, 'C:\v\del-b.mp4',  'c:\v\del-b.mp4',  'del-b.mp4',  '.mp4', 100, 'Video', 'Local', 0, 'Present', 600, $now, $now, $now),
+                      (20, 2, 1, 'C:\v\other.mp4',  'c:\v\other.mp4',  'other.mp4',  '.mp4', 100, 'Video', 'Local', 1, 'Present', 600, $now, $now, $now);
+                """;
+            cmd.Parameters.AddWithValue("$now", now);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        SqliteConnection.ClearAllPools();
+
+        var locator = new FfmpegLocator(dbPath, root, searchEnvironmentPath: false);
+        var ffmpegSettings = new FfmpegPluginSettingsService(dbPath, locator);
+        var mediaStorage = new MediaStoragePathResolver(dbPath, root);
+        var service = new VisualDuplicateService(dbPath, mediaStorage, locator, ffmpegSettings);
+
+        // Seed latestStatus via private reflection or GetStatusSyncedAsync after UpdateRenamedItem/NotifyMoviesDeleted
+        var field = typeof(VisualDuplicateService).GetField("latestStatus", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var item10 = new VisualDuplicateItemDto(1, 10, "", "Keep Multi", "keep-a.mp4", @"C:\v\keep-a.mp4", 100, 1920, 1080, 600, 1300, "Local", "Local", null, 0, false, "建议保留", [], true, 120);
+        var item11 = new VisualDuplicateItemDto(1, 11, "", "Keep Multi", "del-b.mp4", @"C:\v\del-b.mp4", 100, 1920, 1080, 600, 1300, "Local", "Local", null, 0, false, "候选清理", [], true, 120);
+        var item20 = new VisualDuplicateItemDto(2, 20, "", "Other Dup", "other.mp4", @"C:\v\other.mp4", 100, 1920, 1080, 600, 1300, "Local", "Local", null, 0, false, "候选清理", [], true, 120);
+        var seeded = new VisualDuplicateStatusDto("Completed", "all", null, 10, 3, 3, 0, 3, 0, true, now, null,
+            [new VisualDuplicateGroupDto("g1", 98.5, 2, 3, [item10, item11, item20], "same_length", 3, 3, 0)]);
+        field.SetValue(service, seeded);
+
+        // Deleting mediaFileId=11 for preserved movieId=1 drops ONLY item11 and keeps item10 + item20!
+        service.NotifyMoviesDeleted([1], [11]);
+        VisualDuplicateStatusDto afterPartial = service.GetStatus();
+        VisualDuplicateGroupDto survivingGroup = Assert.Single(afterPartial.Groups);
+        Assert.Equal([10L, 20L], survivingGroup.Items.Select(i => i.MediaFileId).ToArray());
+
+        service.UpdateRenamedItem(1, 10, "Renamed Title", "renamed-a.mp4", @"C:\v\renamed-a.mp4");
+        VisualDuplicateItemDto renamed = Assert.Single(service.GetStatus().Groups[0].Items, i => i.MediaFileId == 10);
+        Assert.Equal("Renamed Title", renamed.Title);
+        Assert.Equal("renamed-a.mp4", renamed.FileName);
+
+        // Deleting entire movie 2 drops item20, leaving < 2 items so the group is pruned completely!
+        service.NotifyMoviesDeleted([2]);
+        Assert.Empty((await service.GetStatusSyncedAsync(CancellationToken.None)).Groups);
+    }
+
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();

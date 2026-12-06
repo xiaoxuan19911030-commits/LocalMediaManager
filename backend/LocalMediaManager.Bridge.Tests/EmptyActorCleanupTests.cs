@@ -193,6 +193,37 @@ public sealed class EmptyActorCleanupTests : IAsyncLifetime
         Assert.Equal(3, secondRes.DeletedCount);
     }
 
+    [Fact]
+    public async Task CleanAndDeleteActor_ImmediatelyDeletesExclusiveManagedAvatarWhenStorageConfigured()
+    {
+        string now = DateTimeOffset.UtcNow.ToString("O");
+        string mediaStorage = Path.Combine(root, "MediaStorage");
+        string avatarExclusive = Path.Combine(mediaStorage, "Actors", "exclusive-actor.jpg");
+        string avatarShared = Path.Combine(mediaStorage, "Actors", "shared-actor.jpg");
+        Directory.CreateDirectory(Path.GetDirectoryName(avatarExclusive)!);
+        await File.WriteAllBytesAsync(avatarExclusive, [1, 2, 3, 4]);
+        await File.WriteAllBytesAsync(avatarShared, [5, 6, 7, 8]);
+
+        await using (var conn = await OpenAsync()) {
+            await ExecuteAsync(conn,
+                "INSERT INTO Actors(Id,Name,NormalizedName,Source,LegacySource,ProfileFieldSourcesJson,CreatedAt,UpdatedAt) VALUES(501,'Empty Solo','EMPTY SOLO','Scraper','MetaTube','{}',$at,$at),(502,'Keep Shared','KEEP SHARED','Scraper','MetaTube','{}',$at,$at)",
+                ("$at", now));
+            await ExecuteAsync(conn,
+                "INSERT INTO Images(Id,MovieId,ActorId,ImageType,FilePath,IsPrimary,Ownership,IsLocked,IsDerived,CreatedAt,UpdatedAt) VALUES(510,NULL,501,'ActorAvatar',$p1,1,'Provider',0,0,$at,$at),(511,NULL,501,'ActorAvatar',$p2,0,'Provider',0,0,$at,$at),(512,NULL,502,'ActorAvatar',$p2,1,'Provider',0,0,$at,$at)",
+                ("$p1", avatarExclusive), ("$p2", avatarShared), ("$at", now));
+        }
+
+        var resolver = new MediaStoragePathResolver(Database, root, runtimeRootOverride: mediaStorage);
+        var immediateCatalog = new ActorCatalogService(Database, orphanImageRoot: mediaStorage, mediaStorageResolver: resolver);
+        EmptyActorCleanPreviewDto preview = await immediateCatalog.PreviewEmptyActorsCleanAsync();
+        Assert.Contains(preview.Items, i => i.Id == 501);
+
+        EmptyActorCleanResultDto res = await immediateCatalog.CleanEmptyActorsAsync(new(preview.ConfirmationToken, ActorIds: [501]));
+        Assert.Equal(1, res.DeletedCount);
+        Assert.False(File.Exists(avatarExclusive));
+        Assert.True(File.Exists(avatarShared));
+    }
+
     private async Task<SqliteConnection> OpenAsync()
     {
         var conn = new SqliteConnection($"Data Source={Database}");

@@ -10,7 +10,7 @@ import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import StopRoundedIcon from '@mui/icons-material/StopRounded'
 import VisibilityRoundedIcon from '@mui/icons-material/VisibilityRounded'
-import { Alert, Box, Button, Card, CardContent, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, InputAdornment, LinearProgress, Menu, MenuItem, Paper, Snackbar, Stack, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tabs, TextField, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CardContent, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, InputAdornment, Menu, MenuItem, Paper, Stack, Tab, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tabs, TextField, Tooltip, Typography } from '@mui/material'
 import { alpha, useTheme } from '@mui/material/styles'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
@@ -23,9 +23,11 @@ import { WorkspacePage } from '@/components/workspace/Workspace'
 import { bridge, isUserStateOrPlaybackPath, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { mediaFileFrameUrl, prefetchMovieImageTickets } from '@/services/imageResources'
+import { showToast } from '@/services/toast'
 import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import { formatBytes, pathBaseName } from '@/utils/format'
-import type { DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateGroup, DuplicateMovie, DuplicateResults, MediaLibrary, MultiFileDuplicateFile, MultiFileDuplicateGroup, MultiFileDuplicateResults, MultiFileVisualVerifyMovie, SafeDeletePreviewCommand, VisualDuplicateGroup, VisualDuplicateItem, VisualDuplicateStatus } from '@/types/media'
+import { formatTaskStatusLabel } from '@/utils/taskStatusLabel'
+import type { DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateGroup, DuplicateMovie, DuplicateResults, MediaLibrary, MultiFileDuplicateFile, MultiFileDuplicateGroup, MultiFileDuplicateResults, MultiFileVisualVerifyMovie, SafeDeletePreviewCommand, SmartDuplicateBreakdown, VisualDuplicateGroup, VisualDuplicateItem, VisualDuplicateStatus } from '@/types/media'
 
 type DuplicateTabMode = 'rules' | 'multiFile' | 'visual'
 type MultiFileBucketFilter = 'all' | 'same_edition_dup' | 'cross_edition' | 'suspect_part'
@@ -74,7 +76,15 @@ export default function OrganizerPage({ search = '', embedded = false }: { searc
   return <DuplicateOrganizerView search={search} embedded={embedded}/>
 }
 
-export function DuplicateOrganizerView({ search = '', embedded = false }: { search?: string; embedded?: boolean }) {
+export function DuplicateOrganizerView({
+  search = '',
+  embedded = false,
+  onCountsChange,
+}: {
+  search?: string
+  embedded?: boolean
+  onCountsChange?: (counts: Partial<SmartDuplicateBreakdown>) => void
+}) {
   const theme = useTheme()
   const navigate = useNavigate()
   useVisiblePathMappings()
@@ -82,7 +92,6 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
   const [mode, setMode] = useState<DuplicateTabMode>('rules')
   const [data, setData] = useState<DuplicateResults>()
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState('')
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [rulesDeleteIdsByGroup, setRulesDeleteIdsByGroup] = useState<Record<string, number[]>>({})
@@ -99,6 +108,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
   const [visualError, setVisualError] = useState('')
   const [visualExpanded, setVisualExpanded] = useState<Record<string, boolean>>({})
   const [visualDeleteIdsByGroup, setVisualDeleteIdsByGroup] = useState<Record<string, number[]>>({})
+  const [visualTrackedTaskId, setVisualTrackedTaskId] = useState<number>()
 
   const [multiVerifyByMovie, setMultiVerifyByMovie] = useState<Record<number, MultiFileVisualVerifyMovie>>({})
   const [multiVerifyBusyIds, setMultiVerifyBusyIds] = useState<Record<number, boolean>>({})
@@ -118,7 +128,6 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
   const [moreMenuAnchor, setMoreMenuAnchor] = useState<HTMLElement | null>(null)
   const [compareTarget, setCompareTarget] = useState<CompareTarget | null>(null)
   const [renameTarget, setRenameTarget] = useState<RenameKeptTarget | null>(null)
-  const [renameTitleDraft, setRenameTitleDraft] = useState('')
   const [renameFileStemDraft, setRenameFileStemDraft] = useState('')
   const [renameError, setRenameError] = useState('')
   const [renameSaving, setRenameSaving] = useState(false)
@@ -255,7 +264,10 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
           stopped = true
           window.clearInterval(timer)
           setMultiTrackedTaskId(undefined)
-          setNotice(state.status === 'Completed' ? '多文件清理完成，正在刷新列表…' : `多文件清理结束（${state.status}）`)
+          showToast({
+            message: state.status === 'Completed' ? '多文件清理完成，已刷新列表' : `多文件清理结束（${formatTaskStatusLabel(state.status)}）`,
+            severity: state.status === 'Completed' ? 'success' : 'warning',
+          })
           void loadMultiFileDuplicates()
           window.dispatchEvent(new CustomEvent(LMM_DELETION_CHANGED_EVENT, { detail: { taskId: multiTrackedTaskId } }))
         }
@@ -266,6 +278,64 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
       window.clearInterval(timer)
     }
   }, [loadMultiFileDuplicates, multiTrackedTaskId])
+
+  useEffect(() => {
+    if (!visualTrackedTaskId) return
+    let stopped = false
+    const timer = window.setInterval(() => {
+      void bridge.deleteTaskState(visualTrackedTaskId).then((state) => {
+        if (stopped) return
+        if (state && ['Completed', 'Failed', 'Cancelled', 'CompletedWithErrors'].includes(state.status)) {
+          stopped = true
+          window.clearInterval(timer)
+          setVisualTrackedTaskId(undefined)
+          setVisualDeleteIdsByGroup({})
+          showToast({
+            message: state.status === 'Completed' ? '视觉重复影片清理完成，列表已同步更新' : `视觉重复清理结束（${formatTaskStatusLabel(state.status)}）`,
+            severity: state.status === 'Completed' ? 'success' : 'warning',
+          })
+          void loadVisualStatus()
+          load()
+          window.dispatchEvent(new CustomEvent(LMM_DELETION_CHANGED_EVENT, { detail: { taskId: visualTrackedTaskId } }))
+        }
+      }).catch(() => undefined)
+    }, 1000)
+    return () => {
+      stopped = true
+      window.clearInterval(timer)
+    }
+  }, [load, loadVisualStatus, visualTrackedTaskId])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void loadVisualStatus(controller.signal)
+    return () => controller.abort()
+  }, [loadVisualStatus])
+
+  const prevVisualStateRef = useRef<VisualDuplicateStatus['state'] | undefined>(undefined)
+  useEffect(() => {
+    const state = visualStatus?.state
+    const prev = prevVisualStateRef.current
+    prevVisualStateRef.current = state
+    if (prev === 'Running' && state && state !== 'Running') {
+      if (state === 'Completed') {
+        showToast({ message: `视觉查重扫描完成：发现 ${visualStatus.groups.length} 组视觉相似影片`, severity: 'success' })
+      } else if (state === 'Cancelled') {
+        showToast({ message: '视觉查重扫描已取消', severity: 'warning' })
+      } else if (state === 'Failed') {
+        showToast({ message: visualStatus.error || '视觉查重扫描失败', severity: 'error' })
+      }
+    }
+  }, [visualStatus?.error, visualStatus?.groups.length, visualStatus?.state])
+
+  useEffect(() => {
+    if (!onCountsChange) return
+    const next: Partial<SmartDuplicateBreakdown> = {}
+    if (data) next.ruleGroups = data.totalGroups
+    if (multiData) next.multiFileGroups = multiData.totalGroups
+    if (visualStatus) next.visualGroups = visualStatus.groups.length
+    if (Object.keys(next).length > 0) onCountsChange(next)
+  }, [data, multiData, onCountsChange, visualStatus])
 
   useEffect(() => {
     if (mode !== 'visual') return
@@ -391,8 +461,13 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
         return { ...current, [key]: existing.filter((id) => id !== movieId) }
       }
       const nextIds = [...new Set([...existing, movieId])]
-      if (nextIds.length >= items.length) {
-        setNotice('每组至少需保留 1 部影片，无法同时删除全部候选')
+      if (nextIds.length >= items.length && items.length >= 2) {
+        const swapOutId =
+          items.find((it) => it.recommendation === '建议保留' && existing.includes(it.movieId))?.movieId
+          ?? existing.find((id) => id !== movieId)
+        if (swapOutId !== undefined) {
+          return { ...current, [key]: [...existing.filter((id) => id !== swapOutId), movieId] }
+        }
         return current
       }
       return { ...current, [key]: nextIds }
@@ -406,8 +481,13 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
         return { ...current, [key]: existing.filter((id) => id !== movieId) }
       }
       const nextIds = [...new Set([...existing, movieId])]
-      if (nextIds.length >= items.length) {
-        setNotice('每组至少需保留 1 部影片，无法同时删除全部候选')
+      if (nextIds.length >= items.length && items.length >= 2) {
+        const swapOutId =
+          items.find((it) => it.recommendation === '建议保留' && existing.includes(it.movieId))?.movieId
+          ?? existing.find((id) => id !== movieId)
+        if (swapOutId !== undefined) {
+          return { ...current, [key]: [...existing.filter((id) => id !== swapOutId), movieId] }
+        }
         return current
       }
       return { ...current, [key]: nextIds }
@@ -428,8 +508,13 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
         return { ...current, [group.movieId]: nextIds }
       }
       const nextIds = [...new Set([...existing, file.mediaFileId])]
-      if (nextIds.length >= group.files.length) {
-        setNotice('每部影片至少需保留 1 个视频文件，无法同时删除该片所有文件')
+      if (nextIds.length >= group.files.length && group.files.length >= 2) {
+        const swapOutId =
+          group.files.find((f) => f.recommendedKeep && existing.includes(f.mediaFileId))?.mediaFileId
+          ?? existing.find((id) => id !== file.mediaFileId)
+        if (swapOutId !== undefined) {
+          return { ...current, [group.movieId]: [...existing.filter((id) => id !== swapOutId), file.mediaFileId] }
+        }
         return current
       }
       return { ...current, [group.movieId]: nextIds }
@@ -438,29 +523,29 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
 
   const previewRulesDelete = () => {
     const plan = rulesCheckedStats.groupsWithDeletes
-    if (!plan.length) { setNotice('请先勾选至少 1 部需要清理的重复影片'); return }
+    if (!plan.length) { showToast({ message: '请先勾选至少 1 部需要清理的重复影片', severity: 'warning' }); return }
     setBusy('duplicate-preview')
     bridge.previewDuplicateDelete(plan, 'permanent', true).then((preview) => {
       setDeleteSourceMode('rules')
       setDeletePlan(plan)
       setDeletePreview(preview)
-    }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(''))
+    }).catch((reason: Error) => showToast({ message: reason.message, severity: 'error' })).finally(() => setBusy(''))
   }
 
   const previewVisualDelete = () => {
     const plan = visualCheckedStats.groupsWithDeletes
-    if (!plan.length) { setNotice('请先勾选至少 1 部需要清理的视觉重复影片'); return }
+    if (!plan.length) { showToast({ message: '请先勾选至少 1 部需要清理的视觉重复影片', severity: 'warning' }); return }
     setBusy('visual-preview')
     bridge.previewDuplicateDelete(plan, 'permanent', true).then((preview) => {
       setDeleteSourceMode('visual')
       setDeletePlan(plan)
       setDeletePreview(preview)
-    }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(''))
+    }).catch((reason: Error) => showToast({ message: reason.message, severity: 'error' })).finally(() => setBusy(''))
   }
 
   const previewMultiDelete = (movieIds = multiCheckedPairs.movieIds, mediaFileIds = multiCheckedPairs.mediaFileIds) => {
     if (movieIds.length === 0 || mediaFileIds.length === 0) {
-      setNotice('请先勾选需要清理的多余视频文件（每部影片至少保留 1 个）')
+      showToast({ message: '请先勾选需要清理的多余视频文件（每部影片至少保留 1 个）', severity: 'warning' })
       return
     }
     const deleteMode = serverDeleteCaps.permanentDelete || !serverDeleteCaps.recycleBin ? 'permanent' : 'media'
@@ -488,7 +573,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
       for (const id of censoredWritable) targetFileIds.push(id)
     }
     if (targetFileIds.length === 0) {
-      setNotice('当前筛选下没有可自动选中的「跨版本共存 · 旧有码」可删文件')
+      showToast({ message: '当前筛选下没有可自动选中的「跨版本共存 · 旧有码」可删文件', severity: 'info' })
       return
     }
     setMultiDeleteIdsByMovie(nextMap)
@@ -507,7 +592,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     bridge.verifyMultiFileDuplicates(ids, 10)
       .then((res) => {
         if (!res.ffmpegAvailable) {
-          setNotice('未检测到 FFmpeg，无法执行视觉画面复核。')
+          showToast({ message: '未检测到 FFmpeg，无法执行视觉画面复核。', severity: 'warning' })
           return
         }
         setMultiVerifyByMovie((current) => {
@@ -515,7 +600,6 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
           for (const item of res.items) next[item.movieId] = item
           return next
         })
-        // #2 Auto-sync checkmarks by pairwise visual duplicate cluster, leaving singleton distinct clips unchecked.
         setMultiDeleteIdsByMovie((current) => {
           const next = { ...current }
           for (const verified of res.items) {
@@ -529,12 +613,12 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
         const partialCount = res.items.filter((i) => i.verdict === 'partial_overlap').length
         const distinctCount = res.items.filter((i) => i.verdict === 'distinct').length
         if (ids.length === 1 && res.items[0]) {
-          setNotice(`视觉复核完成：${res.items[0].label}（已按簇自动调整待删勾选）`)
+          showToast({ message: `视觉复核完成：${res.items[0].label}（已按簇自动调整待删勾选）`, severity: 'success' })
         } else {
-          setNotice(`批量视觉复核完成（共 ${res.verifiedMovies} 部）：确认重复 ${dupCount} 部、疑似片段 ${partialCount} 部、画面独立 ${distinctCount} 部（已自动同步待删勾选）`)
+          showToast({ message: `批量视觉复核完成（共 ${res.verifiedMovies} 部）：确认重复 ${dupCount} 部、疑似片段 ${partialCount} 部、画面独立 ${distinctCount} 部`, severity: 'success' })
         }
       })
-      .catch((reason: Error) => setNotice(reason.message))
+      .catch((reason: Error) => showToast({ message: reason.message, severity: 'error' }))
       .finally(() => {
         if (isBatch) setMultiVerifyBatchBusy(false)
         setMultiVerifyBusyIds((current) => {
@@ -550,9 +634,9 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     setBusy('multi-clear-parts')
     bridge.clearSuspectPartIndex(visibleSuspectPartMovieIds).then((res) => {
       setMultiClearPartsOpen(false)
-      setNotice(res.message)
+      showToast({ message: res.message, severity: 'success' })
       void loadMultiFileDuplicates()
-    }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(''))
+    }).catch((reason: Error) => showToast({ message: reason.message, severity: 'error' })).finally(() => setBusy(''))
   }
 
   const startVisualScan = () => {
@@ -568,10 +652,10 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     }).then((status) => {
       setVisualStatus(status)
       syncVisualGroupDefaults(status)
-      setNotice('已启动视觉查重扫描')
+      showToast({ message: '已启动视觉查重扫描', severity: 'info' })
     }).catch((reason: Error) => {
       setVisualError(reason.message)
-      setNotice(reason.message)
+      showToast({ message: reason.message, severity: 'error' })
     }).finally(() => setBusy(''))
   }
 
@@ -580,8 +664,8 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     setBusy('visual-cancel')
     bridge.cancelVisualDuplicateScan().then((status) => {
       setVisualStatus(status)
-      setNotice('已发送取消视觉扫描请求')
-    }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(''))
+      showToast({ message: '已发送取消视觉扫描请求', severity: 'warning' })
+    }).catch((reason: Error) => showToast({ message: reason.message, severity: 'error' })).finally(() => setBusy(''))
   }
 
   const executeDuplicateDelete = () => {
@@ -590,9 +674,16 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     bridge.executeDuplicateDelete(deletePlan, 'permanent', true, deletePreview.confirmationToken, true, deletePreview.safeDelete.movieCount)
       .then((result) => {
         const deletedMovieIds = new Set(deletePlan.flatMap((plan) => plan.candidateMovieIds.filter((id) => id !== plan.keepMovieId)))
-        setNotice(result.message)
+        const deletedGroupKeys = new Set(deletePlan.map((plan) => plan.groupKey))
+        showToast({ message: result.message || '已提交清理任务', severity: 'success' })
         setDeletePreview(undefined)
         if (deleteSourceMode === 'visual') {
+          if (result.taskId > 0) setVisualTrackedTaskId(result.taskId)
+          setVisualDeleteIdsByGroup((current) => {
+            const next = { ...current }
+            for (const k of deletedGroupKeys) delete next[k]
+            return next
+          })
           setVisualStatus((current) => current ? {
             ...current,
             groups: current.groups
@@ -602,38 +693,46 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
               })
               .filter((group) => group.items.length >= 2),
           } : current)
+        } else {
+          load()
         }
-        load()
-      }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(''))
+      }).catch((reason: Error) => showToast({ message: reason.message, severity: 'error' })).finally(() => setBusy(''))
   }
 
   const openRenameDialog = (target: RenameKeptTarget) => {
     const ext = splitFileExtension(target.fileName).ext
     const stem = splitFileExtension(target.fileName).stem
     setRenameTarget(target)
-    setRenameTitleDraft(target.title)
     setRenameFileStemDraft(stem || (ext ? '' : target.fileName))
     setRenameError('')
   }
 
   const submitKeptRename = async () => {
     if (!renameTarget || renameSaving) return
-    const trimmedTitle = renameTitleDraft.trim()
+    if (renameTarget.isReadOnly || !renameTarget.mediaFileId) {
+      setRenameError('当前媒体为只读库或缺少视频文件记录，无法重命名磁盘视频文件')
+      return
+    }
     const { ext } = splitFileExtension(renameTarget.fileName)
     const trimmedStem = renameFileStemDraft.trim()
-    const nextFileName = renameTarget.isReadOnly || !renameTarget.mediaFileId || !trimmedStem
-      ? undefined
-      : `${trimmedStem}${ext}`
+    if (!trimmedStem) {
+      setRenameError('请输入新的磁盘视频文件名')
+      return
+    }
+    const nextFileName = `${trimmedStem}${ext}`
+    if (nextFileName === renameTarget.fileName) {
+      setRenameTarget(null)
+      return
+    }
     setRenameSaving(true)
     setRenameError('')
     try {
       const res = await bridge.renameKeptDuplicate({
         movieId: renameTarget.movieId,
         mediaFileId: renameTarget.mediaFileId ?? undefined,
-        newTitle: trimmedTitle && trimmedTitle !== renameTarget.title ? trimmedTitle : undefined,
-        newFileName: nextFileName && nextFileName !== renameTarget.fileName ? nextFileName : undefined,
+        newFileName: nextFileName,
       })
-      setNotice(res.message)
+      showToast({ message: res.message, severity: 'success' })
       const targetTab = renameTarget.tab
       const targetMovieId = renameTarget.movieId
       setRenameTarget(null)
@@ -671,6 +770,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
       const group = data?.groups.find((g) => groupKey(g) === compareTarget.key)
       if (!group) return []
       const delSet = new Set(rulesDeleteIdsByGroup[compareTarget.key] ?? [])
+      const sharedRuleSec = computeSharedRuleFrameSecond(group.items.map((it) => it.durationSeconds))
       return group.items.map((item) => ({
         id: item.movieId,
         movieId: item.movieId,
@@ -688,7 +788,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
         isReadOnly: false,
         recommendedKeep: item.recommendation === '建议保留',
         checkedDelete: delSet.has(item.movieId),
-        matchedSecond: null,
+        matchedSecond: sharedRuleSec,
         visualTag: null,
       }))
     }
@@ -722,8 +822,13 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     if (!group) return []
     const delSet = new Set(multiDeleteIdsByMovie[group.movieId] ?? [])
     const verify = multiVerifyByMovie[group.movieId]
+    const verifyMap = resolveMultiFileVerifyMap(group, verify)
+    const unverifiedClusterSec = computeSharedRuleFrameSecond(group.files.filter((f) => !f.isDistinctClip).map((f) => f.durationSeconds))
     return group.files.map((file) => {
-      const meta = resolveMultiFileVerifyMeta(file.mediaFileId, verify)
+      const meta = verifyMap.get(file.mediaFileId) ?? { matchedSecond: null, tag: null }
+      const effectiveSecond = verify
+        ? meta.matchedSecond
+        : (file.isDistinctClip ? null : unverifiedClusterSec)
       return {
         id: file.mediaFileId,
         movieId: group.movieId,
@@ -741,7 +846,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
         isReadOnly: file.isReadOnlyLibrary,
         recommendedKeep: file.recommendedKeep,
         checkedDelete: delSet.has(file.mediaFileId),
-        matchedSecond: meta.matchedSecond,
+        matchedSecond: effectiveSecond,
         visualTag: meta.tag,
       }
     })
@@ -854,9 +959,20 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
             <HelpTip title="抽取视频多点关键帧计算 DCT pHash 指纹并缓存，跳过不同时长偏移定位重复或剪辑版本；勾选待删除项后预览确认。"/>
           </Stack>
           <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            {visualRunning
-              ? <Button size="small" variant="outlined" color="warning" startIcon={<StopRoundedIcon/>} disabled={Boolean(busy)} onClick={cancelVisualScan}>取消扫描</Button>
-              : <Button size="small" variant="outlined" startIcon={<PlayArrowRoundedIcon/>} disabled={Boolean(busy)} onClick={startVisualScan}>开始视觉扫描</Button>}
+            {visualRunning ? (
+              <>
+                <Button size="small" variant="outlined" disabled>
+                  {visualStatus?.phase === 'clustering' ? '聚类比对中…' : `扫描中 ${visualProgress}%`}
+                </Button>
+                <Button size="small" variant="outlined" color="warning" startIcon={<StopRoundedIcon/>} disabled={Boolean(busy)} onClick={cancelVisualScan}>
+                  停止
+                </Button>
+              </>
+            ) : (
+              <Button size="small" variant="outlined" startIcon={<PlayArrowRoundedIcon/>} disabled={Boolean(busy)} onClick={startVisualScan}>
+                开始视觉扫描
+              </Button>
+            )}
             <Button size="small" variant="contained" color="error" startIcon={<DeleteOutlineRoundedIcon/>} disabled={visualCheckedStats.deleteCount === 0 || Boolean(busy) || visualRunning} onClick={previewVisualDelete}>
               清理已勾选 ({visualCheckedStats.deleteCount})
             </Button>
@@ -916,10 +1032,12 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
                   <Table size="small">
                     <DuplicateColumnHeader/>
                     <TableBody>
-                      {group.items.map((item) => {
+                      {(() => {
+                        const sharedRuleSec = computeSharedRuleFrameSecond(group.items.map((it) => it.durationSeconds))
+                        return group.items.map((item) => {
                         const checkedDelete = delSet.has(item.movieId)
                         const isKeep = !checkedDelete
-                        const disableCheck = !checkedDelete && delIds.length + 1 >= group.items.length
+                        const disableCheck = group.items.length <= 1
                         const editionParts = (item.edition || '').split('·').map((p) => p.trim()).filter(Boolean)
                         const visiblePath = item.filePath ? formatVisiblePath(item.filePath) : '无文件路径'
                         return (
@@ -935,7 +1053,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
                             }}
                           >
                             <TableCell padding="checkbox">
-                              <Tooltip title={checkedDelete ? '已选为待删除（点击取消）' : disableCheck ? '每组至少保留 1 部' : '勾选加入删除列表'}>
+                              <Tooltip title={checkedDelete ? '已选为待删除（点击取消）' : !checkedDelete && delIds.length + 1 >= group.items.length ? '勾选加入删除列表（自动切换保留项）' : '勾选加入删除列表'}>
                                 <span>
                                   <Checkbox
                                     size="small"
@@ -953,6 +1071,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
                                 movieId={item.movieId}
                                 mediaFileId={item.mediaFileId}
                                 title={item.title || item.code}
+                                frameSecond={sharedRuleSec}
                                 durationSeconds={item.durationSeconds}
                                 onClick={() => setCompareTarget({ tab: 'rules', key })}
                               />
@@ -1019,7 +1138,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
                             </TableCell>
                           </TableRow>
                         )
-                      })}
+                      })})()}
                     </TableBody>
                   </Table>
                 </TableContainer>
@@ -1098,13 +1217,19 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
                   <Table size="small">
                     <DuplicateColumnHeader/>
                     <TableBody>
-                      {group.files.map((file) => {
+                      {(() => {
+                        const verifyMap = resolveMultiFileVerifyMap(group, verifyResult)
+                        const unverifiedClusterSec = computeSharedRuleFrameSecond(group.files.filter((f) => !f.isDistinctClip).map((f) => f.durationSeconds))
+                        return group.files.map((file) => {
                         const markedDelete = checkedSet.has(file.mediaFileId)
                         const isKeep = !markedDelete
-                        const disableCheck = file.isReadOnlyLibrary || (!markedDelete && checkedDeleteIds.length + 1 >= group.files.length)
+                        const disableCheck = file.isReadOnlyLibrary || group.files.length <= 1
                         const editionParts = (file.edition || '').split('·').map((p) => p.trim()).filter(Boolean)
                         const visiblePath = file.filePath ? formatVisiblePath(file.filePath) : '无文件路径'
-                        const verifyMeta = resolveMultiFileVerifyMeta(file.mediaFileId, verifyResult)
+                        const verifyMeta = verifyMap.get(file.mediaFileId) ?? { matchedSecond: null, tag: null }
+                        const effectiveFrameSec = verifyResult
+                          ? verifyMeta.matchedSecond
+                          : (file.isDistinctClip ? null : unverifiedClusterSec)
                         return (
                           <TableRow
                             key={file.mediaFileId}
@@ -1118,7 +1243,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
                             }}
                           >
                             <TableCell padding="checkbox">
-                              <Tooltip title={file.isReadOnlyLibrary ? '只读资料库禁止删除原文件' : markedDelete ? '已纳入删除队列（点击取消）' : disableCheck ? '每部影片至少需保留 1 个视频文件' : '勾选纳入删除'}>
+                              <Tooltip title={file.isReadOnlyLibrary ? '只读资料库禁止删除原文件' : markedDelete ? '已纳入删除队列（点击取消）' : checkedDeleteIds.length + 1 >= group.files.length ? '勾选纳入删除（自动切换保留项）' : '勾选纳入删除'}>
                                 <span>
                                   <Checkbox
                                     size="small"
@@ -1136,7 +1261,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
                                 movieId={group.movieId}
                                 mediaFileId={file.mediaFileId}
                                 title={file.fileName}
-                                frameSecond={verifyMeta.matchedSecond}
+                                frameSecond={effectiveFrameSec}
                                 durationSeconds={file.durationSeconds}
                                 visualTag={verifyMeta.tag}
                                 onClick={() => setCompareTarget({ tab: 'multiFile', key: String(group.movieId) })}
@@ -1210,7 +1335,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
                             </TableCell>
                           </TableRow>
                         )
-                      })}
+                      })})()}
                     </TableBody>
                   </Table>
                 </TableContainer>
@@ -1229,29 +1354,6 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
       )}
       {visualError && <Alert severity="error">{visualError}</Alert>}
       {visualStatus?.error && <Alert severity="error">视觉查重异常：{visualStatus.error}</Alert>}
-      {visualRunning && (
-        <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
-          <Stack spacing={0.75}>
-            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ justifyContent: 'space-between', alignItems: { sm: 'center' } }}>
-              <Typography variant="body2" sx={{ fontWeight: 750 }}>
-                {visualStatus?.phase === 'clustering'
-                  ? '正在通过 LSH 多段索引与时间偏移聚类比对视觉相似组…'
-                  : `正在提取关键帧视觉指纹：${visualProcessed} / ${visualTotal}（缓存命中 ${visualStatus.cachedHits}，新提取 ${visualStatus.newlyExtracted}${visualStatus.failedCount > 0 ? `，失败 ${visualStatus.failedCount}` : ''}）`}
-              </Typography>
-              <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
-                {Boolean(visualStatus?.itemsPerSecond && visualStatus.itemsPerSecond > 0) && (
-                  <Chip size="small" variant="outlined" label={`${visualStatus!.itemsPerSecond!.toFixed(1)} 部/秒`}/>
-                )}
-                {formatVisualEta(visualStatus?.estimatedRemainingSeconds) && (
-                  <Chip size="small" variant="outlined" label={formatVisualEta(visualStatus?.estimatedRemainingSeconds)!}/>
-                )}
-                <StatusBadge tone="info" label={`${visualProgress}%`}/>
-              </Stack>
-            </Stack>
-            <LinearProgress variant={visualTotal > 0 ? 'determinate' : 'indeterminate'} value={visualProgress} sx={{ borderRadius: 999 }}/>
-          </Stack>
-        </Paper>
-      )}
 
       {!visualStatus && !visualError ? (
         <Typography color="text.secondary">正在读取视觉查重状态…</Typography>
@@ -1299,7 +1401,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
                           {group.items.map((item) => {
                             const checkedDelete = delSet.has(item.movieId)
                             const isKeep = !checkedDelete
-                            const disableCheck = !checkedDelete && delIds.length + 1 >= group.items.length
+                            const disableCheck = group.items.length <= 1
                             const editionParts = (item.edition || '').split('·').map((p) => p.trim()).filter(Boolean)
                             const visiblePath = item.filePath ? formatVisiblePath(item.filePath) : '无文件路径'
                             return (
@@ -1315,7 +1417,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
                                 }}
                               >
                                 <TableCell padding="checkbox">
-                                  <Tooltip title={checkedDelete ? '已选为待删除（点击取消）' : disableCheck ? '每组至少保留 1 部' : '勾选加入删除列表'}>
+                                  <Tooltip title={checkedDelete ? '已选为待删除（点击取消）' : !checkedDelete && delIds.length + 1 >= group.items.length ? '勾选加入删除列表（自动切换保留项）' : '勾选加入删除列表'}>
                                     <span>
                                       <Checkbox
                                         size="small"
@@ -1503,7 +1605,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
         onLaunched={(result) => {
           setMultiDeleteCommand(undefined)
           setMultiTrackedTaskId(result.taskId)
-          setNotice(`${result.message} 完成后将自动刷新多文件列表。`)
+          showToast({ message: `${result.message} 完成后将自动刷新多文件列表。`, severity: 'info' })
         }}
       />
 
@@ -1536,8 +1638,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 1.5 }}>
             {compareEntries.map((entry) => {
               const sampleTimestamps = computeSampleTimestamps(entry.durationSeconds, entry.matchedSecond)
-              const checkedCount = compareEntries.filter((e) => e.checkedDelete).length
-              const disableCheck = Boolean(entry.isReadOnly) || (!entry.checkedDelete && checkedCount + 1 >= compareEntries.length)
+              const disableCheck = Boolean(entry.isReadOnly) || compareEntries.length <= 1
               return (
                 <Paper
                   key={entry.id}
@@ -1613,25 +1714,20 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
       </Dialog>
 
       <Dialog open={Boolean(renameTarget)} onClose={renameSaving ? undefined : () => setRenameTarget(null)} maxWidth="sm" fullWidth>
-        <DialogTitle>修改保留影片名称</DialogTitle>
+        <DialogTitle>修改保留文件名</DialogTitle>
         <DialogContent dividers>
           {renameTarget && (
             <Stack spacing={1.5} sx={{ mt: 0.25 }}>
               <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
                 {renameTarget.code && <Chip size="small" color="primary" variant="outlined" label={renameTarget.code}/>}
-                <Typography variant="caption" color="text.secondary">同步修改数据库标题与磁盘视频文件名（保留后缀）</Typography>
+                <Typography variant="caption" color="text.secondary">
+                  未刮削或与原文件名一致的影片标题将自动同步为新文件名；已刮削的正式标题会保持不变（保留后缀）
+                </Typography>
               </Stack>
               <TextField
                 size="small"
                 fullWidth
-                label="影片标题"
-                value={renameTitleDraft}
-                disabled={renameSaving}
-                onChange={(e) => setRenameTitleDraft(e.target.value)}
-              />
-              <TextField
-                size="small"
-                fullWidth
+                autoFocus
                 label="磁盘视频文件名"
                 value={renameFileStemDraft}
                 disabled={renameSaving || renameTarget.isReadOnly || !renameTarget.mediaFileId}
@@ -1649,10 +1745,10 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
                 }}
                 helperText={
                   renameTarget.isReadOnly
-                    ? '当前媒体为只读资料库，仅修改数据库标题，不动磁盘视频文件'
+                    ? '当前媒体为只读资料库，禁止修改磁盘视频文件名'
                     : !renameTarget.mediaFileId
-                      ? '未定位到主视频文件记录，仅修改数据库标题'
-                      : '留空则仅改标题；保存时会校验同目录重名冲突'
+                      ? '未定位到主视频文件记录，无法修改磁盘视频文件名'
+                      : '保存时会校验同目录重名冲突'
                 }
               />
               {renameError && <Alert severity="error">{renameError}</Alert>}
@@ -1661,13 +1757,15 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
         </DialogContent>
         <DialogActions>
           <Button disabled={renameSaving} onClick={() => setRenameTarget(null)}>取消</Button>
-          <Button variant="contained" disabled={renameSaving} onClick={() => void submitKeptRename()}>
+          <Button
+            variant="contained"
+            disabled={renameSaving || !renameTarget || renameTarget.isReadOnly || !renameTarget.mediaFileId || !renameFileStemDraft.trim()}
+            onClick={() => void submitKeptRename()}
+          >
             {renameSaving ? '保存中…' : '保存'}
           </Button>
         </DialogActions>
       </Dialog>
-
-      <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
     </>
   )
 }
@@ -1904,19 +2002,75 @@ function computeClusterDeleteIdsFromVerify(group: MultiFileDuplicateGroup, verif
   return toDelete
 }
 
-function resolveMultiFileVerifyMeta(mediaFileId: number, verify?: MultiFileVisualVerifyMovie): { matchedSecond: number | null; tag: 'same' | 'distinct' | null } {
-  if (!verify) return { matchedSecond: null, tag: null }
-  const dupPair = verify.pairs.find((p) => (p.fileAId === mediaFileId || p.fileBId === mediaFileId) && (p.verdict === 'duplicate' || p.verdict === 'partial_overlap'))
-  if (dupPair) {
-    const sec = dupPair.fileAId === mediaFileId ? dupPair.matchedSecondA : dupPair.matchedSecondB
-    return {
-      matchedSecond: typeof sec === 'number' && sec > 0 ? sec : null,
-      tag: 'same',
+function computeSharedRuleFrameSecond(durations: Array<number | undefined>): number | null {
+  const valid = durations.filter((d): d is number => typeof d === 'number' && Number.isFinite(d) && d > 2)
+  if (valid.length === 0) return null
+  const minDur = Math.min(...valid)
+  return Math.max(0.5, Math.round(minDur * 0.25))
+}
+
+function resolveMultiFileVerifyMap(
+  group: MultiFileDuplicateGroup,
+  verify?: MultiFileVisualVerifyMovie,
+): Map<number, { matchedSecond: number | null; tag: 'same' | 'distinct' | null }> {
+  const map = new Map<number, { matchedSecond: number | null; tag: 'same' | 'distinct' | null }>()
+  if (!verify) return map
+
+  const fileById = new Map(group.files.map((f) => [f.mediaFileId, f]))
+  const dupEdges = verify.pairs.filter((p) => p.verdict === 'duplicate' || p.verdict === 'partial_overlap')
+  const adj = new Map<number, Array<{ to: number; fromSec?: number; toSec?: number }>>()
+  for (const p of dupEdges) {
+    if (!fileById.has(p.fileAId) || !fileById.has(p.fileBId)) continue
+    const listA = adj.get(p.fileAId) ?? []
+    listA.push({ to: p.fileBId, fromSec: p.matchedSecondA, toSec: p.matchedSecondB })
+    adj.set(p.fileAId, listA)
+    const listB = adj.get(p.fileBId) ?? []
+    listB.push({ to: p.fileAId, fromSec: p.matchedSecondB, toSec: p.matchedSecondA })
+    adj.set(p.fileBId, listB)
+  }
+
+  const visited = new Set<number>()
+  const priorityFiles = [...group.files].sort((a, b) => {
+    if (a.recommendedKeep !== b.recommendedKeep) return a.recommendedKeep ? -1 : 1
+    if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1
+    return a.mediaFileId - b.mediaFileId
+  })
+
+  for (const seed of priorityFiles) {
+    const edges = adj.get(seed.mediaFileId)
+    if (!edges || edges.length === 0 || visited.has(seed.mediaFileId)) continue
+    const firstValid = edges.find((e) => typeof e.fromSec === 'number' && e.fromSec > 0)
+    const rootSec = firstValid?.fromSec ?? (seed.durationSeconds > 2 ? Math.round(seed.durationSeconds * 0.25) : 0.5)
+    const queue: number[] = [seed.mediaFileId]
+    visited.add(seed.mediaFileId)
+    map.set(seed.mediaFileId, { matchedSecond: Math.round(rootSec * 10) / 10, tag: 'same' })
+
+    while (queue.length > 0) {
+      const u = queue.shift()!
+      const uSecAligned = map.get(u)?.matchedSecond ?? rootSec
+      for (const edge of adj.get(u) ?? []) {
+        if (visited.has(edge.to)) continue
+        visited.add(edge.to)
+        const durV = fileById.get(edge.to)?.durationSeconds ?? 0
+        let targetV = edge.toSec ?? uSecAligned
+        if (typeof edge.fromSec === 'number' && edge.fromSec > 0 && typeof edge.toSec === 'number' && edge.toSec > 0) {
+          const shifted = uSecAligned + (edge.toSec - edge.fromSec)
+          targetV = durV > 2
+            ? (shifted >= 0.2 && shifted <= durV - 0.5 ? Math.max(0.5, Math.min(durV - 1.5, shifted)) : edge.toSec)
+            : Math.max(0.5, shifted)
+        }
+        map.set(edge.to, { matchedSecond: Math.round(targetV * 10) / 10, tag: 'same' })
+        queue.push(edge.to)
+      }
     }
   }
-  const distinctPair = verify.pairs.find((p) => (p.fileAId === mediaFileId || p.fileBId === mediaFileId) && p.verdict === 'distinct')
-  if (distinctPair) return { matchedSecond: null, tag: 'distinct' }
-  return { matchedSecond: null, tag: null }
+
+  for (const file of group.files) {
+    if (map.has(file.mediaFileId)) continue
+    const distinctPair = verify.pairs.find((p) => (p.fileAId === file.mediaFileId || p.fileBId === file.mediaFileId) && p.verdict === 'distinct')
+    map.set(file.mediaFileId, { matchedSecond: null, tag: distinctPair ? 'distinct' : null })
+  }
+  return map
 }
 
 function duplicateReasonLabel(rule: DuplicateGroup['rule']) {
@@ -1951,16 +2105,6 @@ function filterMultiFileGroups(groups: MultiFileDuplicateGroup[], search: string
   })
 }
 
-function formatVisualEta(seconds?: number | null): string | null {
-  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return null
-  const rounded = Math.round(seconds)
-  if (rounded < 60) return `预计剩余 ${rounded}s`
-  const mins = Math.floor(rounded / 60)
-  const secs = rounded % 60
-  if (mins < 60) return `预计剩余 ${mins} 分 ${secs.toString().padStart(2, '0')} 秒`
-  const hours = Math.floor(mins / 60)
-  return `预计剩余 ${hours} 小时 ${mins % 60} 分`
-}
 function resolutionText(width: number, height: number) { return width > 0 && height > 0 ? `${width}x${height}` : '未知' }
 function ratingText(item: DuplicateMovie) { return item.userRatingSet ? `${item.userRating.toFixed(1)} / 5` : '未评分' }
 function formatBitrate(kbps: number) {

@@ -297,6 +297,20 @@ public sealed class MovieNumberExtractorTests
         Assert.Equal(expectedPart, result.PartIndex);
     }
 
+    [Fact]
+    public void LongDotSeparatedPathologicalNamesDoNotTimeOutRegexEngine()
+    {
+        MovieNumberExtractor extractor = Create();
+        string longRelease = "a.b.c.d.e.f.g.h.i.j.k.l.m.n.o.p.q.r.s.t.u.v.w.x.y.z.OnlyFans.24.01.27.Some.Very.Long.Release.With.Many.Dot.Tokens.XXX.1080p.HEVC.x265.mp4";
+        string longDomain = "sub1.sub2.sub3.sub4.sub5.sub6.sub7.sub8.sub9.sub10.example.com@SONE-454.mp4";
+
+        MovieNumberExtractionResult relResult = extractor.Extract(longRelease);
+        MovieNumberExtractionResult domResult = extractor.Extract(longDomain);
+
+        Assert.Null(relResult.NormalizedNumber);
+        Assert.Equal("SONE-454", domResult.NormalizedNumber);
+    }
+
     private static MovieNumberExtractor Create() => new(FindRuleFile());
 
     private static string FindRuleFile()

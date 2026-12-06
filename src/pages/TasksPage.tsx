@@ -23,6 +23,7 @@ import type { TaskItem, TaskLogItem } from '@/types/media'
 import { serialPoll } from '@/services/serialPoll'
 import { bridge } from '@/services/bridge'
 import { copyTextToClipboard } from '@/utils/clipboard'
+import { showToast } from '@/services/toast'
 import { scrollMainTo } from '@/utils/mainScroll'
 
 const taskNames: Record<string, string> = {
@@ -48,6 +49,9 @@ const taskNames: Record<string, string> = {
   DeleteMedia: '删除影片',
   OrphanResourceScan: '扫描孤立资源',
   DeleteResources: '清理孤立资源',
+  VisualDuplicateScan: '视觉查重扫描',
+  VisualDuplicateVerify: '多文件视觉验证',
+  HealthCheck: '健康检查',
 }
 
 const sourceNames: Record<string, string> = {
@@ -69,6 +73,9 @@ const sourceNames: Record<string, string> = {
   ActorProfileComplete: '演员资料',
   MetadataCompletion: '多源元数据引擎',
   SidecarImport: '本地 NFO/图片',
+  VisualDuplicateScan: '视觉指纹扫描',
+  VisualDuplicateVerify: '多文件验证',
+  HealthCheck: '系统诊断',
 }
 
 const statusOptions = [
@@ -168,6 +175,8 @@ const preferredTypeOptions: TaskTypeOption[] = [
   { value: 'GeneratedCover', label: '备用封面生成', types: ['GeneratedCover'] },
   { value: 'GIF', label: '生成 GIF', types: ['GIF'] },
   { value: 'Rename', label: '重命名', types: ['Rename'] },
+  { value: 'VisualDuplicateScan', label: '视觉查重', types: ['VisualDuplicateScan', 'VisualDuplicateVerify'] },
+  { value: 'HealthCheck', label: '健康检查', types: ['HealthCheck'] },
   { value: 'OrphanResourceScan', label: '扫描孤立资源', types: ['OrphanResourceScan'] },
   { value: 'Delete', label: '删除影片', types: ['DeleteMetadata', 'DeleteMedia', 'DeleteResources'] },
 ]
@@ -177,7 +186,6 @@ export default function TasksPage() {
   const [params] = useSearchParams()
   const [tasks, setTasks] = useState<TaskItem[]>()
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => params.get('status') === 'attention' ? 'attention' : 'all')
   const [typeFilter, setTypeFilter] = useState('all')
   const [busy, setBusy] = useState<number>()
@@ -294,69 +302,68 @@ export default function TasksPage() {
   }, [typeFilter, typeOptions])
 
   const mutate = async (task: TaskItem, action: 'pause' | 'resume' | 'retry') => {
-    setBusy(task.id); setError(''); setNotice('')
+    setBusy(task.id)
     try {
       const localUpdate = ['DeleteMedia', 'DeleteMetadata', 'DeleteResources', 'OrphanResourceScan'].includes(task.type)
       const result = action === 'pause' ? await bridge.pauseTask(task.id, localUpdate) : action === 'resume' ? await bridge.resumeTask(task.id, localUpdate) : await bridge.retryTask(task.id, localUpdate)
-      setNotice(result.message)
+      showToast({ message: result.message, severity: 'success' })
       await load()
-    } catch (reason) { setError((reason as Error).message) }
+    } catch (reason) { showToast({ message: (reason as Error).message, severity: 'error' }) }
     finally { setBusy(undefined) }
   }
   const cancel = async () => {
     if (!cancelTarget) return
-    setBusy(cancelTarget.id); setError('')
+    setBusy(cancelTarget.id)
     try {
       const result = await bridge.cancelTask(cancelTarget.id, ['DeleteMedia', 'DeleteMetadata', 'DeleteResources', 'OrphanResourceScan'].includes(cancelTarget.type))
-      setNotice(result.message)
+      showToast({ message: result.message, severity: 'info' })
       setCancelTarget(undefined)
       await load()
-    } catch (reason) { setError((reason as Error).message) }
+    } catch (reason) { showToast({ message: (reason as Error).message, severity: 'error' }) }
     finally { setBusy(undefined) }
   }
   const cancelVisible = async () => {
     if (activeCount === 0) return
-    setBusy(-1); setError(''); setNotice('')
+    setBusy(-1)
     try {
       const ids = (await allMatching()).filter(item => activeStates.includes(item.status)).map(item => item.id)
       let count = 0
       for (let offset = 0; offset < ids.length; offset += 500) count += (await bridge.cancelTasks(ids.slice(offset, offset + 500))).count
-      const result = { message: `已受理 ${count} 个任务的取消请求，执行中的任务正在安全停止。` }
-      setNotice(result.message)
+      showToast({ message: `已受理 ${count} 个任务的取消请求，执行中的任务正在安全停止。`, severity: 'info' })
       setBulkAction(undefined)
       await load()
-    } catch (reason) { setError((reason as Error).message) }
+    } catch (reason) { showToast({ message: (reason as Error).message, severity: 'error' }) }
     finally { setBusy(undefined) }
   }
   const cleanup = async () => {
     if (!cleanupTarget) return
-    setBusy(-2); setError(''); setNotice('')
+    setBusy(-2)
     try {
       const result = await bridge.cleanupTasks(cleanupTarget, cleanupTarget === 'preview' ? selectedTypes : undefined)
-      setNotice(result.message)
+      showToast({ message: result.message, severity: 'success' })
       setCleanupTarget(undefined)
       setBulkAction(undefined)
       await load()
-    } catch (reason) { setError((reason as Error).message) }
+    } catch (reason) { showToast({ message: (reason as Error).message, severity: 'error' }) }
     finally { setBusy(undefined) }
   }
   const pauseQueued = async () => {
-    setBusy(-3); setError(''); setNotice('')
+    setBusy(-3)
     try {
       const result = await bridge.pauseQueuedTasks()
-      setNotice(result.message)
+      showToast({ message: result.message, severity: 'info' })
       await load()
-    } catch (reason) { setError((reason as Error).message) }
+    } catch (reason) { showToast({ message: (reason as Error).message, severity: 'error' }) }
     finally { setBusy(undefined) }
   }
   const resumeQueued = async () => {
     if (pausedCount === 0) return
-    setBusy(-4); setError(''); setNotice('')
+    setBusy(-4)
     try {
       const result = await bridge.resumePausedTasks()
-      setNotice(result.message || `已恢复 ${result.count} 个已暂停任务，重新进入队列。`)
+      showToast({ message: result.message || `已恢复 ${result.count} 个已暂停任务，重新进入队列。`, severity: 'success' })
       await load()
-    } catch (reason) { setError((reason as Error).message) }
+    } catch (reason) { showToast({ message: (reason as Error).message, severity: 'error' }) }
     finally { setBusy(undefined) }
   }
   const retryableCount = counts
@@ -364,7 +371,7 @@ export default function TasksPage() {
     .reduce((sum, item) => sum + item.count, 0)
   const retryFailed = async () => {
     if (retryableCount === 0) return
-    setBusy(-5); setError(''); setNotice('')
+    setBusy(-5)
     try {
       const retryableIds: number[] = []
       for (let offset = 0; ; offset += 200) {
@@ -373,27 +380,27 @@ export default function TasksPage() {
         if (offset + next.items.length >= next.total || next.items.length === 0) break
       }
       if (retryableIds.length === 0) {
-        setNotice('当前筛选条件下没有可重试的失败任务。')
+        showToast({ message: '当前筛选条件下没有可重试的失败任务。', severity: 'info' })
         return
       }
       let count = 0
       for (let offset = 0; offset < retryableIds.length; offset += 500) {
         count += (await bridge.retryTasks(retryableIds.slice(offset, offset + 500))).count
       }
-      setNotice(`已重新入队 ${count} 个失败/异常任务。`)
+      showToast({ message: `已重新入队 ${count} 个失败/异常任务。`, severity: 'success' })
       await load()
-    } catch (reason) { setError((reason as Error).message) }
+    } catch (reason) { showToast({ message: (reason as Error).message, severity: 'error' }) }
     finally { setBusy(undefined) }
   }
   const deleteTask = async () => {
     if (!deleteTarget) return
-    setBusy(deleteTarget.id); setError('')
+    setBusy(deleteTarget.id)
     try {
       const result = await bridge.deleteTask(deleteTarget.id)
-      setNotice(result.message)
+      showToast({ message: result.message, severity: 'success' })
       setDeleteTarget(undefined)
       await load()
-    } catch (reason) { setError((reason as Error).message) }
+    } catch (reason) { showToast({ message: (reason as Error).message, severity: 'error' }) }
     finally { setBusy(undefined) }
   }
   const openLogs = async (task: TaskItem) => {
@@ -496,14 +503,13 @@ export default function TasksPage() {
   )
 
   return <WorkspacePage title="任务中心" description="统一查看扫描、同步、截图和文件操作等长任务。" stats={stats} filters={filters} activeFilterCount={(statusFilter !== 'all' ? 1 : 0) + (typeFilter !== 'all' ? 1 : 0)} onClearFilters={() => { setPage(0); setStatusFilter('all'); setTypeFilter('all') }} loading={!tasks && !error} error={error} primaryActions={[{ key: 'automation-schedules', label: '定时计划', icon: <ScheduleRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/settings?section=automation') }, refreshAction(() => void load(false))]}>
-    {notice && <Alert severity="success" onClose={() => setNotice('')} sx={{ mb: 2 }}>{notice}</Alert>}
     {tasks && (visible.length === 0 ? <EmptyState title="暂无任务" description="当前筛选条件下没有任务。"/> : <Stack spacing={1}>{visible.map(task => <TaskCard key={task.id} task={task} busy={busy} onMutate={mutate} onCancel={() => setCancelTarget(task)} onDelete={() => setDeleteTarget(task)} onLogs={() => void openLogs(task)} onOpenMovie={(movieId) => navigate(`/movies/${movieId}`)}/>)}</Stack>)}
     {tasks && <Stack direction="row" spacing={2} sx={{ mt: 2, alignItems: 'center' }}><Button disabled={page === 0} onClick={() => { setPage(page - 1); scrollMainTo(0, 'smooth') }}>上一页</Button><Typography variant="body2">第 {page + 1} 页 · 共 {total} 项</Typography><Button disabled={(page + 1) * 50 >= total} onClick={() => { setPage(page + 1); scrollMainTo(0, 'smooth') }}>下一页</Button></Stack>}
     <Dialog open={Boolean(cancelTarget)} onClose={busy ? undefined : () => setCancelTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>清除执行中的任务</DialogTitle><DialogContent dividers><Alert severity="warning">将快速停止“{cancelTarget?.name}”。已经完成并提交的单项不会回滚，未处理项目将停止；历史记录会保留。</Alert></DialogContent><DialogActions><Button onClick={() => setCancelTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancel()} disabled={busy !== undefined}>清除任务</Button></DialogActions></Dialog>
     <Dialog open={bulkAction === 'cancel'} onClose={busy ? undefined : () => setBulkAction(undefined)} fullWidth maxWidth="sm"><DialogTitle>清除执行中的任务</DialogTitle><DialogContent dividers><Alert severity="warning">将快速停止当前筛选结果中的 {activeCount} 个执行中任务，包括等待中和排队中的任务。历史记录会保留，首页孤立资源请单独处理。</Alert></DialogContent><DialogActions><Button onClick={() => setBulkAction(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancelVisible()} disabled={busy !== undefined || activeCount === 0}>确认清除</Button></DialogActions></Dialog>
     <Dialog open={bulkAction === 'cleanup'} onClose={busy ? undefined : () => { setBulkAction(undefined); setCleanupTarget(undefined) }} fullWidth maxWidth="sm"><DialogTitle>{cleanupTarget === 'preview' ? '丢弃预演计划' : cleanupTarget === 'pending' ? '清除未开始任务' : cleanupTarget === 'all-tasks' ? '清除所有任务' : '清除终态任务'}</DialogTitle><DialogContent dividers><Alert severity="warning">{cleanupTarget === 'preview' ? `将丢弃 ${previewCount} 个尚未执行的预演计划，每次最多处理 250 个；有资源保护或恢复记录的计划保留。不会修改影片和元数据。` : cleanupTarget === 'pending' ? `将清除 ${pendingCount} 个等待中、排队中或尚未开始的任务。正在执行的任务不会被直接删除。` : cleanupTarget === 'all-tasks' ? '将清除所有已结束任务和未开始任务，包括已完成、错误、已取消、排队和等待中的记录；正在执行或仍有恢复依赖的任务会保留。' : `将清除所有终态任务记录和对应日志；执行中和仍有恢复或快照依赖的任务会保留。`}</Alert></DialogContent><DialogActions><Button onClick={() => { setBulkAction(undefined); setCleanupTarget(undefined) }} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cleanup()} disabled={busy !== undefined || (cleanupTarget === 'preview' ? previewCount === 0 : cleanupTarget === 'pending' ? pendingCount === 0 : cleanupTarget === 'all-tasks' ? !counts.length : terminalCount === 0)}>{cleanupTarget === 'preview' ? '确认丢弃' : '确认清除'}</Button></DialogActions></Dialog>
   <Dialog open={Boolean(deleteTarget)} onClose={busy ? undefined : () => setDeleteTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>{isDisposablePreview(deleteTarget) ? '丢弃预检计划？' : '删除任务记录'}</DialogTitle><DialogContent dividers><Alert severity="warning">{isDisposablePreview(deleteTarget) ? '将丢弃这次未执行的预检计划，不会修改影片、图片、NFO、媒体文件或用户数据。' : '将“'+deleteTarget?.name+'”从任务中心移除。若记录仍被资源保护、孤立资源快照或文件恢复流程引用，系统会保留底层恢复数据和日志，仅隐藏任务历史。活动任务不会被删除，媒体文件和数据库业务数据不受影响。'}</Alert></DialogContent><DialogActions><Button onClick={() => setDeleteTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void deleteTask()} disabled={busy !== undefined}>{isDisposablePreview(deleteTarget) ? '丢弃预检' : '删除记录'}</Button></DialogActions></Dialog>
-    <Dialog open={Boolean(logs)} onClose={() => { logsAbortRef.current?.abort(); setLogs(undefined) }} fullWidth maxWidth="md"><DialogTitle>任务日志 · {logs ? labelForTaskName(logs.task) : ''}</DialogTitle><DialogContent dividers>{logs?.error && <Alert severity="error" sx={{ mb: 1.5 }}>{logs.error}</Alert>}{!logs?.items ? <Box sx={{ minHeight: 180, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : logs.items.length === 0 ? <EmptyState title="暂无日志" description="该任务没有持久日志记录。"/> : <Stack spacing={1}>{logs.items.map(log => <Box key={log.id} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 80px minmax(0,1fr)' }, gap: 1.5, py: 1, borderBottom: 1, borderColor: 'divider' }}><Typography variant="caption" color="text.secondary">{formatDate(log.createdAt)}</Typography><TaskStatusBadge status={log.level}/><Typography variant="body2">{formatTaskLogMessage(log.message)}</Typography></Box>)}</Stack>}</DialogContent><DialogActions><Button startIcon={<ContentCopyRoundedIcon/>} disabled={!logs?.items?.length} onClick={() => { if (!logs?.items?.length) return; const text = logs.items.map(log => `[${formatDate(log.createdAt)}] [${log.level}] ${formatTaskLogMessage(log.message)}`).join('\n'); void copyTextToClipboard(text).then((copied) => { if (copied) setNotice('已复制任务日志'); else setError('复制日志失败') }) }}>复制全部日志</Button><Button disabled={!logs?.items?.length || logs.hasMore === false} onClick={async () => { if (!logs?.items?.length) return; const id = logs.task.id; try { const older = await bridge.taskLogs(id, 200, undefined, logs.items[0].id); setLogs(current => current?.task.id === id ? { ...current, items: [...older, ...(current.items ?? [])], hasMore: older.length >= 200 } : current) } catch (reason) { setLogs(current => current?.task.id === id ? { ...current, error: (reason as Error).message } : current) } }}>加载更早日志</Button><Button onClick={() => { logsAbortRef.current?.abort(); setLogs(undefined) }}>关闭</Button></DialogActions></Dialog>
+    <Dialog open={Boolean(logs)} onClose={() => { logsAbortRef.current?.abort(); setLogs(undefined) }} fullWidth maxWidth="md"><DialogTitle>任务日志 · {logs ? labelForTaskName(logs.task) : ''}</DialogTitle><DialogContent dividers>{logs?.error && <Alert severity="error" sx={{ mb: 1.5 }}>{logs.error}</Alert>}{!logs?.items ? <Box sx={{ minHeight: 180, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : logs.items.length === 0 ? <EmptyState title="暂无日志" description="该任务没有持久日志记录。"/> : <Stack spacing={1}>{logs.items.map(log => <Box key={log.id} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 80px minmax(0,1fr)' }, gap: 1.5, py: 1, borderBottom: 1, borderColor: 'divider' }}><Typography variant="caption" color="text.secondary">{formatDate(log.createdAt)}</Typography><TaskStatusBadge status={log.level}/><Typography variant="body2">{formatTaskLogMessage(log.message)}</Typography></Box>)}</Stack>}</DialogContent><DialogActions><Button startIcon={<ContentCopyRoundedIcon/>} disabled={!logs?.items?.length} onClick={() => { if (!logs?.items?.length) return; const text = logs.items.map(log => `[${formatDate(log.createdAt)}] [${log.level}] ${formatTaskLogMessage(log.message)}`).join('\n'); void copyTextToClipboard(text).then((copied) => { if (copied) showToast({ message: '已复制任务日志', severity: 'success' }); else showToast({ message: '复制日志失败', severity: 'error' }) }) }}>复制全部日志</Button><Button disabled={!logs?.items?.length || logs.hasMore === false} onClick={async () => { if (!logs?.items?.length) return; const id = logs.task.id; try { const older = await bridge.taskLogs(id, 200, undefined, logs.items[0].id); setLogs(current => current?.task.id === id ? { ...current, items: [...older, ...(current.items ?? [])], hasMore: older.length >= 200 } : current) } catch (reason) { setLogs(current => current?.task.id === id ? { ...current, error: (reason as Error).message } : current) } }}>加载更早日志</Button><Button onClick={() => { logsAbortRef.current?.abort(); setLogs(undefined) }}>关闭</Button></DialogActions></Dialog>
   </WorkspacePage>
 }
 

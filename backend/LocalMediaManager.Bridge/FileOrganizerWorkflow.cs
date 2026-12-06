@@ -1663,10 +1663,14 @@ public sealed class FileOrganizerService(
             }
         }
 
-        Match match = Regex.Match(head, pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
-        if (!match.Success) return false;
-        codeTail = head[(match.Index + match.Length)..];
-        return true;
+        try {
+            Match match = Regex.Match(head, pattern, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+            if (!match.Success) return false;
+            codeTail = head[(match.Index + match.Length)..];
+            return true;
+        } catch (RegexMatchTimeoutException) {
+            return false;
+        }
     }
 
     private static CodeDecorationInfo ParseStemDecorations(

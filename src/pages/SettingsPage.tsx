@@ -25,8 +25,9 @@ import ScheduleRoundedIcon from '@mui/icons-material/ScheduleRounded'
 import TuneRoundedIcon from '@mui/icons-material/TuneRounded'
 import VisibilityOffRoundedIcon from '@mui/icons-material/VisibilityOffRounded'
 import VisibilityRoundedIcon from '@mui/icons-material/VisibilityRounded'
-import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, InputAdornment, LinearProgress, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, type SwitchProps } from '@mui/material'
+import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, InputAdornment, LinearProgress, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, type SwitchProps } from '@mui/material'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
+import { showToast } from '@/services/toast'
 import { copyTextToClipboard } from '@/utils/clipboard'
 import { scrollMainTo } from '@/utils/mainScroll'
 import { alpha } from '@mui/material/styles'
@@ -256,7 +257,13 @@ function AutomationSection() {
   const [runsLoading, setRunsLoading] = useState(false)
   const [cleanupItems, setCleanupItems] = useState<Awaited<ReturnType<typeof bridge.automationCleanupItems>>>([])
   const [cleanupLoadError, setCleanupLoadError] = useState('')
-  const [message, setMessage] = useState('')
+  const setMessage = useCallback((msg: string) => {
+    if (!msg || msg === '保存中…' || msg === '正在触发执行…') return
+    showToast({
+      message: msg,
+      severity: msg.startsWith('保存失败') || msg.startsWith('触发失败') ? 'error' : 'info',
+    })
+  }, [])
   const load = useCallback(async () => { const nextPlans = await bridge.automationPlans(); setPlans(nextPlans.filter(plan => plan.planKey !== 'database_backup')) }, [])
   const loadRuns = useCallback(async () => {
     setRunsLoading(true)
@@ -389,7 +396,6 @@ function AutomationSection() {
     return [<TableRow key={`${plan.id}-parent`}><TableCell sx={{ pl: 1.5, fontWeight: 700 }}>{plan.name}</TableCell><TableCell colSpan={2}>包含 {plan.schedules.length} 个子调度</TableCell><TableCell>{automationStatusLabel(plan.schedules.find(schedule => schedule.lastStatus)?.lastStatus)}</TableCell><TableCell><SettingSwitch size="small" checked={plan.isEnabled} disabled={busyKeys.length > 0} onChange={(_, value) => void toggle(plan.id, value)}/></TableCell><TableCell>{plan.isEnabled ? '按子调度执行' : '未安排'}</TableCell><TableCell /></TableRow>, ...scheduleRows]
   }
   return <Stack spacing={1.5} sx={{ minWidth: 0 }}>
-    {message && <Alert severity={message.startsWith('保存失败') || message.startsWith('触发失败') ? 'error' : 'info'} onClose={() => setMessage('')}>{message}</Alert>}
     <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><Button size={isMobile ? 'small' : 'medium'} variant={tab === 'builtIn' ? 'contained' : 'outlined'} onClick={() => setTab('builtIn')}>内置计划</Button><Button size={isMobile ? 'small' : 'medium'} variant={tab === 'runs' ? 'contained' : 'outlined'} onClick={() => setTab('runs')}>执行记录</Button></Stack>
     {tab === 'builtIn' && (isMobile ? <Stack spacing={1}>
       {plans.map(plan => <Paper key={plan.id} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
@@ -526,7 +532,13 @@ export default function SettingsPage() {
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | undefined>(() => getCachedUpdateCheckResult())
   const [backupPath, setBackupPath] = useState('')
   const [backupValidation, setBackupValidation] = useState<BackupValidation>()
-  const [notice, setNotice] = useState('')
+  const setNotice = useCallback((msg: string) => {
+    if (!msg) return
+    showToast({
+      message: msg,
+      severity: msg.includes('失败') || msg.includes('错误') || msg.includes('无效') || msg.includes('无法') ? 'warning' : 'success',
+    })
+  }, [])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [saveState, setSaveState] = useState<SaveState>('idle')
@@ -943,7 +955,6 @@ export default function SettingsPage() {
         <Button variant="contained" disabled={busy} onClick={() => void finishLeave('save')}>{busy ? '正在保存...' : '保存并离开'}</Button>
       </DialogActions>
     </Dialog>
-    <Snackbar open={Boolean(notice)} autoHideDuration={2500} onClose={() => setNotice('')} message={notice}/>
   </>
 
   if (isMobile) {
@@ -3290,8 +3301,14 @@ function PerformanceDiagnosticsSection() {
   const [enabled, setEnabled] = useState(performanceDiagnosticsEnabled())
   const [hideMediaFileNames, setHideMediaFileNames] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState('')
-  const refresh = useCallback(() => bridge.performanceDiagnosticsStatus().then(setStatus).catch(reason => setMessage((reason as Error).message)), [])
+  const setMessage = useCallback((msg: string) => {
+    if (!msg) return
+    showToast({
+      message: msg,
+      severity: msg.includes('失败') || msg.includes('错误') ? 'warning' : 'info',
+    })
+  }, [])
+  const refresh = useCallback(() => bridge.performanceDiagnosticsStatus().then(setStatus).catch(reason => setMessage((reason as Error).message)), [setMessage])
   useEffect(() => { void refresh() }, [refresh])
   useEffect(() => {
     if (!enabled) return
@@ -3330,7 +3347,6 @@ function PerformanceDiagnosticsSection() {
     <SurfaceSection title="性能诊断" description="按 Session 记录前端、API、数据库、文件与图片耗时；默认关闭，设置仅保存在本机。">
       <Stack spacing={1.5}>
         <SettingRow label={enabled ? '性能诊断模式已开启' : '性能诊断模式已关闭'} description="按 Session 记录前端、API、数据库、文件与图片耗时。" control={<SettingSwitch checked={enabled} disabled={busy} onChange={event => void toggle(event.target.checked)}/>}/>
-        {message && <Alert severity={message.includes('失败') || message.includes('错误') ? 'warning' : 'info'}>{message}</Alert>}
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2,minmax(0,1fr))' }, gap: 1 }}>
           <DiagnosticValue label="当前 Session ID" value={status?.sessionId || '无'}/>
           <DiagnosticValue label="开始时间" value={status?.startedAt ? new Date(status.startedAt).toLocaleString() : '未开始'}/>

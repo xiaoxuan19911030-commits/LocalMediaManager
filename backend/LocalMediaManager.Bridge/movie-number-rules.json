@@ -2,7 +2,7 @@
   "minimumAutoSyncConfidence": 0.8,
   "noiseRules": [
     { "id": "BracketNoise", "pattern": "[\\[【（(][^\\]】）)]{0,80}[\\]】）)]", "replacement": " " },
-    { "id": "DomainPrefix", "pattern": "(?i)(?:https?://)?(?:www\\.)?[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.(?:com|net|org|xyz|vip|top|cc|me|tv|cn|jp|tw|hk|io|co|la|pw|gg|to|sx|info|site|app|club|pro|one|live|fun|icu|win|bid|stream|online|space|store|tech|wiki|work|moe)(?:[/@_\\-\\s.]+|(?=$))", "replacement": " " },
+    { "id": "DomainPrefix", "pattern": "(?i)(?:https?://)?(?:www\\.)?[a-z0-9-]{1,40}(?:\\.[a-z0-9-]{1,40}){0,5}\\.(?:com|net|org|xyz|vip|top|cc|me|tv|cn|jp|tw|hk|io|co|la|pw|gg|to|sx|info|site|app|club|pro|one|live|fun|icu|win|bid|stream|online|space|store|tech|wiki|work|moe)(?:[/@_\\-\\s.]+|(?=$))", "replacement": " " },
     { "id": "ForumTagNoise", "pattern": "(?i)(?:^|[\\s_\\-@])(?:第一[會会]所新片@)?SIS001@", "replacement": " " },
     { "id": "GluedFrameRateNoise", "pattern": "(?i)(?<=\\d{3})(?:4K)?(?:60|120)FPS(?=$|[^A-Z0-9])", "replacement": " " },
     { "id": "CodecNoise", "pattern": "(?i)(?<![A-Z0-9])(?:H\\.?26[45]|HEVC|AV1|XVID|BLURAY|WEB[-_. ]?DL|4K60FPS|60FPS|120FPS)(?![A-Z0-9])", "replacement": " " },

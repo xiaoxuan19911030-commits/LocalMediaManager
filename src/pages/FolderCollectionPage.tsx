@@ -7,7 +7,7 @@ import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownR
 import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
 import PhotoLibraryRoundedIcon from '@mui/icons-material/PhotoLibraryRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
-import { Box, Breadcrumbs, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Link, ListItemButton, ListItemText, Menu, MenuItem, Paper, Snackbar, Stack, Tooltip, Typography } from '@mui/material'
+import { Box, Breadcrumbs, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Link, ListItemButton, ListItemText, Menu, MenuItem, Paper, Stack, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
@@ -22,6 +22,7 @@ import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { ViewModeToggle, WorkspacePage, refreshAction, type WorkspaceAction, type WorkspaceViewMode } from '@/components/workspace/Workspace'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { bridge, invalidateBridgeCache, isUserStateOrPlaybackPath, LMM_DATA_CHANGED_EVENT } from '@/services/bridge'
+import { showToast } from '@/services/toast'
 import { cancelPendingCoverCrops, createCoverCropScope, type CoverCropBatchScope } from '@/services/coverCropBatch'
 import { playMovie, playMovieFile } from '@/services/desktopPlayback'
 import { prefetchMovieImageTickets } from '@/services/imageResources'
@@ -83,7 +84,7 @@ export default function FolderCollectionPage() {
   const [detail, setDetail] = useState<FolderCollectionDetail>()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
+  const setNotice = useCallback((msg: string) => { if (msg) showToast({ message: msg, severity: 'info' }) }, [])
   const [page, setPage] = useState(1)
   const [adaptivePageSize, setAdaptivePageSize] = useState(48)
   const [view, setView] = useState<WorkspaceViewMode>('grid')
@@ -711,7 +712,5 @@ export default function FolderCollectionPage() {
         <Button disabled={coverBusy} onClick={() => setCoverPickerOpen(false)}>关闭</Button>
       </DialogActions>
     </Dialog>
-
-    <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
   </>
 }

@@ -23,7 +23,6 @@ import {
   IconButton,
   MenuItem,
   Paper,
-  Snackbar,
   Stack,
   TextField,
   Tooltip,
@@ -38,6 +37,7 @@ import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { bridge } from '@/services/bridge'
 import { actorAvatarUrl, prefetchActorImageTickets } from '@/services/imageResources'
+import { showToast } from '@/services/toast'
 import { getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
 import type { ActorDuplicateGroup, ActorRecommendation, CustomActorOption } from '@/types/media'
 
@@ -74,8 +74,8 @@ export default function CustomActorsPage() {
   const [duplicateGroups, setDuplicateGroups] = useState<ActorDuplicateGroup[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const [snack, setSnack] = useState('')
+  const setNotice = useCallback((msg: string) => { if (msg) showToast({ message: msg, severity: 'success' }) }, [])
+  const setSnack = useCallback((msg: string) => { if (msg) showToast({ message: msg, severity: 'info' }) }, [])
   const [input, setInput] = useState(savedBrowse.input ?? '')
   const [query, setQuery] = useState(savedBrowse.query ?? '')
   const [sort, setSort] = useState<'count' | 'name'>(savedBrowse.sort === 'name' ? 'name' : 'count')
@@ -549,7 +549,6 @@ export default function CustomActorsPage() {
         refreshAction(load),
       ]}
     >
-      {notice && <Alert severity="info" onClose={() => setNotice('')} sx={{ mb: 2 }}>{notice}</Alert>}
       {duplicateGroups.length > 0 && (
         <Alert
           severity="warning"
@@ -1000,8 +999,6 @@ export default function CustomActorsPage() {
           </Button>
         </DialogActions>
       </Dialog>
-
-      <Snackbar open={Boolean(snack)} autoHideDuration={3000} onClose={() => setSnack('')} message={snack} />
     </WorkspacePage>
   )
 }
