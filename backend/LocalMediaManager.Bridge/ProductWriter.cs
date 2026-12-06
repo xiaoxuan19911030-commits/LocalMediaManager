@@ -7,6 +7,8 @@ namespace LocalMediaManager.Bridge;
 public sealed record UserStateCommand(bool? Favorite, double? Rating, bool ClearRating = false);
 public sealed record EntityFavoriteCommand(bool Favorite);
 public sealed record EntityFavoriteResultDto(string EntityType, long EntityId, bool Favorite, bool Changed, string Message);
+public sealed record RenameKeptDuplicateCommand(long MovieId, long? MediaFileId = null, string? NewTitle = null, string? NewFileName = null);
+public sealed record RenameKeptDuplicateResultDto(bool Changed, string Title, string? FileName, string? FilePath, string Message);
 public sealed record BatchFavoriteCommand(IReadOnlyList<long> MovieIds, bool Favorite);
 public sealed record BatchRatingCommand(IReadOnlyList<long> MovieIds, double? Rating, bool ClearRating = false);
 public sealed record TagCommand(string Name, string? Description, string? Color, long? CategoryId = null);
@@ -939,6 +941,11 @@ public sealed class ProductWriter(string databasePath)
                 tableName = "Directors";
                 displayLabel = "导演";
                 return true;
+            case "series":
+                canonicalType = "series";
+                tableName = "Series";
+                displayLabel = "系列";
+                return true;
             default:
                 canonicalType = string.Empty;
                 tableName = string.Empty;
@@ -954,7 +961,7 @@ public sealed class ProductWriter(string databasePath)
         CancellationToken token = default)
     {
         if (!TryResolveFavoriteEntityType(entityType, out string canonicalType, out string tableName, out string displayLabel))
-            throw new ArgumentException("仅支持收藏演员、标签、厂商或导演。");
+            throw new ArgumentException("仅支持收藏演员、标签、厂商、导演或系列。");
         if (entityId <= 0)
             throw new ArgumentException("实体 ID 无效。");
 
@@ -999,6 +1006,192 @@ public sealed class ProductWriter(string databasePath)
             ? $"已收藏{displayLabel}「{name}」"
             : $"已取消收藏{displayLabel}「{name}」";
         return new(canonicalType, entityId, favorite, changed, message);
+    }
+
+    public async Task<RenameKeptDuplicateResultDto> RenameKeptDuplicateAsync(
+        RenameKeptDuplicateCommand command,
+        CancellationToken token = default)
+    {
+        if (command.MovieId <= 0)
+            throw new ArgumentException("影片 ID 无效。");
+
+        string? requestedTitle = string.IsNullOrWhiteSpace(command.NewTitle) ? null : command.NewTitle.Trim();
+        string? requestedFileName = string.IsNullOrWhiteSpace(command.NewFileName) ? null : command.NewFileName.Trim();
+        if (requestedTitle is null && requestedFileName is null)
+            throw new ArgumentException("请至少提供要修改的影片标题或视频文件名。");
+
+        await using var connection = await OpenAsync();
+        await EnsureMovieAsync(connection, command.MovieId);
+
+        string currentTitle = string.Empty;
+        await using (var titleCmd = connection.CreateCommand()) {
+            titleCmd.CommandText = "SELECT COALESCE(Title,'') FROM Movies WHERE Id=$id LIMIT 1";
+            titleCmd.Parameters.AddWithValue("$id", command.MovieId);
+            currentTitle = Convert.ToString(await titleCmd.ExecuteScalarAsync(token)) ?? string.Empty;
+        }
+
+        long? targetFileId = null;
+        string? sourcePath = null;
+        string? currentFileName = null;
+        string? destinationPath = null;
+        string? finalFileName = null;
+
+        if (requestedFileName is not null) {
+            if (command.MediaFileId is null or <= 0)
+                throw new ArgumentException("修改文件名时必须指定目标视频文件 ID。");
+            if (requestedFileName.Contains('/') || requestedFileName.Contains('\\') || requestedFileName.Contains("..", StringComparison.Ordinal))
+                throw new ArgumentException("文件名不能包含路径分隔符或 .. 段。");
+            char[] invalidChars = Path.GetInvalidFileNameChars();
+            if (requestedFileName.IndexOfAny(invalidChars) >= 0)
+                throw new ArgumentException("文件名包含系统不允许的字符。");
+
+            bool hasReadOnlyCol = await ColumnExistsAsync(connection, "Libraries", "IsReadOnlySidecar", token);
+            string readOnlyExpr = hasReadOnlyCol ? "COALESCE(l.IsReadOnlySidecar,0)" : "0";
+            await using var fileCmd = connection.CreateCommand();
+            fileCmd.CommandText = $"""
+                SELECT f.Id, f.FilePath, f.FileName, {readOnlyExpr}
+                  FROM MediaFiles f
+                  LEFT JOIN Libraries l ON l.Id=f.LibraryId
+                 WHERE f.Id=$fid AND f.MovieId=$mid AND f.MediaType='Video'
+                 LIMIT 1
+                """;
+            fileCmd.Parameters.AddWithValue("$fid", command.MediaFileId.Value);
+            fileCmd.Parameters.AddWithValue("$mid", command.MovieId);
+            await using var fr = await fileCmd.ExecuteReaderAsync(token);
+            if (!await fr.ReadAsync(token))
+                throw new KeyNotFoundException("未找到对应的保留视频文件。");
+            targetFileId = fr.GetInt64(0);
+            sourcePath = fr.GetString(1);
+            currentFileName = fr.GetString(2);
+            bool isReadOnlyLib = fr.GetInt64(3) == 1;
+            if (isReadOnlyLib)
+                throw new InvalidOperationException("只读资料库禁止修改磁盘原始视频文件名。");
+            if (string.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath))
+                throw new InvalidOperationException("磁盘原视频文件不存在，无法重命名。");
+
+            string srcExt = Path.GetExtension(sourcePath);
+            string suppliedExt = Path.GetExtension(requestedFileName);
+            string baseFileName = requestedFileName;
+            if (!string.IsNullOrEmpty(srcExt)) {
+                if (string.IsNullOrEmpty(suppliedExt)) {
+                    baseFileName = requestedFileName + srcExt;
+                } else if (!string.Equals(suppliedExt, srcExt, StringComparison.OrdinalIgnoreCase)) {
+                    throw new ArgumentException($"禁止更改视频扩展名（请保持 {srcExt}）。");
+                }
+            }
+            string stemOnly = Path.GetFileNameWithoutExtension(baseFileName).Trim();
+            if (string.IsNullOrWhiteSpace(stemOnly))
+                throw new ArgumentException("文件名主体不能为空。");
+
+            finalFileName = stemOnly + srcExt;
+            string dir = Path.GetDirectoryName(sourcePath) ?? throw new InvalidOperationException("无法定位文件所在目录。");
+            destinationPath = Path.Combine(dir, finalFileName);
+            string normDest = Path.GetFullPath(destinationPath);
+            string normSrc = Path.GetFullPath(sourcePath);
+
+            if (!string.Equals(normSrc, normDest, StringComparison.Ordinal)) {
+                bool isCaseOnly = string.Equals(normSrc, normDest, StringComparison.OrdinalIgnoreCase);
+                if (!isCaseOnly && (File.Exists(destinationPath) || Directory.Exists(destinationPath)))
+                    throw new InvalidOperationException("同目录下已存在同名文件，请更换文件名。");
+
+                await using var dupCheck = connection.CreateCommand();
+                dupCheck.CommandText = """
+                    SELECT COUNT(*)
+                      FROM MediaFiles
+                     WHERE Id<>$fid AND NormalizedPath=$norm
+                    """;
+                dupCheck.Parameters.AddWithValue("$fid", targetFileId.Value);
+                dupCheck.Parameters.AddWithValue("$norm", normDest.ToLowerInvariant());
+                if (Convert.ToInt64(await dupCheck.ExecuteScalarAsync(token) ?? 0L) > 0)
+                    throw new InvalidOperationException("数据库中已存在指向该路径的其他文件记录。");
+            } else {
+                destinationPath = null;
+                finalFileName = currentFileName;
+            }
+        }
+
+        bool titleChanged = requestedTitle is not null && !string.Equals(requestedTitle, currentTitle, StringComparison.Ordinal);
+        bool fileChanged = destinationPath is not null && sourcePath is not null && targetFileId.HasValue;
+        if (!titleChanged && !fileChanged) {
+            return new(false, currentTitle, currentFileName, sourcePath, "名称未发生变化。");
+        }
+
+        string? movedFrom = null;
+        string? movedTo = null;
+        if (fileChanged) {
+            bool isCaseOnly = string.Equals(Path.GetFullPath(sourcePath!), Path.GetFullPath(destinationPath!), StringComparison.OrdinalIgnoreCase);
+            if (isCaseOnly) {
+                string tempPath = Path.Combine(Path.GetDirectoryName(sourcePath!)!, $".lmm-rename-{Guid.NewGuid():N}{Path.GetExtension(sourcePath!)}");
+                File.Move(sourcePath!, tempPath);
+                try {
+                    File.Move(tempPath, destinationPath!);
+                } catch {
+                    if (File.Exists(tempPath) && !File.Exists(sourcePath!)) File.Move(tempPath, sourcePath!);
+                    throw;
+                }
+            } else {
+                File.Move(sourcePath!, destinationPath!);
+            }
+            movedFrom = sourcePath;
+            movedTo = destinationPath;
+        }
+
+        try {
+            string now = Now();
+            await using var transaction = await connection.BeginTransactionAsync(token);
+            if (titleChanged) {
+                await ExecuteAsync(connection, transaction,
+                    "UPDATE Movies SET Title=$title, SortTitle=$title, UpdatedAt=$at WHERE Id=$id",
+                    ("$title", requestedTitle!), ("$at", now), ("$id", command.MovieId));
+                if (await TableExistsAsync(connection, transaction, "MovieManualEdits")) {
+                    await ExecuteAsync(connection, transaction,
+                        "INSERT OR REPLACE INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES($movie,'Title',$at)",
+                        ("$movie", command.MovieId), ("$at", now));
+                }
+            }
+            if (fileChanged && targetFileId.HasValue && destinationPath is not null && finalFileName is not null) {
+                bool hasIdentityCols = await ColumnExistsAsync(connection, "MediaFiles", "RenamedByLmm", token, transaction);
+                string normDest = Path.GetFullPath(destinationPath).ToLowerInvariant();
+                if (hasIdentityCols) {
+                    await ExecuteAsync(connection, transaction, """
+                        UPDATE MediaFiles
+                           SET FilePath=$path, NormalizedPath=$norm, FileName=$name, RenamedByLmm=1, ManagedFileName=$name, UpdatedAt=$at
+                         WHERE Id=$id
+                        """, ("$path", destinationPath), ("$norm", normDest), ("$name", finalFileName), ("$at", now), ("$id", targetFileId.Value));
+                } else {
+                    await ExecuteAsync(connection, transaction,
+                        "UPDATE MediaFiles SET FilePath=$path, NormalizedPath=$norm, FileName=$name, UpdatedAt=$at WHERE Id=$id",
+                        ("$path", destinationPath), ("$norm", normDest), ("$name", finalFileName), ("$at", now), ("$id", targetFileId.Value));
+                }
+            }
+            await AuditAsync(connection, transaction, "DuplicateKeepRename", "Movie", command.MovieId,
+                new { Title = currentTitle, FileName = currentFileName, FilePath = sourcePath },
+                new { Title = titleChanged ? requestedTitle : currentTitle, FileName = finalFileName, FilePath = movedTo ?? sourcePath });
+            await transaction.CommitAsync(token);
+        } catch {
+            if (movedFrom is not null && movedTo is not null && File.Exists(movedTo) && !File.Exists(movedFrom)) {
+                try { File.Move(movedTo, movedFrom); } catch { /* best-effort rollback */ }
+            }
+            throw;
+        }
+
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
+        string updatedTitle = titleChanged ? requestedTitle! : currentTitle;
+        return new(true, updatedTitle, finalFileName, movedTo ?? sourcePath, "已保存保留影片名称。");
+    }
+
+    private static async Task<bool> ColumnExistsAsync(SqliteConnection connection, string table, string column, CancellationToken token, System.Data.Common.DbTransaction? tx = null)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = tx as SqliteTransaction;
+        cmd.CommandText = $"PRAGMA table_info({table})";
+        await using var reader = await cmd.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token)) {
+            if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     private static string NormalizeFolderCollectionPath(string? value)

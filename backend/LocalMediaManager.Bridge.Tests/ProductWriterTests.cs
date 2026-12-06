@@ -282,6 +282,65 @@ public sealed class ProductWriterTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task RenameKeptDuplicateUpdatesTitleAndDiskFileAndEnforcesSafetyGuards()
+    {
+        string freshRoot = Path.Combine(root, "kept-rename-db");
+        await DatabaseUpgradeRunner.InitializeFreshAsync(freshRoot);
+        string freshDb = Path.Combine(freshRoot, "data", "LocalMediaManager.db");
+        var freshWriter = new ProductWriter(freshDb);
+
+        string videoDir = Path.Combine(root, "kept-rename");
+        Directory.CreateDirectory(videoDir);
+        string srcPath = Path.Combine(videoDir, "OLD-KEEP.mp4");
+        string clashPath = Path.Combine(videoDir, "TAKEN.mp4");
+        await File.WriteAllBytesAsync(srcPath, [1, 2, 3]);
+        await File.WriteAllBytesAsync(clashPath, [4, 5, 6]);
+
+        await using (var db = new SqliteConnection($"Data Source={freshDb}")) {
+            await db.OpenAsync();
+            await Execute(db, "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,LibraryType,IsFolder,IsReadOnlySidecar,CreatedAt,UpdatedAt) VALUES(10,'Writable',1,0,'Standard',0,0,'2026-01-01','2026-01-01'),(11,'ReadOnly',1,1,'Local',0,1,'2026-01-01','2026-01-01')");
+            await Execute(db, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'TEST-001','Test',0,0,'unknown','Test','2026-01-01','2026-01-01')");
+            await using var cmd = db.CreateCommand();
+            cmd.CommandText = "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(101,1,10,$p,$n,'OLD-KEEP.mp4','.mp4',3,'Video','Local',1,'Present','2026-01-01','2026-01-01')";
+            cmd.Parameters.AddWithValue("$p", srcPath);
+            cmd.Parameters.AddWithValue("$n", srcPath.ToLowerInvariant());
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        // Extension change rejected
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            freshWriter.RenameKeptDuplicateAsync(new(1, 101, "Renamed Movie", "NEW-KEEP.mkv")));
+
+        // Collision rejected
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            freshWriter.RenameKeptDuplicateAsync(new(1, 101, "Renamed Movie", "TAKEN")));
+
+        // Valid rename updates DB title + disk file preserving .mp4
+        RenameKeptDuplicateResultDto res = await freshWriter.RenameKeptDuplicateAsync(new(1, 101, "Renamed Movie Title", "NEW-KEEP"));
+        Assert.True(res.Changed);
+        Assert.Equal("Renamed Movie Title", res.Title);
+        Assert.Equal("NEW-KEEP.mp4", res.FileName);
+        Assert.False(File.Exists(srcPath));
+        Assert.True(File.Exists(Path.Combine(videoDir, "NEW-KEEP.mp4")));
+
+        await using (var verify = new SqliteConnection($"Data Source={freshDb}")) {
+            await verify.OpenAsync();
+            await using var c = verify.CreateCommand();
+            c.CommandText = "SELECT Title FROM Movies WHERE Id=1";
+            Assert.Equal("Renamed Movie Title", Convert.ToString(await c.ExecuteScalarAsync()));
+
+            c.CommandText = "SELECT FileName FROM MediaFiles WHERE Id=101";
+            Assert.Equal("NEW-KEEP.mp4", Convert.ToString(await c.ExecuteScalarAsync()));
+
+            await Execute(verify, "UPDATE MediaFiles SET LibraryId=11 WHERE Id=101");
+        }
+
+        // Read-only library rejects file rename
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            freshWriter.RenameKeptDuplicateAsync(new(1, 101, null, "BLOCKED-NAME.mp4")));
+    }
+
     private async Task<(long Favorite, double Rating, long RatingSet)> State(long movieId)
     {
         await using var connection = await Open(); await using var command = connection.CreateCommand();

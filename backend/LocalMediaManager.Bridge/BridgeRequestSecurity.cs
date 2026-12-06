@@ -61,6 +61,7 @@ public static class BridgeRequestSecurity
         return segments switch
         {
             ["api", "images", string movieId, "primary"] when long.TryParse(movieId, out _) => true,
+            ["api", "images", string movieId, "frame"] when long.TryParse(movieId, out _) => true,
             ["api", "image-assets", string imageId, "content"] when long.TryParse(imageId, out _) => true,
             ["api", "actors", string actorId, "image"] when long.TryParse(actorId, out _) => true,
             _ => false,

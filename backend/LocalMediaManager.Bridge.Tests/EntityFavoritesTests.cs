@@ -68,13 +68,13 @@ public sealed class EntityFavoritesTests : IAsyncLifetime
         }
 
         // Unsupported types rejected
-        foreach (string rejected in new[] { "tag", "tags", "custom-tags", "movie-tags", "series", "unknown" }) {
+        foreach (string rejected in new[] { "tag", "tags", "custom-tags", "movie-tags", "unknown" }) {
             await Assert.ThrowsAsync<ArgumentException>(() => writer.SetEntityFavoriteAsync(rejected, 50, true));
         }
         // Missing entity ID rejected
         await Assert.ThrowsAsync<KeyNotFoundException>(() => writer.SetEntityFavoriteAsync("actor", 99999, true));
 
-        // Allowed 4 types succeed + idempotent repeat reports Changed=false
+        // Allowed 5 types succeed + idempotent repeat reports Changed=false
         EntityFavoriteResultDto actorOn = await writer.SetEntityFavoriteAsync("actors", 10, true);
         Assert.Equal("actor", actorOn.EntityType);
         Assert.True(actorOn.Favorite);
@@ -84,8 +84,10 @@ public sealed class EntityFavoritesTests : IAsyncLifetime
         Assert.True((await writer.SetEntityFavoriteAsync("genre", 20, true)).Changed);
         Assert.True((await writer.SetEntityFavoriteAsync("studio", 30, true)).Changed);
         Assert.True((await writer.SetEntityFavoriteAsync("director", 40, true)).Changed);
+        Assert.True((await writer.SetEntityFavoriteAsync("series", 50, true)).Changed);
+        Assert.False((await writer.SetEntityFavoriteAsync("series", 50, true)).Changed);
 
-        // Movie detail populates IsFavorite for the 4 supported types only
+        // Movie detail populates IsFavorite for the 5 supported types only
         MovieDetailDto? detail = await ProductReader.ReadMovieAsync(Database, "http://127.0.0.1:47831", 1);
         Assert.NotNull(detail);
         Assert.True(detail!.Actors.Single(a => a.Id == 10).IsFavorite);
@@ -97,7 +99,7 @@ public sealed class EntityFavoritesTests : IAsyncLifetime
         Assert.True(detail.Directors.Single(d => d.Id == 40).IsFavorite);
         Assert.False(detail.Directors.Single(d => d.Id == 41).IsFavorite);
         Assert.All(detail.Tags, t => Assert.False(t.IsFavorite));
-        Assert.All(detail.Series, s => Assert.False(s.IsFavorite));
+        Assert.True(detail.Series.Single(s => s.Id == 50).IsFavorite);
 
         // Actor detail reflects IsFavorite
         ActorDetailDto? actorDetail = await ProductReader.ReadActorAsync(Database, 10);
@@ -112,10 +114,12 @@ public sealed class EntityFavoritesTests : IAsyncLifetime
         Assert.Equal(10, favActorsPage.Items[0].Id);
         Assert.True(favActorsPage.Items[0].IsFavorite);
 
-        // Excluded entity types return empty under favoriteOnly=true
+        // Series supports favoriteOnly=true while custom-tags stays excluded
         EntityPageDto favSeriesPage = await ProductReader.ReadEntitiesPageAsync(Database, "http://127.0.0.1:47831", "series", "", "count", 20, 0, favoriteOnly: true);
-        Assert.Equal(0, favSeriesPage.Total);
-        Assert.Empty(favSeriesPage.Items);
+        Assert.Equal(1, favSeriesPage.Total);
+        Assert.Single(favSeriesPage.Items);
+        Assert.Equal(50, favSeriesPage.Items[0].Id);
+        Assert.True(favSeriesPage.Items[0].IsFavorite);
         EntityPageDto favTagsPage = await ProductReader.ReadEntitiesPageAsync(Database, "http://127.0.0.1:47831", "custom-tags", "", "count", 20, 0, favoriteOnly: true);
         Assert.Equal(0, favTagsPage.Total);
 
@@ -126,15 +130,16 @@ public sealed class EntityFavoritesTests : IAsyncLifetime
         Assert.True(sortedGenres.Items[0].IsFavorite);
         Assert.False(sortedGenres.Items[1].IsFavorite);
 
-        // ReadAllEntitiesPageAsync with favoriteOnly excludes tags and series even if requested
+        // ReadAllEntitiesPageAsync with favoriteOnly includes genres,studios,directors,series and excludes custom-tags
         AllEntitiesPageDto allFavs = await ProductReader.ReadAllEntitiesPageAsync(
             Database, "http://127.0.0.1:47831", "", "favorite", 50, 0,
             types: "genres,studios,directors,series,custom-tags",
             favoriteOnly: true);
-        Assert.Equal(3, allFavs.Total);
-        Assert.Equal(3, allFavs.Items.Count);
+        Assert.Equal(4, allFavs.Total);
+        Assert.Equal(4, allFavs.Items.Count);
         Assert.All(allFavs.Items, item => Assert.True(item.IsFavorite));
-        Assert.DoesNotContain(allFavs.Items, item => item.EntityType is "series" or "custom-tags");
+        Assert.Contains(allFavs.Items, item => item.EntityType == "series" && item.Id == 50);
+        Assert.DoesNotContain(allFavs.Items, item => item.EntityType == "custom-tags");
 
         // Unfavorite works cleanly
         EntityFavoriteResultDto actorOff = await writer.SetEntityFavoriteAsync("actor", 10, false);

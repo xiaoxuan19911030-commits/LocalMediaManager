@@ -34,7 +34,8 @@ public sealed record VisualDuplicateItemDto(
     bool Favorite,
     string Recommendation,
     IReadOnlyList<string> RecommendationReasons,
-    bool HasCover = true);
+    bool HasCover = true,
+    double? MatchedSecond = null);
 
 public sealed record VisualDuplicateGroupDto(
     string GroupKey,
@@ -84,7 +85,9 @@ public sealed record DenseMatchResult(
     string MatchKind,
     int MatchedFrames,
     int MinValidFrames,
-    double EstimatedOffsetSeconds);
+    double EstimatedOffsetSeconds,
+    double MatchedSecondA = 0d,
+    double MatchedSecondB = 0d);
 
 internal sealed record DenseCandidate(VisualDuplicateService.DbMovieRow Row, DenseVideoFingerprint Fingerprint);
 
@@ -102,7 +105,9 @@ public sealed record MultiFileVisualVerifyPairDto(
     int MatchedFrames,
     int MinValidFrames,
     double AvgDistance,
-    double OffsetSeconds);
+    double OffsetSeconds,
+    double MatchedSecondA = 0d,
+    double MatchedSecondB = 0d);
 
 public sealed record MultiFileVisualVerifyMovieDto(
     long MovieId,
@@ -161,6 +166,7 @@ public sealed class VisualDuplicateService(
     private const int CheckpointSaveInterval = 25;
     private static readonly float[] DctCosineTable = BuildDctCosineTable();
     private static readonly byte[][] LshBandBitIndices = BuildLshBandBitIndices();
+    private static readonly SemaphoreSlim FrameExtractGate = new(3, 3);
 
     private readonly object stateLock = new();
     private CancellationTokenSource? activeCts;
@@ -464,6 +470,7 @@ public sealed class VisualDuplicateService(
             int matched = 0;
             int totalDist = 0;
             var usedB = new bool[validB.Length];
+            var matchedPairs = new List<(int I, int J, int Dist)>();
             for (int i = 0; i < validA.Length; i++)
             {
                 int mappedJ = (int)Math.Round(i * ((double)Math.Max(0, validB.Length - 1) / Math.Max(1, validA.Length - 1)));
@@ -485,13 +492,18 @@ public sealed class VisualDuplicateService(
                     usedB[bestJ] = true;
                     matched++;
                     totalDist += bestD;
+                    matchedPairs.Add((i, bestJ, bestD));
                 }
             }
 
             int minReq = minValid >= 6 ? 3 : minValid >= 2 ? 2 : 1;
             double overlap = matched / (double)minValid;
             if (matched >= minReq && overlap >= 0.40d)
-                return new(true, totalDist / (double)matched, "same_length", matched, minValid, 0d);
+            {
+                (int repI, int repJ, _) = PickRepresentativeMatchedPair(matchedPairs);
+                return new(true, totalDist / (double)matched, "same_length", matched, minValid, 0d,
+                    Math.Round(validA[repI].Second, 1), Math.Round(validB[repJ].Second, 1));
+            }
             return new(false, 64d, "same_length", 0, minValid, 0d);
         }
 
@@ -523,6 +535,7 @@ public sealed class VisualDuplicateService(
         int bestMatched = 0;
         double bestAvgDist = 64d;
         double bestOffset = 0d;
+        List<(int I, int J, int Dist)>? bestSequence = null;
 
         var testedCenters = new List<double>();
         for (int h = 0; h < rawHits.Count; h++)
@@ -546,6 +559,7 @@ public sealed class VisualDuplicateService(
             double offsetSum = 0d;
             int lastI = -1;
             int lastJ = -1;
+            var seq = new List<(int I, int J, int Dist)>();
             foreach (var hit in windowHits)
             {
                 if (hit.I <= lastI || hit.J <= lastJ) continue;
@@ -554,6 +568,7 @@ public sealed class VisualDuplicateService(
                 count++;
                 distSum += hit.Dist;
                 offsetSum += hit.DeltaT;
+                seq.Add((hit.I, hit.J, hit.Dist));
             }
 
             if (count == 0) continue;
@@ -563,6 +578,7 @@ public sealed class VisualDuplicateService(
                 bestMatched = count;
                 bestAvgDist = avgD;
                 bestOffset = Math.Round(offsetSum / count, 1);
+                bestSequence = seq;
             }
         }
 
@@ -579,7 +595,23 @@ public sealed class VisualDuplicateService(
             : Math.Abs(bestOffset) >= 10d
                 ? "offset_match"
                 : "same_length";
-        return new(true, bestAvgDist, matchKind, bestMatched, minValid, bestOffset);
+        (int crossI, int crossJ, _) = PickRepresentativeMatchedPair(bestSequence!);
+        return new(true, bestAvgDist, matchKind, bestMatched, minValid, bestOffset,
+            Math.Round(validA[crossI].Second, 1), Math.Round(validB[crossJ].Second, 1));
+    }
+
+    private static (int I, int J, int Dist) PickRepresentativeMatchedPair(IReadOnlyList<(int I, int J, int Dist)> pairs)
+    {
+        int mid = pairs.Count / 2;
+        int lo = Math.Max(0, mid - 1);
+        int hi = Math.Min(pairs.Count - 1, mid + 1);
+        var best = pairs[mid];
+        for (int k = lo; k <= hi; k++)
+        {
+            if (pairs[k].Dist < best.Dist)
+                best = pairs[k];
+        }
+        return best;
     }
 
     internal static IReadOnlyList<VisualDuplicateGroupDto> ClusterDenseGroups(
@@ -712,13 +744,29 @@ public sealed class VisualDuplicateService(
         {
             if (entry.Value.Count < 2) continue;
             var memberSet = new HashSet<int>(entry.Value);
-            var relevant = edgeDetails
+            var clusterEdges = edgeDetails
                 .Where(e => memberSet.Contains(e.A) && memberSet.Contains(e.B))
-                .Select(e => e.Match)
                 .ToArray();
+            DenseMatchResult[] relevant = clusterEdges.Select(e => e.Match).ToArray();
             double avgDist = relevant.Length > 0 ? relevant.Average(m => m.AvgDistance) : 0d;
             double similarity = Math.Round(Math.Clamp((1d - (avgDist / 64d)) * 100d, 0d, 100d), 1);
             DenseMatchResult? topMatch = relevant.OrderByDescending(m => m.MatchedFrames).ThenBy(m => m.AvgDistance).FirstOrDefault();
+
+            var matchedSecondByFileId = new Dictionary<long, double>(entry.Value.Count);
+            foreach (int idx in entry.Value)
+            {
+                var bestEdge = clusterEdges
+                    .Where(e => e.A == idx || e.B == idx)
+                    .OrderByDescending(e => e.Match.MatchedFrames)
+                    .ThenBy(e => e.Match.AvgDistance)
+                    .FirstOrDefault();
+                if (bestEdge.Match is not null)
+                {
+                    double sec = bestEdge.A == idx ? bestEdge.Match.MatchedSecondA : bestEdge.Match.MatchedSecondB;
+                    if (sec > 0d)
+                        matchedSecondByFileId[items[idx].Row.MediaFileId] = sec;
+                }
+            }
 
             List<DenseCandidate> ordered = entry.Value
                 .Select(idx => items[idx])
@@ -767,7 +815,8 @@ public sealed class VisualDuplicateService(
                     r.Favorite,
                     i == 0 ? "建议保留" : "候选清理",
                     i == 0 ? reasons : [],
-                    r.HasCover));
+                    r.HasCover,
+                    matchedSecondByFileId.TryGetValue(r.MediaFileId, out double matchedSec) ? matchedSec : null));
             }
 
             groups.Add(new(
@@ -1256,7 +1305,9 @@ public sealed class VisualDuplicateService(
                         match.MatchedFrames,
                         match.MinValidFrames,
                         Math.Round(match.AvgDistance, 1),
-                        match.EstimatedOffsetSeconds));
+                        match.EstimatedOffsetSeconds,
+                        match.MatchedSecondA,
+                        match.MatchedSecondB));
                 }
             }
 
@@ -1838,6 +1889,149 @@ public sealed class VisualDuplicateService(
         }
         FfmpegLookupResult lookup = ffmpegLocator.Locate(configured);
         return lookup.Found && !string.IsNullOrWhiteSpace(lookup.Path) ? lookup.Path : null;
+    }
+
+    public async Task<ImageAssetContent?> ResolveMediaFileFrameAsync(
+        long movieId,
+        long mediaFileId,
+        double? atSeconds,
+        string? size,
+        CancellationToken token)
+    {
+        if (movieId <= 0 || !File.Exists(databasePath)) return null;
+
+        string? filePath = null;
+        long resolvedFileId = mediaFileId;
+        double durationSeconds = 0d;
+
+        await using (SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadOnly, token))
+        {
+            await using SqliteCommand cmd = connection.CreateCommand();
+            if (mediaFileId > 0)
+            {
+                cmd.CommandText = """
+                    SELECT f.Id, COALESCE(f.FilePath,''), COALESCE(NULLIF(f.DurationSeconds,0), m.DurationSeconds, 0)
+                      FROM MediaFiles f
+                      JOIN Movies m ON m.Id = f.MovieId
+                     WHERE f.Id = $fid AND f.MovieId = $mid AND COALESCE(f.ExistsState,'') <> 'Missing'
+                     LIMIT 1
+                    """;
+                cmd.Parameters.AddWithValue("$fid", mediaFileId);
+                cmd.Parameters.AddWithValue("$mid", movieId);
+            }
+            else
+            {
+                cmd.CommandText = """
+                    SELECT f.Id, COALESCE(f.FilePath,''), COALESCE(NULLIF(f.DurationSeconds,0), m.DurationSeconds, 0)
+                      FROM MediaFiles f
+                      JOIN Movies m ON m.Id = f.MovieId
+                     WHERE f.MovieId = $mid AND f.MediaType = 'Video' AND COALESCE(f.ExistsState,'') <> 'Missing'
+                     ORDER BY f.IsPrimary DESC, f.Id ASC
+                     LIMIT 1
+                    """;
+                cmd.Parameters.AddWithValue("$mid", movieId);
+            }
+            await using SqliteDataReader r = await cmd.ExecuteReaderAsync(token);
+            if (await r.ReadAsync(token))
+            {
+                resolvedFileId = r.GetInt64(0);
+                filePath = r.GetString(1);
+                durationSeconds = Convert.ToDouble(r.GetValue(2), CultureInfo.InvariantCulture);
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath) || !MediaFileExtensions.IsPlayableVideoFile(filePath))
+            return null;
+
+        var fi = new FileInfo(filePath);
+        double sec = atSeconds.HasValue && atSeconds.Value >= 0d
+            ? Math.Round(atSeconds.Value, 1)
+            : durationSeconds > 2d
+                ? Math.Round(durationSeconds * 0.25d, 1)
+                : Math.Round(Math.Max(0.5d, durationSeconds * 0.5d), 1);
+        if (durationSeconds > 2d && sec >= durationSeconds - 1d)
+            sec = Math.Round(Math.Max(0.5d, durationSeconds - 1.5d), 1);
+
+        bool large = string.Equals(size, "lg", StringComparison.OrdinalIgnoreCase);
+        int width = large ? 640 : 320;
+        string sizeTag = large ? "lg" : "sm";
+        string cacheRoot = await mediaStorage.ResolveVisualFingerprintCacheDirectoryAsync(token);
+        string frameDir = Path.Combine(cacheRoot, "frames");
+        string fileName = $"{movieId}-{resolvedFileId}-{(long)Math.Round(sec * 10d)}-{sizeTag}-{fi.Length:x}-{fi.LastWriteTimeUtc.Ticks:x}.jpg";
+        string framePath = Path.Combine(frameDir, fileName);
+
+        if (File.Exists(framePath) && new FileInfo(framePath).Length > 0)
+            return new ImageAssetContent(framePath, "image/jpeg");
+
+        string? ffmpegPath = await ResolveFfmpegPathAsync(token);
+        if (ffmpegPath is null) return null;
+
+        await FrameExtractGate.WaitAsync(token);
+        try
+        {
+            if (File.Exists(framePath) && new FileInfo(framePath).Length > 0)
+                return new ImageAssetContent(framePath, "image/jpeg");
+
+            Directory.CreateDirectory(frameDir);
+            string tempPath = Path.Combine(frameDir, $"tmp.{Guid.NewGuid():N}.jpg");
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            cts.CancelAfter(TimeSpan.FromSeconds(15));
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = ffmpegPath,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            foreach (string arg in new[]
+            {
+                "-hide_banner", "-loglevel", "error", "-threads", "1", "-nostdin",
+                "-noaccurate_seek", "-ss", sec.ToString("0.###", CultureInfo.InvariantCulture),
+                "-i", filePath,
+                "-frames:v", "1",
+                "-vf", $"scale={width}:-2:flags=fast_bilinear",
+                "-q:v", "4",
+                "-y", tempPath,
+            })
+            {
+                startInfo.ArgumentList.Add(arg);
+            }
+
+            using Process? process = Process.Start(startInfo);
+            if (process is null) return null;
+            try { process.StandardInput.Close(); } catch { }
+            Task<string> stderrTask = process.StandardError.ReadToEndAsync(cts.Token);
+            try
+            {
+                await process.WaitForExitAsync(cts.Token);
+                _ = await stderrTask;
+                if (process.ExitCode == 0 && File.Exists(tempPath) && new FileInfo(tempPath).Length > 0)
+                {
+                    File.Move(tempPath, framePath, overwrite: true);
+                    return new ImageAssetContent(framePath, "image/jpeg");
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                throw;
+            }
+            catch
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+            }
+            finally
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            }
+            return null;
+        }
+        finally
+        {
+            FrameExtractGate.Release();
+        }
     }
 
     private static string FingerprintKey(long movieId, long mediaFileId, long fileSize, long lastWriteTicks) =>

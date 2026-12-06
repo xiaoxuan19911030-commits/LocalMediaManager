@@ -253,7 +253,7 @@ export default function MetadataCompletionPage({ embedded = false }: { embedded?
             <Button size="small" variant="outlined" startIcon={<DownloadRoundedIcon/>} disabled={busy || !['Completed', 'CompletedWithErrors'].includes(preview.status)} onClick={() => void run(async () => { await bridge.downloadMetadataManualTemplate(preview.taskId); return { message: '待人工补录模板已下载。' } })}>导出待补录模板</Button>
             <Button size="small" variant="outlined" disabled={busy || !['Completed', 'CompletedWithErrors'].includes(preview.status)} onClick={() => manualFile.current?.click()}>预检填写的 CSV</Button>
             <input ref={manualFile} hidden type="file" accept=".csv,text/csv" onChange={event => void previewManualFile(event.target.files?.[0], preview.taskId)}/>
-            <Button size="small" variant="contained" startIcon={<FactCheckRoundedIcon/>} disabled={busy || !preview.canExecute} onClick={() => setConfirm('execute')}>执行补全</Button>
+            <Button size="small" variant="outlined" startIcon={<FactCheckRoundedIcon/>} disabled={busy || !preview.canExecute} onClick={() => setConfirm('execute')}>执行补全</Button>
             <Button size="small" color="error" variant="outlined" startIcon={<RestoreRoundedIcon/>} disabled={busy || !preview.canRollback} onClick={() => setConfirm('rollback')}>回滚会话</Button>
           </Stack>}>
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 1 }}>

@@ -552,6 +552,7 @@ app.Use(async (context, next) => {
             && (context.Request.Path.Value?.EndsWith("/stream", StringComparison.OrdinalIgnoreCase) == true
                 || context.Request.Path.Value?.Contains("/stream/hls/", StringComparison.OrdinalIgnoreCase) == true
                 || context.Request.Path.Value?.EndsWith("/primary", StringComparison.OrdinalIgnoreCase) == true
+                || context.Request.Path.Value?.EndsWith("/frame", StringComparison.OrdinalIgnoreCase) == true
                 || context.Request.Path.Value?.EndsWith("/content", StringComparison.OrdinalIgnoreCase) == true
                 || context.Request.Path.Value?.EndsWith("/image", StringComparison.OrdinalIgnoreCase) == true);
         string path = context.Request.Path.Value ?? string.Empty;
@@ -1469,6 +1470,12 @@ app.MapGet("/api/images/{movieId:long}/primary", async (long movieId, string? va
     return content is null ? Results.NotFound() : CachedImageResult(context, content);
 });
 
+app.MapGet("/api/images/{movieId:long}/frame", async (long movieId, long? fileId, double? t, string? size, HttpContext context, ResourceAccessTicketService tickets, VisualDuplicateService visualDuplicates, CancellationToken token) => {
+    if (!tickets.Validate(context.Items["LMM.ResourceTicket"] as string ?? string.Empty, movieId, "image", "movie")) return Results.Unauthorized();
+    ImageAssetContent? content = await visualDuplicates.ResolveMediaFileFrameAsync(movieId, fileId ?? 0, t, size, token);
+    return content is null ? Results.NotFound() : CachedImageResult(context, content);
+});
+
 app.MapGet("/api/videos/{movieId:long}/images", async (long movieId, ImageAssetService images, CancellationToken token) =>
     Results.Ok(await images.ReadMovieAssetsAsync(movieId, bridgeUrl, token)));
 app.MapGet("/api/videos/{movieId:long}/images/status", async (long movieId, ImageAssetService images, CancellationToken token) =>
@@ -1599,6 +1606,8 @@ app.MapPost("/api/organizer/duplicates/preview-delete", async (DuplicateDeletePl
     Results.Ok(await organizer.PreviewAsync(command, token)));
 app.MapPost("/api/organizer/duplicates/execute-delete", async (DuplicateDeleteExecuteRequest command, DuplicateOrganizerWorkflowService organizer, CancellationToken token) =>
     Results.Ok(await organizer.ExecuteAsync(command, token)));
+app.MapPost("/api/duplicates/rename-kept", async (RenameKeptDuplicateCommand command, ProductWriter writer, CancellationToken token) =>
+    Results.Ok(await writer.RenameKeptDuplicateAsync(command, token)));
 
 if (Environment.GetEnvironmentVariable("LMM_VALIDATION_DIAGNOSTICS") == "1")
 {

@@ -185,6 +185,46 @@ public sealed class MultiFileDuplicateScreeningTests : IAsyncLifetime
         Assert.True(dupGroup.HasSuspectPart);
     }
 
+    [Fact]
+    public async Task ThreeFileSameEditionClustersDuplicatePairAndPreservesDistinctShortClip()
+    {
+        string f1 = Path.Combine(MediaRoot, "FC2-PPV-1288053.mp4");
+        string f2 = Path.Combine(MediaRoot, "FC2-PPV-1288053(1).mp4");
+        string f3 = Path.Combine(MediaRoot, "FC2-PPV-1288053part3.mp4");
+        foreach (string f in new[] { f1, f2, f3 })
+            await File.WriteAllBytesAsync(f, new byte[128]);
+
+        string t1 = "2026-12-01T00:00:00Z";
+        string t2 = "2026-12-01T01:00:00Z";
+        string t3 = "2026-12-01T02:00:00Z";
+        await using (var db = new SqliteConnection($"Data Source={Database}")) {
+            await db.OpenAsync();
+            await ExecAsync(db, """
+                INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,LibraryType,IsFolder,CreatedAt,UpdatedAt)
+                VALUES(1,'Main',1,0,'Standard',0,$t1,$t1);
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt)
+                VALUES(70,'FC2-PPV-1288053','Three Files Mixed',2810,1,'complete','Test',$t1,$t1);
+                INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,ResolutionWidth,ResolutionHeight,DurationSeconds,MediaType,SourceType,IsPrimary,PartIndex,Edition,ExistsState,CreatedAt,UpdatedAt)
+                VALUES(701,70,1,$f1,$f1,'FC2-PPV-1288053.mp4','.mp4',500,1920,1080,2391,'Video','Local',1,NULL,'无码','Present',$t1,$t1),
+                      (702,70,1,$f2,$f2,'FC2-PPV-1288053(1).mp4','.mp4',300,1280,720,2391,'Video','Local',0,NULL,'无码','Present',$t2,$t2),
+                      (703,70,1,$f3,$f3,'FC2-PPV-1288053part3.mp4','.mp4',120,1920,1080,419,'Video','Local',0,3,'无码','Present',$t3,$t3);
+                """, ("$t1", t1), ("$t2", t2), ("$t3", t3), ("$f1", f1), ("$f2", f2), ("$f3", f3));
+        }
+
+        MultiFileDuplicateResultsDto res = await ProductReader.ReadMultiFileDuplicatesAsync(Database, bucket: "same_edition_dup");
+        MultiFileDuplicateGroupDto group = Assert.Single(res.Groups, g => g.MovieId == 70);
+        var mainKeep = Assert.Single(group.Files, f => f.MediaFileId == 701);
+        var dupCopy = Assert.Single(group.Files, f => f.MediaFileId == 702);
+        var shortPart = Assert.Single(group.Files, f => f.MediaFileId == 703);
+
+        Assert.Equal(mainKeep.ClusterId, dupCopy.ClusterId);
+        Assert.NotEqual(mainKeep.ClusterId, shortPart.ClusterId);
+        Assert.False(mainKeep.AutoSelectForDelete);
+        Assert.True(dupCopy.AutoSelectForDelete);
+        Assert.True(shortPart.IsDistinctClip);
+        Assert.False(shortPart.AutoSelectForDelete);
+    }
+
     private static async Task ExecAsync(SqliteConnection db, string sql, params (string Name, object? Value)[] parameters)
     {
         await using var cmd = db.CreateCommand();

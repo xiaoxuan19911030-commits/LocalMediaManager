@@ -1287,8 +1287,19 @@ public sealed class FileOrganizerService(
                             !string.IsNullOrWhiteSpace(candidate)
                             && !UncodedTitleCleaner.IsBrokenTagOnlyStem(candidate, dirtyCodeTrimmed, movieKnownTagAndActorNames, movieKnownTagNamesOnly, allowSingleTag: true);
 
+                        string? linkedActorPrefix = linkedActors
+                            .OrderByDescending(a => a.IsUserSource)
+                            .Select(a => a.Name)
+                            .FirstOrDefault();
+                        bool currentHasAutoNumber = UncodedTitleCleaner.TryExtractExistingAutoNumber(
+                            currentFileStem, settings.GibberishPrefix, folderCreator, out string currentAutoNumber, linkedActorPrefix, settings.GibberishDigits);
+                        bool dbTitleIsGibberishOrEmpty = string.IsNullOrWhiteSpace(dbTitle)
+                            || UncodedTitleCleaner.TryDetectGibberish(dbTitle, out _);
+
                         string inputStem;
-                        if (IsUsableStem(dbTitle)) {
+                        if (currentHasAutoNumber && dbTitleIsGibberishOrEmpty) {
+                            inputStem = currentAutoNumber;
+                        } else if (IsUsableStem(dbTitle)) {
                             inputStem = dbTitle;
                         } else if (IsUsableStem(currentFileStem)) {
                             inputStem = currentFileStem;
@@ -1329,10 +1340,22 @@ public sealed class FileOrganizerService(
                             clean = new(deduped, deduped, "历史残缺名（已无原始主体，建议在输入框手改）", false, true, null, null, null, null);
                         } else {
                             clean = UncodedTitleCleaner.Clean(inputStem, ext, cleanContext);
+                            if (clean.IsGibberish && currentHasAutoNumber) {
+                                clean = new(
+                                    currentAutoNumber,
+                                    currentAutoNumber,
+                                    $"保留已有自动编号({currentAutoNumber})",
+                                    IsGibberish: false,
+                                    NeedsManualAttention: false,
+                                    clean.DetectedActorId,
+                                    clean.DetectedActorName,
+                                    null,
+                                    folderCreator);
+                            } else {
+                                foreach (var kvp in cleanContext.BatchNumberCounters)
+                                    batchNumberCounters[kvp.Key] = kvp.Value;
+                            }
                         }
-
-                        foreach (var kvp in cleanContext.BatchNumberCounters)
-                            batchNumberCounters[kvp.Key] = kvp.Value;
 
                         if (clean.IsGibberish) {
                             movieGibberishClean = clean;

@@ -1250,6 +1250,65 @@ public sealed class UncodedRenameEngineTests : IAsyncLifetime
         Assert.Contains("保留旧名标签：丝袜、制服、国产", item.Reason);
     }
 
+    [Fact]
+    public async Task PreservesExistingAutoNumberAcrossRepeatRenameEvenWhenDbTitleIsGibberishOrNoise()
+    {
+        string libRoot = Path.Combine(root, "idempotent-autonum");
+        Directory.CreateDirectory(libRoot);
+        string f1 = Path.Combine(libRoot, "短视频0013+三星+白虎+国产+短片+不露脸.mp4");
+        string f2 = Path.Combine(libRoot, "短视频0013+五星.mp4");
+        await File.WriteAllBytesAsync(f1, [1, 2, 3]);
+        await File.WriteAllBytesAsync(f2, [1, 2, 3]);
+
+        await new RenameSettingsService(Database).SaveAsync(RenameSettingsDto.Default with {
+            InformationSeparator = "+",
+            ListSeparator = "+",
+            Template = "{VID}+{Label}+{ActorNames}",
+            UncodedTemplate = "{Title}+{Label}",
+            SkipUncodedMovies = false,
+            CleanNoiseWords = true,
+            StripMeaninglessSymbols = true,
+            EnableGibberishNumbering = true,
+            GibberishPrefix = "短视频",
+            GibberishDigits = 4,
+            PrependFolderForFolderLibrary = true,
+        });
+
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await ExecuteAsync(conn,
+                "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType,IsFolder) VALUES(1,'混合库',1,0,$at,$at,'Local',1)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO LibraryFolders(Id,LibraryId,FolderPath,NormalizedPath,IsEnabled,CreatedAt,UpdatedAt) VALUES(1,1,$root,$normRoot,1,$at,$at)",
+                ("$root", libRoot), ("$normRoot", libRoot.ToUpperInvariant()), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'','123456',0,0,'pending','Test',$at,$at),(2,'','【国产】987654',0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(1,1,1,$p1,$n1,'短视频0013+三星+白虎+国产+短片+不露脸.mp4','.mp4',3,'Video','Local',1,'Present',0,$at,$at),(2,2,1,$p2,$n2,'短视频0013+五星.mp4','.mp4',3,'Video','Local',1,'Present',0,$at,$at)",
+                ("$p1", f1), ("$n1", f1.ToUpperInvariant()), ("$p2", f2), ("$n2", f2.ToUpperInvariant()), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT OR IGNORE INTO Tags(Id,Name,NormalizedName,Source,CategoryId,CreatedAt,UpdatedAt) VALUES(501,'国产','国产','User',NULL,$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MovieTags(MovieId,TagId,CreatedAt) VALUES(1,501,$at)",
+                ("$at", at));
+        }
+
+        OrganizerPreview preview = await organizer.DryRunAsync(new([1, 2], "{VID}+{Label}+{ActorNames}", null,
+            InformationSeparator: "+", ListSeparator: "+", TrimTitle: true,
+            UncodedTemplate: "{Title}+{Label}", UseRenameSettings: true, SkipUncodedMovies: false));
+
+        var i1 = Assert.Single(preview.Items, i => i.MovieId == 1);
+        var i2 = Assert.Single(preview.Items, i => i.MovieId == 2);
+        Assert.StartsWith("短视频0013", Path.GetFileNameWithoutExtension(i1.DestinationPath));
+        Assert.StartsWith("短视频0013", Path.GetFileNameWithoutExtension(i2.DestinationPath));
+        Assert.DoesNotContain("短视频0014", Path.GetFileNameWithoutExtension(i1.DestinationPath));
+        Assert.DoesNotContain("短视频0014", Path.GetFileNameWithoutExtension(i2.DestinationPath));
+    }
+
     private static async Task ExecuteAsync(SqliteConnection conn, string sql, params (string, object?)[] parameters)
     {
         await using var cmd = conn.CreateCommand();

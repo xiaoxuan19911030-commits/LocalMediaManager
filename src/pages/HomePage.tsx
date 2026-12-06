@@ -597,7 +597,7 @@ export default function HomePage() {
               <IconButton size="small" aria-label="刷新统计" disabled={refreshing} onClick={() => void load(false, true, false, true)}>
                 {refreshing ? <CircularProgress size={16}/> : <RefreshRoundedIcon fontSize="small"/>}
               </IconButton>
-              <Button size="small" variant="contained" startIcon={<MovieRoundedIcon/>} onClick={() => navigate('/media')} sx={{ whiteSpace: 'nowrap' }}>影片墙</Button>
+              <Button size="small" variant="outlined" startIcon={<MovieRoundedIcon/>} onClick={() => navigate('/media')} sx={{ whiteSpace: 'nowrap' }}>影片墙</Button>
             </Stack>
           </Stack>
         </Paper>
@@ -638,15 +638,16 @@ export default function HomePage() {
             <Stack spacing={1} sx={{ px: 1.1, pb: 1.1 }}>
               <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
                 <Typography variant="caption" color="text.secondary">点击下方指标查看对应列表</Typography>
-                <Button
-                  size="small"
-                  variant="text"
-                  startIcon={<TuneRoundedIcon sx={{ fontSize: 15 }} />}
-                  onClick={() => setRulesDialogOpen(true)}
-                  sx={{ color: 'text.secondary', fontSize: '0.72rem', minWidth: 0, px: 0.75, py: 0.2 }}
-                >
-                  检测项 {enabledRuleFields.length}/{ALL_METADATA_HEALTH_FIELDS.length}
-                </Button>
+                <Tooltip title={`检测项 ${enabledRuleFields.length}/${ALL_METADATA_HEALTH_FIELDS.length}`}>
+                  <IconButton
+                    size="small"
+                    aria-label={`检测项 ${enabledRuleFields.length}/${ALL_METADATA_HEALTH_FIELDS.length}`}
+                    onClick={() => setRulesDialogOpen(true)}
+                    sx={{ color: 'text.secondary', p: 0.45 }}
+                  >
+                    <TuneRoundedIcon sx={{ fontSize: 16 }} />
+                  </IconButton>
+                </Tooltip>
               </Stack>
               <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 0.6 }}>
                 <Box onClick={() => navigate('/media?health=complete')} sx={{ cursor: 'pointer' }}><StatCard dense label="已同步" value={dashboardView.completeMetadataCount} icon={<TaskAltRoundedIcon fontSize="small"/>} tone="success.main"/></Box>
@@ -684,7 +685,7 @@ export default function HomePage() {
               <Typography variant="caption" color="text.secondary">最后统计 {formatDateTime(dashboardView.metadataHealth.analyzedAt)}</Typography>
               <Tooltip title="刷新统计"><span><IconButton size="small" aria-label="刷新统计" disabled={refreshing} onClick={() => void load(false, true, false, true)}>{refreshing ? <CircularProgress size={18}/> : <RefreshRoundedIcon/>}</IconButton></span></Tooltip>
             </Stack>
-            <Button variant="contained" startIcon={<MovieRoundedIcon/>} onClick={() => navigate('/media')}>影片墙</Button>
+            <Button variant="outlined" startIcon={<MovieRoundedIcon/>} onClick={() => navigate('/media')}>影片墙</Button>
             <Button variant="outlined" startIcon={<SearchRoundedIcon/>} onClick={() => navigate('/search')}>搜索</Button>
           </Stack>
         </Stack>
@@ -702,23 +703,21 @@ export default function HomePage() {
         title="资料状态"
         description={`覆盖率分母：标准库 ${dashboardView.standardMovieCount} 部`}
         action={
-          <Button
-            size="small"
-            variant="text"
-            startIcon={<TuneRoundedIcon sx={{ fontSize: 16 }} />}
-            onClick={() => setRulesDialogOpen(true)}
-            sx={{
-              color: 'text.secondary',
-              fontWeight: 600,
-              minWidth: 0,
-              px: 1,
-              py: 0.35,
-              borderRadius: 1.5,
-              '&:hover': { color: 'text.primary', bgcolor: 'action.hover' },
-            }}
-          >
-            检测项 {enabledRuleFields.length}/{ALL_METADATA_HEALTH_FIELDS.length}
-          </Button>
+          <Tooltip title={`检测项 ${enabledRuleFields.length}/${ALL_METADATA_HEALTH_FIELDS.length}`}>
+            <IconButton
+              size="small"
+              aria-label={`检测项 ${enabledRuleFields.length}/${ALL_METADATA_HEALTH_FIELDS.length}`}
+              onClick={() => setRulesDialogOpen(true)}
+              sx={{
+                color: 'text.secondary',
+                p: 0.6,
+                borderRadius: 1.5,
+                '&:hover': { color: 'text.primary', bgcolor: 'action.hover' },
+              }}
+            >
+              <TuneRoundedIcon sx={{ fontSize: 18 }} />
+            </IconButton>
+          </Tooltip>
         }
       >
           <Stack spacing={2}>

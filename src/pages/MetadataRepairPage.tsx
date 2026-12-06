@@ -164,7 +164,7 @@ export default function MetadataRepairPage() {
     title="已有图片与 NFO 关联修复"
     description="只查找磁盘上已有但未正确关联的图片、截图和 NFO，不联网获取新资料。先预检可安全关联的数量，再确认执行。"
     primaryActions={[
-      { key: 'scan', label: running ? '扫描中' : '开始扫描', icon: <SearchRoundedIcon/>, variant: 'contained', disabled: busy || running, onClick: () => void start() },
+      { key: 'scan', label: running ? '扫描中' : '开始扫描', icon: <SearchRoundedIcon/>, variant: 'outlined', disabled: busy || running, onClick: () => void start() },
       { key: 'refresh', label: '查看计划', icon: <RefreshRoundedIcon/>, disabled: !taskId || busy, onClick: () => void load() },
       { key: 'execute', label: '执行安全修复', icon: <PlayArrowRoundedIcon/>, disabled: !preview?.canExecute || busy, onClick: () => setConfirm('execute') },
     ]}

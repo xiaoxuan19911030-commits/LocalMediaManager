@@ -1,13 +1,15 @@
 import BlockRoundedIcon from '@mui/icons-material/BlockRounded'
 import BrokenImageRoundedIcon from '@mui/icons-material/BrokenImageRounded'
+import BuildRoundedIcon from '@mui/icons-material/BuildRounded'
 import CameraAltRoundedIcon from '@mui/icons-material/CameraAltRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import DescriptionRoundedIcon from '@mui/icons-material/DescriptionRounded'
+import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
 import FolderOffRoundedIcon from '@mui/icons-material/FolderOffRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
-import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, InputAdornment, LinearProgress, Pagination, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, InputAdornment, LinearProgress, Menu, MenuItem, Pagination, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography } from '@mui/material'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { HelpTip } from '@/components/HelpTip'
@@ -37,13 +39,17 @@ const isNoNumberImageIssue = (item: SmartOrganizationIssue) => item.category ===
 const isStandardRepairableImageIssue = (item: SmartOrganizationIssue) => item.category === 'images' && !isLocalScreenshotIssue(item) && !isNoNumberImageIssue(item)
 
 const icons: Record<SmartOrganizationCategoryKey, ReactNode> = {
-  duplicates: <ContentCopyRoundedIcon/>,
-  'missing-media': <FolderOffRoundedIcon/>,
-  metadata: <DescriptionRoundedIcon/>,
-  images: <BrokenImageRoundedIcon/>,
-  tasks: <BlockRoundedIcon/>,
+  duplicates: <ContentCopyRoundedIcon fontSize="small"/>,
+  'missing-media': <FolderOffRoundedIcon fontSize="small"/>,
+  metadata: <DescriptionRoundedIcon fontSize="small"/>,
+  images: <BrokenImageRoundedIcon fontSize="small"/>,
+  tasks: <BlockRoundedIcon fontSize="small"/>,
 }
-const orphanIcon = <DeleteSweepRoundedIcon/>
+const orphanIcon = <DeleteSweepRoundedIcon fontSize="small"/>
+
+function searchableIssueText(item: SmartOrganizationIssue): string {
+  return `${item.title} ${item.detail} ${item.movieCode ?? ''} ${item.movieTitle ?? ''} ${(item.missingFields ?? []).join(' ')} ${item.movieId ?? ''}`.toLowerCase()
+}
 
 export default function SmartOrganizationPage() {
   const navigate = useNavigate()
@@ -83,6 +89,7 @@ export default function SmartOrganizationPage() {
   const [batchIgnoring, setBatchIgnoring] = useState(false)
   const [lastIgnoreAction, setLastIgnoreAction] = useState<{ movieIds: number[]; ignored: boolean } | null>(null)
   const [toolNotice, setToolNotice] = useState('')
+  const [toolsAnchor, setToolsAnchor] = useState<HTMLElement | null>(null)
   const applied = useRef(new Set<number>())
 
   const switchMetadataSubFilter = useCallback((next: MetadataSubFilter) => {
@@ -97,6 +104,7 @@ export default function SmartOrganizationPage() {
     setMetadataSubFilter('all')
     setImageSubFilter('all')
     setIssueQuery('')
+    setToolsAnchor(null)
   }, [category])
 
   const applyRepairResults = useCallback((states: SmartImageRepairTask[]) => {
@@ -401,7 +409,7 @@ export default function SmartOrganizationPage() {
   const filteredIssues = useMemo(() => {
     const q = issueQuery.trim().toLowerCase()
     if (category === 'metadata' && metadataSubFilter === 'ignored') {
-      return ignoredMetaIssues.filter(item => !q || `${item.title} ${item.detail} ${item.movieId ?? ''}`.toLowerCase().includes(q))
+      return ignoredMetaIssues.filter(item => !q || searchableIssueText(item).includes(q))
     }
     return rawIssues.filter(item => {
       if (category === 'metadata') {
@@ -413,7 +421,7 @@ export default function SmartOrganizationPage() {
         if (imageSubFilter === 'no-number' && !isNoNumberImageIssue(item)) return false
       }
       if (!q) return true
-      return `${item.title} ${item.detail} ${item.movieId ?? ''}`.toLowerCase().includes(q)
+      return searchableIssueText(item).includes(q)
     })
   }, [category, ignoredMetaIssues, imageSubFilter, issueQuery, metadataSubFilter, rawIssues])
 
@@ -446,157 +454,231 @@ export default function SmartOrganizationPage() {
     ? (data.imageRepairBreakdown.missingPoster + data.imageRepairBreakdown.missingFanart > 0 && data.imageRepairBreakdown.withNumber > 0)
     : imageStandardCount > 0
 
-  return <WorkspacePage title="数据问题处理" description="按分类一站式排查并直接修复重复影片、缺失文件、资料缺项、图片异常与孤立资源。" primaryActions={[{ key: 'scan', label: healthRunning ? '扫描中…' : '一键扫描所有问题', variant: 'contained', disabled: healthRunning, onClick: () => void runHealthCheck() }, refreshAction(() => { void load(true); loadOrphanSummary() }, '刷新')]}
-    error={error} loading={!data}>
-    {data && <Stack spacing={1.75}>
-      <Box role="tablist" aria-label="数据问题分类" sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 1.25 }}>
-        {visibleCategories.map(item => <CategoryCard key={item.key} item={item} active={category === item.key} onClick={() => select(item.key)} imageBreakdown={item.key === 'images' ? data.imageRepairBreakdown : undefined}/>) }
-      </Box>
-      {toolNotice && (
-        <Alert
-          severity="success"
-          onClose={() => { setToolNotice(''); setLastIgnoreAction(null) }}
-          action={lastIgnoreAction ? <Button color="inherit" size="small" disabled={batchIgnoring} onClick={() => void undoLastIgnore()}>撤销</Button> : undefined}
-        >
-          {toolNotice}
-        </Alert>
-      )}
-      {health?.status === 'Failed' && <Alert severity="error">最近健康检查失败：{health.errorMessage || '请重试健康检查。'}</Alert>}
+  return (
+    <WorkspacePage
+      title="数据问题处理"
+      description="按分类一站式排查并修复重复影片、缺失文件、资料缺项、图片异常与孤立资源。"
+      primaryActions={[
+        { key: 'scan', label: healthRunning ? '扫描中…' : '一键扫描所有问题', variant: 'outlined', disabled: healthRunning, onClick: () => void runHealthCheck() },
+        refreshAction(() => { void load(true); loadOrphanSummary() }, '刷新'),
+      ]}
+      error={error}
+      loading={!data}
+    >
+      {data && (
+        <Stack spacing={1.5}>
+          <Box
+            role="tablist"
+            aria-label="数据问题分类"
+            sx={{
+              display: 'grid',
+              gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', sm: 'repeat(3,minmax(0,1fr))', md: 'repeat(5,minmax(0,1fr))' },
+              gap: 1,
+            }}
+          >
+            {visibleCategories.map(item => (
+              <CategoryCard
+                key={item.key}
+                item={item}
+                active={category === item.key}
+                onClick={() => select(item.key)}
+                imageBreakdown={item.key === 'images' ? data.imageRepairBreakdown : undefined}
+              />
+            ))}
+          </Box>
 
-      {category && category !== 'orphans' && category !== 'duplicates' && (
-        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
-          <Stack spacing={1.25}>
-            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
-              <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0, flexWrap: 'wrap' }}>
-                <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
-                  {data.categories.find(item => item.key === category)?.label}
-                </Typography>
-                <HelpTip title="「资料不完整」仅统计标准媒体库中缺少核心资料且未被忽略的影片；「图片异常」对标准媒体库检查封面/背景图，对普通与文件夹媒体库只要有有效截图或封面即视为正常；资料同步与缺图修复均默认开启全站深度重试。每类列表最多展示前 500 项。" />
-                {health && health.status !== 'Failed' && (
-                  <Typography variant="caption" color="text.secondary" sx={{ ml: { sm: 0.75 } }}>
-                    · 最近检查：{health.status === 'Running' ? `检查中 (${health.completedChecks}/${health.totalChecks})` : (health.finishedAtUtc ? new Date(health.finishedAtUtc).toLocaleString() : '尚未完成')}
-                  </Typography>
-                )}
-              </Stack>
-              <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                {category === 'missing-media' && <>
-                  <Button variant="contained" color="error" size="small" disabled={(data.categories.find(c => c.key === 'missing-media')?.count ?? 0) === 0} onClick={() => setMissingCleanupOpen(true)}>一键清理缺失记录</Button>
-                  <Button variant="outlined" size="small" onClick={() => navigate('/media?health=missing-media')}>在影片墙查看</Button>
-                </>}
-                {category === 'metadata' && <>
-                  {metadataSubFilter !== 'ignored' ? (
-                    <>
-                      <Button variant="contained" size="small" startIcon={<SyncRoundedIcon/>} disabled={selectedMeta.length === 0 || batchSyncing || batchIgnoring} onClick={() => void syncSelectedMovies()}>{batchSyncing ? '同步入队中…' : `深度同步选中 (${selectedMeta.length})`}</Button>
-                      <Button variant="outlined" color="inherit" size="small" disabled={selectedMeta.length === 0 || batchIgnoring || batchSyncing} onClick={() => void ignoreMovies(selectedMeta)} sx={{ color: 'text.secondary', borderColor: 'divider' }}>{batchIgnoring ? '忽略中…' : `忽略选中 (${selectedMeta.length})`}</Button>
-                    </>
-                  ) : (
-                    <Button variant="contained" size="small" disabled={selectedMeta.length === 0 || batchIgnoring} onClick={() => void unignoreMovies(selectedMeta)}>{batchIgnoring ? '恢复中…' : `取消忽略选中 (${selectedMeta.length})`}</Button>
-                  )}
-                  <Button variant="outlined" size="small" disabled={numberRepairBusy} onClick={() => void openNumberRepairPreview()}>{numberRepairBusy ? '扫描番号中…' : '批量修复番号'}</Button>
-                  <Button variant="outlined" size="small" disabled={suffixTagBusy} onClick={() => setAutoTagPromptOpen(true)}>{suffixTagBusy ? '补全标签中…' : '补全后缀自定义标签'}</Button>
-                  <Button variant="text" size="small" onClick={() => navigate('/media?health=incomplete-all')}>影片墙</Button>
-                </>}
-                {category === 'images' && <>
-                  {localMissingShotIds.length > 0 && (
-                    <Button variant="contained" size="small" startIcon={<CameraAltRoundedIcon/>} disabled={screenshotBackfilling} onClick={() => void runMissingScreenshotBackfill()}>
-                      {screenshotBackfilling ? '创建截图任务中…' : `一键补抽缺失截图 (${localMissingShotIds.length})`}
-                    </Button>
-                  )}
-                  <Button
-                    variant={localMissingShotIds.length === 0 ? 'contained' : 'outlined'}
-                    size="small"
-                    startIcon={<SyncRoundedIcon/>}
-                    disabled={submitting || repairing || (selected.length === 0 && !hasRepairableStandardImages)}
-                    onClick={() => void (selected.length > 0 ? repair(selected) : repair([], true))}
-                  >
-                    {selected.length > 0
-                      ? `深度修复选中缺图 (${selected.length})`
-                      : (repairableStandardCount > 0 ? `一键深度补全缺图 (${repairableStandardCount})` : '一键深度补全缺图')}
-                  </Button>
-                  <Button variant={inlineRepairOpen ? 'contained' : 'outlined'} size="small" onClick={() => setInlineRepairOpen(current => !current)}>{inlineRepairOpen ? '收起磁盘关联' : '关联磁盘图片/NFO'}</Button>
-                </>}
-              </Stack>
-            </Stack>
+          {toolNotice && (
+            <Alert
+              severity="success"
+              onClose={() => { setToolNotice(''); setLastIgnoreAction(null) }}
+              action={lastIgnoreAction ? <Button color="inherit" size="small" disabled={batchIgnoring} onClick={() => void undoLastIgnore()}>撤销</Button> : undefined}
+            >
+              {toolNotice}
+            </Alert>
+          )}
+          {health?.status === 'Failed' && <Alert severity="error">最近健康检查失败：{health.errorMessage || '请重试健康检查。'}</Alert>}
 
-            {hasBatchIssues && (
-              <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} sx={{ alignItems: { md: 'center' }, justifyContent: 'space-between', pt: 0.75, borderTop: 1, borderColor: 'divider' }}>
-                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, alignItems: 'center' }}>
-                  {category === 'metadata' && <>
-                    <Chip clickable size="small" color={metadataSubFilter === 'all' ? 'primary' : 'default'} variant={metadataSubFilter === 'all' ? 'filled' : 'outlined'} label={`全部 (${metadataUnscrapedCount + metadataPartialCount})`} onClick={() => switchMetadataSubFilter('all')}/>
-                    <Chip clickable size="small" color={metadataSubFilter === 'unscraped' ? 'primary' : 'default'} variant={metadataSubFilter === 'unscraped' ? 'filled' : 'outlined'} label={`未同步 (${metadataUnscrapedCount})`} onClick={() => switchMetadataSubFilter('unscraped')}/>
-                    <Chip clickable size="small" color={metadataSubFilter === 'partial' ? 'primary' : 'default'} variant={metadataSubFilter === 'partial' ? 'filled' : 'outlined'} label={`缺核心资料 (${metadataPartialCount})`} onClick={() => switchMetadataSubFilter('partial')}/>
-                    <Chip
-                      clickable
+          {category && category !== 'orphans' && category !== 'duplicates' && (
+            <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
+              <Stack spacing={1}>
+                <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} sx={{ alignItems: { md: 'center' }, justifyContent: 'space-between' }}>
+                  <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
+                      {data.categories.find(item => item.key === category)?.label}
+                    </Typography>
+                    <HelpTip title={
+                      category === 'missing-media'
+                        ? '可安全批量移除失效数据库记录（清理前自动备份，保留已评分/已收藏提示与关联审计）。'
+                        : '「资料不完整」仅统计标准库中缺少核心资料且未忽略的影片；「图片异常」标准库检查封面/背景图，普通与文件夹库有有效截图或封面即视为正常。每类列表最多展示前 500 项。'
+                    }/>
+                    {health && health.status !== 'Failed' && (
+                      <Typography variant="caption" color="text.secondary">
+                        · {health.status === 'Running' ? `检查中 (${health.completedChecks}/${health.totalChecks})` : (health.finishedAtUtc ? `更新于 ${new Date(health.finishedAtUtc).toLocaleTimeString()}` : '尚未完成')}
+                      </Typography>
+                    )}
+                    {category === 'metadata' && (
+                      <>
+                        <Chip clickable size="small" color={metadataSubFilter === 'all' ? 'primary' : 'default'} variant={metadataSubFilter === 'all' ? 'filled' : 'outlined'} label={`全部 (${metadataUnscrapedCount + metadataPartialCount})`} onClick={() => switchMetadataSubFilter('all')}/>
+                        <Chip clickable size="small" color={metadataSubFilter === 'unscraped' ? 'primary' : 'default'} variant={metadataSubFilter === 'unscraped' ? 'filled' : 'outlined'} label={`未同步 (${metadataUnscrapedCount})`} onClick={() => switchMetadataSubFilter('unscraped')}/>
+                        <Chip clickable size="small" color={metadataSubFilter === 'partial' ? 'primary' : 'default'} variant={metadataSubFilter === 'partial' ? 'filled' : 'outlined'} label={`缺核心资料 (${metadataPartialCount})`} onClick={() => switchMetadataSubFilter('partial')}/>
+                        <Chip
+                          clickable
+                          size="small"
+                          color={metadataSubFilter === 'ignored' ? 'primary' : 'default'}
+                          variant={metadataSubFilter === 'ignored' ? 'filled' : 'outlined'}
+                          label={`已忽略 (${ignoredMetaIssues.length})`}
+                          onClick={() => switchMetadataSubFilter('ignored')}
+                          sx={metadataSubFilter === 'ignored' ? undefined : { borderStyle: 'dashed', color: 'text.secondary' }}
+                        />
+                      </>
+                    )}
+                    {category === 'images' && (
+                      <>
+                        <Chip clickable size="small" color={imageSubFilter === 'all' ? 'primary' : 'default'} variant={imageSubFilter === 'all' ? 'filled' : 'outlined'} label={`全部 (${imageStandardCount + localMissingShotIds.length + imageNoNumberCount})`} onClick={() => setImageSubFilter('all')}/>
+                        <Chip clickable size="small" color={imageSubFilter === 'standard' ? 'primary' : 'default'} variant={imageSubFilter === 'standard' ? 'filled' : 'outlined'} label={`缺封面/背景 (${imageStandardCount})`} onClick={() => setImageSubFilter('standard')}/>
+                        <Chip clickable size="small" color={imageSubFilter === 'local-shot' ? 'primary' : 'default'} variant={imageSubFilter === 'local-shot' ? 'filled' : 'outlined'} label={`缺本地截图 (${localMissingShotIds.length})`} onClick={() => setImageSubFilter('local-shot')}/>
+                        <Chip clickable size="small" color={imageSubFilter === 'no-number' ? 'primary' : 'default'} variant={imageSubFilter === 'no-number' ? 'filled' : 'outlined'} label={`无番号 (${imageNoNumberCount})`} onClick={() => setImageSubFilter('no-number')}/>
+                      </>
+                    )}
+                  </Stack>
+
+                  <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center', justifyContent: { xs: 'flex-start', md: 'flex-end' } }}>
+                    {hasBatchIssues && (
+                      <TextField
+                        size="small"
+                        placeholder="筛选番号 / 标题 / 缺失项"
+                        value={issueQuery}
+                        onChange={e => setIssueQuery(e.target.value)}
+                        slotProps={{
+                          input: {
+                            startAdornment: <InputAdornment position="start"><SearchRoundedIcon fontSize="small"/></InputAdornment>,
+                          },
+                        }}
+                        sx={{ width: { xs: '100%', sm: 210 } }}
+                      />
+                    )}
+                    {category === 'missing-media' && (
+                      <Button variant="contained" color="error" size="small" disabled={(data.categories.find(c => c.key === 'missing-media')?.count ?? 0) === 0} onClick={() => setMissingCleanupOpen(true)}>
+                        一键清理缺失记录
+                      </Button>
+                    )}
+                    {category === 'metadata' && (
+                      metadataSubFilter !== 'ignored' ? (
+                        <>
+                          <Button variant="outlined" size="small" startIcon={<SyncRoundedIcon/>} disabled={selectedMeta.length === 0 || batchSyncing || batchIgnoring} onClick={() => void syncSelectedMovies()}>
+                            {batchSyncing ? '同步中…' : `深度同步 (${selectedMeta.length})`}
+                          </Button>
+                          <Button variant="outlined" color="inherit" size="small" disabled={selectedMeta.length === 0 || batchIgnoring || batchSyncing} onClick={() => void ignoreMovies(selectedMeta)} sx={{ color: 'text.secondary', borderColor: 'divider' }}>
+                            {batchIgnoring ? '忽略中…' : `忽略 (${selectedMeta.length})`}
+                          </Button>
+                        </>
+                      ) : (
+                        <Button variant="outlined" size="small" disabled={selectedMeta.length === 0 || batchIgnoring} onClick={() => void unignoreMovies(selectedMeta)}>
+                          {batchIgnoring ? '恢复中…' : `取消忽略 (${selectedMeta.length})`}
+                        </Button>
+                      )
+                    )}
+                    {category === 'images' && (
+                      <>
+                        {localMissingShotIds.length > 0 && (
+                          <Button variant="outlined" size="small" startIcon={<CameraAltRoundedIcon/>} disabled={screenshotBackfilling} onClick={() => void runMissingScreenshotBackfill()}>
+                            {screenshotBackfilling ? '创建中…' : `一键补抽缺失截图 (${localMissingShotIds.length})`}
+                          </Button>
+                        )}
+                        <Button
+                          variant="outlined"
+                          size="small"
+                          startIcon={<SyncRoundedIcon/>}
+                          disabled={submitting || repairing || (selected.length === 0 && !hasRepairableStandardImages)}
+                          onClick={() => void (selected.length > 0 ? repair(selected) : repair([], true))}
+                        >
+                          {selected.length > 0
+                            ? `修复选中 (${selected.length})`
+                            : (repairableStandardCount > 0 ? `一键深度补全缺图 (${repairableStandardCount})` : '一键深度补全缺图')}
+                        </Button>
+                      </>
+                    )}
+                    <Button
+                      variant="outlined"
                       size="small"
-                      color={metadataSubFilter === 'ignored' ? 'primary' : 'default'}
-                      variant={metadataSubFilter === 'ignored' ? 'filled' : 'outlined'}
-                      label={`已忽略 (${ignoredMetaIssues.length})`}
-                      onClick={() => switchMetadataSubFilter('ignored')}
-                      sx={metadataSubFilter === 'ignored' ? undefined : { borderStyle: 'dashed', color: 'text.secondary' }}
-                    />
-                    {selectableMetaIds.length > 0 && (
-                      <Button size="small" variant="text" onClick={() => setSelectedMeta(current => current.length === selectableMetaIds.length ? [] : selectableMetaIds)} sx={{ minWidth: 0, px: 0.75 }}>
-                        {selectedMeta.length === selectableMetaIds.length && selectableMetaIds.length > 0 ? '取消全选' : `全选当前 (${selectableMetaIds.length})`}
-                      </Button>
-                    )}
-                  </>}
-                  {category === 'images' && <>
-                    <Chip clickable size="small" color={imageSubFilter === 'all' ? 'primary' : 'default'} variant={imageSubFilter === 'all' ? 'filled' : 'outlined'} label={`全部 (${imageStandardCount + localMissingShotIds.length + imageNoNumberCount})`} onClick={() => setImageSubFilter('all')}/>
-                    <Chip clickable size="small" color={imageSubFilter === 'standard' ? 'primary' : 'default'} variant={imageSubFilter === 'standard' ? 'filled' : 'outlined'} label={`标准库缺海报/背景 (${imageStandardCount})`} onClick={() => setImageSubFilter('standard')}/>
-                    <Chip clickable size="small" color={imageSubFilter === 'local-shot' ? 'primary' : 'default'} variant={imageSubFilter === 'local-shot' ? 'filled' : 'outlined'} label={`普通/文件夹库缺截图 (${localMissingShotIds.length})`} onClick={() => setImageSubFilter('local-shot')}/>
-                    <Chip clickable size="small" color={imageSubFilter === 'no-number' ? 'primary' : 'default'} variant={imageSubFilter === 'no-number' ? 'filled' : 'outlined'} label={`无番号需核对 (${imageNoNumberCount})`} onClick={() => setImageSubFilter('no-number')}/>
-                    {selectableImageIds.length > 0 && (
-                      <Button size="small" variant="text" disabled={submitting} onClick={() => setSelected(current => current.length === selectableImageIds.length ? [] : selectableImageIds)} sx={{ minWidth: 0, px: 0.75 }}>
-                        {selected.length === selectableImageIds.length && selectableImageIds.length > 0 ? '取消全选' : `全选当前 (${selectableImageIds.length})`}
-                      </Button>
-                    )}
-                  </>}
-                  {category === 'missing-media' && (
-                    <Typography variant="caption" color="text.secondary">可安全批量移除失效数据库记录（默认自动跳过已评分、已收藏影片，清理前自动备份数据库并可同步清理关联的受控图片/缓存）。</Typography>
-                  )}
-                </Box>
-                <TextField
-                  size="small"
-                  placeholder="筛选番号 / 详情关键词"
-                  value={issueQuery}
-                  onChange={e => setIssueQuery(e.target.value)}
-                  slotProps={{
-                    input: {
-                      startAdornment: <InputAdornment position="start"><SearchRoundedIcon fontSize="small"/></InputAdornment>,
-                    },
-                  }}
-                  sx={{ width: { xs: '100%', md: 240 } }}
-                />
+                      startIcon={<BuildRoundedIcon fontSize="small"/>}
+                      endIcon={<ExpandMoreRoundedIcon fontSize="small"/>}
+                      onClick={(e) => setToolsAnchor(e.currentTarget)}
+                    >
+                      工具
+                    </Button>
+                  </Stack>
+                </Stack>
               </Stack>
-            )}
-          </Stack>
-        </Paper>
-      )}
+            </Paper>
+          )}
 
-      {inlineRepairOpen && category === 'images' && <InlineMetadataRepairPanel onClose={() => setInlineRepairOpen(false)}/>}
-      {repairNotice && <Alert severity="info" onClose={() => setRepairNotice('')}>{repairNotice}</Alert>}
-      {repairs.length > 0 && <Stack spacing={1}>
-        <Typography>处理进度 {completed}/{repairs.length} · 成功 {repairs.filter(item => item.status === 'Completed').length} · 部分修复 {repairs.filter(item => item.status === 'CompletedWithErrors').length} · 失败 {repairs.filter(item => repairTerminal.has(item.status) && !['Completed', 'CompletedWithErrors'].includes(item.status)).length}</Typography>
-        <LinearProgress variant="determinate" value={completed * 100 / repairs.length}/>
-        <Stack direction="row" spacing={1}>
-          <Button disabled={submitting || !repairs.some(item => ['Pending', 'Retrying'].includes(item.status))} onClick={() => void controlRepairs('pause')}>暂停未开始</Button>
-          <Button disabled={submitting || !repairs.some(item => item.status === 'Paused')} onClick={() => void controlRepairs('resume')}>继续排队</Button>
-          <Button disabled={submitting || !repairs.some(item => ['Pending', 'Retrying', 'Paused'].includes(item.status))} onClick={() => void controlRepairs('cancel')}>取消未开始</Button>
-        </Stack>
-        <Button onClick={() => navigate('/tasks')}>任务中心：查看详情、暂停、取消或重试</Button>
-      </Stack>}
-      {category === 'orphans'
-        ? <Suspense fallback={embeddedFallback}><OrphanResourcePanel /></Suspense>
-        : category === 'duplicates'
-          ? <Suspense fallback={embeddedFallback}><DuplicateOrganizerView embedded /></Suspense>
-          : <IssueList
+          <Menu anchorEl={toolsAnchor} open={Boolean(toolsAnchor)} onClose={() => setToolsAnchor(null)}>
+            {category === 'metadata' && [
+              <MenuItem key="batch-num" disabled={numberRepairBusy} onClick={() => { setToolsAnchor(null); void openNumberRepairPreview() }}>
+                {numberRepairBusy ? '扫描番号中…' : '批量修复标准番号'}
+              </MenuItem>,
+              <MenuItem key="suffix-tag" disabled={suffixTagBusy} onClick={() => { setToolsAnchor(null); setAutoTagPromptOpen(true) }}>
+                {suffixTagBusy ? '补全标签中…' : '补全后缀自定义标签'}
+              </MenuItem>,
+              <MenuItem key="wall-meta" onClick={() => { setToolsAnchor(null); navigate('/media?health=incomplete-all') }}>
+                在影片墙中查看
+              </MenuItem>,
+            ]}
+            {category === 'images' && [
+              <MenuItem key="inline-disk" onClick={() => { setToolsAnchor(null); setInlineRepairOpen(current => !current) }}>
+                {inlineRepairOpen ? '收起磁盘图片/NFO 关联' : '关联磁盘已有图片/NFO'}
+              </MenuItem>,
+              <MenuItem key="wall-images" onClick={() => { setToolsAnchor(null); navigate('/media?health=missing-image') }}>
+                在影片墙中查看
+              </MenuItem>,
+            ]}
+            {category === 'missing-media' && (
+              <MenuItem onClick={() => { setToolsAnchor(null); navigate('/media?health=missing-media') }}>
+                在影片墙中查看缺失影片
+              </MenuItem>
+            )}
+          </Menu>
+
+          {inlineRepairOpen && category === 'images' && <InlineMetadataRepairPanel onClose={() => setInlineRepairOpen(false)}/>}
+          {repairNotice && <Alert severity="info" onClose={() => setRepairNotice('')}>{repairNotice}</Alert>}
+          {repairs.length > 0 && (
+            <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
+              <Stack spacing={0.75}>
+                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
+                  <Typography variant="body2">
+                    图片修复进度 {completed}/{repairs.length} · 成功 {repairs.filter(item => item.status === 'Completed').length} · 部分修复 {repairs.filter(item => item.status === 'CompletedWithErrors').length} · 失败 {repairs.filter(item => repairTerminal.has(item.status) && !['Completed', 'CompletedWithErrors'].includes(item.status)).length}
+                  </Typography>
+                  <Stack direction="row" spacing={0.75}>
+                    <Button size="small" variant="outlined" disabled={submitting || !repairs.some(item => ['Pending', 'Retrying'].includes(item.status))} onClick={() => void controlRepairs('pause')}>暂停</Button>
+                    <Button size="small" variant="outlined" disabled={submitting || !repairs.some(item => item.status === 'Paused')} onClick={() => void controlRepairs('resume')}>继续</Button>
+                    <Button size="small" variant="outlined" disabled={submitting || !repairs.some(item => ['Pending', 'Retrying', 'Paused'].includes(item.status))} onClick={() => void controlRepairs('cancel')}>取消</Button>
+                    <Button size="small" variant="outlined" onClick={() => navigate('/tasks')}>任务中心</Button>
+                  </Stack>
+                </Stack>
+                <LinearProgress variant="determinate" value={completed * 100 / repairs.length}/>
+              </Stack>
+            </Paper>
+          )}
+
+          {category === 'orphans' ? (
+            <Suspense fallback={embeddedFallback}><OrphanResourcePanel /></Suspense>
+          ) : category === 'duplicates' ? (
+            <Suspense fallback={embeddedFallback}><DuplicateOrganizerView embedded /></Suspense>
+          ) : (
+            <IssueTable
+              category={category ?? 'metadata'}
               issues={filteredIssues}
               onMovie={(id) => navigate(`/movies/${id}`)}
               onTask={() => navigate('/tasks')}
               selectedImages={selected}
+              selectableImageIds={selectableImageIds}
               onSelectImage={id => setSelected(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id])}
+              onToggleAllImages={() => setSelected(current => current.length === selectableImageIds.length ? [] : selectableImageIds)}
               selectedMetadata={selectedMeta}
+              selectableMetaIds={selectableMetaIds}
               onSelectMetadata={id => setSelectedMeta(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id])}
+              onToggleAllMeta={() => setSelectedMeta(current => current.length === selectableMetaIds.length ? [] : selectableMetaIds)}
               onSyncMovie={(id) => void syncSingleMovie(id)}
               syncingMovieId={syncingMovieId}
               isIgnoredMetadataView={category === 'metadata' && metadataSubFilter === 'ignored'}
@@ -608,94 +690,100 @@ export default function SmartOrganizationPage() {
               repairs={repairs}
               onRepair={id => void repair([id])}
               busy={submitting || repairing || batchIgnoring}
-            />}
-    </Stack>}
-
-    <Dialog open={Boolean(numberRepairPreview)} onClose={() => !numberRepairBusy && setNumberRepairPreview(undefined)} maxWidth="md" fullWidth>
-      <DialogTitle>批量修复标准番号预览</DialogTitle>
-      <DialogContent dividers>
-        {numberRepairPreview && <Stack spacing={1.5}>
-          <Typography variant="body2" color="text.secondary">
-            已检查 {numberRepairPreview.checkedMovies} 部标准库影片：可安全修复 {numberRepairPreview.safeUpdateCount} 部，存在番号冲突 {numberRepairPreview.conflictCount} 部（自动跳过），已同步跳过 {numberRepairPreview.alreadyScrapedCount} 部。执行修复时会同步补全文件名后缀自定义标签。
-          </Typography>
-          {numberRepairPreview.candidates.length === 0 ? (
-            <Typography variant="body2" color="text.secondary">当前没有需要更新的标准番号。</Typography>
-          ) : (
-            <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 380 }}>
-              <Table size="small" stickyHeader>
-                <TableHead>
-                  <TableRow>
-                    <TableCell padding="checkbox">
-                      <Checkbox
-                        size="small"
-                        disabled={safeRepairCandidates.length === 0 || numberRepairBusy}
-                        checked={allSafeRepairSelected}
-                        indeterminate={someSafeRepairSelected}
-                        onChange={(_, checked) => setSelectedNumberRepairIds(checked ? safeRepairCandidates.map(c => c.movieId) : [])}
-                        slotProps={{ input: { 'aria-label': '全选可安全修复项' } }}
-                      />
-                    </TableCell>
-                    <TableCell>文件名</TableCell>
-                    <TableCell>原番号</TableCell>
-                    <TableCell>新番号</TableCell>
-                    <TableCell>置信度</TableCell>
-                    <TableCell>状态</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {numberRepairPreview.candidates.slice(0, 200).map(item => {
-                    const isSafe = item.status === 'SafeUpdate'
-                    const checked = isSafe && selectedNumberRepairSet.has(item.movieId)
-                    return (
-                    <TableRow key={item.movieId} hover={isSafe}>
-                      <TableCell padding="checkbox">
-                        <Checkbox
-                          size="small"
-                          disabled={!isSafe || numberRepairBusy}
-                          checked={checked}
-                          onChange={() => setSelectedNumberRepairIds(current => current.includes(item.movieId) ? current.filter(id => id !== item.movieId) : [...current, item.movieId])}
-                          slotProps={{ input: { 'aria-label': `选择修复 ${item.fileName}` } }}
-                        />
-                      </TableCell>
-                      <TableCell sx={{ maxWidth: 260, overflowWrap: 'anywhere' }}>{item.fileName}</TableCell>
-                      <TableCell>{item.currentCode || '—'}</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>{item.proposedCode}</TableCell>
-                      <TableCell>{Math.round(item.confidence * 100)}%</TableCell>
-                      <TableCell>
-                        <Chip
-                          size="small"
-                          color={item.status === 'SafeUpdate' ? 'success' : item.status === 'ConflictDuplicate' ? 'warning' : 'default'}
-                          label={item.status === 'SafeUpdate' ? '可安全修复' : item.status === 'ConflictDuplicate' ? '番号冲突（跳过）' : '已同步（跳过）'}
-                        />
-                      </TableCell>
-                    </TableRow>
-                    )
-                  })}
-                </TableBody>
-              </Table>
-            </TableContainer>
+            />
           )}
-        </Stack>}
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={() => setNumberRepairPreview(undefined)} disabled={numberRepairBusy}>关闭</Button>
-        <Button variant="contained" disabled={numberRepairBusy || selectedNumberRepairIds.length === 0} onClick={() => void executeNumberRepair()}>
-          {numberRepairBusy ? '修复中…' : `确认修复 ${selectedNumberRepairIds.length} 部`}
-        </Button>
-      </DialogActions>
-    </Dialog>
-    <MissingMoviesCleanupDialog
-      open={missingCleanupOpen}
-      onClose={() => setMissingCleanupOpen(false)}
-      onCompleted={(result) => {
-        setMissingCleanupOpen(false)
-        setToolNotice(result.message)
-        void load(true)
-        loadOrphanSummary()
-      }}
-    />
-    <AutoTagBackfillDialog open={autoTagPromptOpen} running={suffixTagBusy} onClose={() => setAutoTagPromptOpen(false)} onConfirm={() => void runSuffixTagBackfill()}/>
-  </WorkspacePage>
+        </Stack>
+      )}
+
+      <Dialog open={Boolean(numberRepairPreview)} onClose={() => !numberRepairBusy && setNumberRepairPreview(undefined)} maxWidth="md" fullWidth>
+        <DialogTitle>批量修复标准番号预览</DialogTitle>
+        <DialogContent dividers>
+          {numberRepairPreview && (
+            <Stack spacing={1.5}>
+              <Typography variant="body2" color="text.secondary">
+                已检查 {numberRepairPreview.checkedMovies} 部标准库影片：可安全修复 {numberRepairPreview.safeUpdateCount} 部，存在番号冲突 {numberRepairPreview.conflictCount} 部（自动跳过），已同步跳过 {numberRepairPreview.alreadyScrapedCount} 部。执行修复时会同步补全文件名后缀自定义标签。
+              </Typography>
+              {numberRepairPreview.candidates.length === 0 ? (
+                <Typography variant="body2" color="text.secondary">当前没有需要更新的标准番号。</Typography>
+              ) : (
+                <TableContainer component={Paper} variant="outlined" sx={{ maxHeight: 380 }}>
+                  <Table size="small" stickyHeader>
+                    <TableHead>
+                      <TableRow>
+                        <TableCell padding="checkbox">
+                          <Checkbox
+                            size="small"
+                            disabled={safeRepairCandidates.length === 0 || numberRepairBusy}
+                            checked={allSafeRepairSelected}
+                            indeterminate={someSafeRepairSelected}
+                            onChange={(_, checked) => setSelectedNumberRepairIds(checked ? safeRepairCandidates.map(c => c.movieId) : [])}
+                            slotProps={{ input: { 'aria-label': '全选可安全修复项' } }}
+                          />
+                        </TableCell>
+                        <TableCell>文件名</TableCell>
+                        <TableCell>原番号</TableCell>
+                        <TableCell>新番号</TableCell>
+                        <TableCell>置信度</TableCell>
+                        <TableCell>状态</TableCell>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {numberRepairPreview.candidates.slice(0, 200).map(item => {
+                        const isSafe = item.status === 'SafeUpdate'
+                        const checked = isSafe && selectedNumberRepairSet.has(item.movieId)
+                        return (
+                          <TableRow key={item.movieId} hover={isSafe}>
+                            <TableCell padding="checkbox">
+                              <Checkbox
+                                size="small"
+                                disabled={!isSafe || numberRepairBusy}
+                                checked={checked}
+                                onChange={() => setSelectedNumberRepairIds(current => current.includes(item.movieId) ? current.filter(id => id !== item.movieId) : [...current, item.movieId])}
+                                slotProps={{ input: { 'aria-label': `选择修复 ${item.fileName}` } }}
+                              />
+                            </TableCell>
+                            <TableCell sx={{ maxWidth: 260, overflowWrap: 'anywhere' }}>{item.fileName}</TableCell>
+                            <TableCell>{item.currentCode || '—'}</TableCell>
+                            <TableCell sx={{ fontWeight: 700 }}>{item.proposedCode}</TableCell>
+                            <TableCell>{Math.round(item.confidence * 100)}%</TableCell>
+                            <TableCell>
+                              <Chip
+                                size="small"
+                                color={item.status === 'SafeUpdate' ? 'success' : item.status === 'ConflictDuplicate' ? 'warning' : 'default'}
+                                label={item.status === 'SafeUpdate' ? '可安全修复' : item.status === 'ConflictDuplicate' ? '番号冲突（跳过）' : '已同步（跳过）'}
+                              />
+                            </TableCell>
+                          </TableRow>
+                        )
+                      })}
+                    </TableBody>
+                  </Table>
+                </TableContainer>
+              )}
+            </Stack>
+          )}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setNumberRepairPreview(undefined)} disabled={numberRepairBusy}>关闭</Button>
+          <Button variant="contained" disabled={numberRepairBusy || selectedNumberRepairIds.length === 0} onClick={() => void executeNumberRepair()}>
+            {numberRepairBusy ? '修复中…' : `确认修复 ${selectedNumberRepairIds.length} 部`}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <MissingMoviesCleanupDialog
+        open={missingCleanupOpen}
+        onClose={() => setMissingCleanupOpen(false)}
+        onCompleted={(result) => {
+          setMissingCleanupOpen(false)
+          setToolNotice(result.message)
+          void load(true)
+          loadOrphanSummary()
+        }}
+      />
+      <AutoTagBackfillDialog open={autoTagPromptOpen} running={suffixTagBusy} onClose={() => setAutoTagPromptOpen(false)} onConfirm={() => void runSuffixTagBackfill()}/>
+    </WorkspacePage>
+  )
 }
 
 const inlineRepairOptions: MetadataRepairScanCommand = {
@@ -745,52 +833,79 @@ function InlineMetadataRepairPanel({ onClose }: { onClose: () => void }) {
     finally { setBusy(false) }
   }
   const running = Boolean(preview && ['Pending', 'Running'].includes(preview.status))
-  return <Card variant="outlined" sx={{ borderColor: 'primary.main' }}>
-    <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.25 }}>
-      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
-        <Box><Typography sx={{ fontWeight: 850 }}>关联已有图片/NFO</Typography><Typography variant="caption" color="text.secondary">当前页处理，不跳转；只关联磁盘已有资源。</Typography></Box>
-        <Button size="small" onClick={onClose}>收起</Button>
-      </Stack>
-      {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
-      {notice && <Alert severity="info" onClose={() => setNotice('')}>{notice}</Alert>}
-      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-        <Button variant="contained" disabled={busy || running} onClick={() => void start()}>{running ? '预检中…' : '开始扫描'}</Button>
-        <Button variant="outlined" disabled={busy || !taskId} onClick={() => void load()}>刷新结果</Button>
-        <Button variant="contained" color="success" disabled={busy || !preview?.canExecute || running} onClick={() => void execute()}>执行安全修复</Button>
-      </Stack>
-      {preview && <>
-        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-          <Chip size="small" label={`任务 #${preview.taskId} · ${preview.status}`} color={preview.status === 'Failed' ? 'error' : 'default'}/>
-          <Typography variant="body2" color="text.secondary">扫描 {preview.counts.scannedStandardMovies} · 可安全修复 {preview.counts.safeRepairs} · 冲突 {preview.counts.conflicts}</Typography>
+  return (
+    <Card variant="outlined" sx={{ borderColor: 'primary.main' }}>
+      <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+          <Box><Typography sx={{ fontWeight: 850 }}>关联已有图片/NFO</Typography><Typography variant="caption" color="text.secondary">当前页处理，不跳转；只关联磁盘已有资源。</Typography></Box>
+          <Button size="small" onClick={onClose}>收起</Button>
         </Stack>
-        <LinearProgress variant="determinate" value={Math.max(0, Math.min(100, preview.progress))}/>
-      </>}
-    </CardContent>
-  </Card>
-}
-
-function CategoryCard({ item, active, onClick, imageBreakdown }: { item: OrganizationViewCategory; active: boolean; onClick: () => void; imageBreakdown?: SmartImageRepairBreakdown }) {
-  const surface = active ? 'action.selected' : 'background.paper'
-  return <Card variant="outlined" sx={{ borderColor: active ? 'primary.main' : 'divider', bgcolor: surface, overflow: 'hidden' }}>
-    <CardActionArea role="tab" aria-selected={active} onClick={onClick} sx={{ minHeight: 112, height: '100%', bgcolor: surface, '&:hover, &:focus-visible': { bgcolor: active ? surface : 'action.hover' }, '& .MuiCardActionArea-focusHighlight': { display: 'none' } }}>
-      <CardContent sx={{ bgcolor: 'transparent', '&:last-child': { pb: 2 } }}>
-        <Stack direction="row" spacing={1} sx={{ alignItems: 'center', color: item.count ? 'warning.main' : 'success.main' }}>{item.key === 'orphans' ? orphanIcon : icons[item.key]}<Typography sx={{ fontWeight: 800 }}>{item.label}</Typography></Stack>
-        <Typography variant="h4" sx={{ mt: 1, fontWeight: 850 }}>{item.count}</Typography>
-        {imageBreakdown && <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>缺封面 {imageBreakdown.missingPoster} · 缺背景图 {imageBreakdown.missingFanart}</Typography>}
-        {imageBreakdown && <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>有番号 {imageBreakdown.withNumber} · 无番号 {imageBreakdown.noNumber}{(imageBreakdown.missingLocalCover ?? 0) > 0 ? ` · 缺截图 ${imageBreakdown.missingLocalCover}` : ''}</Typography>}
+        {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
+        {notice && <Alert severity="info" onClose={() => setNotice('')}>{notice}</Alert>}
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+          <Button variant="outlined" disabled={busy || running} onClick={() => void start()}>{running ? '预检中…' : '开始扫描'}</Button>
+          <Button variant="outlined" disabled={busy || !taskId} onClick={() => void load()}>刷新结果</Button>
+          <Button variant="outlined" color="success" disabled={busy || !preview?.canExecute || running} onClick={() => void execute()}>执行安全修复</Button>
+        </Stack>
+        {preview && (
+          <>
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+              <Chip size="small" label={`任务 #${preview.taskId} · ${preview.status}`} color={preview.status === 'Failed' ? 'error' : 'default'}/>
+              <Typography variant="body2" color="text.secondary">扫描 {preview.counts.scannedStandardMovies} · 可安全修复 {preview.counts.safeRepairs} · 冲突 {preview.counts.conflicts}</Typography>
+            </Stack>
+            <LinearProgress variant="determinate" value={Math.max(0, Math.min(100, preview.progress))}/>
+          </>
+        )}
       </CardContent>
-    </CardActionArea>
-  </Card>
+    </Card>
+  )
 }
 
-function IssueList({
+function CategoryCard({ item, active, onClick, imageBreakdown }: {
+  item: OrganizationViewCategory
+  active: boolean
+  onClick: () => void
+  imageBreakdown?: SmartImageRepairBreakdown
+}) {
+  const surface = active ? 'action.selected' : 'background.paper'
+  const subtitle = imageBreakdown
+    ? `缺封面 ${imageBreakdown.missingPoster} · 背景 ${imageBreakdown.missingFanart}`
+    : item.count > 0 ? '点击排查处理' : '当前无异常'
+  const card = (
+    <Card variant="outlined" sx={{ height: '100%', borderColor: active ? 'primary.main' : 'divider', bgcolor: surface, overflow: 'hidden' }}>
+      <CardActionArea role="tab" aria-selected={active} onClick={onClick} sx={{ height: '100%', minHeight: 78, bgcolor: surface, '&:hover, &:focus-visible': { bgcolor: active ? surface : 'action.hover' }, '& .MuiCardActionArea-focusHighlight': { display: 'none' } }}>
+        <CardContent sx={{ px: 1.5, py: 1.15, '&:last-child': { pb: 1.15 }, height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 0.4 }}>
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+            <Stack direction="row" spacing={0.6} sx={{ alignItems: 'center', minWidth: 0, color: item.count ? 'warning.main' : 'success.main' }}>
+              {item.key === 'orphans' ? orphanIcon : icons[item.key]}
+              <Typography variant="body2" noWrap sx={{ fontWeight: 800, color: 'text.primary' }}>{item.label}</Typography>
+            </Stack>
+            <Typography variant="h6" sx={{ fontWeight: 850, lineHeight: 1.1, color: item.count ? 'text.primary' : 'success.main' }}>{item.count}</Typography>
+          </Stack>
+          <Typography variant="caption" color="text.secondary" noWrap>{subtitle}</Typography>
+        </CardContent>
+      </CardActionArea>
+    </Card>
+  )
+
+  if (!imageBreakdown) return card
+  const tip = `缺封面 ${imageBreakdown.missingPoster} · 缺背景图 ${imageBreakdown.missingFanart} · 有番号 ${imageBreakdown.withNumber} · 无番号 ${imageBreakdown.noNumber}${(imageBreakdown.missingLocalCover ?? 0) > 0 ? ` · 缺截图 ${imageBreakdown.missingLocalCover}` : ''}`
+  return <Tooltip title={tip}>{card}</Tooltip>
+}
+
+function IssueTable({
+  category,
   issues,
   onMovie,
   onTask,
   selectedImages,
+  selectableImageIds,
   onSelectImage,
+  onToggleAllImages,
   selectedMetadata,
+  selectableMetaIds,
   onSelectMetadata,
+  onToggleAllMeta,
   onSyncMovie,
   syncingMovieId,
   isIgnoredMetadataView,
@@ -803,13 +918,18 @@ function IssueList({
   onRepair,
   busy,
 }: {
+  category: string
   issues: SmartOrganizationIssue[]
   onMovie: (id: number) => void
   onTask: () => void
   selectedImages: number[]
+  selectableImageIds: number[]
   onSelectImage: (id: number) => void
+  onToggleAllImages: () => void
   selectedMetadata: number[]
+  selectableMetaIds: number[]
   onSelectMetadata: (id: number) => void
+  onToggleAllMeta: () => void
   onSyncMovie: (id: number) => void
   syncingMovieId?: number
   isIgnoredMetadataView?: boolean
@@ -829,54 +949,144 @@ function IssueList({
   const selectedMetadataSet = useMemo(() => new Set(selectedMetadata), [selectedMetadata])
   const totalPages = Math.max(1, Math.ceil(issues.length / pageSize))
   useEffect(() => { if (page > totalPages) setPage(1) }, [page, totalPages])
+
   if (!issues.length) {
     return isIgnoredMetadataView
       ? <EmptyState title="暂无已忽略影片" description="在「全部」或「缺核心资料」中点击“忽略”后，对应影片会收在这里并可随时恢复。"/>
       : <EmptyState title="未发现需要处理的问题" description="当前检测范围内没有异常项。"/>
   }
+
   const visible = issues.slice((page - 1) * pageSize, page * pageSize)
-  return <Stack spacing={1}>
-    {visible.map((item, index) => {
-      const repairState = item.category === 'images' && item.movieId ? repairsByMovieId.get(item.movieId) : undefined
-      const canSelectImage = isStandardRepairableImageIssue(item) && Boolean(item.movieId)
-      const isLocalShot = isLocalScreenshotIssue(item) && Boolean(item.movieId)
-      const canSelectMetadata = item.category === 'metadata' && Boolean(item.movieId)
-      return <Card key={`${item.category}-${item.movieId ?? ''}-${item.taskId ?? ''}-${(page - 1) * pageSize + index}`} variant="outlined">
-      <CardContent sx={{ py: 1.15, '&:last-child': { pb: 1.15 } }}>
-        <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-          {canSelectImage && <Checkbox size="small" checked={selectedImageSet.has(item.movieId!)} onChange={() => onSelectImage(item.movieId!)} slotProps={{ input: { 'aria-label': '选择修复图片' } }}/>}
-          {canSelectMetadata && <Checkbox size="small" checked={selectedMetadataSet.has(item.movieId!)} onChange={() => onSelectMetadata(item.movieId!)} slotProps={{ input: { 'aria-label': isIgnoredMetadataView ? '选择取消忽略影片' : '选择同步影片' } }}/>}
-          <Chip size="small" color={isIgnoredMetadataView ? 'default' : item.severity === 'error' ? 'error' : 'warning'} variant={isIgnoredMetadataView ? 'outlined' : 'filled'} label={item.title}/>
-          {isIgnoredMetadataView && canSelectMetadata && <Chip size="small" variant="outlined" label="已忽略" sx={{ color: 'text.secondary' }}/>}
-          {item.movieId && <Button size="small" onClick={() => onMovie(item.movieId!)}>查看影片</Button>}
-          {canSelectMetadata && !isIgnoredMetadataView && (
-            <>
-              <Button size="small" disabled={busy || syncingMovieId === item.movieId} onClick={() => onSyncMovie(item.movieId!)}>{syncingMovieId === item.movieId ? '同步中…' : '深度同步'}</Button>
-              {onIgnoreMovie && (
-                <Button size="small" color="inherit" disabled={busy || ignoringMovieId === item.movieId} onClick={() => onIgnoreMovie(item.movieId!)} sx={{ color: 'text.secondary' }}>
-                  {ignoringMovieId === item.movieId ? '忽略中…' : '忽略'}
-                </Button>
+  const showCheckboxCol = category === 'metadata' || category === 'images'
+  const allHeaderChecked = category === 'metadata'
+    ? selectableMetaIds.length > 0 && selectedMetadata.length === selectableMetaIds.length
+    : selectableImageIds.length > 0 && selectedImages.length === selectableImageIds.length
+  const someHeaderChecked = category === 'metadata'
+    ? selectedMetadata.length > 0 && selectedMetadata.length < selectableMetaIds.length
+    : selectedImages.length > 0 && selectedImages.length < selectableImageIds.length
+
+  return (
+    <Stack spacing={1}>
+      <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2 }}>
+        <Table size="small">
+          <TableHead>
+            <TableRow sx={{ bgcolor: 'action.hover' }}>
+              {showCheckboxCol && (
+                <TableCell padding="checkbox" sx={{ width: 42 }}>
+                  <Checkbox
+                    size="small"
+                    disabled={busy || (category === 'metadata' ? selectableMetaIds.length === 0 : selectableImageIds.length === 0)}
+                    checked={allHeaderChecked}
+                    indeterminate={someHeaderChecked}
+                    onChange={category === 'metadata' ? onToggleAllMeta : onToggleAllImages}
+                    slotProps={{ input: { 'aria-label': '全选当前列表' } }}
+                  />
+                </TableCell>
               )}
-            </>
-          )}
-          {canSelectMetadata && isIgnoredMetadataView && onUnignoreMovie && (
-            <Button size="small" disabled={busy || ignoringMovieId === item.movieId} onClick={() => onUnignoreMovie(item.movieId!)}>
-              {ignoringMovieId === item.movieId ? '恢复中…' : '取消忽略'}
-            </Button>
-          )}
-          {canSelectImage && <Button size="small" disabled={busy} onClick={() => onRepair(item.movieId!)}>深度修复图片</Button>}
-          {isLocalShot && <Button size="small" disabled={busy || screenshotMovieId === item.movieId} onClick={() => onScreenshot(item.movieId!)}>{screenshotMovieId === item.movieId ? '生成中…' : '生成截图'}</Button>}
-          {repairState && <Chip size="small" label={repairLabel(repairState.status)}/>}
-          {item.taskId && <Button size="small" onClick={onTask}>查看任务 #{item.taskId}</Button>}
+              <TableCell sx={{ width: 220, fontWeight: 700 }}>番号 / 影片</TableCell>
+              <TableCell sx={{ width: 155, fontWeight: 700 }}>{category === 'images' ? '缺失图片' : '状态'}</TableCell>
+              {category === 'metadata' && <TableCell sx={{ width: 220, fontWeight: 700, display: { xs: 'none', md: 'table-cell' } }}>缺失项</TableCell>}
+              <TableCell sx={{ fontWeight: 700, display: { xs: 'none', sm: 'table-cell' } }}>详情</TableCell>
+              <TableCell align="right" sx={{ width: 210, fontWeight: 700 }}>操作</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {visible.map((item, index) => {
+              const repairState = item.category === 'images' && item.movieId ? repairsByMovieId.get(item.movieId) : undefined
+              const canSelectImage = isStandardRepairableImageIssue(item) && Boolean(item.movieId)
+              const isLocalShot = isLocalScreenshotIssue(item) && Boolean(item.movieId)
+              const canSelectMetadata = item.category === 'metadata' && Boolean(item.movieId)
+              const checked = canSelectMetadata
+                ? selectedMetadataSet.has(item.movieId!)
+                : canSelectImage
+                  ? selectedImageSet.has(item.movieId!)
+                  : false
+              const codeDisplay = item.movieCode || (item.movieId ? `ID ${item.movieId}` : '未识别番号')
+              return (
+                <TableRow key={`${item.category}-${item.movieId ?? ''}-${item.taskId ?? ''}-${(page - 1) * pageSize + index}`} hover>
+                  {showCheckboxCol && (
+                    <TableCell padding="checkbox">
+                      {(canSelectImage || canSelectMetadata) && (
+                        <Checkbox
+                          size="small"
+                          checked={checked}
+                          onChange={() => canSelectMetadata ? onSelectMetadata(item.movieId!) : onSelectImage(item.movieId!)}
+                          slotProps={{ input: { 'aria-label': `选择 ${codeDisplay}` } }}
+                        />
+                      )}
+                    </TableCell>
+                  )}
+                  <TableCell sx={{ maxWidth: 230 }}>
+                    <Typography variant="body2" noWrap sx={{ fontWeight: 800 }}>
+                      {item.movieCode || '未识别番号'}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }} title={item.movieTitle ?? ''}>
+                      {item.movieTitle || (item.movieId ? `影片 #${item.movieId}` : '—')}
+                    </Typography>
+                  </TableCell>
+                  <TableCell>
+                    <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                      <Chip size="small" color={isIgnoredMetadataView ? 'default' : item.severity === 'error' ? 'error' : 'warning'} variant={isIgnoredMetadataView ? 'outlined' : 'filled'} label={item.title}/>
+                      {repairState && <Chip size="small" variant="outlined" label={repairLabel(repairState.status)}/>}
+                    </Stack>
+                  </TableCell>
+                  {category === 'metadata' && (
+                    <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
+                      <Stack direction="row" spacing={0.4} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                        {(item.missingFields ?? []).slice(0, 5).map(field => (
+                          <Chip key={field} size="small" variant="outlined" label={field} sx={{ height: 22, fontSize: '0.72rem' }}/>
+                        ))}
+                        {(item.missingFields?.length ?? 0) > 5 && (
+                          <Chip size="small" variant="outlined" label={`+${item.missingFields!.length - 5}`} sx={{ height: 22, fontSize: '0.72rem' }}/>
+                        )}
+                      </Stack>
+                    </TableCell>
+                  )}
+                  <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' }, maxWidth: 360 }}>
+                    <Tooltip title={repairState?.message || item.detail}>
+                      <Typography variant="caption" color="text.secondary" sx={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                        {repairState?.message || item.detail}
+                      </Typography>
+                    </Tooltip>
+                  </TableCell>
+                  <TableCell align="right">
+                    <Stack direction="row" spacing={0.5} sx={{ justifyContent: 'flex-end', flexWrap: 'nowrap' }}>
+                      {canSelectMetadata && !isIgnoredMetadataView && (
+                        <>
+                          <Button size="small" variant="outlined" disabled={busy || syncingMovieId === item.movieId} onClick={() => onSyncMovie(item.movieId!)}>
+                            {syncingMovieId === item.movieId ? '同步中…' : '同步'}
+                          </Button>
+                          {onIgnoreMovie && (
+                            <Button size="small" color="inherit" disabled={busy || ignoringMovieId === item.movieId} onClick={() => onIgnoreMovie(item.movieId!)} sx={{ color: 'text.secondary', minWidth: 0 }}>
+                              忽略
+                            </Button>
+                          )}
+                        </>
+                      )}
+                      {canSelectMetadata && isIgnoredMetadataView && onUnignoreMovie && (
+                        <Button size="small" variant="outlined" disabled={busy || ignoringMovieId === item.movieId} onClick={() => onUnignoreMovie(item.movieId!)}>
+                          取消忽略
+                        </Button>
+                      )}
+                      {canSelectImage && <Button size="small" variant="outlined" disabled={busy} onClick={() => onRepair(item.movieId!)}>修复</Button>}
+                      {isLocalShot && <Button size="small" variant="outlined" disabled={busy || screenshotMovieId === item.movieId} onClick={() => onScreenshot(item.movieId!)}>{screenshotMovieId === item.movieId ? '生成中…' : '截图'}</Button>}
+                      {item.movieId && <Button size="small" onClick={() => onMovie(item.movieId!)} sx={{ minWidth: 0 }}>详情</Button>}
+                      {item.taskId && <Button size="small" onClick={onTask}>任务 #{item.taskId}</Button>}
+                    </Stack>
+                  </TableCell>
+                </TableRow>
+              )
+            })}
+          </TableBody>
+        </Table>
+      </TableContainer>
+
+      {totalPages > 1 && (
+        <Stack direction="row" spacing={1.5} sx={{ pt: 0.5, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+          <Typography variant="caption" color="text.secondary">显示第 {(page - 1) * pageSize + 1} - {Math.min(page * pageSize, issues.length)} 项，共 {issues.length} 项</Typography>
+          <Pagination count={totalPages} page={page} onChange={(_, next) => { setPage(next); scrollMainTo(0, 'smooth') }} size="small"/>
         </Stack>
-        <Typography variant="body2" color="text.secondary" sx={{ mt: .65 }}>{item.detail}</Typography>
-        {repairState?.message && <Typography variant="body2">{repairState.message}</Typography>}
-      </CardContent>
-    </Card>
-    })}
-    {totalPages > 1 && <Stack direction="row" spacing={1.5} sx={{ pt: 1, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-      <Typography variant="caption" color="text.secondary">显示第 {(page - 1) * pageSize + 1} - {Math.min(page * pageSize, issues.length)} 项，共 {issues.length} 项</Typography>
-      <Pagination count={totalPages} page={page} onChange={(_, next) => { setPage(next); scrollMainTo(0, 'smooth') }} size="small"/>
-    </Stack>}
-  </Stack>
+      )}
+    </Stack>
+  )
 }

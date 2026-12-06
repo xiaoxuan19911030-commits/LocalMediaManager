@@ -26,6 +26,7 @@ public sealed class BridgeRequestSecurityTests
     [InlineData("HEAD", "/health")]
     [InlineData("OPTIONS", "/api/settings/all")]
     [InlineData("GET", "/api/images/42/primary")]
+    [InlineData("GET", "/api/images/42/frame")]
     [InlineData("GET", "/api/image-assets/42/content")]
     [InlineData("GET", "/api/actors/42/image")]
     public void HealthPreflightAndImageBytesRemainAnonymous(string method, string path) =>
@@ -40,6 +41,7 @@ public sealed class BridgeRequestSecurityTests
     [InlineData("GET", "/api/images/cache/cleanup-preview")]
     [InlineData("POST", "/api/videos/42/play")]
     [InlineData("GET", "/api/resources/movie/42/image-ticket")]
+    [InlineData("GET", "/api/images/abc/frame")]
     [InlineData("POST", "/api/videos/42/images/Poster/upload")]
     public void JsonAndMutationEndpointsRequireSession(string method, string path) =>
         Assert.True(BridgeRequestSecurity.RequiresSession(method, path));

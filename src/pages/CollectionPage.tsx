@@ -2,6 +2,7 @@ import BusinessRoundedIcon from '@mui/icons-material/BusinessRounded'
 import CategoryRoundedIcon from '@mui/icons-material/CategoryRounded'
 import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
+import MovieRoundedIcon from '@mui/icons-material/MovieRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
 import { Alert, Box, Card, CardActionArea, CardContent, Chip, CircularProgress, IconButton, Snackbar, Stack, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useState } from 'react'
@@ -21,9 +22,9 @@ const FAVORITES_DEFAULTS = { favorite: true, fileStatus: 'include-missing' } as 
 const HISTORY_DEFAULTS = { watched: true, playedWithinDays: 30, fileStatus: 'include-missing' } as const
 
 type FavoriteCollectionTab = 'movies' | 'actors' | 'tags'
-type FavoriteTagFilter = 'all' | 'genres' | 'studios' | 'directors'
+type FavoriteTagFilter = 'all' | 'genres' | 'studios' | 'directors' | 'series'
 
-const TAG_TYPE_META: Record<'genres' | 'studios' | 'directors', {
+const TAG_TYPE_META: Record<'genres' | 'studios' | 'directors' | 'series', {
   favType: FavoriteEntityType
   noun: string
   mediaParam: string
@@ -33,6 +34,7 @@ const TAG_TYPE_META: Record<'genres' | 'studios' | 'directors', {
   genres: { favType: 'genre', noun: '标签', mediaParam: 'genreId', mediaNameParam: 'genreName', icon: CategoryRoundedIcon },
   studios: { favType: 'studio', noun: '厂商', mediaParam: 'studioId', mediaNameParam: 'studioName', icon: BusinessRoundedIcon },
   directors: { favType: 'director', noun: '导演', mediaParam: 'directorId', mediaNameParam: 'directorName', icon: GroupsRoundedIcon },
+  series: { favType: 'series', noun: '系列', mediaParam: 'seriesId', mediaNameParam: 'seriesName', icon: MovieRoundedIcon },
 }
 
 export default function CollectionPage({ kind }: { kind: 'favorites' | 'history' }) {
@@ -78,7 +80,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
   const loadFavoriteTags = useCallback((page = tagPage, filter = tagFilter) => {
     setTagsLoading(true)
     setTagsError('')
-    const types = filter === 'all' ? 'genres,studios,directors' : filter
+    const types = filter === 'all' ? 'genres,studios,directors,series' : filter
     bridge.entitiesAll('', 'count', 48, (page - 1) * 48, undefined, types, true)
       .then((res) => {
         setFavoriteTags(res.items)
@@ -125,7 +127,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
   }
 
   const unstarTypedEntity = (item: TypedEntityCard) => {
-    const meta = TAG_TYPE_META[item.entityType as 'genres' | 'studios' | 'directors']
+    const meta = TAG_TYPE_META[item.entityType as keyof typeof TAG_TYPE_META]
     if (!meta) return
     bridge.setEntityFavorite(meta.favType, item.id, false)
       .then((res) => {
@@ -137,27 +139,27 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
   }
 
   const openTypedEntity = (item: TypedEntityCard) => {
-    const meta = TAG_TYPE_META[item.entityType as 'genres' | 'studios' | 'directors']
+    const meta = TAG_TYPE_META[item.entityType as keyof typeof TAG_TYPE_META]
     if (!meta) return
     const target = new URLSearchParams({ [meta.mediaParam]: String(item.id), [meta.mediaNameParam]: item.name })
     navigate(`/media?${target.toString()}`)
   }
 
   const buildActions = (context: MovieWallRenderContext) => {
-    const batchActions = controls.buildPrimaryActions(context)
-    if (favorite || controls.editMode) return batchActions
-    return [
-      ...batchActions,
-      {
-        key: 'clear-history',
-        label: clearingHistory ? '清理中…' : '清空播放记录',
-        icon: <DeleteSweepRoundedIcon/>,
-        variant: 'outlined' as const,
-        color: 'error' as const,
-        disabled: clearingHistory || context.total === 0,
-        onClick: () => void clearHistory(),
-      },
-    ]
+    if (!favorite) {
+      return [
+        {
+          key: 'clear-history',
+          label: clearingHistory ? '清理中…' : '清空播放记录',
+          icon: <DeleteSweepRoundedIcon/>,
+          variant: 'outlined' as const,
+          color: 'error' as const,
+          disabled: clearingHistory || context.total === 0,
+          onClick: () => void clearHistory(),
+        },
+      ]
+    }
+    return controls.buildPrimaryActions(context)
   }
 
   const tabSwitcher = favorite ? (
@@ -207,6 +209,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
           <ToggleButton value="genres">标签</ToggleButton>
           <ToggleButton value="studios">厂商</ToggleButton>
           <ToggleButton value="directors">导演</ToggleButton>
+          <ToggleButton value="series">系列</ToggleButton>
         </ToggleButtonGroup>
       )}
     </Box>
@@ -222,11 +225,12 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
           defaults={favorite ? FAVORITES_DEFAULTS : HISTORY_DEFAULTS}
           pageSize={48}
           reloadSignal={reloadSignal}
-          selectable={controls.editMode} selectedIds={controls.selected}
+          showRandom={favorite}
+          selectable={favorite && controls.editMode} selectedIds={controls.selected}
           onSelect={controls.handleSelectMovie}
           onOpenItem={controls.handleOpenMovie}
           primaryActions={buildActions}
-          batchBar={controls.renderBatchBar}
+          batchBar={favorite ? controls.renderBatchBar : undefined}
           onContextMenu={controls.openContextMenu}
           emptyTitle={favorite ? '暂无收藏' : '暂无播放历史'}
           emptyDescription={favorite ? '给任意影片评 1–5 星（收藏评分）后，会自动显示在这里。' : '最近 30 天有播放记录的影片会显示在这里。'}/>
@@ -279,7 +283,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
     ) : (
       <WorkspacePage
         title="我的收藏"
-        description={`共收藏 ${tagTotal} 个标签 / 厂商 / 导演。`}
+        description={`共收藏 ${tagTotal} 个标签 / 厂商 / 导演 / 系列。`}
         loading={tagsLoading && favoriteTags.length === 0}
         error={tagsError}
         secondaryActions={[refreshAction(() => { invalidateBridgeCache('/api/entities'); loadFavoriteTags(tagPage, tagFilter) })]}
@@ -290,7 +294,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
         ) : favoriteTags.length ? (
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(1,minmax(0,1fr))', sm: 'repeat(auto-fill,minmax(240px,1fr))' }, gap: 1, pb: tagTotal > 48 ? 9 : 0 }}>
             {favoriteTags.map((item) => {
-              const meta = TAG_TYPE_META[item.entityType as 'genres' | 'studios' | 'directors'] ?? TAG_TYPE_META.genres
+              const meta = TAG_TYPE_META[item.entityType as keyof typeof TAG_TYPE_META] ?? TAG_TYPE_META.genres
               const Icon = meta.icon
               return (
                 <Card key={`${item.entityType}-${item.id}`} variant="outlined" sx={{ position: 'relative', borderColor: 'warning.main', minWidth: 0 }}>
@@ -323,7 +327,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
             })}
           </Box>
         ) : (
-          <EmptyState title="暂无收藏标签 / 厂商 / 导演" description="在影片详情页悬浮标签、厂商或导演点击星标（或右键菜单）即可加入收藏。"/>
+          <EmptyState title="暂无收藏标签 / 厂商 / 导演 / 系列" description="在影片详情页悬浮标签、厂商、导演或系列点击星标（或右键菜单）即可加入收藏。"/>
         )}
         {tagTotal > 48 && (
           <FloatingPagination page={tagPage} totalPages={Math.max(1, Math.ceil(tagTotal / 48))} loading={tagsLoading} onPageChange={setTagPage}/>

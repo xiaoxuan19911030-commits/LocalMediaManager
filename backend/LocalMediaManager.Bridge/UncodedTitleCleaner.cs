@@ -184,6 +184,37 @@ public static partial class UncodedTitleCleaner
         return name.Trim(' ', '-', '_', '·');
     }
 
+    internal static bool TryExtractExistingAutoNumber(
+        string? rawStem,
+        string? configuredPrefix,
+        string? resolvedPrefix,
+        out string existingCode,
+        string? linkedActorPrefix = null,
+        int minDigits = 4)
+    {
+        existingCode = string.Empty;
+        string s = (rawStem ?? string.Empty).Trim();
+        if (s.Length == 0) return false;
+
+        int safeDigits = Math.Clamp(minDigits, 2, 8);
+        foreach (string? rawPrefix in new[] { linkedActorPrefix, resolvedPrefix, configuredPrefix, "短视频" }) {
+            string p = SanitizeFileNameChars(rawPrefix ?? string.Empty).Trim();
+            if (p.Length == 0) continue;
+            string boundary = string.Equals(p, linkedActorPrefix?.Trim(), StringComparison.Ordinal)
+                ? "(?:$|\\+)"
+                : @"(?:$|[\+\-_（(\s])";
+            Match m = Regex.Match(
+                s,
+                $@"^({Regex.Escape(p)}\d{{{safeDigits},}}){boundary}",
+                RegexOptions.IgnoreCase);
+            if (m.Success) {
+                existingCode = m.Groups[1].Value;
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static bool TryDetectGibberish(string stem, out string reason)
     {
         string s = stem.Trim();
@@ -613,7 +644,27 @@ public static partial class UncodedTitleCleaner
                 FolderCreator: folderCreator);
         }
 
-        // 2. Gibberish / short numeric sequence -> 4-digit auto-incrementing numbering
+        string? linkedActorPrefix = context.LinkedActors
+            .OrderByDescending(a => a.IsUserSource)
+            .Select(a => a.Name)
+            .FirstOrDefault();
+
+        // 2. Preserve existing auto-numbered stem before gibberish detection (idempotent rename)
+        if (TryExtractExistingAutoNumber(stem, settings.GibberishPrefix, folderCreator, out string existingAutoCode, linkedActorPrefix, settings.GibberishDigits)) {
+            rules.Add($"保留已有自动编号({existingAutoCode})");
+            return new(
+                existingAutoCode,
+                existingAutoCode,
+                string.Join("；", rules),
+                IsGibberish: false,
+                NeedsManualAttention: false,
+                null,
+                null,
+                null,
+                folderCreator);
+        }
+
+        // 2b. Gibberish / short numeric sequence -> 4-digit auto-incrementing numbering
         if (settings.EnableGibberishNumbering && TryDetectGibberish(stem, out string gibReason))
             return BuildGibberishResult(gibReason);
 

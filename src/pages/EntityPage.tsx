@@ -56,7 +56,8 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       : type === 'genres' ? 'genre'
         : type === 'studios' ? 'studio'
           : type === 'directors' ? 'director'
-            : null
+            : type === 'series' ? 'series'
+              : null
   const browseStateKey = entityBrowseStateKey(type)
   const savedBrowseState = useMemo(() => customTagMode ? {} : readEntityBrowseState(type), [customTagMode, type])
   const shouldRestoreScroll = useRef(Boolean(savedBrowseState.restoreScroll && (savedBrowseState.scrollY ?? 0) > 0))
@@ -433,7 +434,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       <MenuItem value="count">作品数量</MenuItem>
       <MenuItem value="name">名称排序</MenuItem>
     </TextField>
-    {favoriteEntityType && (
+    {favoriteEntityType && !actorMode && (
       <ToggleButton
         value="favorite-only"
         selected={favoriteOnly}
@@ -454,10 +455,51 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
         <span>仅看收藏</span>
       </ToggleButton>
     )}
-    {actorMode && <ToggleButtonGroup exclusive size="small" value={actorCategoryId} onChange={(_, next) => { if (next === null) return; setPage(1); setActorCategoryId(next as number) }} sx={{ flexWrap: 'nowrap', flex: '0 0 auto', gap: .6, '& .MuiToggleButtonGroup-grouped': { mx: 0, border: 1, borderColor: 'divider', borderRadius: 1.5, whiteSpace: 'nowrap', px: 1, height: { xs: 30, md: 36 } } }}>
-      <ToggleButton value={0}>全部</ToggleButton>
-      <ToggleButton value={-1}>自定义</ToggleButton>
-    </ToggleButtonGroup>}
+    {actorMode && (
+      <ToggleButtonGroup
+        exclusive
+        size="small"
+        value={favoriteOnly ? 'favorites' : actorCategoryId === -1 ? 'custom' : 'all'}
+        onChange={(_, next: 'all' | 'favorites' | 'custom' | null) => {
+          if (!next) return
+          setPage(1)
+          if (next === 'favorites') {
+            setFavoriteOnly(true)
+            setActorCategoryId(0)
+          } else if (next === 'custom') {
+            setFavoriteOnly(false)
+            setActorCategoryId(-1)
+          } else {
+            setFavoriteOnly(false)
+            setActorCategoryId(0)
+          }
+        }}
+        sx={{
+          flexWrap: 'nowrap',
+          flex: '0 0 auto',
+          gap: .6,
+          '& .MuiToggleButtonGroup-grouped': {
+            mx: 0,
+            border: 1,
+            borderColor: 'divider',
+            borderRadius: 1.5,
+            whiteSpace: 'nowrap',
+            px: 1.15,
+            height: { xs: 30, md: 36 },
+          },
+          '& .MuiToggleButton-root.Mui-selected': {
+            bgcolor: 'primary.main',
+            color: 'primary.contrastText',
+            borderColor: 'primary.main',
+            '&:hover': { bgcolor: 'primary.dark' },
+          },
+        }}
+      >
+        <ToggleButton value="all">全部</ToggleButton>
+        <ToggleButton value="favorites">收藏</ToggleButton>
+        <ToggleButton value="custom">自定义</ToggleButton>
+      </ToggleButtonGroup>
+    )}
   </Box>
 
   const stats = customTagMode ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
@@ -468,14 +510,14 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const icon = actorMode ? <GroupsRoundedIcon/> : <LocalOfferRoundedIcon/>
   const primaryActions: WorkspaceAction[] | undefined = actorMode
     ? [
-      { key: 'custom-actors', label: '自定义演员管理', icon: <SettingsSuggestRoundedIcon/>, variant: 'contained', onClick: () => navigate('/actors/custom') },
+      { key: 'custom-actors', label: '自定义演员管理', icon: <SettingsSuggestRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/actors/custom') },
       { key: 'clean-empty-actors', label: '清理空演员', icon: <CleaningServicesRoundedIcon/>, variant: 'outlined', onClick: openEmptyActorsDialog },
       { key: 'repair', label: '检查关系', icon: <HandymanRoundedIcon/>, variant: 'outlined', onClick: repairActors },
       { key: 'complete-profiles', label: profileCompleting ? '创建中' : '补全全部演员', icon: <GroupsRoundedIcon/>, variant: 'outlined', disabled: profileCompleting, onClick: completeActorProfiles },
     ]
     : customTagMode
       ? [
-        { key: 'create', label: '新建标签', icon: <AddRoundedIcon/>, variant: 'contained', onClick: startCreate },
+        { key: 'create', label: '新建标签', icon: <AddRoundedIcon/>, variant: 'outlined', onClick: startCreate },
         { key: 'suffix-backfill', label: suffixBackfilling ? '识别补全中…' : '按文件名后缀补全标签', icon: <LocalOfferRoundedIcon/>, variant: 'outlined', disabled: suffixBackfilling, onClick: () => setAutoTagPromptOpen(true) },
         { key: 'merge', label: '合并标签', icon: <GroupsRoundedIcon/>, variant: 'outlined', disabled: batchTagIds.length < 2, onClick: () => { setMergeTagIds(batchTagIds); setMergeCategoryId(tagCategories.find(category => !category.isSystem)?.id ?? ''); setMergeDialogOpen(true) } },
       ]

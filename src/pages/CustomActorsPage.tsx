@@ -532,7 +532,7 @@ export default function CustomActorsPage() {
       loading={loading}
       error={error}
       primaryActions={[
-        { key: 'create', label: '新建演员', icon: <AddRoundedIcon />, variant: 'contained', onClick: openCreate },
+        { key: 'create', label: '新建演员', icon: <AddRoundedIcon />, variant: 'outlined', onClick: openCreate },
         { key: 'recommend', label: '库内识别推荐', icon: <AutoAwesomeRoundedIcon />, variant: 'outlined', onClick: openRecommendations },
         { key: 'link-all', label: linkingAll ? '批量关联中…' : '一键补全关联', icon: <LinkRoundedIcon />, variant: 'outlined', disabled: linkingAll || actors.length === 0, onClick: () => void linkAllActorsMatched() },
         {

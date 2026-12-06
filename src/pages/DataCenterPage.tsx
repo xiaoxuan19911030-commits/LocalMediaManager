@@ -376,7 +376,7 @@ function ProblemsTab({ query, initialType, onClearQuery }: { query: string; init
     </Alert>}
     {error && <Alert severity="error">{error}</Alert>}
     {loading && !movieIssues ? <Box sx={{ minHeight: 240, display: 'grid', placeItems: 'center' }}><Stack spacing={1.25} sx={{ alignItems: 'center' }}><CircularProgress size={28}/><Typography color="text.secondary">正在扫描媒体库问题…</Typography></Stack></Box> :
-      !movieIssues && !error ? <Stack spacing={1} sx={{ alignItems: 'center' }}><EmptyState title="尚未完成问题扫描" description="请先扫描媒体库问题。"/><Button variant="contained" onClick={load}>扫描问题</Button></Stack> :
+      !movieIssues && !error ? <Stack spacing={1} sx={{ alignItems: 'center' }}><EmptyState title="尚未完成问题扫描" description="请先扫描媒体库问题。"/><Button variant="outlined" onClick={load}>扫描问题</Button></Stack> :
       status === 'normal' ? <EmptyState title="正常影片不在问题列表展示" description="当前页面聚焦异常诊断与修复；概览中可查看正常数量。"/> :
       problems.length ? <Stack spacing={1}>
         {visibleProblems.map((item, index) => {

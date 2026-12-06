@@ -4,7 +4,8 @@ using Microsoft.Data.Sqlite;
 namespace LocalMediaManager.Bridge;
 
 public sealed record SmartOrganizationCategoryDto(string Key, string Label, long Count);
-public sealed record SmartOrganizationIssueDto(string Category, string Severity, string Title, string Detail, long? MovieId, long? TaskId);
+public sealed record SmartOrganizationIssueDto(string Category, string Severity, string Title, string Detail, long? MovieId, long? TaskId,
+    string? MovieCode = null, string? MovieTitle = null, IReadOnlyList<string>? MissingFields = null, bool? HasSource = null);
 public sealed record SmartImageRepairBreakdownDto(long MissingPoster, long MissingFanart, long NoNumber, long WithNumber, long MissingLocalCover = 0);
 public sealed record SmartOrganizationReportDto(IReadOnlyList<SmartOrganizationCategoryDto> Categories, IReadOnlyList<SmartOrganizationIssueDto> Issues,
     SmartImageRepairBreakdownDto? ImageRepairBreakdown = null,
@@ -99,7 +100,7 @@ public static class SmartOrganizationReader
         var groups = new Dictionary<string, List<SmartOrganizationIssueDto>>(StringComparer.Ordinal);
         var ignoredMetadataIssues = new List<SmartOrganizationIssueDto>();
         var movieIndex = new Dictionary<(string Category, long MovieId), int>();
-        List<(long Id, string Code, bool HasSource, Dictionary<string, bool> DbFlags, bool IsStandard, bool IsLocalOrFolder)> movieRows;
+        List<(long Id, string Code, string Title, bool HasSource, Dictionary<string, bool> DbFlags, bool IsStandard, bool IsLocalOrFolder)> movieRows;
         List<(long MovieId, string ImageType, string FilePath, string SourceProvider)> imageRows;
         List<(long MovieId, string NfoPath)> nfoRows;
         IReadOnlyList<string> enabledFields;
@@ -171,9 +172,14 @@ public static class SmartOrganizationReader
         var enabledSet = new HashSet<string>(enabledFields, StringComparer.OrdinalIgnoreCase);
         long missingPoster = 0, missingFanart = 0, noNumber = 0, withNumber = 0, missingLocalCover = 0;
         var standardActiveIds = new HashSet<long>(movieRows.Count);
-        foreach ((long id, string code, bool hasSource, Dictionary<string, bool> dbFlags, bool isStandard, bool isLocalOrFolder) in movieRows) {
+        var movieInfoById = new Dictionary<long, (string Code, string Title)>(movieRows.Count);
+        foreach ((long id, string code, string title, bool hasSource, Dictionary<string, bool> dbFlags, bool isStandard, bool isLocalOrFolder) in movieRows) {
+            movieInfoById[id] = (code, title);
             bool posterOk = hasPoster.Contains(id);
             bool fanartOk = hasFanart.Contains(id);
+            string displayCode = string.IsNullOrWhiteSpace(code) ? "未识别番号" : code;
+            string? movieCodeValue = string.IsNullOrWhiteSpace(code) ? null : code;
+            string? movieTitleValue = string.IsNullOrWhiteSpace(title) ? null : title;
             if (isStandard) {
                 bool nfoOk = hasNfoPhysical.Contains(id);
                 var missing = new List<string>(enabledFields.Count);
@@ -188,23 +194,30 @@ public static class SmartOrganizationReader
                     };
                     if (!ok) missing.Add(MetadataHealthRules.LabelFor(key));
                 }
-                string displayCode = string.IsNullOrWhiteSpace(code) ? "未识别番号" : code;
                 if (ignoredMovieIds.Contains(id)) {
                     string missingDesc = missing.Count > 0 ? $"当前缺项：{string.Join("、", missing)}。" : "当前启用规则已完整。";
                     ignoredMetadataIssues.Add(new("metadata", "warning", "已忽略",
-                        $"番号：{displayCode}；{missingDesc}已手动忽略，不计入首页缺少信息。", id, null));
+                        $"番号：{displayCode}；{missingDesc}已手动忽略，不计入首页缺少信息。", id, null,
+                        movieCodeValue, movieTitleValue, missing.ToArray(), hasSource));
                 } else if (missing.Count > 0) {
                     string detail = $"番号：{displayCode}；缺少：{string.Join("、", missing)}。"
                         + (hasSource ? "已有同步或 NFO 记录。" : "尚无成功的同步或 NFO 导入记录。");
-                    Add(groups, movieIndex, new("metadata", "warning", hasSource ? "缺少核心资料" : "未同步", detail, id, null));
+                    Add(groups, movieIndex, new("metadata", "warning", hasSource ? "缺少核心资料" : "未同步", detail, id, null,
+                        movieCodeValue, movieTitleValue, missing.ToArray(), hasSource));
                 }
             }
             if (isLocalOrFolder) {
                 // 普通媒体库 / 文件夹媒体库没有番号和海报体系：只要有有效截图或封面图即视为正常。
                 if (!hasAnyLocalVisual.Contains(id)) {
                     missingLocalCover++;
+                    string localPrefix = movieCodeValue is not null
+                        ? $"番号：{movieCodeValue}；"
+                        : movieTitleValue is not null
+                            ? $"影片：{movieTitleValue}；"
+                            : string.Empty;
                     Add(groups, movieIndex, new("images", "warning", "缺少截图或封面",
-                        "普通/文件夹媒体库影片尚未生成截图或封面，可在影片详情生成截图或挑选封面。", id, null));
+                        $"{localPrefix}普通/文件夹媒体库影片尚未生成截图或封面，可在影片详情生成截图或挑选封面。", id, null,
+                        movieCodeValue, movieTitleValue, ["截图/封面"], hasSource));
                 }
                 continue;
             }
@@ -212,14 +225,24 @@ public static class SmartOrganizationReader
             if (!posterOk || !fanartOk) {
                 if (!posterOk) missingPoster++;
                 if (!fanartOk) missingFanart++;
-                string missing = !posterOk && !fanartOk ? "封面、背景图" : posterOk ? "背景图" : "封面";
+                var missingImgFields = new List<string>(2);
+                if (!posterOk) missingImgFields.Add("封面");
+                if (!fanartOk) missingImgFields.Add("背景图");
+                string missing = string.Join("、", missingImgFields);
+                string imgTitle = !posterOk && !fanartOk
+                    ? "缺少封面和背景图"
+                    : posterOk
+                        ? "缺少背景图"
+                        : "缺少封面";
                 bool hasNumber = !string.IsNullOrWhiteSpace(code);
                 if (hasNumber) withNumber++; else noNumber++;
+                string codePrefix = hasNumber ? $"番号：{code}；" : string.Empty;
                 string numberHint = !hasNumber
                     ? " 未保存番号，此图片修复入口会跳过；请先在影片详情核对番号，或上传图片。"
                     : string.Empty;
-                Add(groups, movieIndex, new("images", "warning", posterOk ? "缺少背景图" : "缺少封面",
-                    $"没有可访问的 {missing} 文件。{numberHint}", id, null));
+                Add(groups, movieIndex, new("images", "warning", imgTitle,
+                    $"{codePrefix}没有可访问的 {missing} 文件。{numberHint}", id, null,
+                    movieCodeValue, movieTitleValue, missingImgFields.ToArray(), hasSource));
             }
         }
         var reportedBrokenMovies = new HashSet<long>();
@@ -228,7 +251,13 @@ public static class SmartOrganizationReader
             bool hasUsable = exactType == "封面" ? hasExactPoster.Contains(movieId) : hasExactFanart.Contains(movieId);
             if (!hasUsable) {
                 reportedBrokenMovies.Add(movieId);
-                Add(groups, movieIndex, new("images", "warning", "图片文件丢失", "数据库已有封面或背景图记录，但对应图片文件不存在。", movieId, null));
+                movieInfoById.TryGetValue(movieId, out var info);
+                string? codeVal = string.IsNullOrWhiteSpace(info.Code) ? null : info.Code;
+                string? titleVal = string.IsNullOrWhiteSpace(info.Title) ? null : info.Title;
+                string prefix = codeVal is not null ? $"番号：{codeVal}；" : string.Empty;
+                Add(groups, movieIndex, new("images", "warning", "图片文件丢失",
+                    $"{prefix}数据库已有封面或背景图记录，但对应图片文件不存在。", movieId, null,
+                    codeVal, titleVal, ["图片文件丢失"], null));
             }
         }
 
@@ -243,7 +272,7 @@ public static class SmartOrganizationReader
         return new(categories, groups.Values.SelectMany(value => value).ToList(), imageRepairBreakdown, ignoredMetadataIssues);
     }
 
-    private static async Task<List<(long Id, string Code, bool HasSource, Dictionary<string, bool> DbFlags, bool IsStandard, bool IsLocalOrFolder)>> ReadMoviesForAnalysisAsync(
+    private static async Task<List<(long Id, string Code, string Title, bool HasSource, Dictionary<string, bool> DbFlags, bool IsStandard, bool IsLocalOrFolder)>> ReadMoviesForAnalysisAsync(
         SqliteConnection connection, bool hasNfo, bool hasDirectors, bool hasFolderColumn)
     {
         string active = MetadataHealthDefinition.ActiveMovie("m");
@@ -263,10 +292,10 @@ public static class SmartOrganizationReader
             ("duration", MetadataHealthDefinition.Duration("m")),
             ("userTags", MetadataHealthDefinition.UserTags("m")),
         ];
-        var rows = new List<(long, string, bool, Dictionary<string, bool>, bool, bool)>();
+        var rows = new List<(long, string, string, bool, Dictionary<string, bool>, bool, bool)>();
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
-            SELECT m.Id, COALESCE(TRIM(m.Code),''),
+            SELECT m.Id, COALESCE(TRIM(m.Code),''), COALESCE(NULLIF(TRIM(m.Title),''),''),
                    CASE WHEN {source} THEN 1 ELSE 0 END,
                    CASE WHEN {standard} THEN 1 ELSE 0 END,
                    CASE WHEN {localOrFolder} THEN 1 ELSE 0 END,
@@ -278,8 +307,8 @@ public static class SmartOrganizationReader
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync()) {
             var dbFlags = new Dictionary<string, bool>(predicates.Length, StringComparer.OrdinalIgnoreCase);
-            for (int i = 0; i < predicates.Length; i++) dbFlags[predicates[i].Key] = reader.GetInt64(i + 5) == 1;
-            rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2) == 1, dbFlags, reader.GetInt64(3) == 1, reader.GetInt64(4) == 1));
+            for (int i = 0; i < predicates.Length; i++) dbFlags[predicates[i].Key] = reader.GetInt64(i + 6) == 1;
+            rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3) == 1, dbFlags, reader.GetInt64(4) == 1, reader.GetInt64(5) == 1));
         }
         return rows;
     }
@@ -365,7 +394,10 @@ public static class SmartOrganizationReader
                 : fileName.Length > 0 ? fileName
                 : $"影片 #{id}";
             Add(groups, movieIndex, new("missing-media", "error", "媒体文件不存在",
-                $"{label} — 数据库中已无磁盘现存的主视频文件（已删除、移动或标记为 Missing）。", id, null));
+                $"{label} — 数据库中已无磁盘现存的主视频文件（已删除、移动或标记为 Missing）。", id, null,
+                code.Length > 0 ? code : null,
+                title.Length > 0 ? title : (fileName.Length > 0 ? fileName : null),
+                ["主视频缺失"], null));
         }
     }
 

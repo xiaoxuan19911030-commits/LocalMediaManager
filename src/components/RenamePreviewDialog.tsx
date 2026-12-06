@@ -101,6 +101,7 @@ export function RenamePreviewDialog({
   const [draftCodedTemplate, setDraftCodedTemplate] = useState('')
   const [draftUncodedTemplate, setDraftUncodedTemplate] = useState('')
   const [filterMode, setFilterMode] = useState<'all' | 'shortVideo' | 'shortened' | 'coded' | 'issue'>('all')
+  const [showUnchanged, setShowUnchanged] = useState(false)
   const [uncheckedIds, setUncheckedIds] = useState<Set<number>>(new Set())
   const [shortVideoCollapsed, setShortVideoCollapsed] = useState(false)
   const [shortenedCollapsed, setShortenedCollapsed] = useState(false)
@@ -138,6 +139,7 @@ export function RenamePreviewDialog({
       setSubmitting(false)
       setRulesOpen(false)
       setFilterMode('all')
+      setShowUnchanged(false)
       setUncheckedIds(new Set())
       setShortVideoCollapsed(false)
       setShortenedCollapsed(false)
@@ -200,8 +202,16 @@ export function RenamePreviewDialog({
     return { ...editedNames, [editingId]: editingDraft.trim() }
   }, [editedNames, editingId, editingDraft])
 
+  const isUnchangedRow = (item: OrganizerItem, namesMap = committedNames) => {
+    const serverDestName = pathBaseName(item.destinationPath)
+    const current = (namesMap[item.mediaFileId] ?? serverDestName).trim()
+    if (current !== serverDestName) return false
+    return Boolean(item.conflict?.includes('源路径与目标路径相同'))
+      || item.sourcePath.trim().toLowerCase() === item.destinationPath.trim().toLowerCase()
+  }
+
   const hasUnresolvedConflict = (item: OrganizerItem, namesMap = committedNames) => {
-    if (!item.conflict) return false
+    if (!item.conflict || isUnchangedRow(item, namesMap)) return false
     const current = (namesMap[item.mediaFileId] ?? pathBaseName(item.destinationPath)).trim()
     return current === pathBaseName(item.destinationPath)
   }
@@ -432,17 +442,18 @@ export function RenamePreviewDialog({
   const allItems = preview?.items ?? []
   const alreadyRenamedCount = preview?.alreadyRenamedCount ?? 0
   const allAlreadyRenamed = Boolean(preview) && allItems.length === 0 && alreadyRenamedCount > 0
+  const unchangedCount = allItems.filter((item) => isUnchangedRow(item)).length
   const unresolvedConflictCount = allItems.filter((item) => hasUnresolvedConflict(item)).length
-  const effectiveValidCount = Math.max(0, allItems.length - unresolvedConflictCount)
-  const selectedValidCount = allItems.filter((item) => !hasUnresolvedConflict(item) && !uncheckedIds.has(item.mediaFileId)).length
+  const effectiveValidCount = allItems.filter((item) => !hasUnresolvedConflict(item) && !isUnchangedRow(item)).length
+  const selectedValidCount = allItems.filter((item) => !hasUnresolvedConflict(item) && !isUnchangedRow(item) && !uncheckedIds.has(item.mediaFileId)).length
   const excludedValidCount = Math.max(0, effectiveValidCount - selectedValidCount)
-  const issueCount = allItems.filter((item) => hasUnresolvedConflict(item) || item.needsManualAttention).length
+  const issueCount = allItems.filter((item) => hasUnresolvedConflict(item) || (item.needsManualAttention && !isUnchangedRow(item))).length
   const dirtyCount = allItems.filter((item) => (committedNames[item.mediaFileId] ?? pathBaseName(item.destinationPath)).trim() !== pathBaseName(item.destinationPath)).length
 
-  const isItemChecked = (item: OrganizerItem) => !hasUnresolvedConflict(item) && !uncheckedIds.has(item.mediaFileId)
+  const isItemChecked = (item: OrganizerItem) => !hasUnresolvedConflict(item) && !isUnchangedRow(item) && !uncheckedIds.has(item.mediaFileId)
 
   const toggleItemChecked = (item: OrganizerItem) => {
-    if (working || hasUnresolvedConflict(item)) return
+    if (working || hasUnresolvedConflict(item) || isUnchangedRow(item)) return
     setUncheckedIds((prev) => {
       const next = new Set(prev)
       if (next.has(item.mediaFileId)) next.delete(item.mediaFileId)
@@ -453,7 +464,7 @@ export function RenamePreviewDialog({
 
   const toggleManyChecked = (items: OrganizerItem[]) => {
     if (working) return
-    const selectable = items.filter((item) => !hasUnresolvedConflict(item))
+    const selectable = items.filter((item) => !hasUnresolvedConflict(item) && !isUnchangedRow(item))
     if (selectable.length === 0) return
     const allChecked = selectable.every((item) => !uncheckedIds.has(item.mediaFileId))
     setUncheckedIds((prev) => {
@@ -467,9 +478,14 @@ export function RenamePreviewDialog({
   }
 
   const gibberishPrefix = renameSettings?.gibberishPrefix || '短视频'
+  const actionableItems = useMemo(
+    () => (showUnchanged ? allItems : allItems.filter((item) => !isUnchangedRow(item))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allItems, showUnchanged, committedNames],
+  )
   const allGrouped = useMemo(
-    () => groupOrganizerPreviewItems(allItems, gibberishPrefix),
-    [allItems, gibberishPrefix],
+    () => groupOrganizerPreviewItems(actionableItems, gibberishPrefix),
+    [actionableItems, gibberishPrefix],
   )
   const effectiveFilterMode = (
     (filterMode === 'shortVideo' && allGrouped.shortVideo.length === 0)
@@ -485,14 +501,14 @@ export function RenamePreviewDialog({
       : effectiveFilterMode === 'coded'
         ? allGrouped.coded
         : effectiveFilterMode === 'issue'
-          ? allItems.filter((item) => hasUnresolvedConflict(item) || item.needsManualAttention)
-          : allItems
+          ? allItems.filter((item) => hasUnresolvedConflict(item) || (item.needsManualAttention && !isUnchangedRow(item)))
+          : actionableItems
 
   const visibleGrouped = useMemo(
     () => groupOrganizerPreviewItems(visibleItems, gibberishPrefix),
     [visibleItems, gibberishPrefix],
   )
-  const visibleSelectableItems = visibleItems.filter((item) => !hasUnresolvedConflict(item))
+  const visibleSelectableItems = visibleItems.filter((item) => !hasUnresolvedConflict(item) && !isUnchangedRow(item))
   const visibleCheckedCount = visibleSelectableItems.filter((item) => !uncheckedIds.has(item.mediaFileId)).length
   const visibleAllChecked = visibleSelectableItems.length > 0 && visibleCheckedCount === visibleSelectableItems.length
   const visibleSomeChecked = visibleCheckedCount > 0 && visibleCheckedCount < visibleSelectableItems.length
@@ -524,7 +540,7 @@ export function RenamePreviewDialog({
   ) => {
     if (items.length === 0) return null
     const conflictCount = items.filter((item) => hasUnresolvedConflict(item)).length
-    const selectableItems = items.filter((item) => !hasUnresolvedConflict(item))
+    const selectableItems = items.filter((item) => !hasUnresolvedConflict(item) && !isUnchangedRow(item))
     const checkedCount = selectableItems.filter((item) => !uncheckedIds.has(item.mediaFileId)).length
     const bucketAllChecked = selectableItems.length > 0 && checkedCount === selectableItems.length
     const bucketSomeChecked = checkedCount > 0 && checkedCount < selectableItems.length
@@ -621,7 +637,8 @@ export function RenamePreviewDialog({
     const currentValue = (editedNames[item.mediaFileId] ?? serverDestName)
     const isModified = currentValue !== initialValue
     const itemDirty = currentValue.trim() !== serverDestName
-    const hasConflict = Boolean(item.conflict && !itemDirty)
+    const unchanged = isUnchangedRow(item)
+    const hasConflict = Boolean(item.conflict && !itemDirty && !unchanged)
     const isEditing = editingId === item.mediaFileId
     const checked = isItemChecked(item)
     const recoveredOriginalTitle = Boolean(item.reason?.includes('已从原始文件名恢复标题'))
@@ -639,7 +656,7 @@ export function RenamePreviewDialog({
           pl: 1,
           pr: 2,
           py: 1,
-          opacity: !hasConflict && !checked ? 0.58 : 1,
+          opacity: unchanged ? 0.65 : !hasConflict && !checked ? 0.58 : 1,
           bgcolor: hasConflict
             ? alpha(theme.palette.error.main, 0.06)
             : isModified
@@ -648,12 +665,12 @@ export function RenamePreviewDialog({
           '&:hover .lmm-rename-edit-btn': { opacity: 1 },
         }}
       >
-        <Tooltip title={hasConflict ? '存在冲突，需先微调文件名或自动跳过' : checked ? '取消勾选则不重命名此文件' : '勾选此文件加入重命名'}>
+        <Tooltip title={unchanged ? '源路径与目标路径一致，无需修改' : hasConflict ? '存在冲突，需先微调文件名或自动跳过' : checked ? '取消勾选则不重命名此文件' : '勾选此文件加入重命名'}>
           <span>
             <Checkbox
               size="small"
               checked={checked}
-              disabled={working || hasConflict}
+              disabled={working || hasConflict || unchanged}
               onChange={() => toggleItemChecked(item)}
               slotProps={{ input: { 'aria-label': `选择重命名 ${pathBaseName(item.sourcePath)}` } }}
               sx={{ p: 0.5, mt: -0.15 }}
@@ -669,14 +686,15 @@ export function RenamePreviewDialog({
               </Typography>
             </Tooltip>
             <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+              {unchanged && <Box component="span" sx={softBadgeSx('default')}>无需修改</Box>}
               {hasConflict && <Box component="span" sx={softBadgeSx('error')}>冲突</Box>}
-              {!hasConflict && !checked && <Box component="span" sx={softBadgeSx('default')}>不重命名</Box>}
+              {!hasConflict && !unchanged && !checked && <Box component="span" sx={softBadgeSx('default')}>不重命名</Box>}
               {recoveredOriginalTitle && (
                 <Tooltip title={item.reason ?? ''}>
                   <Box component="span" sx={softBadgeSx('info')}>恢复原名</Box>
                 </Tooltip>
               )}
-              {item.needsManualAttention && !isModified && <Box component="span" sx={softBadgeSx('warning')}>建议微调</Box>}
+              {item.needsManualAttention && !isModified && !unchanged && <Box component="span" sx={softBadgeSx('warning')}>建议微调</Box>}
               {item.detectedActorName && <Box component="span" sx={softBadgeSx('success')}>识别演员：{item.detectedActorName}</Box>}
               {isModified && <Box component="span" sx={softBadgeSx('primary')}>{itemDirty ? '已修改（待校验）' : '已手动定制'}</Box>}
             </Stack>
@@ -783,6 +801,12 @@ export function RenamePreviewDialog({
             </Typography>
           )}
 
+          {unchanged && (
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.3 }}>
+              源路径与目标路径一致，无需修改；如需改名可点击右侧铅笔图标。
+            </Typography>
+          )}
+
           {hasConflict && (
             <Box sx={{ mt: 0.4 }}>
               <Typography variant="caption" color="error.main" sx={{ display: 'block', fontWeight: 500 }}>
@@ -841,6 +865,11 @@ export function RenamePreviewDialog({
                 {!allAlreadyRenamed && alreadyRenamedCount > 0 && (
                   <Box component="span" sx={{ ...softBadgeSx('primary'), borderRadius: 999, px: 1.25 }}>
                     已跳过 {alreadyRenamedCount} 项已重命名
+                  </Box>
+                )}
+                {!allAlreadyRenamed && unchangedCount > 0 && (
+                  <Box component="span" sx={{ ...softBadgeSx('default'), borderRadius: 999, px: 1.25 }}>
+                    无需修改 {unchangedCount} 项
                   </Box>
                 )}
               </>
@@ -1021,8 +1050,19 @@ export function RenamePreviewDialog({
                           bgcolor: effectiveFilterMode === 'all' ? alpha(theme.palette.primary.main, 0.12) : 'transparent',
                         }}
                       >
-                        全部 ({allItems.length})
+                        全部 ({actionableItems.length})
                       </Button>
+                      {unchangedCount > 0 && (
+                        <Chip
+                          size="small"
+                          clickable
+                          variant={showUnchanged ? 'filled' : 'outlined'}
+                          color="default"
+                          label={showUnchanged ? `隐藏无需修改 (${unchangedCount})` : `显示无需修改 (${unchangedCount})`}
+                          onClick={() => setShowUnchanged((prev) => !prev)}
+                          sx={{ height: 24, fontSize: 11.5 }}
+                        />
+                      )}
                       {allGrouped.shortVideo.length > 0 && (
                         <Button
                           size="small"
@@ -1117,6 +1157,14 @@ export function RenamePreviewDialog({
                   )}
                 </Box>
               </>
+            )}
+
+            {!showUnchanged && effectiveValidCount === 0 && unresolvedConflictCount === 0 && unchangedCount > 0 && (
+              <Box sx={{ px: 2, py: 2.5 }}>
+                <Alert severity="info">
+                  当前 {unchangedCount} 项文件的源路径与目标路径完全一致（无需修改），已默认隐藏。可点击上方「显示无需修改 ({unchangedCount})」查看或微调名称。
+                </Alert>
+              </Box>
             )}
 
             {renderBucketSection(

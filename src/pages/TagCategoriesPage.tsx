@@ -35,7 +35,8 @@ const favTypeForCategory = (key?: CategoryKey): FavoriteEntityType | null =>
   key === 'genres' ? 'genre'
     : key === 'studios' ? 'studio'
       : key === 'directors' ? 'director'
-        : null
+        : key === 'series' ? 'series'
+          : null
 
 interface CategoryMeta {
   label: string
@@ -78,7 +79,7 @@ export default function TagCategoriesPage() {
   const [category, setCategory] = useState<CategoryKey>(saved.category ?? 'all')
   const [sort, setSort] = useState<SortKey>(saved.sort ?? 'count')
   const [libraryId, setLibraryId] = useState(saved.libraryId ?? 0)
-  const [favoriteOnly, setFavoriteOnly] = useState(Boolean(saved.favoriteOnly && saved.category !== 'tags' && saved.category !== 'series'))
+  const [favoriteOnly, setFavoriteOnly] = useState(Boolean(saved.favoriteOnly && saved.category !== 'tags'))
   const [input, setInput] = useState(saved.input ?? '')
   const [query, setQuery] = useState(saved.query ?? '')
   const [page, setPage] = useState(saved.page ?? 1)
@@ -101,7 +102,7 @@ export default function TagCategoriesPage() {
     setError('')
     setLoading(true)
     if (category === 'all') {
-      const types = favoriteOnly ? 'directors,genres,studios' : 'directors,genres,series,studios,custom-tags'
+      const types = favoriteOnly ? 'directors,genres,series,studios' : 'directors,genres,series,studios,custom-tags'
       bridge.entitiesAll(query, sort, pageSize, (page - 1) * pageSize, libraryId || undefined, types, favoriteOnly)
         .then((result) => {
           if (seq !== loadSeq.current) return
@@ -142,7 +143,7 @@ export default function TagCategoriesPage() {
   const selectCategory = (next: CategoryKey) => {
     setCategory(next)
     setPage(1)
-    if (next === 'tags' || next === 'series') {
+    if (next === 'tags') {
       if (favoriteOnly) setFavoriteOnly(false)
       if (sort === 'favorite') setSort('count')
     }
@@ -198,25 +199,17 @@ export default function TagCategoriesPage() {
       <MenuItem value="name-desc">名称降序</MenuItem>
     </TextField>
     {supportsFavorites && (
-      <ToggleButton
-        value="favorite-only"
-        selected={favoriteOnly}
+      <TextField
+        select
         size="small"
-        onChange={() => { setPage(1); setFavoriteOnly(value => !value) }}
-        sx={{
-          height: 40,
-          px: 1.15,
-          borderRadius: 1.5,
-          whiteSpace: 'nowrap',
-          gap: 0.5,
-          flex: '0 0 auto',
-          borderColor: favoriteOnly ? 'warning.main' : 'divider',
-          color: favoriteOnly ? 'warning.main' : 'text.primary',
-        }}
+        label="收藏"
+        value={favoriteOnly ? 'favorite' : 'all'}
+        onChange={(event) => { setPage(1); setFavoriteOnly(event.target.value === 'favorite') }}
+        sx={{ width: 112, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}
       >
-        {favoriteOnly ? <StarRoundedIcon sx={{ fontSize: 17 }}/> : <StarBorderRoundedIcon sx={{ fontSize: 17 }}/>}
-        <span>仅看收藏</span>
-      </ToggleButton>
+        <MenuItem value="all">全部</MenuItem>
+        <MenuItem value="favorite">已收藏</MenuItem>
+      </TextField>
     )}
     <ToggleButtonGroup exclusive size="small" value={category} onChange={(_, next) => next && selectCategory(next as CategoryKey)} sx={{ flexWrap: 'nowrap', flex: '0 0 auto', gap: .75, '& .MuiToggleButtonGroup-grouped': { mx: 0, border: 1, borderColor: 'divider', borderRadius: 1.5, whiteSpace: 'nowrap', px: 1, height: 36 } }}>
       {(Object.keys(categories) as CategoryKey[]).map((key) => <ToggleButton key={key} value={key}>{categories[key].label}</ToggleButton>)}
@@ -258,7 +251,7 @@ export default function TagCategoriesPage() {
           >
             {(Object.keys(categories) as CategoryKey[]).map((key) => <ToggleButton key={key} value={key}>{categories[key].label}</ToggleButton>)}
           </ToggleButtonGroup>
-          <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 0.75, pt: 0.45 }}>
+          <Box sx={{ display: 'grid', gridTemplateColumns: supportsFavorites ? 'repeat(3, minmax(0, 1fr))' : 'repeat(2, minmax(0, 1fr))', gap: 0.75, pt: 0.45 }}>
             <TextField select size="small" label="媒体库" value={libraryId} onChange={(event) => { setPage(1); setLibraryId(Number(event.target.value)) }} sx={{ minWidth: 0, '& .MuiInputBase-root': { height: 32 } }}>
               <MenuItem value={0}>全部媒体库</MenuItem>
               {libraries.map((library) => <MenuItem key={library.id} value={library.id}>{library.name}</MenuItem>)}
@@ -270,28 +263,20 @@ export default function TagCategoriesPage() {
               <MenuItem value="name">名称升序</MenuItem>
               <MenuItem value="name-desc">名称降序</MenuItem>
             </TextField>
+            {supportsFavorites && (
+              <TextField
+                select
+                size="small"
+                label="收藏"
+                value={favoriteOnly ? 'favorite' : 'all'}
+                onChange={(event) => { setPage(1); setFavoriteOnly(event.target.value === 'favorite') }}
+                sx={{ minWidth: 0, '& .MuiInputBase-root': { height: 32 } }}
+              >
+                <MenuItem value="all">全部</MenuItem>
+                <MenuItem value="favorite">已收藏</MenuItem>
+              </TextField>
+            )}
           </Box>
-          {supportsFavorites && (
-            <ToggleButton
-              value="favorite-only"
-              selected={favoriteOnly}
-              size="small"
-              onChange={() => { setPage(1); setFavoriteOnly(value => !value) }}
-              sx={{
-                alignSelf: 'flex-start',
-                height: 30,
-                px: 1.15,
-                borderRadius: 1.5,
-                gap: 0.5,
-                fontSize: '0.75rem',
-                borderColor: favoriteOnly ? 'warning.main' : 'divider',
-                color: favoriteOnly ? 'warning.main' : 'text.primary',
-              }}
-            >
-              {favoriteOnly ? <StarRoundedIcon sx={{ fontSize: 15 }}/> : <StarBorderRoundedIcon sx={{ fontSize: 15 }}/>}
-              <span>仅看收藏</span>
-            </ToggleButton>
-          )}
         </Stack>
       </Paper>
       <Menu anchorEl={mobileMoreAnchor} open={Boolean(mobileMoreAnchor)} onClose={() => setMobileMoreAnchor(null)}>
@@ -338,7 +323,7 @@ export default function TagCategoriesPage() {
               )}
             </Card>
           })}
-        </Box> : <EmptyState title={favoriteOnly ? '暂无收藏内容' : '没有匹配内容'} description={favoriteOnly ? '可在影片详情页或本页点亮星标收藏标签、厂商或导演。' : '当前范围下没有可展示的分类项。'}/>
+        </Box> : <EmptyState title={favoriteOnly ? '暂无收藏内容' : '没有匹配内容'} description={favoriteOnly ? '可在影片详情页或本页点亮星标收藏标签、厂商、导演或系列。' : '当前范围下没有可展示的分类项。'}/>
       )}
       {total > pageSize && <FloatingPagination page={page} totalPages={totalPages} loading={loading} onPageChange={(value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
       <Menu

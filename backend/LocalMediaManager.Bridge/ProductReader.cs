@@ -124,7 +124,7 @@ public sealed record NeighborsDto(long? PreviousId, long? NextId);
 public sealed record DuplicateMovieDto(long MovieId, string Code, string Title, string FilePath, string? FileHash, string ImportedAt,
     string Recommendation, IReadOnlyList<string> RecommendationReasons, string FileName, long FileSize, int ResolutionWidth,
     int ResolutionHeight, bool Favorite, double UserRating, bool UserRatingSet, string LibraryName, string SourceType, int MetadataScore,
-    bool RenamedByLmm = false, string? Edition = null);
+    bool RenamedByLmm = false, string? Edition = null, long? MediaFileId = null, double DurationSeconds = 0);
 public sealed record DuplicateGroupDto(string Rule, string Key, long Count, IReadOnlyList<DuplicateMovieDto> Items);
 public sealed record DuplicateResultsDto(long TotalGroups, long TotalMovies, long CodeGroups, long PathGroups, long HashGroups, IReadOnlyList<DuplicateGroupDto> Groups);
 public sealed record MultiFileDuplicateFileDto(
@@ -148,7 +148,10 @@ public sealed record MultiFileDuplicateFileDto(
     string CreatedAt,
     bool RecommendedKeep,
     bool AutoSelectForDelete,
-    IReadOnlyList<string> KeepReasons);
+    IReadOnlyList<string> KeepReasons,
+    int? ClusterId = null,
+    bool IsDistinctClip = false,
+    string? ClusterNote = null);
 public sealed record MultiFileDuplicateGroupDto(
     long MovieId,
     string Code,
@@ -1546,6 +1549,7 @@ public static class ProductReader
         "genre" or "genres" => "genre",
         "studio" or "studios" => "studio",
         "director" or "directors" => "director",
+        "series" => "series",
         _ => null,
     };
 
@@ -3013,9 +3017,87 @@ public static class ProductReader
             long maxSize = parsedFiles.Max(p => p.Row.FileSize);
             int maxTier = parsedFiles.Max(p => p.EditionTier);
 
+            // Cluster files within each edition so 3+ file groups only auto-check actual duplicate siblings,
+            // leaving standalone short clips / distinct parts (e.g. part3 06:59 alongside two 39:51 dupes) unchecked.
+            int fileCount = parsedFiles.Count;
+            int[] ufParent = new int[fileCount];
+            for (int i = 0; i < fileCount; i++) ufParent[i] = i;
+            int FindClusterRoot(int x) {
+                while (ufParent[x] != x) {
+                    ufParent[x] = ufParent[ufParent[x]];
+                    x = ufParent[x];
+                }
+                return x;
+            }
+            void UnionCluster(int a, int b) {
+                int ra = FindClusterRoot(a);
+                int rb = FindClusterRoot(b);
+                if (ra != rb) ufParent[rb] = ra;
+            }
+
+            if (movieBucket == "same_edition_dup") {
+                for (int i = 0; i < fileCount; i++) {
+                    for (int j = i + 1; j < fileCount; j++) {
+                        var a = parsedFiles[i];
+                        var b = parsedFiles[j];
+                        if (!string.Equals(a.EditionKey, b.EditionKey, StringComparison.Ordinal)) continue;
+                        if (AreMultiFilesLikelySameCluster(a, b))
+                            UnionCluster(i, j);
+                    }
+                }
+            }
+
+            var rootMembers = new Dictionary<int, List<int>>();
+            for (int i = 0; i < fileCount; i++) {
+                int root = FindClusterRoot(i);
+                if (!rootMembers.TryGetValue(root, out var members))
+                    rootMembers[root] = members = [];
+                members.Add(i);
+            }
+
+            // Order cluster IDs stably (keeper's cluster = 1, then largest/best clusters).
+            var orderedRoots = rootMembers.Keys
+                .OrderByDescending(r => rootMembers[r].Any(idx => parsedFiles[idx].Row.MediaFileId == keepFileId))
+                .ThenByDescending(r => rootMembers[r].Count)
+                .ThenBy(r => rootMembers[r][0])
+                .ToList();
+            var rootToClusterId = new Dictionary<int, int>(orderedRoots.Count);
+            var clusterKeepFileIds = new Dictionary<int, long>(orderedRoots.Count);
+            for (int cid = 0; cid < orderedRoots.Count; cid++) {
+                int r = orderedRoots[cid];
+                int clusterId = cid + 1;
+                rootToClusterId[r] = clusterId;
+                List<int> memberIndices = rootMembers[r];
+                long cKeepId = memberIndices.Any(idx => parsedFiles[idx].Row.MediaFileId == keepFileId)
+                    ? keepFileId
+                    : normalizedStrategy == "earliest"
+                        ? memberIndices
+                            .OrderByDescending(idx => parsedFiles[idx].Row.IsPrimary)
+                            .ThenBy(idx => string.IsNullOrEmpty(parsedFiles[idx].Row.CreatedAt) ? "9999" : parsedFiles[idx].Row.CreatedAt, StringComparer.Ordinal)
+                            .ThenBy(idx => parsedFiles[idx].Row.MediaFileId)
+                            .Select(idx => parsedFiles[idx].Row.MediaFileId)
+                            .First()
+                        : memberIndices
+                            .OrderByDescending(idx => (long)parsedFiles[idx].Row.Width * parsedFiles[idx].Row.Height)
+                            .ThenByDescending(idx => parsedFiles[idx].Row.FileSize)
+                            .ThenByDescending(idx => parsedFiles[idx].HasSubtitle)
+                            .ThenByDescending(idx => parsedFiles[idx].Row.IsPrimary)
+                            .ThenBy(idx => string.IsNullOrEmpty(parsedFiles[idx].Row.CreatedAt) ? "9999" : parsedFiles[idx].Row.CreatedAt, StringComparer.Ordinal)
+                            .ThenBy(idx => parsedFiles[idx].Row.MediaFileId)
+                            .Select(idx => parsedFiles[idx].Row.MediaFileId)
+                            .First();
+                clusterKeepFileIds[r] = cKeepId;
+            }
+
+            bool hasAnyMultiMemberCluster = rootMembers.Values.Any(m => m.Count >= 2);
             var fileDtos = new List<MultiFileDuplicateFileDto>(parsedFiles.Count);
-            foreach (var p in parsedFiles) {
-                bool isKeep = p.Row.MediaFileId == keepFileId;
+            for (int i = 0; i < fileCount; i++) {
+                var p = parsedFiles[i];
+                int root = FindClusterRoot(i);
+                int clusterId = rootToClusterId[root];
+                int clusterSize = rootMembers[root].Count;
+                long clusterKeepId = clusterKeepFileIds[root];
+                bool isKeep = p.Row.MediaFileId == keepFileId || (clusterSize >= 2 && p.Row.MediaFileId == clusterKeepId);
                 var reasons = new List<string>(3);
                 if (isKeep) {
                     if (movieBucket == "cross_edition" && p.EditionTier == maxTier && p.EditionTier >= 2)
@@ -3027,7 +3109,19 @@ public static class ProductReader
                     if (reasons.Count == 0) reasons.Add("先入库");
                 }
                 bool fileHasSuspect = hasSuspectPart && p.HasExplicitPartMarker;
-                bool autoDelete = !isKeep && movieBucket == "same_edition_dup" && !p.Row.IsReadOnlyLibrary;
+                bool isDistinctClip = movieBucket == "same_edition_dup" && clusterSize == 1;
+                bool autoDelete = movieBucket == "same_edition_dup"
+                    && !p.Row.IsReadOnlyLibrary
+                    && (clusterSize >= 2
+                        ? p.Row.MediaFileId != clusterKeepId
+                        : false);
+                string? clusterNote = movieBucket == "same_edition_dup"
+                    ? clusterSize >= 2
+                        ? (p.Row.MediaFileId == clusterKeepId ? $"簇 #{clusterId} 建议保留" : $"簇 #{clusterId} 同片重复副本")
+                        : (hasAnyMultiMemberCluster
+                            ? (p.HasExplicitPartMarker ? "独立分集 / 短片段（未勾选）" : "独立时长片段（未勾选，建议视觉复核）")
+                            : "时长差异较大，请人工或视觉复核")
+                    : null;
                 fileDtos.Add(new(
                     MediaFileId: p.Row.MediaFileId,
                     LibraryId: p.Row.LibraryId,
@@ -3049,7 +3143,10 @@ public static class ProductReader
                     CreatedAt: p.Row.CreatedAt,
                     RecommendedKeep: isKeep,
                     AutoSelectForDelete: autoDelete,
-                    KeepReasons: reasons));
+                    KeepReasons: reasons,
+                    ClusterId: clusterId,
+                    IsDistinctClip: isDistinctClip,
+                    ClusterNote: clusterNote));
             }
 
             allGroups.Add(new(
@@ -3089,8 +3186,8 @@ public static class ProductReader
             .Take(limit)
             .ToList();
 
-        long extraFiles = resultGroups.Sum(g => Math.Max(0, g.Files.Count - 1));
-        long reclaimBytes = resultGroups.Sum(g => g.Files.Where(f => !f.RecommendedKeep).Sum(f => f.FileSize));
+        long extraFiles = resultGroups.Sum(g => Math.Max(0, g.Files.Count(f => f.AutoSelectForDelete)));
+        long reclaimBytes = resultGroups.Sum(g => g.Files.Where(f => f.AutoSelectForDelete).Sum(f => f.FileSize));
 
         return new(
             TotalGroups: allGroups.Count,
@@ -3101,6 +3198,47 @@ public static class ProductReader
             TotalExtraFiles: extraFiles,
             EstimatedReclaimBytes: reclaimBytes,
             Groups: resultGroups);
+    }
+
+    private static bool AreMultiFilesLikelySameCluster(
+        (MultiFileRawRow Row, string EditionLabel, string EditionKey, int EditionTier, bool HasSubtitle, int? ExplicitPartNumber, bool HasExplicitPartMarker) a,
+        (MultiFileRawRow Row, string EditionLabel, string EditionKey, int EditionTier, bool HasSubtitle, int? ExplicitPartNumber, bool HasExplicitPartMarker) b)
+    {
+        double da = a.Row.DurationSeconds;
+        double db = b.Row.DurationSeconds;
+        bool bothPositive = da > 0 && db > 0;
+        double diff = Math.Abs(da - db);
+        double maxDur = Math.Max(da, db);
+        bool veryCloseFullLength = bothPositive && da >= 600 && db >= 600 && (diff <= 15 || diff / maxDur <= 0.02);
+
+        if (a.ExplicitPartNumber.HasValue && b.ExplicitPartNumber.HasValue) {
+            if (a.ExplicitPartNumber.Value == b.ExplicitPartNumber.Value)
+                return true;
+            return veryCloseFullLength;
+        }
+
+        if (a.HasExplicitPartMarker != b.HasExplicitPartMarker) {
+            return veryCloseFullLength;
+        }
+
+        // Neither has explicit part markers (or both lack part numbers).
+        if (bothPositive) {
+            return diff <= 15 || diff / maxDur <= 0.05;
+        }
+
+        string stemA = NormalizeCopyStem(Path.GetFileNameWithoutExtension(a.Row.FileName));
+        string stemB = NormalizeCopyStem(Path.GetFileNameWithoutExtension(b.Row.FileName));
+        return string.Equals(stemA, stemB, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string NormalizeCopyStem(string stem)
+    {
+        string trimmed = stem.Trim();
+        return System.Text.RegularExpressions.Regex.Replace(
+            trimmed,
+            @"(?:[\s_-]*\(\d+\)|[\s_-]*-\s*\d+|[\s_-]*(?:copy|副本|720p|1080p|4k|2160p))+$",
+            string.Empty,
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase).Trim();
     }
 
     private static string? ReadImageRootSetting(SqliteConnection connection)
@@ -3169,7 +3307,9 @@ public static class ProductReader
                        {renamedExpression} AS RenamedByLmm,
                        {editionExpression} AS Edition,
                        COALESCE(m.IsScraped,0) AS IsScraped,
-                       COALESCE((SELECT COUNT(*) FROM MovieTags mt WHERE mt.MovieId=m.Id),0) AS TagCount
+                       COALESCE((SELECT COUNT(*) FROM MovieTags mt WHERE mt.MovieId=m.Id),0) AS TagCount,
+                       COALESCE(f.Id,0) AS MediaFileId,
+                       COALESCE(NULLIF(f.DurationSeconds,0), m.DurationSeconds, 0) AS DurationSeconds
                   FROM Movies m
                   LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.MediaType='Video' AND f.ExistsState<>'Missing' AND (f.IsPrimary=1 OR $rule<>'code')
                   LEFT JOIN Libraries l ON l.Id=f.LibraryId
@@ -3194,6 +3334,8 @@ public static class ProductReader
                 string code = reader.GetString(2);
                 bool isScraped = reader.GetInt64(21) == 1;
                 int tagCount = reader.GetInt32(22);
+                long mediaFileId = reader.GetInt64(23);
+                double durationSeconds = Convert.ToDouble(reader.GetValue(24), CultureInfo.InvariantCulture);
                 string rawEdition = reader.GetString(20).Trim();
                 string? edition = !string.IsNullOrWhiteSpace(rawEdition)
                     ? rawEdition
@@ -3204,7 +3346,8 @@ public static class ProductReader
                         code).EditionLabel;
                 var dto = new DuplicateMovieDto(id, code, reader.GetString(3), filePath, Text(reader, 5), reader.GetString(6),
                     "待选择", Array.Empty<string>(), fileName, reader.GetInt64(9), width, height, reader.GetInt64(7) == 1,
-                    reader.GetDouble(8), reader.GetInt64(15) == 1, reader.GetString(16), reader.GetString(17), metadataScore, renamedByLmm, edition);
+                    reader.GetDouble(8), reader.GetInt64(15) == 1, reader.GetString(16), reader.GetString(17), metadataScore, renamedByLmm, edition,
+                    mediaFileId > 0 ? mediaFileId : null, durationSeconds);
                 if (!itemsByKey.TryGetValue(groupKey, out var list)) itemsByKey[groupKey] = list = [];
                 list.Add(new DuplicateRawCandidate(dto, reader.GetInt64(7), reader.GetDouble(8), reader.GetInt64(9), reader.GetInt64(10), reader.GetString(11), width * height, metadataScore, renamedByLmm, tagCount));
             }
@@ -3313,13 +3456,14 @@ public static class ProductReader
         string genreFav = hasEntityFavorites ? "EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType='genre' AND f.EntityId=e.Id)" : "0";
         string studioFav = hasEntityFavorites ? "EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType='studio' AND f.EntityId=e.Id)" : "0";
         string directorFav = hasEntityFavorites ? "EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType='director' AND f.EntityId=e.Id)" : "0";
+        string seriesFav = hasEntityFavorites ? "EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType='series' AND f.EntityId=e.Id)" : "0";
         await using (var relCmd = connection.CreateCommand()) {
             var unionParts = new List<string>(6) {
                 $"SELECT 'A' AS Kind, e.Id, e.Name, {actorFav} AS IsFavorite FROM Actors e JOIN MovieActors r ON r.ActorId=e.Id WHERE r.MovieId=$id",
                 "SELECT 'T' AS Kind, e.Id, e.Name, 0 AS IsFavorite FROM Tags e JOIN MovieTags r ON r.TagId=e.Id WHERE r.MovieId=$id",
                 $"SELECT 'G' AS Kind, e.Id, e.Name, {genreFav} AS IsFavorite FROM Genres e JOIN MovieGenres r ON r.GenreId=e.Id WHERE r.MovieId=$id",
                 $"SELECT 'S' AS Kind, e.Id, e.Name, {studioFav} AS IsFavorite FROM Studios e JOIN MovieStudios r ON r.StudioId=e.Id WHERE r.MovieId=$id",
-                "SELECT 'R' AS Kind, e.Id, e.Name, 0 AS IsFavorite FROM Series e JOIN MovieSeries r ON r.SeriesId=e.Id WHERE r.MovieId=$id",
+                $"SELECT 'R' AS Kind, e.Id, e.Name, {seriesFav} AS IsFavorite FROM Series e JOIN MovieSeries r ON r.SeriesId=e.Id WHERE r.MovieId=$id",
             };
             if (hasDirectors)
                 unionParts.Add($"SELECT 'D' AS Kind, e.Id, e.Name, {directorFav} AS IsFavorite FROM Directors e JOIN MovieDirectors r ON r.DirectorId=e.Id WHERE r.MovieId=$id");

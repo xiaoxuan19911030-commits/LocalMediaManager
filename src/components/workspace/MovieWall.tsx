@@ -241,6 +241,7 @@ export function MovieWall({
   batchBar,
   childrenAfterResults,
   reloadSignal = 0,
+  showRandom = true,
 }: {
   title: string
   description?: (total: number) => string
@@ -262,6 +263,7 @@ export function MovieWall({
   batchBar?: (context: MovieWallRenderContext, options?: { inline?: boolean }) => ReactNode
   childrenAfterResults?: (context: MovieWallRenderContext) => ReactNode
   reloadSignal?: number
+  showRandom?: boolean
 }) {
   movieWallDiagnostic('MOVIEWALL_RENDER', { view: 'pending', itemsLength: 0 })
   const navigate = useNavigate()
@@ -963,7 +965,7 @@ export function MovieWall({
     ...(showingMissingOnly && total > 0 && !selectable ? [{ key: 'purge-missing', label: '一键清理缺失影片', icon: <DeleteSweepRoundedIcon/>, variant: 'contained' as const, color: 'error' as const, onClick: () => setMissingCleanupOpen(true) }] : []),
     ...(primaryActions?.(context) ?? []),
     ...(!selectable ? [
-      { key: 'random', label: '随机', icon: <ShuffleRoundedIcon/>, variant: 'outlined' as const, disabled: randomLoading, onClick: openRandomMovie },
+      ...(showRandom ? [{ key: 'random', label: '随机', icon: <ShuffleRoundedIcon/>, variant: 'outlined' as const, disabled: randomLoading, onClick: openRandomMovie }] : []),
       refreshAction(load, '刷新'),
     ] : []),
   ]

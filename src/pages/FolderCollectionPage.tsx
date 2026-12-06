@@ -471,7 +471,7 @@ export default function FolderCollectionPage() {
               路径：{detail.folderPath} · 所属媒体库：{detail.libraryName}
             </Typography>
             <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', pt: .25 }}>
-              <Button size="small" variant="contained" startIcon={<PlayArrowRoundedIcon/>} disabled={items.length === 0} onClick={() => items[0] && playCollectionEpisode(items[0])}>
+              <Button size="small" variant="outlined" startIcon={<PlayArrowRoundedIcon/>} disabled={items.length === 0} onClick={() => items[0] && playCollectionEpisode(items[0])}>
                 播放首集
               </Button>
               <Button size="small" variant="outlined" startIcon={<DriveFileRenameOutlineRoundedIcon/>} disabled={total === 0} onClick={() => void openCollectionRename()}>

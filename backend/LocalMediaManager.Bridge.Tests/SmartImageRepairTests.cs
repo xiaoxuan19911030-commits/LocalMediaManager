@@ -49,6 +49,10 @@ public sealed partial class MetadataSyncWorkflowTests
 
         SmartOrganizationReportDto report = await SmartOrganizationReader.ReadAsync(Database, "images", 500, forceRefresh: true);
         SmartOrganizationIssueDto issue = Assert.Single(report.Issues);
+        Assert.Equal("缺少封面和背景图", issue.Title);
+        Assert.Null(issue.MovieCode);
+        Assert.NotNull(issue.MovieTitle);
+        Assert.Equal(["封面", "背景图"], issue.MissingFields);
         Assert.Contains("封面、背景图", issue.Detail);
         Assert.Contains("未保存番号", issue.Detail);
         Assert.Equal(new SmartImageRepairBreakdownDto(1, 1, 1, 0), report.ImageRepairBreakdown);

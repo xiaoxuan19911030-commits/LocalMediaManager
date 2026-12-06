@@ -369,7 +369,7 @@ export interface MissingMoviesPurgeResult {
 }
 export interface ScanLaunchResult { taskId: number; status: string; message: string }
 
-export type FavoriteEntityType = 'actor' | 'genre' | 'studio' | 'director'
+export type FavoriteEntityType = 'actor' | 'genre' | 'studio' | 'director' | 'series'
 export interface EntityFavoriteResult {
   entityType: FavoriteEntityType
   entityId: number
@@ -597,6 +597,8 @@ export interface DuplicateMovie {
   metadataScore: number
   renamedByLmm?: boolean
   edition?: string
+  mediaFileId?: number | null
+  durationSeconds?: number
 }
 export interface DuplicateGroup {
   rule: 'code' | 'path' | 'hash'
@@ -641,7 +643,7 @@ export interface MaintenanceReport {
 }
 export type SmartOrganizationCategoryKey = 'duplicates' | 'missing-media' | 'metadata' | 'images' | 'tasks'
 export interface SmartOrganizationCategory { key: SmartOrganizationCategoryKey; label: string; count: number }
-export interface SmartOrganizationIssue { category: SmartOrganizationCategoryKey; severity: 'error' | 'warning'; title: string; detail: string; movieId?: number; taskId?: number }
+export interface SmartOrganizationIssue { category: SmartOrganizationCategoryKey; severity: 'error' | 'warning'; title: string; detail: string; movieId?: number; taskId?: number; movieCode?: string | null; movieTitle?: string | null; missingFields?: string[] | null; hasSource?: boolean | null }
 export interface SmartImageRepairBreakdown { missingPoster: number; missingFanart: number; noNumber: number; withNumber: number; missingLocalCover?: number }
 export interface SmartOrganizationReport {
   categories: SmartOrganizationCategory[]
@@ -1028,6 +1030,7 @@ export interface VisualDuplicateItem {
   hasCover?: boolean
   recommendation: string
   recommendationReasons: string[]
+  matchedSecond?: number | null
 }
 
 export interface VisualDuplicateGroup {
@@ -1074,6 +1077,8 @@ export interface MultiFileVisualVerifyPair {
   minValidFrames: number
   avgDistance: number
   offsetSeconds: number
+  matchedSecondA?: number
+  matchedSecondB?: number
 }
 
 export interface MultiFileVisualVerifyMovie {
@@ -1163,6 +1168,9 @@ export interface MultiFileDuplicateFile {
   recommendedKeep: boolean
   autoSelectForDelete: boolean
   keepReasons: string[]
+  clusterId?: number | null
+  isDistinctClip?: boolean
+  clusterNote?: string | null
 }
 
 export interface MultiFileDuplicateGroup {
@@ -1192,6 +1200,21 @@ export interface MultiFileDuplicateResults {
 export interface ClearSuspectPartIndexResult {
   clearedFiles: number
   affectedMovies: number
+  message: string
+}
+
+export interface RenameKeptDuplicateCommand {
+  movieId: number
+  mediaFileId?: number | null
+  newTitle?: string | null
+  newFileName?: string | null
+}
+
+export interface RenameKeptDuplicateResult {
+  changed: boolean
+  title: string
+  fileName?: string | null
+  filePath?: string | null
   message: string
 }
 

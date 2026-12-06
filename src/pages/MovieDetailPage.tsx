@@ -2263,7 +2263,15 @@ export default function MovieDetailPage() {
     />
     <DetailFieldPair
       leftLabel="系列"
-      left={<InlineEntityList items={movie.series} maxVisible={4} resetKey={movie.id} onOpen={(item) => openFilteredWall('seriesId', 'seriesName', item)}/>}
+      left={<InlineEntityList
+        items={movie.series}
+        maxVisible={4}
+        resetKey={movie.id}
+        touchFavoriteMode={isMobile && mobileEntityFavMode}
+        onToggleFavorite={(item) => toggleEntityFavorite('series', item)}
+        onItemContextMenu={(event, item) => openEntityContextMenu(event, 'series', item)}
+        onOpen={(item) => openFilteredWall('seriesId', 'seriesName', item)}
+      />}
       rightLabel="来源评分"
       right={movie.providerRating > 0
         ? <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minHeight: 24 }}>
@@ -2282,7 +2290,7 @@ export default function MovieDetailPage() {
         onToggleFavorite={(item) => toggleEntityFavorite('genre', item)}
         onItemContextMenu={(event, item) => openEntityContextMenu(event, 'genre', item)}
         onOpen={(item) => openFilteredWall('genreId', 'genreName', item)}
-        trailing={isMobile && (movie.genres.length > 0 || movie.studios.length > 0 || movie.directors.length > 0) ? (
+        trailing={isMobile && (movie.genres.length > 0 || movie.studios.length > 0 || movie.directors.length > 0 || movie.series.length > 0) ? (
           <Chip
             clickable
             size="small"
@@ -3551,7 +3559,7 @@ export default function MovieDetailPage() {
           <ListItemText primary={
             entityCtxMenu.item.isFavorite
               ? `取消收藏「${entityCtxMenu.item.name}」`
-              : `收藏${({ actor: '演员', genre: '标签', studio: '厂商', director: '导演' })[entityCtxMenu.entityType]}「${entityCtxMenu.item.name}」`
+              : `收藏${({ actor: '演员', genre: '标签', studio: '厂商', director: '导演', series: '系列' })[entityCtxMenu.entityType]}「${entityCtxMenu.item.name}」`
           }/>
         </MenuItem>,
         <MenuItem
@@ -3565,6 +3573,8 @@ export default function MovieDetailPage() {
               openFilteredWall('genreId', 'genreName', target.item)
             } else if (target.entityType === 'studio') {
               openFilteredWall('studioId', 'studioName', target.item)
+            } else if (target.entityType === 'series') {
+              openFilteredWall('seriesId', 'seriesName', target.item)
             } else {
               openFilteredWall('directorId', 'directorName', target.item)
             }

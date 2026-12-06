@@ -114,6 +114,15 @@ export function movieThumbnailUrl(movieId: number) {
   return `${serverOrigin()}/api/images/${movieId}/primary?variant=thumbnail${rev > 0 ? `&rv=${rev}` : ''}`
 }
 
+export function mediaFileFrameUrl(movieId: number, fileId?: number | null, t?: number | null, size: 'sm' | 'lg' = 'sm') {
+  const params = new URLSearchParams()
+  if (fileId && fileId > 0) params.set('fileId', String(fileId))
+  if (typeof t === 'number' && Number.isFinite(t) && t >= 0) params.set('t', String(Math.round(t * 10) / 10))
+  if (size !== 'sm') params.set('size', size)
+  const qs = params.toString()
+  return `${serverOrigin()}/api/images/${movieId}/frame${qs ? `?${qs}` : ''}`
+}
+
 export function actorAvatarUrl(actorId: number) {
   const rev = actorAvatarRevisions.get(actorId) ?? 0
   return `${serverOrigin()}/api/actors/${actorId}/image?variant=thumbnail${rev > 0 ? `&rv=${rev}` : ''}`
@@ -145,6 +154,7 @@ export function imageResourceFromUrl(src?: string): ImageResource | undefined {
   const resourcePath = basePath && url.pathname.startsWith(`${basePath}/`) ? url.pathname.slice(basePath.length) : url.pathname
   const patterns: Array<[RegExp, ImageResourceType]> = [
     [/^\/api\/images\/(\d+)\/primary$/, 'movie'],
+    [/^\/api\/images\/(\d+)\/frame$/, 'movie'],
     [/^\/api\/image-assets\/(\d+)\/content$/, 'asset'],
     [/^\/api\/actors\/(\d+)\/image$/, 'actor'],
   ]
