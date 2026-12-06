@@ -18,6 +18,7 @@ import NavigateBeforeRoundedIcon from '@mui/icons-material/NavigateBeforeRounded
 import NavigateNextRoundedIcon from '@mui/icons-material/NavigateNextRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
+import StarBorderRoundedIcon from '@mui/icons-material/StarBorderRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
 import SubtitlesRoundedIcon from '@mui/icons-material/SubtitlesRounded'
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
@@ -76,7 +77,7 @@ import { actorAvatarUrl, invalidateMovieImages, prefetchActorImageTickets, prefe
 import { clientCapabilities } from '@/services/clientPlatform'
 import { formatBytes } from '@/utils/format'
 import { scrollMainTo } from '@/utils/mainScroll'
-import type { ActorRecommendation, AdvancedSearchFilters, ImageAsset, MovieDetail, NamedItem, OrganizerLaunchResult, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion, TaskItem, VideoSubtitleTrack } from '@/types/media'
+import type { ActorRecommendation, AdvancedSearchFilters, FavoriteEntityType, ImageAsset, MovieDetail, NamedItem, OrganizerLaunchResult, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion, TaskItem, VideoSubtitleTrack } from '@/types/media'
 import type { RenameSettings } from '@/types/settings'
 import type { MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 
@@ -342,14 +343,87 @@ const horizontalScrollSx = {
   '&::-webkit-scrollbar': { display: 'none' },
 }
 
-function DetailActorRail({ actors, onOpen, onEdit }: { actors: NamedItem[]; onOpen: (actorId: number) => void; onEdit?: () => void }) {
-  return <Box onWheel={horizontalWheel} sx={{ display: 'flex', gap: { xs: 1.25, md: 2 }, overflowX: 'auto', pb: .25, alignItems: 'flex-start', ...horizontalScrollSx }}>
-    {actors.length ? actors.map(actor => <Tooltip key={actor.id} title={actor.name} enterDelay={300}>
-      <Box onClick={() => onOpen(actor.id)} sx={{ flex: { xs: '0 0 64px', md: '0 0 84px' }, minWidth: 0, textAlign: 'center', cursor: 'pointer', color: 'primary.main', '&:hover': { color: 'primary.light' } }}>
-        <ResourceAvatar src={actorAvatarUrl(actor.id)} alt={actor.name} sx={{ width: { xs: 44, md: 64 }, height: { xs: 44, md: 64 }, mx: 'auto', mb: { xs: .4, md: .75 }, bgcolor: 'action.hover', color: 'text.secondary', border: 1, borderColor: 'divider' }}>{actor.name.slice(0, 1)}</ResourceAvatar>
-        <Typography variant="body2" noWrap sx={{ fontWeight: { xs: 700, md: 750 } }}>{actor.name}</Typography>
-      </Box>
-    </Tooltip>) : <Typography variant="body2" color="text.secondary" sx={{ alignSelf: 'center' }}>暂无演员信息</Typography>}
+function DetailActorRail({ actors, onOpen, onEdit, onToggleFavorite, onContextMenu }: {
+  actors: NamedItem[]
+  onOpen: (actorId: number) => void
+  onEdit?: () => void
+  onToggleFavorite?: (actor: NamedItem) => void
+  onContextMenu?: (event: ReactMouseEvent<HTMLElement>, actor: NamedItem) => void
+}) {
+  return <Box onWheel={horizontalWheel} sx={{ display: 'flex', gap: { xs: 1.25, md: 2 }, overflowX: 'auto', pb: .25, pt: 0.4, alignItems: 'flex-start', ...horizontalScrollSx }}>
+    {actors.length ? actors.map(actor => <Box key={actor.id} sx={{
+      position: 'relative',
+      flex: { xs: '0 0 64px', md: '0 0 84px' },
+      minWidth: 0,
+      '&:hover .actor-fav-btn, &:focus-within .actor-fav-btn': {
+        opacity: 1,
+        pointerEvents: 'auto',
+      },
+    }}>
+      <Tooltip title={actor.name} enterDelay={300}>
+        <Box
+          onClick={() => onOpen(actor.id)}
+          onContextMenu={onContextMenu ? (event) => onContextMenu(event, actor) : undefined}
+          sx={{
+            textAlign: 'center',
+            cursor: 'pointer',
+            color: actor.isFavorite ? 'warning.main' : 'primary.main',
+            '&:hover': { color: actor.isFavorite ? 'warning.light' : 'primary.light' },
+          }}
+        >
+          <ResourceAvatar
+            src={actorAvatarUrl(actor.id)}
+            alt={actor.name}
+            sx={{
+              width: { xs: 44, md: 64 },
+              height: { xs: 44, md: 64 },
+              mx: 'auto',
+              mb: { xs: .4, md: .75 },
+              bgcolor: 'action.hover',
+              color: 'text.secondary',
+              border: actor.isFavorite ? '1.5px solid' : 1,
+              borderColor: actor.isFavorite ? 'warning.main' : 'divider',
+            }}
+          >
+            {actor.name.slice(0, 1)}
+          </ResourceAvatar>
+          <Typography variant="body2" noWrap sx={{ fontWeight: { xs: 700, md: 750 } }}>{actor.name}</Typography>
+        </Box>
+      </Tooltip>
+      {onToggleFavorite && (
+        <Tooltip title={actor.isFavorite ? '取消收藏演员' : '收藏演员'} enterDelay={250}>
+          <IconButton
+            className="actor-fav-btn"
+            size="small"
+            aria-label={actor.isFavorite ? `取消收藏${actor.name}` : `收藏${actor.name}`}
+            onClick={(event) => {
+              event.stopPropagation()
+              onToggleFavorite(actor)
+            }}
+            sx={theme => ({
+              position: 'absolute',
+              top: -2,
+              right: { xs: 2, md: 6 },
+              zIndex: 1,
+              width: 22,
+              height: 22,
+              p: 0,
+              bgcolor: 'background.paper',
+              border: 1,
+              borderColor: actor.isFavorite ? 'warning.main' : 'divider',
+              color: actor.isFavorite ? 'warning.main' : 'text.secondary',
+              boxShadow: 1,
+              opacity: actor.isFavorite ? 1 : { xs: 0.72, md: 0 },
+              pointerEvents: actor.isFavorite ? 'auto' : { xs: 'auto', md: 'none' },
+              transition: theme.transitions.create(['opacity', 'border-color', 'color'], { duration: theme.transitions.duration.shortest }),
+              '&:hover': { opacity: 1, pointerEvents: 'auto', color: 'warning.main', borderColor: 'warning.main', bgcolor: 'background.paper' },
+            })}
+          >
+            {actor.isFavorite ? <StarRoundedIcon sx={{ fontSize: 15 }}/> : <StarBorderRoundedIcon sx={{ fontSize: 15 }}/>}
+          </IconButton>
+        </Tooltip>
+      )}
+    </Box>) : <Typography variant="body2" color="text.secondary" sx={{ alignSelf: 'center' }}>暂无演员信息</Typography>}
     {onEdit && (
       <Tooltip title="编辑演员">
         <Box
@@ -699,20 +773,29 @@ function SectionTitle({ icon, title }: { icon: ReactNode; title: string }) {
   </Stack>
 }
 
-function LinkText({ children, title, onClick }: { children: ReactNode; title?: string; onClick: () => void }) {
+function LinkText({ children, title, onClick, onContextMenu, highlighted, startIcon }: {
+  children: ReactNode
+  title?: string
+  onClick: () => void
+  onContextMenu?: (event: ReactMouseEvent<HTMLElement>) => void
+  highlighted?: boolean
+  startIcon?: ReactNode
+}) {
   const tooltipText = title ?? (typeof children === 'string' ? children : '')
-  const button = <Typography component="button" type="button" onClick={onClick} sx={{
+  const button = <Typography component="button" type="button" onClick={onClick} onContextMenu={onContextMenu} sx={theme => ({
     appearance: 'none',
     border: 1,
-    borderColor: 'divider',
+    borderColor: highlighted ? 'warning.main' : 'divider',
     borderRadius: 1,
-    bgcolor: 'action.hover',
-    color: 'primary.main',
+    bgcolor: highlighted ? alpha(theme.palette.warning.main, 0.1) : 'action.hover',
+    color: highlighted ? 'text.primary' : 'primary.main',
     cursor: 'pointer',
     font: 'inherit',
     fontWeight: 750,
     lineHeight: 1.35,
-    display: 'inline-block',
+    display: startIcon ? 'inline-flex' : 'inline-block',
+    alignItems: 'center',
+    gap: 0.4,
     verticalAlign: 'middle',
     maxWidth: 'min(100%, 220px)',
     whiteSpace: 'nowrap',
@@ -721,13 +804,16 @@ function LinkText({ children, title, onClick }: { children: ReactNode; title?: s
     px: 1,
     py: .35,
     textAlign: 'left',
-    transition: theme => theme.transitions.create(['background-color', 'border-color', 'color'], { duration: theme.transitions.duration.shortest }),
+    transition: theme.transitions.create(['background-color', 'border-color', 'color'], { duration: theme.transitions.duration.shortest }),
     '&:hover': {
-      bgcolor: 'action.selected',
-      borderColor: 'primary.main',
-      color: 'primary.light',
+      bgcolor: highlighted ? alpha(theme.palette.warning.main, 0.16) : 'action.selected',
+      borderColor: highlighted ? 'warning.main' : 'primary.main',
+      color: highlighted ? 'text.primary' : 'primary.light',
     },
-  }}>{children}</Typography>
+  })}>
+    {startIcon}
+    <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{children}</Box>
+  </Typography>
   return tooltipText ? <Tooltip title={tooltipText} enterDelay={300}>{button}</Tooltip> : button
 }
 
@@ -793,7 +879,17 @@ function SourceLink({ value, onOpen }: { value?: string; onOpen: (value: string)
   </Typography>
 }
 
-function InlineEntityList({ items, empty = '暂无', onOpen, trailing, maxVisible, resetKey }: { items: NamedItem[]; empty?: string; onOpen: (item: NamedItem) => void; trailing?: ReactNode; maxVisible?: number; resetKey?: string | number }) {
+function InlineEntityList({ items, empty = '暂无', onOpen, trailing, maxVisible, resetKey, onToggleFavorite, onItemContextMenu, touchFavoriteMode }: {
+  items: NamedItem[]
+  empty?: string
+  onOpen: (item: NamedItem) => void
+  trailing?: ReactNode
+  maxVisible?: number
+  resetKey?: string | number
+  onToggleFavorite?: (item: NamedItem) => void
+  onItemContextMenu?: (event: ReactMouseEvent<HTMLElement>, item: NamedItem) => void
+  touchFavoriteMode?: boolean
+}) {
   const [expanded, setExpanded] = useState(false)
   useEffect(() => { setExpanded(false) }, [resetKey])
 
@@ -807,7 +903,82 @@ function InlineEntityList({ items, empty = '暂无', onOpen, trailing, maxVisibl
   const hasHidden = Boolean(maxVisible && readable.length > maxVisible)
   const displayed = hasHidden && !expanded ? readable.slice(0, maxVisible) : readable
   return <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
-    {displayed.map((item) => <LinkText key={item.id} title={item.name} onClick={() => onOpen(item)}>{item.name}</LinkText>)}
+    {displayed.map((item) => <Box key={item.id} sx={{
+      position: 'relative',
+      display: 'inline-flex',
+      alignItems: 'center',
+      maxWidth: '100%',
+      '&:hover .inline-fav-btn, &:focus-within .inline-fav-btn': {
+        opacity: 1,
+        pointerEvents: 'auto',
+      },
+    }}>
+      <LinkText
+        title={item.name}
+        highlighted={Boolean(onToggleFavorite && item.isFavorite)}
+        startIcon={onToggleFavorite && item.isFavorite ? <StarRoundedIcon sx={{ fontSize: 14, color: 'warning.main', flexShrink: 0 }}/> : undefined}
+        onClick={() => onOpen(item)}
+        onContextMenu={onItemContextMenu ? (event) => onItemContextMenu(event, item) : undefined}
+      >
+        {item.name}
+      </LinkText>
+      {onToggleFavorite && (touchFavoriteMode ? (
+        <Tooltip title={item.isFavorite ? '取消收藏' : '加入收藏'}>
+          <IconButton
+            size="small"
+            aria-label={item.isFavorite ? `取消收藏${item.name}` : `收藏${item.name}`}
+            onClick={(event) => {
+              event.stopPropagation()
+              onToggleFavorite(item)
+            }}
+            sx={{
+              ml: 0.25,
+              width: 24,
+              height: 24,
+              p: 0,
+              border: 1,
+              borderColor: item.isFavorite ? 'warning.main' : 'divider',
+              color: item.isFavorite ? 'warning.main' : 'text.secondary',
+              bgcolor: 'background.paper',
+            }}
+          >
+            {item.isFavorite ? <StarRoundedIcon sx={{ fontSize: 15 }}/> : <StarBorderRoundedIcon sx={{ fontSize: 15 }}/>}
+          </IconButton>
+        </Tooltip>
+      ) : (
+        <Tooltip title={item.isFavorite ? '取消收藏' : '加入收藏'} enterDelay={250}>
+          <IconButton
+            className="inline-fav-btn"
+            size="small"
+            aria-label={item.isFavorite ? `取消收藏${item.name}` : `收藏${item.name}`}
+            onClick={(event) => {
+              event.stopPropagation()
+              onToggleFavorite(item)
+            }}
+            sx={theme => ({
+              position: 'absolute',
+              top: -8,
+              right: -8,
+              zIndex: 2,
+              width: 20,
+              height: 20,
+              p: 0,
+              bgcolor: 'background.paper',
+              border: 1,
+              borderColor: item.isFavorite ? 'warning.main' : 'divider',
+              color: item.isFavorite ? 'warning.main' : 'text.secondary',
+              boxShadow: 1,
+              opacity: 0,
+              pointerEvents: 'none',
+              transition: theme.transitions.create(['opacity', 'border-color', 'color'], { duration: theme.transitions.duration.shortest }),
+              '&:hover': { opacity: 1, pointerEvents: 'auto', color: 'warning.main', borderColor: 'warning.main', bgcolor: 'background.paper' },
+            })}
+          >
+            {item.isFavorite ? <StarRoundedIcon sx={{ fontSize: 13 }}/> : <StarBorderRoundedIcon sx={{ fontSize: 13 }}/>}
+          </IconButton>
+        </Tooltip>
+      ))}
+    </Box>)}
     {hasHidden && (
       <Tooltip title={expanded ? '收起列表' : `展开全部 ${readable.length} 项`}>
         <Chip
@@ -845,6 +1016,8 @@ export default function MovieDetailPage() {
   const [webPlayerMenuAnchor, setWebPlayerMenuAnchor] = useState<HTMLElement | null>(null)
   const [mobileMoreAnchor, setMobileMoreAnchor] = useState<HTMLElement | null>(null)
   const [mobileInfoOpen, setMobileInfoOpen] = useState(false)
+  const [mobileEntityFavMode, setMobileEntityFavMode] = useState(false)
+  const [entityCtxMenu, setEntityCtxMenu] = useState<{ mouseX: number; mouseY: number; entityType: FavoriteEntityType; item: NamedItem } | null>(null)
   const [syncTask, setSyncTask] = useState<TaskItem>()
   const syncTargetMovieIdRef = useRef<number | undefined>(undefined)
   const [rescrapeDialogOpen, setRescrapeDialogOpen] = useState(false)
@@ -899,6 +1072,42 @@ export default function MovieDetailPage() {
   const subtitleUploadInputRef = useRef<HTMLInputElement | null>(null)
   const probedMediaMovieIds = useRef(new Set<number>())
   const singleFileDeleteMovieIdRef = useRef<number | undefined>(undefined)
+
+  useEffect(() => {
+    setMobileEntityFavMode(false)
+    setEntityCtxMenu(null)
+  }, [movie?.id])
+
+  const toggleEntityFavorite = (entityType: FavoriteEntityType, item: NamedItem) => {
+    if (!movie) return
+    const nextFavorite = !item.isFavorite
+    const applyPatch = (targetMovie: MovieDetail, flag: boolean): MovieDetail => {
+      const updateList = (list: NamedItem[]) => list.map(entry => entry.id === item.id ? { ...entry, isFavorite: flag } : entry)
+      return {
+        ...targetMovie,
+        actors: entityType === 'actor' ? updateList(targetMovie.actors) : targetMovie.actors,
+        genres: entityType === 'genre' ? updateList(targetMovie.genres) : targetMovie.genres,
+        studios: entityType === 'studio' ? updateList(targetMovie.studios) : targetMovie.studios,
+        directors: entityType === 'director' ? updateList(targetMovie.directors) : targetMovie.directors,
+      }
+    }
+    setMovie(current => current ? applyPatch(current, nextFavorite) : current)
+    bridge.setEntityFavorite(entityType, item.id, nextFavorite)
+      .then((result) => {
+        setNotice(result.message)
+        invalidateMovieDetailCache(movie.id)
+      })
+      .catch((reason: Error) => {
+        setMovie(current => current ? applyPatch(current, Boolean(item.isFavorite)) : current)
+        setNotice(reason.message)
+      })
+  }
+
+  const openEntityContextMenu = (event: ReactMouseEvent<HTMLElement>, entityType: FavoriteEntityType, item: NamedItem) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setEntityCtxMenu({ mouseX: event.clientX, mouseY: event.clientY, entityType, item })
+  }
 
   const [viewerItems, setViewerItems] = useState<ImageAsset[]>([])
   const [viewerIndex, setViewerIndex] = useState(0)
@@ -2032,9 +2241,25 @@ export default function MovieDetailPage() {
     </DetailField>
     <DetailFieldPair
       leftLabel="厂商"
-      left={<InlineEntityList items={movie.studios} maxVisible={4} resetKey={movie.id} onOpen={(item) => openFilteredWall('studioId', 'studioName', item)}/>}
+      left={<InlineEntityList
+        items={movie.studios}
+        maxVisible={4}
+        resetKey={movie.id}
+        touchFavoriteMode={isMobile && mobileEntityFavMode}
+        onToggleFavorite={(item) => toggleEntityFavorite('studio', item)}
+        onItemContextMenu={(event, item) => openEntityContextMenu(event, 'studio', item)}
+        onOpen={(item) => openFilteredWall('studioId', 'studioName', item)}
+      />}
       rightLabel="导演"
-      right={<InlineEntityList items={movie.directors} maxVisible={4} resetKey={movie.id} onOpen={(item) => openFilteredWall('directorId', 'directorName', item)}/>}
+      right={<InlineEntityList
+        items={movie.directors}
+        maxVisible={4}
+        resetKey={movie.id}
+        touchFavoriteMode={isMobile && mobileEntityFavMode}
+        onToggleFavorite={(item) => toggleEntityFavorite('director', item)}
+        onItemContextMenu={(event, item) => openEntityContextMenu(event, 'director', item)}
+        onOpen={(item) => openFilteredWall('directorId', 'directorName', item)}
+      />}
     />
     <DetailFieldPair
       leftLabel="系列"
@@ -2048,7 +2273,29 @@ export default function MovieDetailPage() {
           </Stack>
         : <Typography variant="body2" color="text.disabled" sx={{ lineHeight: 1.7 }}>暂无</Typography>}
     />
-    <DetailField label="标签"><InlineEntityList items={movie.genres} maxVisible={isMobile ? 8 : 12} resetKey={movie.id} onOpen={(item) => openFilteredWall('genreId', 'genreName', item)}/></DetailField>
+    <DetailField label="标签">
+      <InlineEntityList
+        items={movie.genres}
+        maxVisible={isMobile ? 8 : 12}
+        resetKey={movie.id}
+        touchFavoriteMode={isMobile && mobileEntityFavMode}
+        onToggleFavorite={(item) => toggleEntityFavorite('genre', item)}
+        onItemContextMenu={(event, item) => openEntityContextMenu(event, 'genre', item)}
+        onOpen={(item) => openFilteredWall('genreId', 'genreName', item)}
+        trailing={isMobile && (movie.genres.length > 0 || movie.studios.length > 0 || movie.directors.length > 0) ? (
+          <Chip
+            clickable
+            size="small"
+            variant={mobileEntityFavMode ? 'filled' : 'outlined'}
+            color={mobileEntityFavMode ? 'warning' : 'default'}
+            icon={mobileEntityFavMode ? <StarRoundedIcon sx={{ fontSize: 15 }}/> : <StarBorderRoundedIcon sx={{ fontSize: 15 }}/>}
+            label={mobileEntityFavMode ? '完成星标' : '点选收藏'}
+            onClick={() => setMobileEntityFavMode(value => !value)}
+            sx={{ height: 26, fontWeight: 700 }}
+          />
+        ) : undefined}
+      />
+    </DetailField>
     <DetailField label="来源页"><SourceLink value={movie.sourceUrl} onOpen={(url) => capabilities.isWeb ? window.open(url, '_blank', 'noopener,noreferrer') : desktopPlatform.openUrl(url).catch((reason: Error) => setNotice(reason.message))}/></DetailField>
   </> : null
 
@@ -2451,7 +2698,12 @@ export default function MovieDetailPage() {
                   <Collapse in={mobileInfoOpen}>
                     <Box sx={{ pt: 0.25 }}>
                       <DetailField label="演员">
-                        <DetailActorRail actors={movie.actors} onOpen={(actorId) => navigate(`/actors/${actorId}`)}/>
+                        <DetailActorRail
+                          actors={movie.actors}
+                          onOpen={(actorId) => navigate(`/actors/${actorId}`)}
+                          onToggleFavorite={(actor) => toggleEntityFavorite('actor', actor)}
+                          onContextMenu={(event, actor) => openEntityContextMenu(event, 'actor', actor)}
+                        />
                       </DetailField>
                       {detailMetadataFields}
                     </Box>
@@ -2461,7 +2713,13 @@ export default function MovieDetailPage() {
             ) : (
               <>
                 <DetailField label="演员">
-                  <DetailActorRail actors={movie.actors} onOpen={(actorId) => navigate(`/actors/${actorId}`)} onEdit={openActors}/>
+                  <DetailActorRail
+                    actors={movie.actors}
+                    onOpen={(actorId) => navigate(`/actors/${actorId}`)}
+                    onEdit={openActors}
+                    onToggleFavorite={(actor) => toggleEntityFavorite('actor', actor)}
+                    onContextMenu={(event, actor) => openEntityContextMenu(event, 'actor', actor)}
+                  />
                 </DetailField>
                 {detailMetadataFields}
                 <DetailField label="收藏评分">
@@ -3271,6 +3529,52 @@ export default function MovieDetailPage() {
         if (message) setNotice(message)
       }}
     />
+
+    <Menu
+      open={Boolean(entityCtxMenu)}
+      onClose={() => setEntityCtxMenu(null)}
+      anchorReference="anchorPosition"
+      anchorPosition={entityCtxMenu ? { top: entityCtxMenu.mouseY, left: entityCtxMenu.mouseX } : undefined}
+    >
+      {entityCtxMenu && [
+        <MenuItem
+          key="toggle-fav"
+          onClick={() => {
+            const target = entityCtxMenu
+            setEntityCtxMenu(null)
+            toggleEntityFavorite(target.entityType, target.item)
+          }}
+        >
+          <ListItemIcon sx={{ minWidth: 32, color: entityCtxMenu.item.isFavorite ? 'warning.main' : 'inherit' }}>
+            {entityCtxMenu.item.isFavorite ? <StarRoundedIcon fontSize="small"/> : <StarBorderRoundedIcon fontSize="small"/>}
+          </ListItemIcon>
+          <ListItemText primary={
+            entityCtxMenu.item.isFavorite
+              ? `取消收藏「${entityCtxMenu.item.name}」`
+              : `收藏${({ actor: '演员', genre: '标签', studio: '厂商', director: '导演' })[entityCtxMenu.entityType]}「${entityCtxMenu.item.name}」`
+          }/>
+        </MenuItem>,
+        <MenuItem
+          key="open-entity"
+          onClick={() => {
+            const target = entityCtxMenu
+            setEntityCtxMenu(null)
+            if (target.entityType === 'actor') {
+              navigate(`/actors/${target.item.id}`)
+            } else if (target.entityType === 'genre') {
+              openFilteredWall('genreId', 'genreName', target.item)
+            } else if (target.entityType === 'studio') {
+              openFilteredWall('studioId', 'studioName', target.item)
+            } else {
+              openFilteredWall('directorId', 'directorName', target.item)
+            }
+          }}
+        >
+          <ListItemIcon sx={{ minWidth: 32 }}><FolderRoundedIcon fontSize="small"/></ListItemIcon>
+          <ListItemText primary={entityCtxMenu.entityType === 'actor' ? '打开演员详情页' : '按该项筛选影片墙'}/>
+        </MenuItem>,
+      ]}
+    </Menu>
 
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
   </Box>

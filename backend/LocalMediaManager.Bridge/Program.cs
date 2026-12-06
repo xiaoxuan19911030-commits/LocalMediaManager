@@ -1112,16 +1112,21 @@ app.MapPost("/api/platform/reveal-file", (PlatformPathCommand command, PlatformC
 app.MapPost("/api/platform/open-url", (PlatformUrlCommand command, PlatformCommandService platform) =>
     Results.Ok(platform.OpenUrl(command.Url)));
 
-app.MapGet("/api/entities/all", async (string? search, string? sort, long? libraryId, int? limit, int? offset, string? types) => {
+app.MapGet("/api/entities/all", async (string? search, string? sort, long? libraryId, int? limit, int? offset, string? types, bool? favoriteOnly) => {
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
-    return Results.Ok(await ProductReader.ReadAllEntitiesPageAsync(databasePath, bridgeUrl, search ?? "", sort ?? "count", Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0), libraryId, types));
+    return Results.Ok(await ProductReader.ReadAllEntitiesPageAsync(databasePath, bridgeUrl, search ?? "", sort ?? "count", Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0), libraryId, types, favoriteOnly == true));
 });
 
-app.MapGet("/api/entities/{entityType}", async (string entityType, string? search, string? sort, long? libraryId, long? categoryId, int? limit, int? offset) => {
+app.MapGet("/api/entities/{entityType}", async (string entityType, string? search, string? sort, long? libraryId, long? categoryId, int? limit, int? offset, bool? favoriteOnly) => {
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
     if (entityType is not ("actors" or "tags" or "custom-tags" or "movie-tags" or "genres" or "directors" or "series" or "studios")) return Results.BadRequest("仅支持 actors、directors、series、studios、genres、tags 或 movie-tags。");
-    return Results.Ok(await ProductReader.ReadEntitiesPageAsync(databasePath, bridgeUrl, entityType, search ?? "", sort ?? "count", Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0), libraryId, categoryId));
+    return Results.Ok(await ProductReader.ReadEntitiesPageAsync(databasePath, bridgeUrl, entityType, search ?? "", sort ?? "count", Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0), libraryId, categoryId, favoriteOnly == true));
 });
+
+app.MapPut("/api/favorites/entities/{entityType}/{entityId:long}", async (string entityType, long entityId, EntityFavoriteCommand command, ProductWriter writer, CancellationToken token) =>
+    File.Exists(databasePath)
+        ? Results.Ok(await writer.SetEntityFavoriteAsync(entityType, entityId, command.Favorite, token))
+        : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 
 app.MapGet("/api/entities/{entityType}/{entityId:long}/movies", async (string entityType, long entityId, int? limit, int? offset) => {
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
@@ -1433,8 +1438,8 @@ app.MapGet("/api/actors/{actorId:long}/delete-preview", async (long actorId, Act
     Results.Ok(await catalog.PreviewDeleteAsync(actorId)));
 app.MapPost("/api/actors/{actorId:long}/delete", async (long actorId, ActorDeleteCommand command, ActorCatalogService catalog) =>
     Results.Ok(await catalog.DeleteAsync(actorId, command)));
-app.MapGet("/api/actors/empty-preview", async (bool? includeCustom, bool? includeUserEdited, ActorCatalogService catalog, CancellationToken token) =>
-    Results.Ok(await catalog.PreviewEmptyActorsCleanAsync(includeCustom ?? false, includeUserEdited ?? false, token)));
+app.MapGet("/api/actors/empty-preview", async (bool? includeCustom, bool? includeUserEdited, bool? includeFavorites, ActorCatalogService catalog, CancellationToken token) =>
+    Results.Ok(await catalog.PreviewEmptyActorsCleanAsync(includeCustom ?? false, includeUserEdited ?? false, token, includeFavorites ?? false)));
 app.MapPost("/api/actors/empty-clean", async (EmptyActorCleanCommand command, ActorCatalogService catalog, CancellationToken token) =>
     Results.Ok(await catalog.CleanEmptyActorsAsync(command, token)));
 app.MapGet("/api/actors/recommendations", async (long? movieId, int? limit, ActorCatalogService catalog) =>

@@ -9,6 +9,8 @@ import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SettingsSuggestRoundedIcon from '@mui/icons-material/SettingsSuggestRounded'
+import StarBorderRoundedIcon from '@mui/icons-material/StarBorderRounded'
+import StarRoundedIcon from '@mui/icons-material/StarRounded'
 import { Alert, Box, Button, Card, CardActionArea, CardActions, CardContent, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, FormControlLabel, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
@@ -24,12 +26,12 @@ import { bridge } from '@/services/bridge'
 import { prefetchActorImageTickets, actorAvatarUrl } from '@/services/imageResources'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
-import type { ActorRepairPreview, EmptyActorCleanPreview, EntityCard, MediaLibrary, TagCategory } from '@/types/media'
+import type { ActorRepairPreview, EmptyActorCleanPreview, EntityCard, FavoriteEntityType, MediaLibrary, TagCategory } from '@/types/media'
 
 const defaultPageSize = 48
 const readable = (value: string) => value && !value.includes('\uFFFD') ? value : '名称待修复'
 type EntityPageType = 'actors' | 'directors' | 'series' | 'studios' | 'genres' | 'tags' | 'movie-tags'
-type EntityBrowseState = { input?: string; query?: string; sort?: string; page?: number; libraryId?: number; actorCategoryId?: number; scrollY?: number; restoreScroll?: boolean }
+type EntityBrowseState = { input?: string; query?: string; sort?: string; page?: number; libraryId?: number; actorCategoryId?: number; favoriteOnly?: boolean; scrollY?: number; restoreScroll?: boolean }
 const entityBrowseStateKey = (type: EntityPageType) => type === 'movie-tags' ? 'lmm:movie-tag-browse-state' : `lmm:entity-browse-state:${type}`
 const readEntityBrowseState = (type: EntityPageType): EntityBrowseState => {
   try { return JSON.parse(sessionStorage.getItem(entityBrowseStateKey(type)) ?? '{}') as EntityBrowseState }
@@ -49,6 +51,12 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const actorMode = type === 'actors'
   const customTagMode = type === 'tags'
   const movieTagMode = type === 'movie-tags'
+  const favoriteEntityType: FavoriteEntityType | null =
+    type === 'actors' ? 'actor'
+      : type === 'genres' ? 'genre'
+        : type === 'studios' ? 'studio'
+          : type === 'directors' ? 'director'
+            : null
   const browseStateKey = entityBrowseStateKey(type)
   const savedBrowseState = useMemo(() => customTagMode ? {} : readEntityBrowseState(type), [customTagMode, type])
   const shouldRestoreScroll = useRef(Boolean(savedBrowseState.restoreScroll && (savedBrowseState.scrollY ?? 0) > 0))
@@ -67,6 +75,8 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const [actorCategoryId, setActorCategoryId] = useState(
     actorMode && savedBrowseState.actorCategoryId === -1 ? -1 : 0,
   )
+  const [favoriteOnly, setFavoriteOnly] = useState(Boolean(favoriteEntityType && savedBrowseState.favoriteOnly))
+  const [entityCtxMenu, setEntityCtxMenu] = useState<{ mouseX: number; mouseY: number; item: EntityCard } | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -90,6 +100,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const [emptyCleanBusy, setEmptyCleanBusy] = useState(false)
   const [emptyCleanIncludeCustom, setEmptyCleanIncludeCustom] = useState(false)
   const [emptyCleanIncludeUserEdited, setEmptyCleanIncludeUserEdited] = useState(false)
+  const [emptyCleanIncludeFavorites, setEmptyCleanIncludeFavorites] = useState(false)
   const [emptyCleanExcludedIds, setEmptyCleanExcludedIds] = useState<number[]>([])
   const [emptyCleanFilter, setEmptyCleanFilter] = useState('')
   const [emptyCleanError, setEmptyCleanError] = useState('')
@@ -123,11 +134,11 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
         .finally(() => { if (seq === loadSeqRef.current) setLoading(false) })
       return
     }
-    bridge.entities(type, query, sort, pageSize, (page - 1) * pageSize, actorMode && libraryId ? libraryId : undefined, actorMode && actorCategoryId ? actorCategoryId : undefined)
+    bridge.entities(type, query, sort, pageSize, (page - 1) * pageSize, actorMode && libraryId ? libraryId : undefined, actorMode && actorCategoryId ? actorCategoryId : undefined, Boolean(favoriteEntityType && favoriteOnly))
       .then((result) => { if (seq !== loadSeqRef.current) return; if (actorMode) void prefetchActorImageTickets(result.items.map(item => item.id)); setItems(result.items); setTotal(result.total) })
       .catch((reason: Error) => { if (seq === loadSeqRef.current) setError(reason.message) })
       .finally(() => { if (seq === loadSeqRef.current) setLoading(false) })
-  }, [actorCategoryId, actorMode, customTagMode, libraryId, page, pageSize, query, sort, type])
+  }, [actorCategoryId, actorMode, customTagMode, favoriteEntityType, favoriteOnly, libraryId, page, pageSize, query, sort, type])
   useEffect(load, [load])
   useEffect(() => {
     if (customTagMode) return
@@ -138,18 +149,19 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       page,
       libraryId,
       actorCategoryId,
+      favoriteOnly: favoriteEntityType ? favoriteOnly : undefined,
       scrollY: shouldRestoreScroll.current ? savedScrollY.current : undefined,
       restoreScroll: shouldRestoreScroll.current || undefined,
     }))
-  }, [actorCategoryId, browseStateKey, customTagMode, input, libraryId, page, query, sort])
+  }, [actorCategoryId, browseStateKey, customTagMode, favoriteEntityType, favoriteOnly, input, libraryId, page, query, sort])
   useLayoutEffect(() => {
     if (customTagMode || loading || !items.length || !shouldRestoreScroll.current) return
     shouldRestoreScroll.current = false
     const target = savedScrollY.current
     savedScrollY.current = 0
     scrollMainTo(target)
-    sessionStorage.setItem(browseStateKey, JSON.stringify({ input, query, sort, page, libraryId, actorCategoryId }))
-  }, [actorCategoryId, browseStateKey, customTagMode, input, items.length, libraryId, loading, page, query, sort])
+    sessionStorage.setItem(browseStateKey, JSON.stringify({ input, query, sort, page, libraryId, actorCategoryId, favoriteOnly: favoriteEntityType ? favoriteOnly : undefined }))
+  }, [actorCategoryId, browseStateKey, customTagMode, favoriteEntityType, favoriteOnly, input, items.length, libraryId, loading, page, query, sort])
   useEffect(() => {
     if (!actorMode) return
     bridge.libraries().then(setLibraries).catch(() => undefined)
@@ -175,7 +187,25 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
     navigate(`/media?${target.toString()}`)
   }
   const clearSearch = () => { setInput(''); setQuery(''); setPage(1) }
-  const clearFilters = () => { clearSearch(); setSort('count'); setLibraryId(0); setActorCategoryId(0); setBatchTagIds([]) }
+  const clearFilters = () => { clearSearch(); setSort('count'); setLibraryId(0); setActorCategoryId(0); setFavoriteOnly(false); setBatchTagIds([]) }
+  const toggleEntityFavorite = (item: EntityCard) => {
+    if (!favoriteEntityType) return
+    const nextFavorite = !item.isFavorite
+    const prevItems = items
+    const prevTotal = total
+    setItems((current) => {
+      if (!nextFavorite && favoriteOnly) return current.filter(entry => entry.id !== item.id)
+      return current.map(entry => entry.id === item.id ? { ...entry, isFavorite: nextFavorite } : entry)
+    })
+    if (!nextFavorite && favoriteOnly) setTotal(value => Math.max(0, value - 1))
+    bridge.setEntityFavorite(favoriteEntityType, item.id, nextFavorite)
+      .then((res) => setNotice(res.message))
+      .catch((reason: Error) => {
+        setItems(prevItems)
+        setTotal(prevTotal)
+        setError(reason.message)
+      })
+  }
   const matchesCustomQuery = (name: string) => !query.trim() || name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
   const startCreate = () => { setCreating(true); setEditItem({ id: 0, name: '', movieCount: 0 }); setEditName(''); setTagCategoryId(tagCategories.find(category => !category.isSystem)?.id ?? '') }
   const saveCategory = () => {
@@ -320,10 +350,10 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       .finally(() => setProfileCompleting(false))
   }
 
-  const loadEmptyActorsPreview = (includeCustom: boolean, includeUserEdited: boolean) => {
+  const loadEmptyActorsPreview = (includeCustom: boolean, includeUserEdited: boolean, includeFavorites = emptyCleanIncludeFavorites) => {
     setEmptyCleanLoading(true)
     setEmptyCleanError('')
-    bridge.previewEmptyActorsClean(includeCustom, includeUserEdited)
+    bridge.previewEmptyActorsClean(includeCustom, includeUserEdited, includeFavorites)
       .then((preview) => {
         setEmptyCleanPreview(preview)
         setEmptyCleanExcludedIds([])
@@ -336,9 +366,10 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
     setEmptyCleanOpen(true)
     setEmptyCleanIncludeCustom(false)
     setEmptyCleanIncludeUserEdited(false)
+    setEmptyCleanIncludeFavorites(false)
     setEmptyCleanFilter('')
     setEmptyCleanExcludedIds([])
-    loadEmptyActorsPreview(false, false)
+    loadEmptyActorsPreview(false, false, false)
   }
 
   const confirmEmptyActorsClean = () => {
@@ -355,6 +386,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
             confirmationToken: emptyCleanPreview.confirmationToken,
             includeCustom: emptyCleanIncludeCustom,
             includeUserEdited: emptyCleanIncludeUserEdited,
+            includeFavorites: emptyCleanIncludeFavorites,
             allMatching: true,
             excludedIds: emptyCleanExcludedIds,
           }
@@ -362,6 +394,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
             confirmationToken: emptyCleanPreview.confirmationToken,
             includeCustom: emptyCleanIncludeCustom,
             includeUserEdited: emptyCleanIncludeUserEdited,
+            includeFavorites: emptyCleanIncludeFavorites,
             actorIds: emptyCleanPreview.items.filter(item => !excludedSet.has(item.id)).map(item => item.id),
           },
     )
@@ -395,7 +428,32 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const headerSearch = <UnifiedSearchField value={input} onChange={setInput} onSubmit={() => { setPage(1); setQuery(input.trim()) }} onClear={clearSearch} placeholder={meta.searchPlaceholder} sx={customTagMode ? { width: 'min(600px, 100%)', maxWidth: '100%' } : { width: '100%', minWidth: 0, maxWidth: '100%' }}/>
   const filters = <Box sx={{ display: 'flex', alignItems: 'center', gap: customTagMode ? 1.25 : .65, flexWrap: customTagMode ? 'wrap' : { xs: 'wrap', md: 'nowrap' }, minWidth: 0, width: '100%', overflowX: 'visible' }}>
     {actorMode && <TextField select size="small" label="媒体库" value={libraryId} onChange={(event) => { setPage(1); setLibraryId(Number(event.target.value)) }} sx={{ width: { xs: 'auto', md: 156 }, flex: { xs: '1 1 calc(50% - 4px)', md: '0 0 auto' }, minWidth: 0, '& .MuiInputBase-root': { height: { xs: 32, md: 40 } } }}><MenuItem value={0}>全部媒体库</MenuItem>{libraries.map((library) => <MenuItem key={library.id} value={library.id}>{library.name}</MenuItem>)}</TextField>}
-    <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value) }} sx={customTagMode ? { width: 150 } : { width: { xs: 'auto', md: 132 }, flex: { xs: '1 1 calc(50% - 4px)', md: '0 0 auto' }, minWidth: 0, '& .MuiInputBase-root': { height: { xs: 32, md: 40 } } }}><MenuItem value="count">作品数量</MenuItem><MenuItem value="name">名称排序</MenuItem></TextField>
+    <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value) }} sx={customTagMode ? { width: 150 } : { width: { xs: 'auto', md: 132 }, flex: { xs: '1 1 calc(50% - 4px)', md: '0 0 auto' }, minWidth: 0, '& .MuiInputBase-root': { height: { xs: 32, md: 40 } } }}>
+      {favoriteEntityType && <MenuItem value="favorite">收藏优先</MenuItem>}
+      <MenuItem value="count">作品数量</MenuItem>
+      <MenuItem value="name">名称排序</MenuItem>
+    </TextField>
+    {favoriteEntityType && (
+      <ToggleButton
+        value="favorite-only"
+        selected={favoriteOnly}
+        size="small"
+        onChange={() => { setPage(1); setFavoriteOnly(value => !value) }}
+        sx={{
+          height: { xs: 32, md: 40 },
+          px: 1.25,
+          borderRadius: 1.5,
+          whiteSpace: 'nowrap',
+          gap: 0.5,
+          flex: '0 0 auto',
+          borderColor: favoriteOnly ? 'warning.main' : 'divider',
+          color: favoriteOnly ? 'warning.main' : 'text.primary',
+        }}
+      >
+        {favoriteOnly ? <StarRoundedIcon sx={{ fontSize: 17 }}/> : <StarBorderRoundedIcon sx={{ fontSize: 17 }}/>}
+        <span>仅看收藏</span>
+      </ToggleButton>
+    )}
     {actorMode && <ToggleButtonGroup exclusive size="small" value={actorCategoryId} onChange={(_, next) => { if (next === null) return; setPage(1); setActorCategoryId(next as number) }} sx={{ flexWrap: 'nowrap', flex: '0 0 auto', gap: .6, '& .MuiToggleButtonGroup-grouped': { mx: 0, border: 1, borderColor: 'divider', borderRadius: 1.5, whiteSpace: 'nowrap', px: 1, height: { xs: 30, md: 36 } } }}>
       <ToggleButton value={0}>全部</ToggleButton>
       <ToggleButton value={-1}>自定义</ToggleButton>
@@ -426,7 +484,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       : undefined
 
   const allActions: WorkspaceAction[] = [...(primaryActions ?? []), refreshAction(load)]
-  const activeFilterCount = (query ? 1 : 0) + (sort !== 'count' ? 1 : 0) + (libraryId ? 1 : 0) + (actorCategoryId ? 1 : 0)
+  const activeFilterCount = (query ? 1 : 0) + (sort !== 'count' ? 1 : 0) + (libraryId ? 1 : 0) + (actorCategoryId ? 1 : 0) + (favoriteOnly ? 1 : 0)
   const entityGridAndDialogs = <>
     {notice && <Alert severity="info" onClose={() => setNotice('')} action={undoAudit ? <Button color="inherit" size="small" onClick={undoDelete}>撤销</Button> : undefined} sx={{ mb: 2 }}>{notice}</Alert>}
     {customTagMode && <>
@@ -453,11 +511,57 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       </Box>
       <Dialog open={mergeDialogOpen} onClose={() => setMergeDialogOpen(false)} fullWidth maxWidth="xs"><DialogTitle>合并标签</DialogTitle><DialogContent dividers><Typography variant="body2" color="text.secondary" sx={{ mb: .75 }}>已选择 {mergeTagIds.length} 个标签</Typography><Box sx={{ display: 'flex', flexWrap: 'wrap', gap: .75, mb: 1.5 }}>{mergeTagIds.map(id => { const tag = tagCategories.flatMap(category => category.tags).find(item => item.id === id); return tag ? <Box key={tag.id} sx={{ px: 1, py: .4, border: 1, borderColor: 'divider', borderRadius: 1.5, bgcolor: 'action.hover' }}>{tag.name}</Box> : null })}</Box><TextField autoFocus fullWidth size="small" label="合并后的新名称" value={mergeName} onChange={(event) => setMergeName(event.target.value)} sx={{ mb: 1.5 }} /><TextField select fullWidth size="small" label="合并后所属分类" value={mergeCategoryId} onChange={(event) => setMergeCategoryId(Number(event.target.value))}>{tagCategories.filter(category => !category.isSystem).map(category => <MenuItem key={category.id} value={category.id}>{category.name}</MenuItem>)}</TextField><Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>将保留来源标签的全部影片关联，并自动去重。</Typography></DialogContent><DialogActions><Button onClick={() => setMergeDialogOpen(false)}>取消</Button><Button variant="contained" disabled={mergeTagIds.length < 2 || !mergeName.trim() || mergeCategoryId === ''} onClick={mergeTags}>保存</Button></DialogActions></Dialog>
     </>}    {!customTagMode && (items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: actorMode ? { xs: 'repeat(4,minmax(0,1fr))', sm: 'repeat(5,minmax(0,1fr))', md: 'repeat(auto-fill,minmax(min(100%,150px),1fr))' } : { xs: 'repeat(2,minmax(0,1fr))', md: 'repeat(auto-fill,minmax(min(100%,155px),1fr))' }, gap: { xs: 0.65, md: 1.25 }, pb: total > pageSize ? { xs: 9, md: 10 } : 0 }}>
-      {items.map((item) => <Card key={item.id} sx={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}><CardActionArea onClick={() => open(item)} sx={{ flex: 1 }}><CardContent sx={{ p: { xs: 0.65, md: 2 }, '&:last-child': { pb: { xs: 0.7, md: 2 } }, display: 'flex', flexDirection: actorMode ? 'column' : 'row', alignItems: 'center', gap: { xs: 0.45, md: 1.25 }, textAlign: actorMode ? 'center' : 'left' }}>
-        {actorMode ? <ResourceAvatar src={actorAvatarUrl(item.id)} alt={readable(item.name)} sx={{ width: { xs: 46, md: 82 }, height: { xs: 46, md: 82 }, bgcolor: 'action.selected' }}>{icon}</ResourceAvatar> : <Box sx={{ width: { xs: 28, md: 38 }, height: { xs: 28, md: 38 }, borderRadius: 1.5, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center', flexShrink: 0 }}>{icon}</Box>}
-        <Box sx={{ minWidth: 0, width: actorMode ? '100%' : 'auto', flex: 1 }}><Typography noWrap sx={{ fontWeight: { xs: 700, md: 800 }, fontSize: { xs: '0.75rem', md: '1rem' } }}>{readable(item.name)}</Typography><Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: { xs: '0.65rem', md: '0.75rem' } }}>{item.movieCount} 部影片</Typography></Box>
-      </CardContent></CardActionArea>{(actorMode || customTagMode) && <CardActions sx={{ display: actorMode ? { xs: 'none', md: 'flex' } : 'flex', justifyContent: 'flex-end', pt: 0, pb: { xs: 0.5, md: 1 }, px: { xs: 0.5, md: 1 } }}><Tooltip title="编辑"><IconButton size="small" onClick={() => startEdit(item)}><EditRoundedIcon fontSize="small"/></IconButton></Tooltip>{customTagMode && <Tooltip title="删除"><IconButton size="small" color="error" onClick={() => requestDelete(item)}><DeleteOutlineRoundedIcon fontSize="small"/></IconButton></Tooltip>}</CardActions>}</Card>)}
-    </Box> : <EmptyState title="没有匹配内容" description="尝试清除搜索条件。"/>)}
+      {items.map((item) => <Card key={item.id} sx={{
+        position: 'relative',
+        display: 'flex',
+        flexDirection: 'column',
+        minWidth: 0,
+        border: favoriteEntityType && item.isFavorite ? 1 : undefined,
+        borderColor: favoriteEntityType && item.isFavorite ? 'warning.main' : undefined,
+        '&:hover .card-fav-btn, &:focus-within .card-fav-btn': { opacity: 1, pointerEvents: 'auto' },
+      }}>
+        <CardActionArea
+          onClick={() => open(item)}
+          onContextMenu={favoriteEntityType ? (event) => { event.preventDefault(); event.stopPropagation(); setEntityCtxMenu({ mouseX: event.clientX, mouseY: event.clientY, item }) } : undefined}
+          sx={{ flex: 1 }}
+        >
+          <CardContent sx={{ p: { xs: 0.65, md: 2 }, '&:last-child': { pb: { xs: 0.7, md: 2 } }, display: 'flex', flexDirection: actorMode ? 'column' : 'row', alignItems: 'center', gap: { xs: 0.45, md: 1.25 }, textAlign: actorMode ? 'center' : 'left' }}>
+            {actorMode ? <ResourceAvatar src={actorAvatarUrl(item.id)} alt={readable(item.name)} sx={{ width: { xs: 46, md: 82 }, height: { xs: 46, md: 82 }, bgcolor: 'action.selected' }}>{icon}</ResourceAvatar> : <Box sx={{ width: { xs: 28, md: 38 }, height: { xs: 28, md: 38 }, borderRadius: 1.5, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center', flexShrink: 0 }}>{icon}</Box>}
+            <Box sx={{ minWidth: 0, width: actorMode ? '100%' : 'auto', flex: 1 }}><Typography noWrap sx={{ fontWeight: { xs: 700, md: 800 }, fontSize: { xs: '0.75rem', md: '1rem' } }}>{readable(item.name)}</Typography><Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: { xs: '0.65rem', md: '0.75rem' } }}>{item.movieCount} 部影片</Typography></Box>
+          </CardContent>
+        </CardActionArea>
+        {favoriteEntityType && (
+          <Tooltip title={item.isFavorite ? '取消收藏' : '加入收藏'}>
+            <IconButton
+              className="card-fav-btn"
+              size="small"
+              aria-label={item.isFavorite ? `取消收藏${readable(item.name)}` : `收藏${readable(item.name)}`}
+              onClick={(event) => { event.stopPropagation(); toggleEntityFavorite(item) }}
+              sx={theme => ({
+                position: 'absolute',
+                top: 4,
+                right: 4,
+                zIndex: 2,
+                width: 24,
+                height: 24,
+                p: 0,
+                bgcolor: 'background.paper',
+                border: 1,
+                borderColor: item.isFavorite ? 'warning.main' : 'divider',
+                color: item.isFavorite ? 'warning.main' : 'text.secondary',
+                opacity: item.isFavorite ? 1 : { xs: 0.72, md: 0 },
+                pointerEvents: item.isFavorite ? 'auto' : { xs: 'auto', md: 'none' },
+                transition: theme.transitions.create(['opacity', 'border-color', 'color'], { duration: theme.transitions.duration.shortest }),
+                '&:hover': { opacity: 1, pointerEvents: 'auto', color: 'warning.main', borderColor: 'warning.main', bgcolor: 'background.paper' },
+              })}
+            >
+              {item.isFavorite ? <StarRoundedIcon sx={{ fontSize: 16 }}/> : <StarBorderRoundedIcon sx={{ fontSize: 16 }}/>}
+            </IconButton>
+          </Tooltip>
+        )}
+        {(actorMode || customTagMode) && <CardActions sx={{ display: actorMode ? { xs: 'none', md: 'flex' } : 'flex', justifyContent: 'flex-end', pt: 0, pb: { xs: 0.5, md: 1 }, px: { xs: 0.5, md: 1 } }}><Tooltip title="编辑"><IconButton size="small" onClick={() => startEdit(item)}><EditRoundedIcon fontSize="small"/></IconButton></Tooltip>{customTagMode && <Tooltip title="删除"><IconButton size="small" color="error" onClick={() => requestDelete(item)}><DeleteOutlineRoundedIcon fontSize="small"/></IconButton></Tooltip>}</CardActions>}
+      </Card>)}
+    </Box> : <EmptyState title={favoriteOnly ? '暂无收藏内容' : '没有匹配内容'} description={favoriteOnly ? `在详情页或本页点亮星标即可收藏${meta.noun}。` : '尝试清除搜索条件。'}/>)}
     {!customTagMode && total > pageSize && <FloatingPagination page={page} totalPages={totalPages} loading={loading} onPageChange={(value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
     <Dialog open={Boolean(editItem)} onClose={() => { setEditItem(null); setCreating(false); setTagCategoryId('') }} fullWidth maxWidth={actorMode ? 'sm' : 'xs'}><DialogTitle>{creating ? (tagCategoryId === 'new' ? '新建主分类' : '新建标签') : `编辑${actorMode ? '演员' : '标签'}`}</DialogTitle><DialogContent dividers><TextField autoFocus fullWidth margin="normal" label={creating && tagCategoryId === 'new' ? '主分类名称' : '名称'} placeholder={creating && tagCategoryId === 'new' ? '输入新的主分类名称' : undefined} value={editName} onChange={(event) => setEditName(event.target.value)} slotProps={{ htmlInput: { maxLength: 100 } }}/>{customTagMode && creating && <TextField select fullWidth margin="normal" label="所属分类" value={tagCategoryId} onChange={(event) => setTagCategoryId(event.target.value === 'new' ? 'new' : Number(event.target.value))}>{tagCategories.filter(category => !category.isSystem).map(category => <MenuItem key={category.id} value={category.id}>{category.name}</MenuItem>)}<MenuItem value="new">＋ 新建主分类</MenuItem></TextField>}{actorMode && <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 160px' }, gap: 1.5 }}><TextField label="别名" value={actorAlias} onChange={(event) => setActorAlias(event.target.value)}/><TextField select label="性别" value={actorGender} onChange={(event) => setActorGender(event.target.value)}><MenuItem value="">未设置</MenuItem><MenuItem value="0">未知</MenuItem><MenuItem value="1">男</MenuItem><MenuItem value="2">女</MenuItem></TextField><TextField label="生日" type="date" value={actorBirthDate.slice(0, 10)} onChange={(event) => setActorBirthDate(event.target.value)} slotProps={{ inputLabel: { shrink: true } }}/><TextField label="简介" multiline minRows={3} value={actorDescription} onChange={(event) => setActorDescription(event.target.value)} sx={{ gridColumn: { sm: '1 / -1' } }}/></Box>}</DialogContent><DialogActions><Button onClick={() => { setEditItem(null); setCreating(false); setTagCategoryId('') }}>取消</Button><Button variant="contained" disabled={!editName.trim() || (customTagMode && creating && tagCategoryId === '')} onClick={saveEdit}>保存</Button></DialogActions></Dialog>
     <Dialog open={Boolean(deletePreview || deleteFeedback)} onClose={() => { if (deletePending) return; setDeletePreview(null); setDeleteFeedback(null) }} fullWidth maxWidth="xs"><DialogTitle>{deleteFeedback?.title ?? (deletePreview && deletePreview.count > 0 ? '无法删除标签' : '确认删除标签')}</DialogTitle><DialogContent dividers><DialogContentText>{deletePending ? '正在处理，请稍候…' : deleteFeedback?.message ?? (deletePreview && deletePreview.count > 0 ? `标签“${deletePreview.item.name}”当前关联 ${deletePreview.count} 部影片，不能直接删除。请先处理这些影片的标签关联。` : `确定删除标签“${deletePreview?.item.name ?? ''}”吗？该标签目前没有关联影片。`)}</DialogContentText></DialogContent><DialogActions>{deleteFeedback ? <><Button disabled={deletePending} onClick={() => { setDeletePreview(null); setDeleteFeedback(null) }}>关闭</Button>{deleteFeedback.canRefreshPreview && <Button variant="contained" disabled={deletePending || !deletePreview} onClick={refreshDeletePreview}>{deletePending ? '正在获取…' : '重新获取删除预览'}</Button>}</> : <><Button disabled={deletePending} onClick={() => setDeletePreview(null)}>取消</Button>{deletePreview && deletePreview.count > 0 ? <Button variant="contained" disabled={deletePending} onClick={viewRelatedMovies}>查看关联影片</Button> : <Button color="error" variant="contained" disabled={deletePending} onClick={confirmDelete}>{deletePending ? '删除中…' : '确认删除'}</Button>}</>}</DialogActions></Dialog>
@@ -477,16 +581,21 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
                 <Chip size="small" variant="outlined" label={`系统/同步 ${emptyCleanPreview.systemCount} 位`}/>
                 <Chip size="small" variant="outlined" label={`已保护自定义 ${emptyCleanPreview.customCount} 位`}/>
                 <Chip size="small" variant="outlined" label={`已保护手工编辑资料 ${emptyCleanPreview.userEditedCount} 位`}/>
+                <Chip size="small" variant="outlined" color="warning" label={`已保护收藏 ${emptyCleanPreview.favoriteCount ?? 0} 位`}/>
                 {emptyCleanPreview.avatarFileCount > 0 && <Chip size="small" variant="outlined" color="info" label={`头像转孤立资源 ${emptyCleanPreview.avatarFileCount} 个`}/>}
               </Stack>
-              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+              <Stack direction="column" spacing={0.25}>
                 <FormControlLabel
-                  control={<Checkbox size="small" checked={emptyCleanIncludeCustom} disabled={emptyCleanLoading || emptyCleanBusy} onChange={(e) => { const next = e.target.checked; setEmptyCleanIncludeCustom(next); loadEmptyActorsPreview(next, emptyCleanIncludeUserEdited) }}/>}
+                  control={<Checkbox size="small" checked={emptyCleanIncludeCustom} disabled={emptyCleanLoading || emptyCleanBusy} onChange={(e) => { const next = e.target.checked; setEmptyCleanIncludeCustom(next); loadEmptyActorsPreview(next, emptyCleanIncludeUserEdited, emptyCleanIncludeFavorites) }}/>}
                   label={`同时包含 0 影片的自定义演员 (${emptyCleanPreview.customCount})`}
                 />
                 <FormControlLabel
-                  control={<Checkbox size="small" checked={emptyCleanIncludeUserEdited} disabled={emptyCleanLoading || emptyCleanBusy} onChange={(e) => { const next = e.target.checked; setEmptyCleanIncludeUserEdited(next); loadEmptyActorsPreview(emptyCleanIncludeCustom, next) }}/>}
+                  control={<Checkbox size="small" checked={emptyCleanIncludeUserEdited} disabled={emptyCleanLoading || emptyCleanBusy} onChange={(e) => { const next = e.target.checked; setEmptyCleanIncludeUserEdited(next); loadEmptyActorsPreview(emptyCleanIncludeCustom, next, emptyCleanIncludeFavorites) }}/>}
                   label={`同时包含已手工编辑资料的演员 (${emptyCleanPreview.userEditedCount})`}
+                />
+                <FormControlLabel
+                  control={<Checkbox size="small" checked={emptyCleanIncludeFavorites} disabled={emptyCleanLoading || emptyCleanBusy} onChange={(e) => { const next = e.target.checked; setEmptyCleanIncludeFavorites(next); loadEmptyActorsPreview(emptyCleanIncludeCustom, emptyCleanIncludeUserEdited, next) }}/>}
+                  label={`同时包含已收藏的演员 (${emptyCleanPreview.favoriteCount ?? 0})`}
                 />
               </Stack>
               {emptyCleanPreview.eligibleCount === 0 ? (
@@ -525,6 +634,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
                             {item.alias && <Typography variant="caption" color="text.secondary" noWrap sx={{ maxWidth: 160 }}>{item.alias}</Typography>}
                             {item.isCustom && <Chip size="small" variant="outlined" label="自定义"/>}
                             {item.hasUserEditedProfile && <Chip size="small" variant="outlined" color="info" label="已编辑"/>}
+                            {item.isFavorite && <Chip size="small" variant="outlined" color="warning" label="已收藏"/>}
                             {item.hasAvatar && <Chip size="small" variant="outlined" label="含头像"/>}
                           </Box>
                         })}
@@ -549,6 +659,21 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       </DialogActions>
     </Dialog>}
     {customTagMode && <AutoTagBackfillDialog open={autoTagPromptOpen} running={suffixBackfilling} onClose={() => setAutoTagPromptOpen(false)} onConfirm={backfillSuffixTags}/>}
+    <Menu
+      open={Boolean(entityCtxMenu)}
+      onClose={() => setEntityCtxMenu(null)}
+      anchorReference="anchorPosition"
+      anchorPosition={entityCtxMenu ? { top: entityCtxMenu.mouseY, left: entityCtxMenu.mouseX } : undefined}
+    >
+      {entityCtxMenu && (
+        <MenuItem onClick={() => { const target = entityCtxMenu.item; setEntityCtxMenu(null); toggleEntityFavorite(target) }}>
+          <ListItemIcon sx={{ minWidth: 32, color: entityCtxMenu.item.isFavorite ? 'warning.main' : 'inherit' }}>
+            {entityCtxMenu.item.isFavorite ? <StarRoundedIcon fontSize="small"/> : <StarBorderRoundedIcon fontSize="small"/>}
+          </ListItemIcon>
+          <ListItemText primary={entityCtxMenu.item.isFavorite ? `取消收藏「${readable(entityCtxMenu.item.name)}」` : `收藏${meta.noun}「${readable(entityCtxMenu.item.name)}」`}/>
+        </MenuItem>
+      )}
+    </Menu>
   </>
 
   if (isMobile && !customTagMode) {

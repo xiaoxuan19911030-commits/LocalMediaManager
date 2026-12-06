@@ -5,6 +5,8 @@ using Microsoft.Data.Sqlite;
 namespace LocalMediaManager.Bridge;
 
 public sealed record UserStateCommand(bool? Favorite, double? Rating, bool ClearRating = false);
+public sealed record EntityFavoriteCommand(bool Favorite);
+public sealed record EntityFavoriteResultDto(string EntityType, long EntityId, bool Favorite, bool Changed, string Message);
 public sealed record BatchFavoriteCommand(IReadOnlyList<long> MovieIds, bool Favorite);
 public sealed record BatchRatingCommand(IReadOnlyList<long> MovieIds, double? Rating, bool ClearRating = false);
 public sealed record TagCommand(string Name, string? Description, string? Color, long? CategoryId = null);
@@ -904,6 +906,99 @@ public sealed class ProductWriter(string databasePath)
         await transaction.CommitAsync(token);
         LibraryCacheVersion.BumpMetadata(databasePath);
         return new(previousMovieId.HasValue, audit, "已恢复自动挑选合集封面。");
+    }
+
+    internal static bool TryResolveFavoriteEntityType(
+        string? raw,
+        out string canonicalType,
+        out string tableName,
+        out string displayLabel)
+    {
+        switch ((raw ?? string.Empty).Trim().ToLowerInvariant()) {
+            case "actor":
+            case "actors":
+                canonicalType = "actor";
+                tableName = "Actors";
+                displayLabel = "演员";
+                return true;
+            case "genre":
+            case "genres":
+                canonicalType = "genre";
+                tableName = "Genres";
+                displayLabel = "标签";
+                return true;
+            case "studio":
+            case "studios":
+                canonicalType = "studio";
+                tableName = "Studios";
+                displayLabel = "厂商";
+                return true;
+            case "director":
+            case "directors":
+                canonicalType = "director";
+                tableName = "Directors";
+                displayLabel = "导演";
+                return true;
+            default:
+                canonicalType = string.Empty;
+                tableName = string.Empty;
+                displayLabel = string.Empty;
+                return false;
+        }
+    }
+
+    public async Task<EntityFavoriteResultDto> SetEntityFavoriteAsync(
+        string entityType,
+        long entityId,
+        bool favorite,
+        CancellationToken token = default)
+    {
+        if (!TryResolveFavoriteEntityType(entityType, out string canonicalType, out string tableName, out string displayLabel))
+            throw new ArgumentException("仅支持收藏演员、标签、厂商或导演。");
+        if (entityId <= 0)
+            throw new ArgumentException("实体 ID 无效。");
+
+        await using var connection = await OpenAsync();
+        if (!await TableExistsAsync(connection, null, "UserEntityFavorites"))
+            throw new InvalidOperationException("数据库尚未升级到支持实体收藏的版本 (0045)。");
+        if (!await TableExistsAsync(connection, null, tableName))
+            throw new KeyNotFoundException($"{displayLabel}不存在。");
+
+        string? name;
+        await using (var nameCmd = connection.CreateCommand()) {
+            nameCmd.CommandText = $"SELECT Name FROM {tableName} WHERE Id=$id LIMIT 1";
+            nameCmd.Parameters.AddWithValue("$id", entityId);
+            object? rawName = await nameCmd.ExecuteScalarAsync(token);
+            if (rawName is null or DBNull)
+                throw new KeyNotFoundException($"{displayLabel}不存在。");
+            name = Convert.ToString(rawName) ?? string.Empty;
+        }
+
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        bool changed;
+        await using (var cmd = connection.CreateCommand()) {
+            cmd.Transaction = (SqliteTransaction)transaction;
+            if (favorite) {
+                cmd.CommandText = "INSERT OR IGNORE INTO UserEntityFavorites(EntityType, EntityId, CreatedAt) VALUES($type, $id, $at)";
+                cmd.Parameters.AddWithValue("$type", canonicalType);
+                cmd.Parameters.AddWithValue("$id", entityId);
+                cmd.Parameters.AddWithValue("$at", Now());
+            } else {
+                cmd.CommandText = "DELETE FROM UserEntityFavorites WHERE EntityType=$type AND EntityId=$id";
+                cmd.Parameters.AddWithValue("$type", canonicalType);
+                cmd.Parameters.AddWithValue("$id", entityId);
+            }
+            changed = await cmd.ExecuteNonQueryAsync(token) > 0;
+        }
+        await transaction.CommitAsync(token);
+
+        if (changed)
+            LibraryCacheVersion.BumpMetadata(databasePath);
+
+        string message = favorite
+            ? $"已收藏{displayLabel}「{name}」"
+            : $"已取消收藏{displayLabel}「{name}」";
+        return new(canonicalType, entityId, favorite, changed, message);
     }
 
     private static string NormalizeFolderCollectionPath(string? value)

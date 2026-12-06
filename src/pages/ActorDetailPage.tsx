@@ -21,6 +21,8 @@ import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
 import PlaceRoundedIcon from '@mui/icons-material/PlaceRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import RestoreRoundedIcon from '@mui/icons-material/RestoreRounded'
+import StarBorderRoundedIcon from '@mui/icons-material/StarBorderRounded'
+import StarRoundedIcon from '@mui/icons-material/StarRounded'
 import StraightenRoundedIcon from '@mui/icons-material/StraightenRounded'
 import {
   Alert,
@@ -1340,6 +1342,18 @@ export default function ActorDetailPage() {
   const portraitWidth = isMobile ? 84 : 136
   const portraitHeight = isMobile ? 108 : 172
 
+  const toggleActorFavorite = () => {
+    if (!actor || uploadingAvatar) return
+    const nextFavorite = !actor.isFavorite
+    setActor(current => current ? { ...current, isFavorite: nextFavorite } : current)
+    bridge.setEntityFavorite('actor', actor.id, nextFavorite)
+      .then((result) => setNotice(result.message))
+      .catch((reason: Error) => {
+        setActor(current => current ? { ...current, isFavorite: !nextFavorite } : current)
+        setNotice(reason.message)
+      })
+  }
+
   return <Stack spacing={isMobile ? 1.25 : 2}>
     {/* Converged Top Action Bar */}
     <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
@@ -1368,6 +1382,32 @@ export default function ActorDetailPage() {
       </Stack>
 
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+        {actor && (isMobile ? (
+          <Tooltip title={actor.isFavorite ? '取消收藏演员' : '收藏演员'}>
+            <IconButton
+              size="small"
+              aria-label={actor.isFavorite ? '取消收藏演员' : '收藏演员'}
+              onClick={toggleActorFavorite}
+              sx={{
+                border: 1,
+                borderColor: actor.isFavorite ? 'warning.main' : 'divider',
+                color: actor.isFavorite ? 'warning.main' : 'text.secondary',
+                borderRadius: 2,
+              }}
+            >
+              {actor.isFavorite ? <StarRoundedIcon fontSize="small"/> : <StarBorderRoundedIcon fontSize="small"/>}
+            </IconButton>
+          </Tooltip>
+        ) : (
+          <Button
+            variant={actor.isFavorite ? 'contained' : 'outlined'}
+            color={actor.isFavorite ? 'warning' : 'inherit'}
+            startIcon={actor.isFavorite ? <StarRoundedIcon/> : <StarBorderRoundedIcon/>}
+            onClick={toggleActorFavorite}
+          >
+            {actor.isFavorite ? '已收藏' : '收藏'}
+          </Button>
+        ))}
         {isCustomActor ? (
           <Button
             size={isMobile ? 'small' : 'medium'}

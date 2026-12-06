@@ -4,7 +4,7 @@ import { selectLocalSaveLocation, writeLocalDownload } from '@/services/desktopF
 import { readSuccessfulJson } from '@/services/bridgeResponse'
 import { configurePerformanceEventSink, performanceDiagnosticsEnabled, performanceOperationHeaders, recordPerformanceEvent, type PerformanceEvent } from '@/services/performanceDiagnostics'
 import { createAbortableResponseCache, isSingleMovieUserStatePath, isUserStateOrPlaybackPath } from '@/services/bridgeRequestPolicy'
-import type { ActorAvatarRefreshResult, ActorCategory, ActorDetail, ActorDuplicateGroup, ActorLinkAllMatchedResult, ActorLinkMatchedResult, ActorMergeResult, ActorProfileCandidate, ActorProfileCompleteLaunchResult, ActorProfilePreview, ActorRecommendation, ActorRecommendationAdoptItem, ActorRecommendationAdoptResult, ActorRepairPreview, AdvancedSearchFilters, AllEntitiesPageResult, ApplyMetadataCandidateCommand, BridgeHealth, ClearSuspectPartIndexResult, CoverCrop, DashboardResponse, DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateResults, EmptyActorCleanCommand, EmptyActorCleanPreview, EmptyActorCleanResult, EntityPageResult, FilteredMovieSyncPreview, FilteredMovieSyncResult, GlobalSearchResult, ImageAsset, ImageCacheCleanupResult, ImageCachePreview, ImageCacheRebuildLaunchResult, ImageDisplaySelectionResult, ImageMutationResult, ImageTaskLaunchResult, ImpactPreview, LibraryDeletePreview, LibraryInput, LibraryMissingCleanupPreview, LibraryMissingCleanupResult, LibraryMutationResult, MaintenanceReport, MediaItem, MediaLibrary, MediaPageResult, MetadataCandidateSearchResult, MetadataCompletionExportResult, MetadataCompletionLaunchResult, MetadataCompletionPreview, MetadataCompletionScanCommand, MetadataOverview, MetadataRepairExportResult, MetadataRepairLaunchResult, MetadataRepairPreview, MetadataRepairScanCommand, MovieDetail, MovieMetadataEditorSaveCommand, MovieMetadataEditorSaveResult, MovieMetadataEditorState, MovieMetadataFilenameParseResult, MovieMetadataNfoImportDraft, MovieMetadataNfoPreview, MovieNumberUpdateResult, MultiFileDuplicateResults, MultiFileVisualVerifyResult, MutationResult, NeighborResult, NfoMutationResult, NfoPreview, OrganizerLaunchResult, OrganizerLearnRule, OrganizerPreview, PlatformOpenResult, PlaybackRecordCommand, PlaybackSource, RandomMovieResult, SafeDeleteLaunchResult, SafeDeletePreview, SafeDeletePreviewCommand, ScanLaunchResult, SeekPreviewInfo, ServerInfo, SmartOrganizationCategoryKey, SmartOrganizationReport, TaskCleanupResult, TaskItem, TaskLogItem, TaskMutationResult, VideoSubtitleList, VisualDuplicateStatus } from '@/types/media'
+import type { ActorAvatarRefreshResult, ActorCategory, ActorDetail, ActorDuplicateGroup, ActorLinkAllMatchedResult, ActorLinkMatchedResult, ActorMergeResult, ActorProfileCandidate, ActorProfileCompleteLaunchResult, ActorProfilePreview, ActorRecommendation, ActorRecommendationAdoptItem, ActorRecommendationAdoptResult, ActorRepairPreview, AdvancedSearchFilters, AllEntitiesPageResult, ApplyMetadataCandidateCommand, BridgeHealth, ClearSuspectPartIndexResult, CoverCrop, DashboardResponse, DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateResults, EmptyActorCleanCommand, EmptyActorCleanPreview, EmptyActorCleanResult, EntityFavoriteResult, EntityPageResult, FavoriteEntityType, FilteredMovieSyncPreview, FilteredMovieSyncResult, GlobalSearchResult, ImageAsset, ImageCacheCleanupResult, ImageCachePreview, ImageCacheRebuildLaunchResult, ImageDisplaySelectionResult, ImageMutationResult, ImageTaskLaunchResult, ImpactPreview, LibraryDeletePreview, LibraryInput, LibraryMissingCleanupPreview, LibraryMissingCleanupResult, LibraryMutationResult, MaintenanceReport, MediaItem, MediaLibrary, MediaPageResult, MetadataCandidateSearchResult, MetadataCompletionExportResult, MetadataCompletionLaunchResult, MetadataCompletionPreview, MetadataCompletionScanCommand, MetadataOverview, MetadataRepairExportResult, MetadataRepairLaunchResult, MetadataRepairPreview, MetadataRepairScanCommand, MovieDetail, MovieMetadataEditorSaveCommand, MovieMetadataEditorSaveResult, MovieMetadataEditorState, MovieMetadataFilenameParseResult, MovieMetadataNfoImportDraft, MovieMetadataNfoPreview, MovieNumberUpdateResult, MultiFileDuplicateResults, MultiFileVisualVerifyResult, MutationResult, NeighborResult, NfoMutationResult, NfoPreview, OrganizerLaunchResult, OrganizerLearnRule, OrganizerPreview, PlatformOpenResult, PlaybackRecordCommand, PlaybackSource, RandomMovieResult, SafeDeleteLaunchResult, SafeDeletePreview, SafeDeletePreviewCommand, ScanLaunchResult, SeekPreviewInfo, ServerInfo, SmartOrganizationCategoryKey, SmartOrganizationReport, TaskCleanupResult, TaskItem, TaskLogItem, TaskMutationResult, VideoSubtitleList, VisualDuplicateStatus } from '@/types/media'
 import type { SyncBatchLaunchResult, SyncBatchProgress } from '@/types/media'
 import type { JavBusSettings, ProviderNetworkSettings } from '@/types/settings'
 import type { AmaneCookieSyncResult, AmaneCookieTestCommand, AmaneCookieTestResult, AmaneRemoteCookieStatus, AmaneSettings, AmaneToolStatus, AmaneWebSessionResult, AutomationCleanupItem, AutomationPlan, AutomationPlanRun, AutomationScheduleUpdate, BackupCreateCommand, BackupResult, BackupValidation, ClientPlaybackSettings, CustomAutomationPlan, CustomAutomationPlanRequest, DataSafetyOverview, DiagnosticsOverview, FfmpegPluginSettings, FfmpegToolStatus, FnosMediaPathSelection, FnosPathDisplayMappings, FnosScraperDeployCommand, FnosScraperDeployStatus, HealthCheckSnapshot, JavBusMirrorBatchTestResult, LogCleanupPreview, LogCleanupResult, MetaTubeSettings, MediaDirectoryListing, MirrorHealthItem, PerformanceDiagnosticsStart, PerformanceDiagnosticsStatus, PersonDetectionStatus, ProviderConnectionResult, ProviderDiagnosticResult, RenameSettings, RestorePlan, RuntimeStorageInfo, ScraperVersionsOverview, SystemDiagnostic, UnifiedSettings, UnifiedSettingsSaveResult, UpdateCheckResult } from '@/types/settings'
@@ -574,20 +574,27 @@ export const bridge = {
   cleanupTasks: (status: string, types?: string) => request<TaskCleanupResult>('/api/tasks/cleanup', { method: 'POST', body: JSON.stringify({ status, types }) }),
   pauseQueuedTasks: () => request<TaskCleanupResult>('/api/tasks/pause-queued', { method: 'POST' }),
   resumePausedTasks: () => request<TaskCleanupResult>('/api/tasks/resume-paused', { method: 'POST' }),
-  entitiesAll: (search = '', sort = 'count', limit = 48, offset = 0, libraryId?: number, types?: string) => {
+  entitiesAll: (search = '', sort = 'count', limit = 48, offset = 0, libraryId?: number, types?: string, favoriteOnly = false) => {
     const query = new URLSearchParams({ search, sort, limit: String(limit), offset: String(offset) })
     if (libraryId) query.set('libraryId', String(libraryId))
     if (types) query.set('types', types)
+    if (favoriteOnly) query.set('favoriteOnly', 'true')
     const path = `/api/entities/all?${query}`
     return cachedGet(path, 15_000, () => request<AllEntitiesPageResult>(path))
   },
-  entities: (type: 'actors' | 'directors' | 'series' | 'studios' | 'genres' | 'tags' | 'custom-tags' | 'movie-tags', search = '', sort = 'count', limit = 48, offset = 0, libraryId?: number, categoryId?: number) => {
+  entities: (type: 'actors' | 'directors' | 'series' | 'studios' | 'genres' | 'tags' | 'custom-tags' | 'movie-tags', search = '', sort = 'count', limit = 48, offset = 0, libraryId?: number, categoryId?: number, favoriteOnly = false) => {
     const query = new URLSearchParams({ search, sort, limit: String(limit), offset: String(offset) })
     if (libraryId) query.set('libraryId', String(libraryId))
     if (categoryId !== undefined && categoryId !== 0) query.set('categoryId', String(categoryId))
+    if (favoriteOnly) query.set('favoriteOnly', 'true')
     const path = `/api/entities/${type}?${query}`
     return cachedGet(path, 15_000, () => request<EntityPageResult>(path))
   },
+  setEntityFavorite: (entityType: FavoriteEntityType, entityId: number, favorite: boolean) =>
+    request<EntityFavoriteResult>(`/api/favorites/entities/${entityType}/${entityId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ favorite }),
+    }),
   actor: (id: number) => request<ActorDetail>(`/api/actors/${id}`),
   actorProfilePreview: (id: number, source?: 'Minnano' | 'Wikipedia JP') => request<ActorProfilePreview>(`/api/actors/${id}/profile-preview${source ? `?${new URLSearchParams({ source })}` : ''}`),
   applyActorProfile: (id: number, candidate: ActorProfileCandidate) => request<{ actorId: number; updatedFields: string[]; conflicts: string[] }>(`/api/actors/${id}/profile-apply`, { method: 'POST', body: JSON.stringify(candidate) }),
@@ -824,10 +831,11 @@ export const bridge = {
   linkAllCustomActorsMatchedMovies: () => request<ActorLinkAllMatchedResult>('/api/actors/link-matched-all', { method: 'POST' }, true, 60_000),
   previewDeleteActor: (actorId: number) => request<ImpactPreview>(`/api/actors/${actorId}/delete-preview`),
   deleteActor: (actorId: number, confirmationToken: string, unlinkMovies = false) => request<MutationResult>(`/api/actors/${actorId}/delete`, { method: 'POST', body: JSON.stringify({ confirmationToken, unlinkMovies }) }),
-  previewEmptyActorsClean: (includeCustom = false, includeUserEdited = false) =>
+  previewEmptyActorsClean: (includeCustom = false, includeUserEdited = false, includeFavorites = false) =>
     request<EmptyActorCleanPreview>(`/api/actors/empty-preview?${new URLSearchParams({
       includeCustom: String(includeCustom),
       includeUserEdited: String(includeUserEdited),
+      ...(includeFavorites ? { includeFavorites: 'true' } : {}),
     })}`, undefined, true, 60_000, undefined, false),
   cleanEmptyActors: (command: EmptyActorCleanCommand) =>
     request<EmptyActorCleanResult>('/api/actors/empty-clean', { method: 'POST', body: JSON.stringify(command) }, true, 60_000, undefined, false),

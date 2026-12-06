@@ -59,7 +59,8 @@ public sealed record EmptyActorItemDto(
     bool IsCustom,
     bool HasUserEditedProfile,
     bool HasAvatar,
-    string? CreatedAt);
+    string? CreatedAt,
+    bool IsFavorite = false);
 public sealed record EmptyActorCleanPreviewDto(
     int TotalEmpty,
     int EligibleCount,
@@ -71,14 +72,17 @@ public sealed record EmptyActorCleanPreviewDto(
     bool IncludeUserEdited,
     string ConfirmationToken,
     IReadOnlyList<EmptyActorItemDto> Items,
-    bool Truncated);
+    bool Truncated,
+    int FavoriteCount = 0,
+    bool IncludeFavorites = false);
 public sealed record EmptyActorCleanCommand(
     string ConfirmationToken,
     bool IncludeCustom = false,
     bool IncludeUserEdited = false,
     IReadOnlyList<long>? ActorIds = null,
     IReadOnlyList<long>? ExcludedIds = null,
-    bool AllMatching = false);
+    bool AllMatching = false,
+    bool IncludeFavorites = false);
 public sealed record EmptyActorCleanResultDto(
     int DeletedCount,
     int SkippedCount,
@@ -491,6 +495,17 @@ public sealed class ActorCatalogService(string databasePath)
                 SELECT MovieId, $target, RoleName, SortOrder FROM MovieActors WHERE ActorId=$source
                 """, ("$target", targetId), ("$source", sourceId));
             await ExecuteAsync(connection, tx, "DELETE FROM MovieActors WHERE ActorId=$source", ("$source", sourceId));
+            if (await SqlitePriority.TableExistsAsync(connection, "UserEntityFavorites", transaction: tx as SqliteTransaction)) {
+                await ExecuteAsync(connection, tx, """
+                    INSERT OR IGNORE INTO UserEntityFavorites(EntityType, EntityId, CreatedAt)
+                    SELECT EntityType, $target, CreatedAt
+                      FROM UserEntityFavorites
+                     WHERE EntityType='actor' AND EntityId=$source
+                    """, ("$target", targetId), ("$source", sourceId));
+                await ExecuteAsync(connection, tx,
+                    "DELETE FROM UserEntityFavorites WHERE EntityType='actor' AND EntityId=$source",
+                    ("$source", sourceId));
+            }
             await ExecuteAsync(connection, tx, "DELETE FROM Actors WHERE Id=$source", ("$source", sourceId));
         }
 
@@ -556,6 +571,8 @@ public sealed class ActorCatalogService(string databasePath)
             await ExecuteAsync(connection, tx, "DELETE FROM MovieActors WHERE ActorId=$id", ("$id", actorId));
         }
         await ExecuteAsync(connection, tx, "DELETE FROM Actors WHERE Id=$id", ("$id", actorId));
+        if (await SqlitePriority.TableExistsAsync(connection, "UserEntityFavorites", transaction: tx as SqliteTransaction))
+            await ExecuteAsync(connection, tx, "DELETE FROM UserEntityFavorites WHERE EntityType='actor' AND EntityId=$id", ("$id", actorId));
         long audit = await AuditAsync(connection, tx, "CustomActorDelete", "Actor", actorId,
             new { Id = actorId, Name = name, UnlinkedMovieIds = unlinkedMovieIds },
             new { UnlinkedMovieCount = unlinkedMovieIds.Count });
@@ -588,15 +605,19 @@ public sealed class ActorCatalogService(string databasePath)
 
         bool hasSource = await ColumnExistsAsync(connection, "Actors", "Source", transaction);
         bool hasSourcesJson = await ColumnExistsAsync(connection, "Actors", "ProfileFieldSourcesJson", transaction);
+        bool hasFavorites = await SqlitePriority.TableExistsAsync(connection, "UserEntityFavorites", transaction: transaction);
         string sourceExpr = hasSource ? "COALESCE(a.Source,'Scraper')" : "'Scraper'";
         string jsonExpr = hasSourcesJson ? "COALESCE(a.ProfileFieldSourcesJson,'')" : "''";
+        string favExpr = hasFavorites
+            ? "EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType='actor' AND f.EntityId=a.Id)"
+            : "0";
 
         var eligibleIds = new List<long>(ids.Length);
         foreach (long[] idChunk in ids.Chunk(400)) {
             await using var cmd = connection.CreateCommand();
             cmd.Transaction = transaction;
             cmd.CommandText = $"""
-                SELECT a.Id, {sourceExpr}, {jsonExpr}
+                SELECT a.Id, {sourceExpr}, {jsonExpr}, {favExpr}
                   FROM Actors a
                  WHERE a.Id IN (SELECT value FROM json_each($ids))
                    AND a.Id > 0
@@ -611,6 +632,8 @@ public sealed class ActorCatalogService(string databasePath)
             while (await r.ReadAsync(token)) {
                 string source = r.IsDBNull(1) ? "Scraper" : r.GetString(1);
                 string sourcesJson = r.IsDBNull(2) ? string.Empty : r.GetString(2);
+                bool isFavorite = !r.IsDBNull(3) && r.GetInt64(3) == 1;
+                if (isFavorite) continue;
                 if (string.Equals(source, "User", StringComparison.OrdinalIgnoreCase)) continue;
                 if (HasUserEditedProfileFields(sourcesJson)) continue;
                 eligibleIds.Add(r.GetInt64(0));
@@ -635,27 +658,33 @@ public sealed class ActorCatalogService(string databasePath)
     public async Task<EmptyActorCleanPreviewDto> PreviewEmptyActorsCleanAsync(
         bool includeCustom = false,
         bool includeUserEdited = false,
-        CancellationToken token = default)
+        CancellationToken token = default,
+        bool includeFavorites = false)
     {
         await using var connection = await OpenAsync(SqliteOpenMode.ReadOnly);
         bool hasSource = await ColumnExistsAsync(connection, "Actors", "Source");
         bool hasSourcesJson = await ColumnExistsAsync(connection, "Actors", "ProfileFieldSourcesJson");
         bool hasImages = await SqlitePriority.TableExistsAsync(connection, "Images");
+        bool hasFavorites = await SqlitePriority.TableExistsAsync(connection, "UserEntityFavorites");
         string sourceExpr = hasSource ? "COALESCE(a.Source,'Scraper')" : "'Scraper'";
         string jsonExpr = hasSourcesJson ? "COALESCE(a.ProfileFieldSourcesJson,'')" : "''";
         string avatarExpr = hasImages
             ? "EXISTS(SELECT 1 FROM Images i WHERE i.ActorId=a.Id AND COALESCE(trim(i.FilePath),'')<>'')"
+            : "0";
+        string favExpr = hasFavorites
+            ? "EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType='actor' AND f.EntityId=a.Id)"
             : "0";
 
         var allEmpty = new List<(EmptyActorItemDto Item, bool Eligible)>();
         int systemCount = 0;
         int customCount = 0;
         int userEditedCount = 0;
+        int favoriteCount = 0;
         var eligibleIds = new List<long>();
 
         await using (var cmd = connection.CreateCommand()) {
             cmd.CommandText = $"""
-                SELECT a.Id, a.Name, {sourceExpr}, a.Alias, {jsonExpr}, {avatarExpr}, COALESCE(a.CreatedAt,'')
+                SELECT a.Id, a.Name, {sourceExpr}, a.Alias, {jsonExpr}, {avatarExpr}, COALESCE(a.CreatedAt,''), {favExpr}
                   FROM Actors a
                  WHERE a.Id > 0
                    AND NOT EXISTS (
@@ -674,14 +703,16 @@ public sealed class ActorCatalogService(string databasePath)
                 string sourcesJson = r.IsDBNull(4) ? string.Empty : r.GetString(4);
                 bool hasAvatar = !r.IsDBNull(5) && r.GetInt64(5) == 1;
                 string? createdAt = r.IsDBNull(6) ? null : r.GetString(6);
+                bool isFavorite = !r.IsDBNull(7) && r.GetInt64(7) == 1;
 
                 bool isCustom = string.Equals(source, "User", StringComparison.OrdinalIgnoreCase);
                 bool hasUserEdited = !isCustom && HasUserEditedProfileFields(sourcesJson);
+                if (isFavorite) favoriteCount++;
                 if (isCustom) customCount++;
                 else if (hasUserEdited) userEditedCount++;
-                else systemCount++;
+                else if (!isFavorite) systemCount++;
 
-                bool eligible = (!isCustom || includeCustom) && (!hasUserEdited || includeUserEdited);
+                bool eligible = (!isCustom || includeCustom) && (!hasUserEdited || includeUserEdited) && (!isFavorite || includeFavorites);
                 if (eligible) eligibleIds.Add(id);
 
                 allEmpty.Add((new(
@@ -692,7 +723,8 @@ public sealed class ActorCatalogService(string databasePath)
                     isCustom,
                     hasUserEdited,
                     hasAvatar,
-                    string.IsNullOrWhiteSpace(createdAt) ? null : createdAt), eligible));
+                    string.IsNullOrWhiteSpace(createdAt) ? null : createdAt,
+                    isFavorite), eligible));
             }
         }
 
@@ -711,7 +743,7 @@ public sealed class ActorCatalogService(string databasePath)
         bool truncated = eligibleItems.Count > MaxPreviewItems;
         IReadOnlyList<EmptyActorItemDto> previewItems = truncated ? eligibleItems.Take(MaxPreviewItems).ToArray() : eligibleItems;
 
-        string confirmToken = GrantEmptyClean(includeCustom, includeUserEdited);
+        string confirmToken = GrantEmptyClean(includeCustom, includeUserEdited, includeFavorites);
         return new(
             TotalEmpty: allEmpty.Count,
             EligibleCount: eligibleItems.Count,
@@ -723,28 +755,34 @@ public sealed class ActorCatalogService(string databasePath)
             IncludeUserEdited: includeUserEdited,
             ConfirmationToken: confirmToken,
             Items: previewItems,
-            Truncated: truncated);
+            Truncated: truncated,
+            FavoriteCount: favoriteCount,
+            IncludeFavorites: includeFavorites);
     }
 
     public async Task<EmptyActorCleanResultDto> CleanEmptyActorsAsync(EmptyActorCleanCommand command, CancellationToken token = default)
     {
-        ConsumeEmptyClean(command.ConfirmationToken, command.IncludeCustom, command.IncludeUserEdited);
+        ConsumeEmptyClean(command.ConfirmationToken, command.IncludeCustom, command.IncludeUserEdited, command.IncludeFavorites);
 
         await using var connection = await OpenAsync();
         await using var tx = (SqliteTransaction)await connection.BeginTransactionAsync(token);
 
         bool hasSource = await ColumnExistsAsync(connection, "Actors", "Source", tx);
         bool hasSourcesJson = await ColumnExistsAsync(connection, "Actors", "ProfileFieldSourcesJson", tx);
+        bool hasFavorites = await SqlitePriority.TableExistsAsync(connection, "UserEntityFavorites", transaction: tx);
         string sourceExpr = hasSource ? "COALESCE(a.Source,'Scraper')" : "'Scraper'";
         string jsonExpr = hasSourcesJson ? "COALESCE(a.ProfileFieldSourcesJson,'')" : "''";
+        string favExpr = hasFavorites
+            ? "EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType='actor' AND f.EntityId=a.Id)"
+            : "0";
 
-        var candidateRows = new List<(long Id, string Name, string Source, string SourcesJson, bool HasMovies)>();
+        var candidateRows = new List<(long Id, string Name, string Source, string SourcesJson, bool HasMovies, bool IsFavorite)>();
         if (command.AllMatching) {
             long[] excluded = (command.ExcludedIds ?? []).Distinct().Where(id => id > 0).ToArray();
             await using var q = connection.CreateCommand();
             q.Transaction = tx;
             q.CommandText = $"""
-                SELECT a.Id, a.Name, {sourceExpr}, {jsonExpr}, 0
+                SELECT a.Id, a.Name, {sourceExpr}, {jsonExpr}, 0, {favExpr}
                   FROM Actors a
                  WHERE a.Id > 0
                    AND NOT EXISTS (
@@ -763,7 +801,8 @@ public sealed class ActorCatalogService(string databasePath)
                     r.GetString(1),
                     r.IsDBNull(2) ? "Scraper" : r.GetString(2),
                     r.IsDBNull(3) ? string.Empty : r.GetString(3),
-                    false));
+                    false,
+                    !r.IsDBNull(5) && r.GetInt64(5) == 1));
             }
         } else {
             long[] ids = (command.ActorIds ?? []).Distinct().Where(id => id > 0).ToArray();
@@ -778,7 +817,8 @@ public sealed class ActorCatalogService(string databasePath)
                                SELECT 1 FROM MovieActors ma
                                JOIN Movies m ON m.Id = ma.MovieId
                               WHERE ma.ActorId = a.Id
-                           )
+                           ),
+                           {favExpr}
                       FROM Actors a
                      WHERE a.Id > 0 AND a.Id IN (SELECT value FROM json_each($ids))
                     """;
@@ -790,7 +830,8 @@ public sealed class ActorCatalogService(string databasePath)
                         r.GetString(1),
                         r.IsDBNull(2) ? "Scraper" : r.GetString(2),
                         r.IsDBNull(3) ? string.Empty : r.GetString(3),
-                        !r.IsDBNull(4) && r.GetInt64(4) == 1));
+                        !r.IsDBNull(4) && r.GetInt64(4) == 1,
+                        !r.IsDBNull(5) && r.GetInt64(5) == 1));
                 }
             }
         }
@@ -804,7 +845,7 @@ public sealed class ActorCatalogService(string databasePath)
             }
             bool isCustom = string.Equals(row.Source, "User", StringComparison.OrdinalIgnoreCase);
             bool hasUserEdited = !isCustom && HasUserEditedProfileFields(row.SourcesJson);
-            if ((isCustom && !command.IncludeCustom) || (hasUserEdited && !command.IncludeUserEdited)) {
+            if ((row.IsFavorite && !command.IncludeFavorites) || (isCustom && !command.IncludeCustom) || (hasUserEdited && !command.IncludeUserEdited)) {
                 skipped++;
                 continue;
             }
@@ -824,6 +865,11 @@ public sealed class ActorCatalogService(string databasePath)
 
         foreach (long[] idChunk in eligibleIds.Chunk(400)) {
             string idsJson = JsonSerializer.Serialize(idChunk);
+            if (hasFavorites) {
+                await ExecuteAsync(connection, tx,
+                    "DELETE FROM UserEntityFavorites WHERE EntityType='actor' AND EntityId IN (SELECT value FROM json_each($ids));",
+                    ("$ids", idsJson));
+            }
             await ExecuteAsync(connection, tx,
                 "DELETE FROM MovieActors WHERE ActorId IN (SELECT value FROM json_each($ids)); DELETE FROM Actors WHERE Id IN (SELECT value FROM json_each($ids));",
                 ("$ids", idsJson));
@@ -1834,19 +1880,20 @@ public sealed class ActorCatalogService(string databasePath)
             throw new UnauthorizedAccessException("确认令牌无效或已过期，请重新获取删除预览。");
     }
 
-    private string GrantEmptyClean(bool includeCustom, bool includeUserEdited)
+    private string GrantEmptyClean(bool includeCustom, bool includeUserEdited, bool includeFavorites = false)
     {
         string token = Convert.ToHexString(Guid.NewGuid().ToByteArray());
-        emptyCleanGrants[token] = new(includeCustom, includeUserEdited, DateTimeOffset.UtcNow.AddMinutes(10));
+        emptyCleanGrants[token] = new(includeCustom, includeUserEdited, DateTimeOffset.UtcNow.AddMinutes(10), includeFavorites);
         return token;
     }
 
-    private void ConsumeEmptyClean(string token, bool includeCustom, bool includeUserEdited)
+    private void ConsumeEmptyClean(string token, bool includeCustom, bool includeUserEdited, bool includeFavorites = false)
     {
         if (string.IsNullOrWhiteSpace(token)
             || !emptyCleanGrants.TryRemove(token, out var grant)
             || grant.IncludeCustom != includeCustom
             || grant.IncludeUserEdited != includeUserEdited
+            || grant.IncludeFavorites != includeFavorites
             || grant.ExpiresAt < DateTimeOffset.UtcNow) {
             throw new UnauthorizedAccessException("清理空演员确认令牌无效或已过期，请重新预览后再试。");
         }
@@ -1950,7 +1997,7 @@ public sealed class ActorCatalogService(string databasePath)
     }
 
     private sealed record PreviewGrant(long ActorId, DateTimeOffset ExpiresAt);
-    private sealed record EmptyCleanGrant(bool IncludeCustom, bool IncludeUserEdited, DateTimeOffset ExpiresAt);
+    private sealed record EmptyCleanGrant(bool IncludeCustom, bool IncludeUserEdited, DateTimeOffset ExpiresAt, bool IncludeFavorites = false);
     private sealed record ExistingActorEntry(
         long Id,
         string Name,

@@ -58,7 +58,7 @@ public sealed record TaskDto(long Id, string Type, string Status, string Name, d
     string? Stage, string? Provider, long RetryCount, long? CurrentMovieId, string? ResultSummary, long? LibraryId = null,
     string? FailureCategory = null, string? FailureLabel = null, string? FailureAdvice = null);
 public sealed record TaskLogDto(long Id, string Level, string Message, string CreatedAt);
-public sealed record NamedDto(long Id, string Name);
+public sealed record NamedDto(long Id, string Name, bool IsFavorite = false);
 public sealed record MediaFileDto(long Id, string Path, string FileName, string? Extension, long FileSize,
     string SourceType, string ExistsState, bool Primary, string? FileHash = null, bool RenamedByLmm = false,
     string? OriginalFileName = null, string? ManagedFileName = null, int? PartIndex = null,
@@ -71,14 +71,14 @@ public sealed record MovieDetailDto(long Id, string? Code, string? Title, string
     IReadOnlyList<NamedDto> Genres, IReadOnlyList<NamedDto> Studios, IReadOnlyList<NamedDto> Series,
     MovieNumberExtractionResult? NumberRecognition, string LibraryType = "Standard",
     SyncFailureSummary? LastSyncFailure = null);
-public sealed record EntityCardDto(long Id, string Name, long MovieCount, string? ImageUrl);
+public sealed record EntityCardDto(long Id, string Name, long MovieCount, string? ImageUrl, bool IsFavorite = false);
 public sealed record ActorDetailDto(long Id, string Name, string? Alias, int? Gender, string? BirthDate, string? Description,
     int? HeightCm, string? Cup, string? BirthPlace, string? ActivityPeriod, string? Source = null, long? CategoryId = null,
     string? AvatarFetchStatus = null, string? AvatarFetchReason = null,
     string? Measurements = null, string? BloodType = null, string? DebutDate = null, string? SourceUrl = null,
-    IReadOnlyDictionary<string, ActorProfileFieldSource>? FieldSources = null);
+    IReadOnlyDictionary<string, ActorProfileFieldSource>? FieldSources = null, bool IsFavorite = false);
 public sealed record EntityPageDto(IReadOnlyList<EntityCardDto> Items, long Total, int Limit, int Offset);
-public sealed record TypedEntityCardDto(string EntityType, long Id, string Name, long MovieCount, string? ImageUrl);
+public sealed record TypedEntityCardDto(string EntityType, long Id, string Name, long MovieCount, string? ImageUrl, bool IsFavorite = false);
 public sealed record AllEntitiesPageDto(IReadOnlyList<TypedEntityCardDto> Items, long Total, int Limit, int Offset);
 public sealed record RandomMovieDto(MediaCardDto? Item, IReadOnlyList<MediaCardDto> Items, long Total, int Limit);
 internal sealed record AdvancedSearchPlan(string Condition, IReadOnlyList<(string Name, object Value)> Parameters, string OrderBy, bool FilePresenceFirst = true);
@@ -1541,21 +1541,35 @@ public static class ProductReader
         };
     }
 
+    private static string? CanonicalFavoriteType(string entityType) => entityType.Trim().ToLowerInvariant() switch {
+        "actor" or "actors" => "actor",
+        "genre" or "genres" => "genre",
+        "studio" or "studios" => "studio",
+        "director" or "directors" => "director",
+        _ => null,
+    };
+
     public static async Task<EntityPageDto> ReadEntitiesPageAsync(string databasePath, string bridgeUrl,
-        string entityType, string search, string sort, int limit, int offset, long? libraryId = null, long? categoryId = null)
+        string entityType, string search, string sort, int limit, int offset, long? libraryId = null, long? categoryId = null, bool favoriteOnly = false)
     {
         EntityConfig? config = EntityConfig.For(entityType, bridgeUrl);
         if (config is null) throw new ArgumentException($"Unsupported entity type: {entityType}", nameof(entityType));
+        string? favType = CanonicalFavoriteType(entityType);
         string like = $"%{EscapeLike(search.Trim())}%";
         string orderBy = sort.ToLowerInvariant() switch {
             "count-asc" => "MovieCount ASC,e.Name COLLATE NOCASE",
             "name" or "name-asc" => "e.Name COLLATE NOCASE",
             "name-desc" => "e.Name COLLATE NOCASE DESC",
+            "favorite" or "favorite-first" => "IsFavorite DESC, MovieCount DESC, e.Name COLLATE NOCASE",
             _ => "MovieCount DESC,e.Name COLLATE NOCASE",
         };
         await using var connection = await OpenAsync(databasePath);
         if (!await TableExistsCachedAsync(connection, databasePath, config.Table) || !await TableExistsCachedAsync(connection, databasePath, config.Relation))
             return new([], 0, limit, offset);
+        bool hasEntityFavorites = await TableExistsCachedAsync(connection, databasePath, "UserEntityFavorites");
+        if (favoriteOnly && (favType is null || !hasEntityFavorites))
+            return new([], 0, limit, offset);
+
         string entityCondition = string.IsNullOrWhiteSpace(config.EntityCondition) ? "" : $" AND {config.EntityCondition}";
         bool isActors = entityType.Equals("actors", StringComparison.OrdinalIgnoreCase);
         bool hasActorCategories = isActors
@@ -1575,6 +1589,13 @@ public static class ProductReader
                 entityCondition += " AND COALESCE(e.Source,'Scraper')<>'User'";
             }
         }
+        bool bindFavType = hasEntityFavorites && favType is not null;
+        string favExpr = bindFavType
+            ? "EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType=$favType AND f.EntityId=e.Id)"
+            : "0";
+        if (favoriteOnly)
+            entityCondition += " AND EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType=$favType AND f.EntityId=e.Id)";
+
         string searchClause = isActors
             ? "($search='' OR e.Name LIKE $like ESCAPE '\\' OR COALESCE(e.Alias,'') LIKE $like ESCAPE '\\')"
             : "($search='' OR e.Name LIKE $like ESCAPE '\\')";
@@ -1593,15 +1614,19 @@ public static class ProductReader
             count.Parameters.AddWithValue("$search", search.Trim()); count.Parameters.AddWithValue("$like", like);
             if (libraryId.HasValue) count.Parameters.AddWithValue("$library", libraryId.Value);
             if (bindCategoryParam) count.Parameters.AddWithValue("$category", categoryId!.Value);
+            if (favoriteOnly && bindFavType) count.Parameters.AddWithValue("$favType", favType!);
             total = Convert.ToInt64(await count.ExecuteScalarAsync() ?? 0L);
         }
         bool paginateBeforeCount = !libraryId.HasValue && sort.ToLowerInvariant() is "name" or "name-asc" or "name-desc";
+        string pageFavExpr = bindFavType
+            ? "EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType=$favType AND f.EntityId=p.Id)"
+            : "0";
         await using var command = connection.CreateCommand();
         command.CommandText = libraryId.HasValue
             ? $"""
               WITH lib_movies AS (SELECT DISTINCT MovieId FROM MediaFiles WHERE LibraryId=$library AND IsPrimary=1 AND MediaType='Video' AND COALESCE(ExistsState,'')<>'Missing'),
                    lib_rel AS (SELECT r.{config.Key} AS EntityId, r.MovieId FROM {config.Relation} r JOIN lib_movies lm ON lm.MovieId=r.MovieId)
-              SELECT e.Id,e.Name,COUNT(DISTINCT lr.MovieId) AS MovieCount
+              SELECT e.Id,e.Name,COUNT(DISTINCT lr.MovieId) AS MovieCount,{favExpr} AS IsFavorite
                 FROM {config.Table} e JOIN lib_rel lr ON lr.EntityId=e.Id
                WHERE {searchClause}{entityCondition}
                GROUP BY e.Id ORDER BY {orderBy} LIMIT $limit OFFSET $offset
@@ -1614,12 +1639,12 @@ public static class ProductReader
                    WHERE {searchClause}{entityCondition}
                    ORDER BY {orderBy} LIMIT $limit OFFSET $offset
               )
-              SELECT p.Id, p.Name, (SELECT COUNT(DISTINCT r.MovieId) FROM {config.Relation} r WHERE r.{config.Key}=p.Id AND {activeMoviePredicate}) AS MovieCount
+              SELECT p.Id, p.Name, (SELECT COUNT(DISTINCT r.MovieId) FROM {config.Relation} r WHERE r.{config.Key}=p.Id AND {activeMoviePredicate}) AS MovieCount, {pageFavExpr} AS IsFavorite
                 FROM page p
                ORDER BY {(sort.Equals("name-desc", StringComparison.OrdinalIgnoreCase) ? "p.Name COLLATE NOCASE DESC" : "p.Name COLLATE NOCASE")}
               """
             : $"""
-              SELECT e.Id,e.Name,COUNT(DISTINCT CASE WHEN {activeMoviePredicate} THEN r.MovieId END) AS MovieCount
+              SELECT e.Id,e.Name,COUNT(DISTINCT CASE WHEN {activeMoviePredicate} THEN r.MovieId END) AS MovieCount,{favExpr} AS IsFavorite
                 FROM {config.Table} e LEFT JOIN {config.Relation} r ON r.{config.Key}=e.Id
                WHERE {searchClause}{entityCondition}
                GROUP BY e.Id ORDER BY {orderBy} LIMIT $limit OFFSET $offset
@@ -1628,17 +1653,18 @@ public static class ProductReader
         command.Parameters.AddWithValue("$limit", limit); command.Parameters.AddWithValue("$offset", offset);
         if (libraryId.HasValue) command.Parameters.AddWithValue("$library", libraryId.Value);
         if (bindCategoryParam) command.Parameters.AddWithValue("$category", categoryId!.Value);
+        if (bindFavType) command.Parameters.AddWithValue("$favType", favType!);
         var items = new List<EntityCardDto>();
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync()) {
             long id = reader.GetInt64(0);
-            items.Add(new(id, reader.GetString(1), reader.GetInt64(2), config.ImageUrl(id)));
+            items.Add(new(id, reader.GetString(1), reader.GetInt64(2), config.ImageUrl(id), reader.GetInt64(3) == 1));
         }
         return new(items, total, limit, offset);
     }
 
     public static async Task<AllEntitiesPageDto> ReadAllEntitiesPageAsync(string databasePath, string bridgeUrl,
-        string search, string sort, int limit, int offset, long? libraryId = null, string? types = null)
+        string search, string sort, int limit, int offset, long? libraryId = null, string? types = null, bool favoriteOnly = false)
     {
         string trimmed = search.Trim();
         string like = $"%{EscapeLike(trimmed)}%";
@@ -1646,9 +1672,14 @@ public static class ProductReader
             "count-asc" => "MovieCount ASC, Name COLLATE NOCASE, EntityType, Id",
             "name" or "name-asc" => "Name COLLATE NOCASE, MovieCount DESC, EntityType, Id",
             "name-desc" => "Name COLLATE NOCASE DESC, MovieCount DESC, EntityType, Id",
+            "favorite" or "favorite-first" => "IsFavorite DESC, MovieCount DESC, Name COLLATE NOCASE, EntityType, Id",
             _ => "MovieCount DESC, Name COLLATE NOCASE, EntityType, Id",
         };
         await using var connection = await OpenAsync(databasePath);
+        bool hasEntityFavorites = await TableExistsCachedAsync(connection, databasePath, "UserEntityFavorites");
+        if (favoriteOnly && !hasEntityFavorites)
+            return new([], 0, limit, offset);
+
         string[] allCandidateTypes = ["actors", "directors", "custom-tags", "genres", "studios", "series"];
         HashSet<string>? requestedTypes = null;
         if (!string.IsNullOrWhiteSpace(types)) {
@@ -1662,6 +1693,7 @@ public static class ProductReader
             : allCandidateTypes;
         var active = new List<(string Type, EntityConfig Config)>(candidateTypes.Length);
         foreach (string type in candidateTypes) {
+            if (favoriteOnly && CanonicalFavoriteType(type) is null) continue;
             EntityConfig? cfg = EntityConfig.For(type, bridgeUrl);
             if (cfg is not null && await TableExistsCachedAsync(connection, databasePath, cfg.Table) && await TableExistsCachedAsync(connection, databasePath, cfg.Relation))
                 active.Add((type, cfg));
@@ -1673,26 +1705,33 @@ public static class ProductReader
         var pageParts = new List<string>(active.Count);
         foreach (var (type, cfg) in active) {
             string entityCond = string.IsNullOrWhiteSpace(cfg.EntityCondition) ? "" : $" AND {cfg.EntityCondition}";
+            string? favType = CanonicalFavoriteType(type);
+            string favExpr = (hasEntityFavorites && favType is not null)
+                ? $"EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType='{favType}' AND f.EntityId=e.Id)"
+                : "0";
+            string favCond = (favoriteOnly && favType is not null)
+                ? $" AND EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType='{favType}' AND f.EntityId=e.Id)"
+                : "";
             if (libraryId.HasValue) {
                 countParts.Add($"""
                     SELECT COUNT(*) FROM {cfg.Table} e
-                     WHERE ($search='' OR e.Name LIKE $like ESCAPE '\'){entityCond}
+                     WHERE ($search='' OR e.Name LIKE $like ESCAPE '\'){entityCond}{favCond}
                        AND EXISTS(SELECT 1 FROM {cfg.Relation} r JOIN lib_movies lm ON lm.MovieId=r.MovieId WHERE r.{cfg.Key}=e.Id)
                     """);
                 pageParts.Add($"""
-                    SELECT '{type}' AS EntityType, e.Id, e.Name, COUNT(DISTINCT r.MovieId) AS MovieCount
+                    SELECT '{type}' AS EntityType, e.Id, e.Name, COUNT(DISTINCT r.MovieId) AS MovieCount, {favExpr} AS IsFavorite
                       FROM {cfg.Table} e
                       JOIN {cfg.Relation} r ON r.{cfg.Key}=e.Id
                       JOIN lib_movies lm ON lm.MovieId=r.MovieId
-                     WHERE ($search='' OR e.Name LIKE $like ESCAPE '\'){entityCond}
+                     WHERE ($search='' OR e.Name LIKE $like ESCAPE '\'){entityCond}{favCond}
                      GROUP BY e.Id
                     """);
             } else {
-                countParts.Add($"SELECT COUNT(*) FROM {cfg.Table} e WHERE ($search='' OR e.Name LIKE $like ESCAPE '\\'){entityCond}");
+                countParts.Add($"SELECT COUNT(*) FROM {cfg.Table} e WHERE ($search='' OR e.Name LIKE $like ESCAPE '\\'){entityCond}{favCond}");
                 pageParts.Add($"""
-                    SELECT '{type}' AS EntityType, e.Id, e.Name, COUNT(DISTINCT CASE WHEN {activeMoviePredicate} THEN r.MovieId END) AS MovieCount
+                    SELECT '{type}' AS EntityType, e.Id, e.Name, COUNT(DISTINCT CASE WHEN {activeMoviePredicate} THEN r.MovieId END) AS MovieCount, {favExpr} AS IsFavorite
                       FROM {cfg.Table} e LEFT JOIN {cfg.Relation} r ON r.{cfg.Key}=e.Id
-                     WHERE ($search='' OR e.Name LIKE $like ESCAPE '\'){entityCond}
+                     WHERE ($search='' OR e.Name LIKE $like ESCAPE '\'){entityCond}{favCond}
                      GROUP BY e.Id
                     """);
             }
@@ -1708,7 +1747,7 @@ public static class ProductReader
         }
         if (total == 0) return new([], 0, limit, offset);
         await using var pageCmd = connection.CreateCommand();
-        pageCmd.CommandText = $"{withPrefix}SELECT EntityType, Id, Name, MovieCount FROM ({string.Join(" UNION ALL ", pageParts)}) ORDER BY {orderBy} LIMIT $limit OFFSET $offset";
+        pageCmd.CommandText = $"{withPrefix}SELECT EntityType, Id, Name, MovieCount, IsFavorite FROM ({string.Join(" UNION ALL ", pageParts)}) ORDER BY {orderBy} LIMIT $limit OFFSET $offset";
         pageCmd.Parameters.AddWithValue("$search", trimmed);
         pageCmd.Parameters.AddWithValue("$like", like);
         pageCmd.Parameters.AddWithValue("$limit", limit);
@@ -1719,7 +1758,7 @@ public static class ProductReader
         while (await reader.ReadAsync()) {
             string type = reader.GetString(0);
             long id = reader.GetInt64(1);
-            items.Add(new(type, id, reader.GetString(2), reader.GetInt64(3), type == "actors" ? $"{bridgeUrl}/api/actors/{id}/image?variant=thumbnail" : null));
+            items.Add(new(type, id, reader.GetString(2), reader.GetInt64(3), type == "actors" ? $"{bridgeUrl}/api/actors/{id}/image?variant=thumbnail" : null, reader.GetInt64(4) == 1));
         }
         return new(items, total, limit, offset);
     }
@@ -3269,21 +3308,26 @@ public static class ProductReader
         var genres = new List<NamedDto>();
         var studios = new List<NamedDto>();
         var series = new List<NamedDto>();
+        bool hasEntityFavorites = await TableExistsCachedAsync(connection, databasePath, "UserEntityFavorites");
+        string actorFav = hasEntityFavorites ? "EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType='actor' AND f.EntityId=e.Id)" : "0";
+        string genreFav = hasEntityFavorites ? "EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType='genre' AND f.EntityId=e.Id)" : "0";
+        string studioFav = hasEntityFavorites ? "EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType='studio' AND f.EntityId=e.Id)" : "0";
+        string directorFav = hasEntityFavorites ? "EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType='director' AND f.EntityId=e.Id)" : "0";
         await using (var relCmd = connection.CreateCommand()) {
             var unionParts = new List<string>(6) {
-                "SELECT 'A' AS Kind, e.Id, e.Name FROM Actors e JOIN MovieActors r ON r.ActorId=e.Id WHERE r.MovieId=$id",
-                "SELECT 'T' AS Kind, e.Id, e.Name FROM Tags e JOIN MovieTags r ON r.TagId=e.Id WHERE r.MovieId=$id",
-                "SELECT 'G' AS Kind, e.Id, e.Name FROM Genres e JOIN MovieGenres r ON r.GenreId=e.Id WHERE r.MovieId=$id",
-                "SELECT 'S' AS Kind, e.Id, e.Name FROM Studios e JOIN MovieStudios r ON r.StudioId=e.Id WHERE r.MovieId=$id",
-                "SELECT 'R' AS Kind, e.Id, e.Name FROM Series e JOIN MovieSeries r ON r.SeriesId=e.Id WHERE r.MovieId=$id",
+                $"SELECT 'A' AS Kind, e.Id, e.Name, {actorFav} AS IsFavorite FROM Actors e JOIN MovieActors r ON r.ActorId=e.Id WHERE r.MovieId=$id",
+                "SELECT 'T' AS Kind, e.Id, e.Name, 0 AS IsFavorite FROM Tags e JOIN MovieTags r ON r.TagId=e.Id WHERE r.MovieId=$id",
+                $"SELECT 'G' AS Kind, e.Id, e.Name, {genreFav} AS IsFavorite FROM Genres e JOIN MovieGenres r ON r.GenreId=e.Id WHERE r.MovieId=$id",
+                $"SELECT 'S' AS Kind, e.Id, e.Name, {studioFav} AS IsFavorite FROM Studios e JOIN MovieStudios r ON r.StudioId=e.Id WHERE r.MovieId=$id",
+                "SELECT 'R' AS Kind, e.Id, e.Name, 0 AS IsFavorite FROM Series e JOIN MovieSeries r ON r.SeriesId=e.Id WHERE r.MovieId=$id",
             };
             if (hasDirectors)
-                unionParts.Add("SELECT 'D' AS Kind, e.Id, e.Name FROM Directors e JOIN MovieDirectors r ON r.DirectorId=e.Id WHERE r.MovieId=$id");
-            relCmd.CommandText = $"SELECT Kind, Id, Name FROM ({string.Join(" UNION ALL ", unionParts)}) ORDER BY Kind, Name";
+                unionParts.Add($"SELECT 'D' AS Kind, e.Id, e.Name, {directorFav} AS IsFavorite FROM Directors e JOIN MovieDirectors r ON r.DirectorId=e.Id WHERE r.MovieId=$id");
+            relCmd.CommandText = $"SELECT Kind, Id, Name, IsFavorite FROM ({string.Join(" UNION ALL ", unionParts)}) ORDER BY Kind, Name";
             relCmd.Parameters.AddWithValue("$id", movieId);
             await using var reader = await relCmd.ExecuteReaderAsync();
             while (await reader.ReadAsync()) {
-                var dto = new NamedDto(reader.GetInt64(1), reader.GetString(2));
+                var dto = new NamedDto(reader.GetInt64(1), reader.GetString(2), reader.GetInt64(3) == 1);
                 switch (reader.GetString(0)) {
                     case "A": actors.Add(dto); break;
                     case "D": directors.Add(dto); break;
@@ -3381,12 +3425,14 @@ public static class ProductReader
             && await HasColumnCachedAsync(connection, databasePath, "Actors", "AvatarFetchReason");
         bool hasExtended0043 = await HasColumnCachedAsync(connection, databasePath, "Actors", "Measurements");
         bool hasFieldSources = await HasColumnCachedAsync(connection, databasePath, "Actors", "ProfileFieldSourcesJson");
+        bool hasEntityFavorites = await TableExistsCachedAsync(connection, databasePath, "UserEntityFavorites");
         await using var command = connection.CreateCommand();
         string categoryCols = hasCategory ? ",Source,CategoryId" : ",NULL,NULL";
         string avatarCols = hasAvatarState ? ",AvatarFetchStatus,AvatarFetchReason" : ",NULL,NULL";
         string extendedCols = hasExtended0043 ? ",Measurements,BloodType,DebutDate,SourceUrl" : ",NULL,NULL,NULL,NULL";
         string sourcesCol = hasFieldSources ? ",ProfileFieldSourcesJson" : ",NULL";
-        command.CommandText = $"SELECT Id,Name,Alias,Gender,BirthDate,Description,HeightCm,Cup,BirthPlace,ActivityPeriod{categoryCols}{avatarCols}{extendedCols}{sourcesCol} FROM Actors WHERE Id=$id";
+        string favCol = hasEntityFavorites ? ",EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType='actor' AND f.EntityId=Actors.Id)" : ",0";
+        command.CommandText = $"SELECT Id,Name,Alias,Gender,BirthDate,Description,HeightCm,Cup,BirthPlace,ActivityPeriod{categoryCols}{avatarCols}{extendedCols}{sourcesCol}{favCol} FROM Actors WHERE Id=$id";
         command.Parameters.AddWithValue("$id", actorId);
         await using var reader = await command.ExecuteReaderAsync();
         if (!await reader.ReadAsync()) return null;
@@ -3400,7 +3446,8 @@ public static class ProductReader
             hasExtended0043 ? Text(reader, 15) : null,
             hasExtended0043 ? Text(reader, 16) : null,
             hasExtended0043 ? Text(reader, 17) : null,
-            hasFieldSources ? ActorProfileService.ParseFieldSources(Text(reader, 18)) : null);
+            hasFieldSources ? ActorProfileService.ParseFieldSources(Text(reader, 18)) : null,
+            !reader.IsDBNull(19) && reader.GetInt64(19) == 1);
     }
 
     public static async Task<NeighborsDto> ReadNeighborsAsync(string databasePath, long movieId, string search, string sort)

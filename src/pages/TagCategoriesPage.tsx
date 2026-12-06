@@ -8,7 +8,9 @@ import MovieRoundedIcon from '@mui/icons-material/MovieRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SettingsSuggestRoundedIcon from '@mui/icons-material/SettingsSuggestRounded'
-import { Alert, Box, Button, Card, CardActionArea, CardContent, CircularProgress, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material'
+import StarBorderRoundedIcon from '@mui/icons-material/StarBorderRounded'
+import StarRoundedIcon from '@mui/icons-material/StarRounded'
+import { Alert, Box, Button, Card, CardActionArea, CardContent, CircularProgress, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Snackbar, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
 import { ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
@@ -19,15 +21,21 @@ import { useAdaptiveGridPageSize } from '@/components/workspace/useAdaptiveGridP
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { bridge, invalidateBridgeCache } from '@/services/bridge'
 import { getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
-import type { EntityCard, MediaLibrary } from '@/types/media'
+import type { EntityCard, FavoriteEntityType, MediaLibrary } from '@/types/media'
 
 const defaultPageSize = 48
 const stateKey = 'lmm.tags.categoryPage'
 
 type CategoryKey = 'all' | 'directors' | 'genres' | 'series' | 'studios' | 'tags'
-type SortKey = 'count' | 'count-asc' | 'name' | 'name-desc'
+type SortKey = 'count' | 'count-asc' | 'name' | 'name-desc' | 'favorite'
 type EntityType = 'directors' | 'genres' | 'series' | 'studios' | 'tags'
 type DisplayEntityCard = EntityCard & { categoryKey?: CategoryKey }
+
+const favTypeForCategory = (key?: CategoryKey): FavoriteEntityType | null =>
+  key === 'genres' ? 'genre'
+    : key === 'studios' ? 'studio'
+      : key === 'directors' ? 'director'
+        : null
 
 interface CategoryMeta {
   label: string
@@ -42,6 +50,7 @@ interface SavedState {
   category?: CategoryKey
   sort?: SortKey
   libraryId?: number
+  favoriteOnly?: boolean
   query?: string
   input?: string
   page?: number
@@ -69,6 +78,7 @@ export default function TagCategoriesPage() {
   const [category, setCategory] = useState<CategoryKey>(saved.category ?? 'all')
   const [sort, setSort] = useState<SortKey>(saved.sort ?? 'count')
   const [libraryId, setLibraryId] = useState(saved.libraryId ?? 0)
+  const [favoriteOnly, setFavoriteOnly] = useState(Boolean(saved.favoriteOnly && saved.category !== 'tags' && saved.category !== 'series'))
   const [input, setInput] = useState(saved.input ?? '')
   const [query, setQuery] = useState(saved.query ?? '')
   const [page, setPage] = useState(saved.page ?? 1)
@@ -76,19 +86,23 @@ export default function TagCategoriesPage() {
   const { isMobile } = useMobileLayout()
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
   const [mobileMoreAnchor, setMobileMoreAnchor] = useState<HTMLElement | null>(null)
+  const [tagCtxMenu, setTagCtxMenu] = useState<{ mouseX: number; mouseY: number; item: DisplayEntityCard; favType: FavoriteEntityType } | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const restoreScroll = useRef(saved.restoreScroll === true)
   const pendingScrollY = useRef(saved.scrollY ?? 0)
   const loadSeq = useRef(0)
   const meta = categories[category]
+  const supportsFavorites = category === 'all' || favTypeForCategory(category) !== null
 
   const load = useCallback(() => {
     const seq = ++loadSeq.current
     setError('')
     setLoading(true)
     if (category === 'all') {
-      bridge.entitiesAll(query, sort, pageSize, (page - 1) * pageSize, libraryId || undefined, 'directors,genres,series,studios,custom-tags')
+      const types = favoriteOnly ? 'directors,genres,studios' : 'directors,genres,series,studios,custom-tags'
+      bridge.entitiesAll(query, sort, pageSize, (page - 1) * pageSize, libraryId || undefined, types, favoriteOnly)
         .then((result) => {
           if (seq !== loadSeq.current) return
           const mapped: DisplayEntityCard[] = result.items.map(item => ({
@@ -102,11 +116,11 @@ export default function TagCategoriesPage() {
         .finally(() => { if (seq === loadSeq.current) setLoading(false) })
       return
     }
-    bridge.entities(meta.apiType, query, sort, pageSize, (page - 1) * pageSize, libraryId || undefined)
+    bridge.entities(meta.apiType, query, sort, pageSize, (page - 1) * pageSize, libraryId || undefined, undefined, Boolean(supportsFavorites && favoriteOnly))
       .then((result) => { if (seq === loadSeq.current) { setItems(result.items); setTotal(result.total) } })
       .catch((reason: Error) => { if (seq === loadSeq.current) setError(reason.message) })
       .finally(() => { if (seq === loadSeq.current) setLoading(false) })
-  }, [category, libraryId, meta.apiType, page, pageSize, query, sort])
+  }, [category, favoriteOnly, libraryId, meta.apiType, page, pageSize, query, sort, supportsFavorites])
 
   useEffect(() => { load() }, [load])
   useEffect(() => { bridge.libraries().then(setLibraries).catch(() => undefined) }, [])
@@ -114,20 +128,49 @@ export default function TagCategoriesPage() {
   useEffect(() => { if (!loading && total > 0 && page > totalPages) setPage(totalPages) }, [loading, page, total, totalPages])
   useEffect(() => {
     window.sessionStorage.setItem(stateKey, JSON.stringify({
-      category, sort, libraryId, input, query, page,
+      category, sort, libraryId, favoriteOnly, input, query, page,
       ...(restoreScroll.current ? { scrollY: pendingScrollY.current, restoreScroll: true } : {}),
     }))
-  }, [category, input, libraryId, page, query, sort])
+  }, [category, favoriteOnly, input, libraryId, page, query, sort])
   useLayoutEffect(() => {
     if (!restoreScroll.current || loading || error || items.length === 0) return
     restoreScroll.current = false
     scrollMainTo(pendingScrollY.current, 'auto')
-    window.sessionStorage.setItem(stateKey, JSON.stringify({ category, sort, libraryId, input, query, page }))
-  }, [category, error, input, items.length, libraryId, loading, page, query, sort])
+    window.sessionStorage.setItem(stateKey, JSON.stringify({ category, sort, libraryId, favoriteOnly, input, query, page }))
+  }, [category, error, favoriteOnly, input, items.length, libraryId, loading, page, query, sort])
 
-  const selectCategory = (next: CategoryKey) => { setCategory(next); setPage(1) }
+  const selectCategory = (next: CategoryKey) => {
+    setCategory(next)
+    setPage(1)
+    if (next === 'tags' || next === 'series') {
+      if (favoriteOnly) setFavoriteOnly(false)
+      if (sort === 'favorite') setSort('count')
+    }
+  }
   const clearSearch = () => { setInput(''); setQuery(''); setPage(1) }
-  const clearFilters = () => { setLibraryId(0); setCategory('all'); setSort('count'); clearSearch() }
+  const clearFilters = () => { setLibraryId(0); setCategory('all'); setSort('count'); setFavoriteOnly(false); clearSearch() }
+  const toggleCardFavorite = (item: DisplayEntityCard, favType: FavoriteEntityType) => {
+    const nextFavorite = !item.isFavorite
+    const prevItems = items
+    const prevTotal = total
+    const itemCat = item.categoryKey ?? category
+    setItems((current) => {
+      if (!nextFavorite && favoriteOnly)
+        return current.filter(entry => !(entry.id === item.id && (entry.categoryKey ?? category) === itemCat))
+      return current.map(entry =>
+        entry.id === item.id && (entry.categoryKey ?? category) === itemCat
+          ? { ...entry, isFavorite: nextFavorite }
+          : entry)
+    })
+    if (!nextFavorite && favoriteOnly) setTotal(value => Math.max(0, value - 1))
+    bridge.setEntityFavorite(favType, item.id, nextFavorite)
+      .then((res) => setNotice(res.message))
+      .catch((reason: Error) => {
+        setItems(prevItems)
+        setTotal(prevTotal)
+        setError(reason.message)
+      })
+  }
   const open = (item: DisplayEntityCard) => {
     const itemMeta = categories[item.categoryKey ?? category]
     const target = new URLSearchParams({ [itemMeta.mediaParam]: String(item.id), [itemMeta.mediaNameParam]: readable(item.name) })
@@ -136,10 +179,10 @@ export default function TagCategoriesPage() {
       target.set('libraryId', String(library.id))
       target.set('libraryName', library.name)
     }
-    window.sessionStorage.setItem(stateKey, JSON.stringify({ category, sort, libraryId, input, query, page, scrollY: getMainScrollTop(), restoreScroll: true }))
+    window.sessionStorage.setItem(stateKey, JSON.stringify({ category, sort, libraryId, favoriteOnly, input, query, page, scrollY: getMainScrollTop(), restoreScroll: true }))
     navigate(`/media?${target.toString()}`)
   }
-  const dirty = libraryId !== 0 || category !== 'all' || sort !== 'count' || Boolean(query)
+  const dirty = libraryId !== 0 || category !== 'all' || sort !== 'count' || favoriteOnly || Boolean(query)
 
   const headerSearch = <UnifiedSearchField value={input} onChange={setInput} onSubmit={() => { setPage(1); setQuery(input.trim()) }} onClear={clearSearch} placeholder={`搜索${meta.noun}`} sx={{ width: '100%', minWidth: 0, maxWidth: '100%' }}/>
   const filters = <Stack direction="row" spacing={.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'nowrap', minWidth: 0, overflowX: 'visible' }}>
@@ -148,11 +191,33 @@ export default function TagCategoriesPage() {
       {libraries.map((library) => <MenuItem key={library.id} value={library.id}>{library.name}</MenuItem>)}
     </TextField>
     <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value as SortKey) }} sx={{ width: 140, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}>
+      {supportsFavorites && <MenuItem value="favorite">收藏优先</MenuItem>}
       <MenuItem value="count">影片数倒序</MenuItem>
       <MenuItem value="count-asc">影片数正序</MenuItem>
       <MenuItem value="name">名称升序</MenuItem>
       <MenuItem value="name-desc">名称降序</MenuItem>
     </TextField>
+    {supportsFavorites && (
+      <ToggleButton
+        value="favorite-only"
+        selected={favoriteOnly}
+        size="small"
+        onChange={() => { setPage(1); setFavoriteOnly(value => !value) }}
+        sx={{
+          height: 40,
+          px: 1.15,
+          borderRadius: 1.5,
+          whiteSpace: 'nowrap',
+          gap: 0.5,
+          flex: '0 0 auto',
+          borderColor: favoriteOnly ? 'warning.main' : 'divider',
+          color: favoriteOnly ? 'warning.main' : 'text.primary',
+        }}
+      >
+        {favoriteOnly ? <StarRoundedIcon sx={{ fontSize: 17 }}/> : <StarBorderRoundedIcon sx={{ fontSize: 17 }}/>}
+        <span>仅看收藏</span>
+      </ToggleButton>
+    )}
     <ToggleButtonGroup exclusive size="small" value={category} onChange={(_, next) => next && selectCategory(next as CategoryKey)} sx={{ flexWrap: 'nowrap', flex: '0 0 auto', gap: .75, '& .MuiToggleButtonGroup-grouped': { mx: 0, border: 1, borderColor: 'divider', borderRadius: 1.5, whiteSpace: 'nowrap', px: 1, height: 36 } }}>
       {(Object.keys(categories) as CategoryKey[]).map((key) => <ToggleButton key={key} value={key}>{categories[key].label}</ToggleButton>)}
     </ToggleButtonGroup>
@@ -199,12 +264,34 @@ export default function TagCategoriesPage() {
               {libraries.map((library) => <MenuItem key={library.id} value={library.id}>{library.name}</MenuItem>)}
             </TextField>
             <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value as SortKey) }} sx={{ minWidth: 0, '& .MuiInputBase-root': { height: 32 } }}>
+              {supportsFavorites && <MenuItem value="favorite">收藏优先</MenuItem>}
               <MenuItem value="count">影片数倒序</MenuItem>
               <MenuItem value="count-asc">影片数正序</MenuItem>
               <MenuItem value="name">名称升序</MenuItem>
               <MenuItem value="name-desc">名称降序</MenuItem>
             </TextField>
           </Box>
+          {supportsFavorites && (
+            <ToggleButton
+              value="favorite-only"
+              selected={favoriteOnly}
+              size="small"
+              onChange={() => { setPage(1); setFavoriteOnly(value => !value) }}
+              sx={{
+                alignSelf: 'flex-start',
+                height: 30,
+                px: 1.15,
+                borderRadius: 1.5,
+                gap: 0.5,
+                fontSize: '0.75rem',
+                borderColor: favoriteOnly ? 'warning.main' : 'divider',
+                color: favoriteOnly ? 'warning.main' : 'text.primary',
+              }}
+            >
+              {favoriteOnly ? <StarRoundedIcon sx={{ fontSize: 15 }}/> : <StarBorderRoundedIcon sx={{ fontSize: 15 }}/>}
+              <span>仅看收藏</span>
+            </ToggleButton>
+          )}
         </Stack>
       </Paper>
       <Menu anchorEl={mobileMoreAnchor} open={Boolean(mobileMoreAnchor)} onClose={() => setMobileMoreAnchor(null)}>
@@ -220,20 +307,56 @@ export default function TagCategoriesPage() {
       {error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}
       {loading && items.length === 0 ? <Box sx={{ minHeight: 240, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : (
         items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 0.65, pb: total > pageSize ? 9 : 0 }}>
-          {items.map((item) => <Card key={`${item.categoryKey ?? category}-${item.id}`} variant="outlined" sx={{ minWidth: 0 }}>
-            <CardActionArea onClick={() => open(item)}>
-              <CardContent sx={{ display: 'flex', alignItems: 'center', gap: 0.75, p: 0.8, '&:last-child': { pb: 0.8 } }}>
-                <Box sx={{ width: 28, height: 28, flex: '0 0 auto', borderRadius: 1.25, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center', '& .MuiSvgIcon-root': { fontSize: 16 } }}>{categories[item.categoryKey ?? category].icon}</Box>
-                <Box sx={{ minWidth: 0, flex: 1 }}>
-                  <Typography noWrap sx={{ fontWeight: 700, fontSize: '0.8rem' }}>{readable(item.name)}</Typography>
-                  <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: '0.68rem' }}>{category === 'all' ? `${categories[item.categoryKey ?? category].noun} · ` : ''}{item.movieCount} 部</Typography>
-                </Box>
-              </CardContent>
-            </CardActionArea>
-          </Card>)}
-        </Box> : <EmptyState title="没有匹配内容" description="当前范围下没有可展示的分类项。"/>
+          {items.map((item) => {
+            const cardFavType = favTypeForCategory(item.categoryKey ?? category)
+            return <Card key={`${item.categoryKey ?? category}-${item.id}`} variant="outlined" sx={{
+              position: 'relative',
+              minWidth: 0,
+              borderColor: cardFavType && item.isFavorite ? 'warning.main' : undefined,
+            }}>
+              <CardActionArea
+                onClick={() => open(item)}
+                onContextMenu={cardFavType ? (event) => { event.preventDefault(); event.stopPropagation(); setTagCtxMenu({ mouseX: event.clientX, mouseY: event.clientY, item, favType: cardFavType }) } : undefined}
+              >
+                <CardContent sx={{ display: 'flex', alignItems: 'center', gap: 0.75, p: 0.8, pr: cardFavType ? 3.5 : 0.8, '&:last-child': { pb: 0.8 } }}>
+                  <Box sx={{ width: 28, height: 28, flex: '0 0 auto', borderRadius: 1.25, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center', '& .MuiSvgIcon-root': { fontSize: 16 } }}>{categories[item.categoryKey ?? category].icon}</Box>
+                  <Box sx={{ minWidth: 0, flex: 1 }}>
+                    <Typography noWrap sx={{ fontWeight: 700, fontSize: '0.8rem' }}>{readable(item.name)}</Typography>
+                    <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: '0.68rem' }}>{category === 'all' ? `${categories[item.categoryKey ?? category].noun} · ` : ''}{item.movieCount} 部</Typography>
+                  </Box>
+                </CardContent>
+              </CardActionArea>
+              {cardFavType && (
+                <IconButton
+                  size="small"
+                  aria-label={item.isFavorite ? `取消收藏${readable(item.name)}` : `收藏${readable(item.name)}`}
+                  onClick={(event) => { event.stopPropagation(); toggleCardFavorite(item, cardFavType) }}
+                  sx={{ position: 'absolute', top: 4, right: 4, width: 24, height: 24, p: 0, color: item.isFavorite ? 'warning.main' : 'text.secondary', opacity: item.isFavorite ? 1 : 0.72 }}
+                >
+                  {item.isFavorite ? <StarRoundedIcon sx={{ fontSize: 16 }}/> : <StarBorderRoundedIcon sx={{ fontSize: 16 }}/>}
+                </IconButton>
+              )}
+            </Card>
+          })}
+        </Box> : <EmptyState title={favoriteOnly ? '暂无收藏内容' : '没有匹配内容'} description={favoriteOnly ? '可在影片详情页或本页点亮星标收藏标签、厂商或导演。' : '当前范围下没有可展示的分类项。'}/>
       )}
       {total > pageSize && <FloatingPagination page={page} totalPages={totalPages} loading={loading} onPageChange={(value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
+      <Menu
+        open={Boolean(tagCtxMenu)}
+        onClose={() => setTagCtxMenu(null)}
+        anchorReference="anchorPosition"
+        anchorPosition={tagCtxMenu ? { top: tagCtxMenu.mouseY, left: tagCtxMenu.mouseX } : undefined}
+      >
+        {tagCtxMenu && (
+          <MenuItem onClick={() => { const target = tagCtxMenu; setTagCtxMenu(null); toggleCardFavorite(target.item, target.favType) }}>
+            <ListItemIcon sx={{ minWidth: 32, color: tagCtxMenu.item.isFavorite ? 'warning.main' : 'inherit' }}>
+              {tagCtxMenu.item.isFavorite ? <StarRoundedIcon fontSize="small"/> : <StarBorderRoundedIcon fontSize="small"/>}
+            </ListItemIcon>
+            <ListItemText primary={tagCtxMenu.item.isFavorite ? `取消收藏「${readable(tagCtxMenu.item.name)}」` : `收藏「${readable(tagCtxMenu.item.name)}」`}/>
+          </MenuItem>
+        )}
+      </Menu>
+      <Snackbar open={Boolean(notice)} autoHideDuration={3000} onClose={() => setNotice('')} message={notice}/>
     </Box>
   }
 
@@ -244,19 +367,75 @@ export default function TagCategoriesPage() {
       refreshAction(() => { invalidateBridgeCache('/api/entities'); load() }),
     ]}>
     {items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(260px,1fr))', gap: 1, pb: total > pageSize ? { xs: 9, md: 10 } : 0 }}>
-      {items.map((item) => <Card key={`${item.categoryKey ?? category}-${item.id}`} variant="outlined" sx={{ minWidth: 0 }}>
-        <CardActionArea onClick={() => open(item)}>
-          <CardContent sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
-            <Box sx={{ width: 38, height: 38, flex: '0 0 auto', borderRadius: 1.5, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center' }}>{categories[item.categoryKey ?? category].icon}</Box>
-            <Box sx={{ minWidth: 0, flex: 1 }}>
-              <Typography sx={{ fontWeight: 850, overflowWrap: 'anywhere' }}>{readable(item.name)}</Typography>
-              <Typography variant="body2" color="text.secondary">{category === 'all' ? `${categories[item.categoryKey ?? category].noun} · ` : ''}{item.movieCount} 部影片</Typography>
-            </Box>
-          </CardContent>
-        </CardActionArea>
-      </Card>)}
-    </Box> : <EmptyState title="没有匹配内容" description="当前范围下没有可展示的分类项。"/>}
+      {items.map((item) => {
+        const cardFavType = favTypeForCategory(item.categoryKey ?? category)
+        return <Card key={`${item.categoryKey ?? category}-${item.id}`} variant="outlined" sx={{
+          position: 'relative',
+          minWidth: 0,
+          borderColor: cardFavType && item.isFavorite ? 'warning.main' : undefined,
+          '&:hover .card-fav-btn, &:focus-within .card-fav-btn': { opacity: 1, pointerEvents: 'auto' },
+        }}>
+          <CardActionArea
+            onClick={() => open(item)}
+            onContextMenu={cardFavType ? (event) => { event.preventDefault(); event.stopPropagation(); setTagCtxMenu({ mouseX: event.clientX, mouseY: event.clientY, item, favType: cardFavType }) } : undefined}
+          >
+            <CardContent sx={{ display: 'flex', alignItems: 'center', gap: 1.25, pr: cardFavType ? 5 : 2 }}>
+              <Box sx={{ width: 38, height: 38, flex: '0 0 auto', borderRadius: 1.5, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center' }}>{categories[item.categoryKey ?? category].icon}</Box>
+              <Box sx={{ minWidth: 0, flex: 1 }}>
+                <Typography sx={{ fontWeight: 850, overflowWrap: 'anywhere' }}>{readable(item.name)}</Typography>
+                <Typography variant="body2" color="text.secondary">{category === 'all' ? `${categories[item.categoryKey ?? category].noun} · ` : ''}{item.movieCount} 部影片</Typography>
+              </Box>
+            </CardContent>
+          </CardActionArea>
+          {cardFavType && (
+            <Tooltip title={item.isFavorite ? '取消收藏' : '加入收藏'}>
+              <IconButton
+                className="card-fav-btn"
+                size="small"
+                aria-label={item.isFavorite ? `取消收藏${readable(item.name)}` : `收藏${readable(item.name)}`}
+                onClick={(event) => { event.stopPropagation(); toggleCardFavorite(item, cardFavType) }}
+                sx={theme => ({
+                  position: 'absolute',
+                  top: 8,
+                  right: 8,
+                  zIndex: 2,
+                  width: 28,
+                  height: 28,
+                  p: 0,
+                  bgcolor: 'background.paper',
+                  border: 1,
+                  borderColor: item.isFavorite ? 'warning.main' : 'divider',
+                  color: item.isFavorite ? 'warning.main' : 'text.secondary',
+                  opacity: item.isFavorite ? 1 : 0,
+                  pointerEvents: item.isFavorite ? 'auto' : 'none',
+                  transition: theme.transitions.create(['opacity', 'border-color', 'color'], { duration: theme.transitions.duration.shortest }),
+                  '&:hover': { opacity: 1, pointerEvents: 'auto', color: 'warning.main', borderColor: 'warning.main', bgcolor: 'background.paper' },
+                })}
+              >
+                {item.isFavorite ? <StarRoundedIcon sx={{ fontSize: 17 }}/> : <StarBorderRoundedIcon sx={{ fontSize: 17 }}/>}
+              </IconButton>
+            </Tooltip>
+          )}
+        </Card>
+      })}
+    </Box> : <EmptyState title={favoriteOnly ? '暂无收藏内容' : '没有匹配内容'} description={favoriteOnly ? '可在影片详情页或本页点亮星标收藏标签、厂商或导演。' : '当前范围下没有可展示的分类项。'}/>}
     {total > pageSize && <FloatingPagination page={page} totalPages={totalPages} loading={loading} onPageChange={(value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
+    <Menu
+      open={Boolean(tagCtxMenu)}
+      onClose={() => setTagCtxMenu(null)}
+      anchorReference="anchorPosition"
+      anchorPosition={tagCtxMenu ? { top: tagCtxMenu.mouseY, left: tagCtxMenu.mouseX } : undefined}
+    >
+      {tagCtxMenu && (
+        <MenuItem onClick={() => { const target = tagCtxMenu; setTagCtxMenu(null); toggleCardFavorite(target.item, target.favType) }}>
+          <ListItemIcon sx={{ minWidth: 32, color: tagCtxMenu.item.isFavorite ? 'warning.main' : 'inherit' }}>
+            {tagCtxMenu.item.isFavorite ? <StarRoundedIcon fontSize="small"/> : <StarBorderRoundedIcon fontSize="small"/>}
+          </ListItemIcon>
+          <ListItemText primary={tagCtxMenu.item.isFavorite ? `取消收藏「${readable(tagCtxMenu.item.name)}」` : `收藏「${readable(tagCtxMenu.item.name)}」`}/>
+        </MenuItem>
+      )}
+    </Menu>
+    <Snackbar open={Boolean(notice)} autoHideDuration={3000} onClose={() => setNotice('')} message={notice}/>
   </WorkspacePage>
 }
 

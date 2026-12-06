@@ -369,7 +369,15 @@ export interface MissingMoviesPurgeResult {
 }
 export interface ScanLaunchResult { taskId: number; status: string; message: string }
 
-export interface NamedItem { id: number; name: string }
+export type FavoriteEntityType = 'actor' | 'genre' | 'studio' | 'director'
+export interface EntityFavoriteResult {
+  entityType: FavoriteEntityType
+  entityId: number
+  favorite: boolean
+  changed: boolean
+  message: string
+}
+export interface NamedItem { id: number; name: string; isFavorite?: boolean }
 export interface MediaFileItem {
   id: number
   path: string
@@ -438,10 +446,10 @@ export interface MovieNumberRecognition {
 }
 export interface MovieNumberUpdateResult { changed: boolean; message: string; recognition: MovieNumberRecognition }
 
-export interface EntityCard { id: number; name: string; movieCount: number; imageUrl?: string }
+export interface EntityCard { id: number; name: string; movieCount: number; imageUrl?: string; isFavorite?: boolean }
 export interface TypedEntityCard extends EntityCard { entityType: string }
 export interface ActorProfileFieldSource { source: string; updatedAt: string; userEdited: boolean }
-export interface ActorDetail { id: number; name: string; alias?: string; gender?: number; birthDate?: string; description?: string; heightCm?: number; cup?: string; birthPlace?: string; activityPeriod?: string; source?: string; categoryId?: number; avatarFetchStatus?: string; avatarFetchReason?: string; measurements?: string; bloodType?: string; debutDate?: string; sourceUrl?: string; fieldSources?: Record<string, ActorProfileFieldSource> }
+export interface ActorDetail { id: number; name: string; alias?: string; gender?: number; birthDate?: string; description?: string; heightCm?: number; cup?: string; birthPlace?: string; activityPeriod?: string; source?: string; categoryId?: number; avatarFetchStatus?: string; avatarFetchReason?: string; measurements?: string; bloodType?: string; debutDate?: string; sourceUrl?: string; fieldSources?: Record<string, ActorProfileFieldSource>; isFavorite?: boolean }
 export interface CustomActorOption { id: number; name: string; alias?: string; movieCount: number; categoryId: number; imageUrl?: string }
 export interface ActorCategory { id: number; name: string; sortOrder: number; isSystem: boolean; actors: CustomActorOption[] }
 export interface ActorRecommendation {
@@ -1096,6 +1104,7 @@ export interface EmptyActorItem {
   hasUserEditedProfile: boolean
   hasAvatar: boolean
   createdAt?: string | null
+  isFavorite?: boolean
 }
 
 export interface EmptyActorCleanPreview {
@@ -1110,6 +1119,8 @@ export interface EmptyActorCleanPreview {
   confirmationToken: string
   items: EmptyActorItem[]
   truncated: boolean
+  favoriteCount?: number
+  includeFavorites?: boolean
 }
 
 export interface EmptyActorCleanCommand {
@@ -1119,6 +1130,7 @@ export interface EmptyActorCleanCommand {
   actorIds?: number[]
   excludedIds?: number[]
   allMatching?: boolean
+  includeFavorites?: boolean
 }
 
 export interface EmptyActorCleanResult {
