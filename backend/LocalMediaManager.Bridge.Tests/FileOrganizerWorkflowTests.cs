@@ -570,13 +570,96 @@ public sealed class FileOrganizerWorkflowTests : IAsyncLifetime
         OrganizerItem cItem = Assert.Single(withLabel.Items, i => i.MediaFileId == 502);
         Assert.DoesNotContain("-part", ucItem.DestinationPath, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("-part", cItem.DestinationPath, StringComparison.OrdinalIgnoreCase);
-        Assert.EndsWith("ABP-555+无码+中文字幕.mp4", ucItem.DestinationPath);
+        Assert.EndsWith("ABP-555-UC+无码+中文字幕.mp4", ucItem.DestinationPath);
         Assert.EndsWith("ABP-555+有码.mp4", cItem.DestinationPath);
 
         OrganizerPreview codeOnly = await service.DryRunAsync(new([50], "{Code}", null));
         Assert.Equal(0, codeOnly.ConflictItems);
-        Assert.EndsWith("ABP-555-无码.mp4", Assert.Single(codeOnly.Items, i => i.MediaFileId == 501).DestinationPath);
-        Assert.EndsWith("ABP-555-有码.mp4", Assert.Single(codeOnly.Items, i => i.MediaFileId == 502).DestinationPath);
+        Assert.EndsWith("ABP-555-UC.mp4", Assert.Single(codeOnly.Items, i => i.MediaFileId == 501).DestinationPath);
+        Assert.EndsWith("ABP-555.mp4", Assert.Single(codeOnly.Items, i => i.MediaFileId == 502).DestinationPath);
+    }
+
+    [Fact]
+    public async Task PreservesEnglishSuffixesAndAttachesPartTokensToMovieCodeInsteadOfTail()
+    {
+        string dir = Path.Combine(root, "suffix-and-code-parts");
+        Directory.CreateDirectory(dir);
+
+        string fc2P1 = Path.Combine(dir, "FC2-PPV-1234567+无码-part1.mp4");
+        string fc2P2 = Path.Combine(dir, "FC2-PPV-1234567+无码-part2.mp4");
+        string singleSub = Path.Combine(dir, "SSIS-202-C.mp4");
+        string leakUc = Path.Combine(dir, "IPX-909-流出.mp4");
+        string leakCens = Path.Combine(dir, "IPX-909.mp4");
+        string abpUcCd1 = Path.Combine(dir, "ABP-555-UC-cd1.mp4");
+        string abpUcCd2 = Path.Combine(dir, "ABP-555-UC-cd2.mp4");
+        string letterA = Path.Combine(dir, "SONE-303-A.mp4");
+        string letterB = Path.Combine(dir, "SONE-303-B.mp4");
+        string letterC = Path.Combine(dir, "SONE-303-C.mp4");
+        string subPair1 = Path.Combine(dir, "MIDE-707-C-1080p.mp4");
+        string subPair2 = Path.Combine(dir, "MIDE-707.mp4");
+
+        foreach (string f in new[] { fc2P1, fc2P2, singleSub, leakUc, leakCens, abpUcCd1, abpUcCd2, letterA, letterB, letterC, subPair1, subPair2 })
+            await File.WriteAllBytesAsync(f, [1, 2]);
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection db = await Open()) {
+            await Execute(db, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt)
+                VALUES(70,'FC2-PPV-1234567','FC2 Title',0,1,'complete','Test',$at,$at),
+                      (71,'SSIS-202','Single Sub',0,1,'complete','Test',$at,$at),
+                      (72,'IPX-909','Chinese Fallback',0,1,'complete','Test',$at,$at),
+                      (73,'ABP-555','UC Cd Set',0,1,'complete','Test',$at,$at),
+                      (74,'SONE-303','Letter Parts',0,1,'complete','Test',$at,$at),
+                      (75,'MIDE-707','Sub Pair',0,1,'complete','Test',$at,$at);
+                INSERT INTO Tags(Id,Name,NormalizedName,Source,CreatedAt,UpdatedAt)
+                VALUES(201,'无码','无码','User',$at,$at);
+                INSERT INTO MovieTags(MovieId,TagId,CreatedAt) VALUES(70,201,$at);
+                INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,OriginalFileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt)
+                VALUES(701,70,$f1,$nf1,'FC2-PPV-1234567+无码-part1.mp4','FC2-PPV-1234567-1.mp4','.mp4',2,'Video','Local',1,'Present',0,$at,$at),
+                      (702,70,$f2,$nf2,'FC2-PPV-1234567+无码-part2.mp4','FC2-PPV-1234567-2.mp4','.mp4',2,'Video','Local',0,'Present',0,$at,$at),
+                      (711,71,$s1,$ns1,'SSIS-202-C.mp4','SSIS-202-C.mp4','.mp4',2,'Video','Local',1,'Present',0,$at,$at),
+                      (721,72,$lu,$nlu,'IPX-909-流出.mp4','IPX-909-流出.mp4','.mp4',2,'Video','Local',1,'Present',0,$at,$at),
+                      (722,72,$lc,$nlc,'IPX-909.mp4','IPX-909.mp4','.mp4',2,'Video','Local',0,'Present',0,$at,$at),
+                      (731,73,$au1,$nau1,'ABP-555-UC-cd1.mp4','ABP-555-UC-cd1.mp4','.mp4',2,'Video','Local',1,'Present',0,$at,$at),
+                      (732,73,$au2,$nau2,'ABP-555-UC-cd2.mp4','ABP-555-UC-cd2.mp4','.mp4',2,'Video','Local',0,'Present',0,$at,$at),
+                      (741,74,$la,$nla,'SONE-303-A.mp4','SONE-303-A.mp4','.mp4',2,'Video','Local',1,'Present',0,$at,$at),
+                      (742,74,$lb,$nlb,'SONE-303-B.mp4','SONE-303-B.mp4','.mp4',2,'Video','Local',0,'Present',0,$at,$at),
+                      (743,74,$lc3,$nlc3,'SONE-303-C.mp4','SONE-303-C.mp4','.mp4',2,'Video','Local',0,'Present',0,$at,$at),
+                      (751,75,$sp1,$nsp1,'MIDE-707-C-1080p.mp4','MIDE-707-C-1080p.mp4','.mp4',2,'Video','Local',1,'Present',0,$at,$at),
+                      (752,75,$sp2,$nsp2,'MIDE-707.mp4','MIDE-707.mp4','.mp4',2,'Video','Local',0,'Present',0,$at,$at);
+                """,
+                ("$f1", fc2P1), ("$nf1", Normalize(fc2P1)),
+                ("$f2", fc2P2), ("$nf2", Normalize(fc2P2)),
+                ("$s1", singleSub), ("$ns1", Normalize(singleSub)),
+                ("$lu", leakUc), ("$nlu", Normalize(leakUc)),
+                ("$lc", leakCens), ("$nlc", Normalize(leakCens)),
+                ("$au1", abpUcCd1), ("$nau1", Normalize(abpUcCd1)),
+                ("$au2", abpUcCd2), ("$nau2", Normalize(abpUcCd2)),
+                ("$la", letterA), ("$nla", Normalize(letterA)),
+                ("$lb", letterB), ("$nlb", Normalize(letterB)),
+                ("$lc3", letterC), ("$nlc3", Normalize(letterC)),
+                ("$sp1", subPair1), ("$nsp1", Normalize(subPair1)),
+                ("$sp2", subPair2), ("$nsp2", Normalize(subPair2)),
+                ("$at", at));
+        }
+
+        var service = new FileOrganizerService(Database, new TaskLogService(Database));
+        OrganizerPreview fc2Preview = await service.DryRunAsync(new([70, 73, 74], "{Code}+{Label}+{Title}", null, "+", "+"));
+        Assert.Equal(0, fc2Preview.ConflictItems);
+        Assert.EndsWith("FC2-PPV-1234567-1+无码+FC2 Title.mp4", Assert.Single(fc2Preview.Items, i => i.MediaFileId == 701).DestinationPath);
+        Assert.EndsWith("FC2-PPV-1234567-2+无码+FC2 Title.mp4", Assert.Single(fc2Preview.Items, i => i.MediaFileId == 702).DestinationPath);
+        Assert.EndsWith("ABP-555-UC-cd1+UC Cd Set.mp4", Assert.Single(fc2Preview.Items, i => i.MediaFileId == 731).DestinationPath);
+        Assert.EndsWith("ABP-555-UC-cd2+UC Cd Set.mp4", Assert.Single(fc2Preview.Items, i => i.MediaFileId == 732).DestinationPath);
+        Assert.EndsWith("SONE-303-A+Letter Parts.mp4", Assert.Single(fc2Preview.Items, i => i.MediaFileId == 741).DestinationPath);
+        Assert.EndsWith("SONE-303-B+Letter Parts.mp4", Assert.Single(fc2Preview.Items, i => i.MediaFileId == 742).DestinationPath);
+        Assert.EndsWith("SONE-303-C+Letter Parts.mp4", Assert.Single(fc2Preview.Items, i => i.MediaFileId == 743).DestinationPath);
+
+        OrganizerPreview codeOnlyPreview = await service.DryRunAsync(new([71, 72, 75], "{Code}", null));
+        Assert.Equal(0, codeOnlyPreview.ConflictItems);
+        Assert.Equal(2, codeOnlyPreview.AlreadyRenamedCount); // SSIS-202-C.mp4 & MIDE-707.mp4 stay unchanged
+        Assert.EndsWith("MIDE-707-C.mp4", Assert.Single(codeOnlyPreview.Items, i => i.MediaFileId == 751).DestinationPath);
+        Assert.EndsWith("IPX-909-无码.mp4", Assert.Single(codeOnlyPreview.Items, i => i.MediaFileId == 721).DestinationPath);
+        Assert.EndsWith("IPX-909-有码.mp4", Assert.Single(codeOnlyPreview.Items, i => i.MediaFileId == 722).DestinationPath);
     }
 
     [Fact]

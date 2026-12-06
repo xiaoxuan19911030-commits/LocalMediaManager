@@ -1028,6 +1028,10 @@ export interface VisualDuplicateGroup {
   averageHammingDistance: number
   count: number
   items: VisualDuplicateItem[]
+  matchKind?: 'same_length' | 'offset_match' | 'partial_overlap' | string
+  matchedFrames?: number
+  totalComparedFrames?: number
+  estimatedOffsetSeconds?: number
 }
 
 export interface VisualDuplicateStatus {
@@ -1044,6 +1048,85 @@ export interface VisualDuplicateStatus {
   scannedAt?: string | null
   error?: string | null
   groups: VisualDuplicateGroup[]
+  mode?: 'fast' | 'cross' | 'deep' | string
+  concurrency?: number
+  phase?: string
+  itemsPerSecond?: number
+  estimatedRemainingSeconds?: number | null
+}
+
+export interface MultiFileVisualVerifyPair {
+  fileAId: number
+  fileBId: number
+  fileAName: string
+  fileBName: string
+  verdict: 'duplicate' | 'partial_overlap' | 'distinct' | 'insufficient' | string
+  similarityPercent: number
+  matchedFrames: number
+  minValidFrames: number
+  avgDistance: number
+  offsetSeconds: number
+}
+
+export interface MultiFileVisualVerifyMovie {
+  movieId: number
+  verdict: 'duplicate' | 'partial_overlap' | 'distinct' | 'insufficient' | string
+  label: string
+  summary: string
+  maxSimilarityPercent: number
+  matchedFrames: number
+  estimatedOffsetSeconds: number
+  pairs: MultiFileVisualVerifyPair[]
+}
+
+export interface MultiFileVisualVerifyResult {
+  ffmpegAvailable: boolean
+  verifiedMovies: number
+  newlyExtracted: number
+  cachedHits: number
+  items: MultiFileVisualVerifyMovie[]
+}
+
+export interface EmptyActorItem {
+  id: number
+  name: string
+  source: string
+  alias?: string | null
+  isCustom: boolean
+  hasUserEditedProfile: boolean
+  hasAvatar: boolean
+  createdAt?: string | null
+}
+
+export interface EmptyActorCleanPreview {
+  totalEmpty: number
+  eligibleCount: number
+  systemCount: number
+  customCount: number
+  userEditedCount: number
+  avatarFileCount: number
+  includeCustom: boolean
+  includeUserEdited: boolean
+  confirmationToken: string
+  items: EmptyActorItem[]
+  truncated: boolean
+}
+
+export interface EmptyActorCleanCommand {
+  confirmationToken: string
+  includeCustom?: boolean
+  includeUserEdited?: boolean
+  actorIds?: number[]
+  excludedIds?: number[]
+  allMatching?: boolean
+}
+
+export interface EmptyActorCleanResult {
+  deletedCount: number
+  skippedCount: number
+  retainedAvatarCount: number
+  auditId?: number | null
+  message: string
 }
 
 export interface MultiFileDuplicateFile {

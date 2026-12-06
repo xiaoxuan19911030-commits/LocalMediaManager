@@ -1089,15 +1089,15 @@ public sealed class FileOrganizerService(
                 : [];
             if (files.Count > 1) {
                 files.Sort((left, right) => {
-                    int lp = ExtractExplicitPartIndex(left.Path, left.PartIndex) ?? int.MaxValue;
-                    int rp = ExtractExplicitPartIndex(right.Path, right.PartIndex) ?? int.MaxValue;
+                    int lp = ExtractExplicitPartIndex(left.Path, left.PartIndex, values.Code, left.OriginalFileName) ?? int.MaxValue;
+                    int rp = ExtractExplicitPartIndex(right.Path, right.PartIndex, values.Code, right.OriginalFileName) ?? int.MaxValue;
                     int cmp = lp.CompareTo(rp);
                     if (cmp != 0) return cmp;
                     cmp = (right.IsPrimary ? 1 : 0).CompareTo(left.IsPrimary ? 1 : 0);
                     return cmp != 0 ? cmp : left.Id.CompareTo(right.Id);
                 });
             }
-            var (editionKeyByFileId, editionTagByFileId, hasSubtitleByFileId, hasMixedEditions, hasMixedSubtitles, partNumberByFileId) =
+            var (editionKeyByFileId, editionTagByFileId, hasSubtitleByFileId, hasMixedEditions, hasMixedSubtitles, partNumberByFileId, partTokenByFileId, codeEditionSuffixByFileId) =
                 AnalyzeMultiFileRenameLayout(files, values.Code, values.Labels);
 
             HashSet<string> movieKnownTagNamesOnly = useUncodedCleaning
@@ -1131,12 +1131,41 @@ public sealed class FileOrganizerService(
             var movieDraftTargets = new Dictionary<string, int>(PathComparer);
             var movieDraftStartIndex = drafts.Count;
 
+            bool codedTemplateHasCode = codedTemplate.Contains("{Code}", StringComparison.OrdinalIgnoreCase)
+                || codedTemplate.Contains("{VID}", StringComparison.OrdinalIgnoreCase);
+            bool codedTemplateHasLabel = codedTemplate.Contains("{Label}", StringComparison.OrdinalIgnoreCase);
+
+            // Precompute tentative coded stems so mixed editions without {Label} only append
+            // Chinese fallback (-无码/-AI破解/-有码) when preserved English suffixes (-UC/-C/-U) do not already disambiguate them.
+            var tentativeCodedBaseById = new Dictionary<long, string>(files.Count);
+            if ((isCoded || !useUncodedCleaning) && files.Count > 1 && hasMixedEditions && !codedTemplateHasLabel) {
+                foreach (MediaFileRow candidateFile in files) {
+                    if (customFileNames is not null && customFileNames.TryGetValue(candidateFile.Id, out string? ov) && !string.IsNullOrWhiteSpace(ov))
+                        continue;
+                    string? fFolder = UncodedTitleCleaner.ExtractFolderCreator(candidateFile.Path, candidateFile.LibraryRoot, candidateFile.LibraryType);
+                    string? fEditionTag = editionTagByFileId.GetValueOrDefault(candidateFile.Id);
+                    bool fHasSub = hasSubtitleByFileId.GetValueOrDefault(candidateFile.Id);
+                    RenameValues fValues = values with { Labels = BuildFileSpecificLabels(values.Labels, fEditionTag, fHasSub, hasMixedEditions, hasMixedSubtitles) };
+                    string fPartToken = partTokenByFileId.GetValueOrDefault(candidateFile.Id, string.Empty);
+                    string fCodeSuffix = codeEditionSuffixByFileId.GetValueOrDefault(candidateFile.Id, string.Empty) + (codedTemplateHasCode ? fPartToken : string.Empty);
+                    string fBase = ApplyTemplate(codedTemplate, fValues, informationSeparator, listSeparator, trimTitle, fFolder, codedTemplateHasCode ? fCodeSuffix : null);
+                    tentativeCodedBaseById[candidateFile.Id] = fBase;
+                }
+            }
+            var collidingMixedBases = tentativeCodedBaseById
+                .GroupBy(kv => kv.Value, StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Select(kv => editionKeyByFileId.GetValueOrDefault(kv.Key, string.Empty)).Distinct(StringComparer.Ordinal).Count() > 1)
+                .Select(g => g.Key)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
             for (int index = 0; index < files.Count; index++) {
                 MediaFileRow file = files[index];
                 string targetDir = destination ?? Path.GetDirectoryName(file.Path)!;
                 string ext = Path.GetExtension(file.Path);
                 int assignedPart = partNumberByFileId.GetValueOrDefault(file.Id, 0);
+                string partToken = partTokenByFileId.GetValueOrDefault(file.Id, assignedPart > 0 ? $"-part{assignedPart}" : string.Empty);
                 string partSuffix = assignedPart > 0 ? $"-part{assignedPart}" : string.Empty;
+                string fileCodeEditionSuffix = isCoded ? codeEditionSuffixByFileId.GetValueOrDefault(file.Id, string.Empty) : string.Empty;
                 string? fileEditionTag = editionTagByFileId.GetValueOrDefault(file.Id);
                 bool fileHasSubtitle = hasSubtitleByFileId.GetValueOrDefault(file.Id);
                 RenameValues fileValues = files.Count > 1 && (hasMixedEditions || hasMixedSubtitles)
@@ -1183,8 +1212,11 @@ public sealed class FileOrganizerService(
 
                 string? folderCreator = UncodedTitleCleaner.ExtractFolderCreator(file.Path, file.LibraryRoot, file.LibraryType);
                 if (isCoded || !useUncodedCleaning) {
-                    string baseName = ApplyTemplate(codedTemplate, fileValues, informationSeparator, listSeparator, trimTitle, folderCreator);
-                    if (files.Count > 1 && hasMixedEditions && !codedTemplate.Contains("{Label}", StringComparison.OrdinalIgnoreCase)) {
+                    string codeSuffix = codedTemplateHasCode ? (fileCodeEditionSuffix + partToken) : string.Empty;
+                    string baseName = tentativeCodedBaseById.TryGetValue(file.Id, out string? precomputedBase)
+                        ? precomputedBase
+                        : ApplyTemplate(codedTemplate, fileValues, informationSeparator, listSeparator, trimTitle, folderCreator, codedTemplateHasCode ? codeSuffix : null);
+                    if (files.Count > 1 && hasMixedEditions && !codedTemplateHasLabel && collidingMixedBases.Contains(baseName)) {
                         string? fallbackTag = fileEditionTag switch {
                             "AI-破解" => "AI破解",
                             _ => fileEditionTag,
@@ -1194,7 +1226,8 @@ public sealed class FileOrganizerService(
                             baseName = $"{baseName}-{fallbackTag}";
                         }
                     }
-                    string finalFileName = UncodedTitleCleaner.ClampUtf8Bytes(baseName, partSuffix + ext, 240);
+                    string tailExtension = codedTemplateHasCode ? ext : (partToken + ext);
+                    string finalFileName = UncodedTitleCleaner.ClampUtf8Bytes(baseName, tailExtension, 240);
                     string target = Path.Combine(targetDir, finalFileName);
                     string normTarget = NormalizePath(target);
                     movieDraftTargets[normTarget] = movieDraftTargets.GetValueOrDefault(normTarget, 0) + 1;
@@ -1526,23 +1559,272 @@ public sealed class FileOrganizerService(
         "网红", "福利姬", "母狗", "绿帽", "乱伦", "重命名", "寻找出处"
     ];
 
+    internal sealed record CodeDecorationInfo(
+        string EditionSuffix,
+        string PartToken,
+        int? PartNumber,
+        bool IsLegacyTail,
+        bool IsLetterPart);
+
     private static readonly Regex ExplicitPartSuffixRegex = new(
-        @"(?:[-_\s]part|[-_]cd|[-_]disc)(\d+)$",
+        @"(?:[-_\s](?<kw>part|cd|disc|disk)|[-_\s]?分集)[-_\s]*(?<num>0?[1-9]|[1-9]\d)$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    internal static int? ExtractExplicitPartIndex(string filePath, int? dbPartIndex)
+    private static readonly Regex HeadQualityNoiseTokenRegex = new(
+        @"^[-_.\s]*(?:AI4K|UPSCALE|2160P|1080P|720P|480P|HDR|REMASTER|FHD|UHD|HD|SD|4KS|8K|4K|2K|1K|VR|HEVC|H\.?26[45]|AV1|X26[45])(?=$|[^A-Za-z0-9])",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex HeadUcTokenRegex = new(
+        @"^[-_.\s]*(?:UC|CU)(?=$|[^A-Za-z0-9])",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex HeadUTokenRegex = new(
+        @"^[-_.\s]*U(?=$|[^A-Za-z0-9])(?!-(?!(?:C|UC|CU|HD|FHD|UHD|SD|4K|2K|8K|VR|AI|CD|PART|DISC|DISK)(?=$|[^A-Za-z0-9]))[A-Za-z]{2,})",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex HeadCTokenRegex = new(
+        @"^[-_.\s]*C(?=$|[^A-Za-z0-9])(?!\s*(?:カップ|罩杯|cup(?![A-Za-z])))",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex HeadKeywordPartTokenRegex = new(
+        @"^[-_.\s]*(?<kw>part|cd|disc|disk)[-_\s.]*(?<num>0?[1-9]|[1-9]\d)(?=$|[^A-Za-z0-9])",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex HeadBareNumericPartTokenRegex = new(
+        @"^[-_.]+(?!(?:19\d{2}|20\d{2}|480|720|1080|1440|2160)(?=$|[^A-Za-z0-9]))(?<num>0?[1-9])(?=$|[^A-Za-z0-9])(?!-\d{1,2}(?:$|[^0-9]))",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex HeadLetterPartTokenRegex = new(
+        @"^[-_.]+(?<letter>[A-E])(?=$|[^A-Za-z0-9])",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex CodeSegmentRegex = new(@"[A-Za-z]+|\d+", RegexOptions.Compiled);
+    private static readonly Regex Fc2CodePartsRegex = new(@"^FC2-PPV-(?<num>\d+)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex HeyzoCodePartsRegex = new(@"^HEYZO-(?<num>\d+)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    internal static bool TrySliceCodeTail(string stem, string? movieCode, out string codeTail)
     {
-        string stem = Path.GetFileNameWithoutExtension(filePath);
-        if (!string.IsNullOrWhiteSpace(stem)) {
-            Match match = ExplicitPartSuffixRegex.Match(stem);
-            if (match.Success
-                && int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int parsed)
-                && parsed is >= 1 and <= 99) {
-                return parsed;
+        codeTail = string.Empty;
+        if (string.IsNullOrWhiteSpace(stem) || string.IsNullOrWhiteSpace(movieCode))
+            return false;
+        int plusIndex = stem.IndexOf('+');
+        string head = (plusIndex >= 0 ? stem[..plusIndex] : stem).Trim();
+        if (head.Length == 0) return false;
+
+        string normalized = MetadataNamingPolicy.NormalizeMovieNumberOrEmpty(movieCode);
+        if (normalized.Length == 0) return false;
+
+        string pattern;
+        Match fc2Match = Fc2CodePartsRegex.Match(normalized);
+        if (fc2Match.Success) {
+            pattern = $@"(?i)(?<![A-Z0-9])FC(?:2)?[\s._-]*(?:PPV[\s._-]*)?0*{Regex.Escape(fc2Match.Groups["num"].Value)}(?!\d)";
+        } else {
+            Match heyzoMatch = HeyzoCodePartsRegex.Match(normalized);
+            if (heyzoMatch.Success) {
+                pattern = $@"(?i)(?<![A-Z0-9])HEYZO[\s._-]*(?:(?:HD|FHD|SD|4K|LT)[\s._-]+)?0*{Regex.Escape(heyzoMatch.Groups["num"].Value)}(?!\d)";
+            } else {
+                var segments = CodeSegmentRegex.Matches(normalized).Select(m => m.Value).ToList();
+                if (segments.Count == 0) return false;
+                var sb = new StringBuilder(@"(?i)(?<![A-Z0-9])");
+                for (int i = 0; i < segments.Count; i++) {
+                    if (i > 0) sb.Append(@"[\s._-]*");
+                    string seg = segments[i];
+                    if (i == segments.Count - 1 && seg.All(char.IsAsciiDigit)) {
+                        sb.Append("0*");
+                    }
+                    sb.Append(Regex.Escape(seg));
+                }
+                string last = segments[^1];
+                sb.Append(last.All(char.IsAsciiDigit) ? @"(?!\d)" : @"(?![A-Za-z])");
+                pattern = sb.ToString();
             }
         }
-        return dbPartIndex is >= 1 and <= 99 ? dbPartIndex : null;
+
+        Match match = Regex.Match(head, pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+        if (!match.Success) return false;
+        codeTail = head[(match.Index + match.Length)..];
+        return true;
     }
+
+    private static CodeDecorationInfo ParseStemDecorations(
+        string? stem,
+        string? movieCode,
+        bool treatLetterAsPart)
+    {
+        if (string.IsNullOrWhiteSpace(stem))
+            return new(string.Empty, string.Empty, null, false, false);
+
+        bool hasU = false;
+        bool hasC = false;
+        int? partNumber = null;
+        string partToken = string.Empty;
+        bool isLegacyTail = false;
+        bool isLetterPart = false;
+
+        if (TrySliceCodeTail(stem, movieCode, out string remaining)) {
+            while (remaining.Length > 0) {
+                Match ucMatch = HeadUcTokenRegex.Match(remaining);
+                if (ucMatch.Success) {
+                    hasU = true;
+                    hasC = true;
+                    remaining = remaining[ucMatch.Length..];
+                    continue;
+                }
+                Match uMatch = HeadUTokenRegex.Match(remaining);
+                if (uMatch.Success) {
+                    hasU = true;
+                    remaining = remaining[uMatch.Length..];
+                    continue;
+                }
+                if (partNumber is null && treatLetterAsPart) {
+                    Match letterMatch = HeadLetterPartTokenRegex.Match(remaining);
+                    if (letterMatch.Success) {
+                        char ch = char.ToUpperInvariant(letterMatch.Groups["letter"].Value[0]);
+                        partNumber = (ch - 'A') + 1;
+                        partToken = $"-{ch}";
+                        isLetterPart = true;
+                        remaining = remaining[letterMatch.Length..];
+                        continue;
+                    }
+                }
+                if (!treatLetterAsPart) {
+                    Match cMatch = HeadCTokenRegex.Match(remaining);
+                    if (cMatch.Success) {
+                        hasC = true;
+                        remaining = remaining[cMatch.Length..];
+                        continue;
+                    }
+                }
+                if (partNumber is null) {
+                    Match kwMatch = HeadKeywordPartTokenRegex.Match(remaining);
+                    if (kwMatch.Success
+                        && int.TryParse(kwMatch.Groups["num"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int kwParsed)
+                        && kwParsed is >= 1 and <= 99) {
+                        partNumber = kwParsed;
+                        partToken = $"-{kwMatch.Groups["kw"].Value}{kwMatch.Groups["num"].Value}";
+                        remaining = remaining[kwMatch.Length..];
+                        continue;
+                    }
+                    Match bareMatch = HeadBareNumericPartTokenRegex.Match(remaining);
+                    if (bareMatch.Success
+                        && int.TryParse(bareMatch.Groups["num"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int bareParsed)
+                        && bareParsed is >= 1 and <= 99) {
+                        partNumber = bareParsed;
+                        partToken = $"-{bareMatch.Groups["num"].Value}";
+                        remaining = remaining[bareMatch.Length..];
+                        continue;
+                    }
+                }
+                Match noiseMatch = HeadQualityNoiseTokenRegex.Match(remaining);
+                if (noiseMatch.Success) {
+                    remaining = remaining[noiseMatch.Length..];
+                    continue;
+                }
+                break;
+            }
+        }
+
+        if (partNumber is null) {
+            Match tailMatch = ExplicitPartSuffixRegex.Match(stem);
+            if (tailMatch.Success
+                && int.TryParse(tailMatch.Groups["num"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int tailParsed)
+                && tailParsed is >= 1 and <= 99) {
+                partNumber = tailParsed;
+                string kw = tailMatch.Groups["kw"].Value;
+                string numRaw = tailMatch.Groups["num"].Value;
+                partToken = !string.IsNullOrEmpty(kw) ? $"-{kw}{numRaw}" : $"-part{numRaw}";
+                isLegacyTail = true;
+            }
+        }
+
+        string editionSuffix = (hasU && hasC) ? "-UC" : hasU ? "-U" : hasC ? "-C" : string.Empty;
+        return new(editionSuffix, partToken, partNumber, isLegacyTail, isLetterPart);
+    }
+
+    internal static CodeDecorationInfo ParseCodeDecorations(
+        string? filePath,
+        string? movieCode,
+        string? originalFileName,
+        int? dbPartIndex,
+        bool treatLetterAsPart)
+    {
+        string currentStem = string.IsNullOrWhiteSpace(filePath) ? string.Empty : Path.GetFileNameWithoutExtension(filePath);
+        CodeDecorationInfo current = ParseStemDecorations(currentStem, movieCode, treatLetterAsPart);
+
+        string editionSuffix = current.EditionSuffix;
+        int? partNumber = current.PartNumber;
+        string partToken = current.PartToken;
+        bool isLegacyTail = current.IsLegacyTail;
+        bool isLetterPart = current.IsLetterPart;
+
+        if (!string.IsNullOrWhiteSpace(originalFileName)) {
+            string origStem = Path.GetFileNameWithoutExtension(originalFileName);
+            if (!string.IsNullOrWhiteSpace(origStem) && TrySliceCodeTail(origStem, movieCode, out _)) {
+                CodeDecorationInfo orig = ParseStemDecorations(origStem, movieCode, treatLetterAsPart);
+                if (string.IsNullOrEmpty(editionSuffix) && !string.IsNullOrEmpty(orig.EditionSuffix))
+                    editionSuffix = orig.EditionSuffix;
+                if (orig.PartNumber is int origPart
+                    && ((partNumber is null && dbPartIndex == origPart)
+                        || (isLegacyTail && partNumber == origPart && !orig.IsLegacyTail))) {
+                    partNumber = orig.PartNumber;
+                    partToken = orig.PartToken;
+                    isLegacyTail = orig.IsLegacyTail;
+                    isLetterPart = orig.IsLetterPart;
+                }
+            }
+        }
+
+        if (partNumber is null && dbPartIndex is >= 1 and <= 99) {
+            partNumber = dbPartIndex;
+            partToken = $"-part{dbPartIndex.Value}";
+            isLegacyTail = true;
+        }
+
+        return new(editionSuffix, partToken, partNumber, isLegacyTail, isLetterPart);
+    }
+
+    internal static bool HasSiblingLetterPartSet(IReadOnlyList<(string FilePath, string? OriginalFileName)> files, string? movieCode)
+    {
+        if (files.Count < 2 || string.IsNullOrWhiteSpace(movieCode)) return false;
+        bool sawA = false;
+        bool sawB = false;
+        foreach (var (filePath, originalFileName) in files) {
+            foreach (string? candidate in new[] { filePath, originalFileName }) {
+                if (string.IsNullOrWhiteSpace(candidate)) continue;
+                string stem = Path.GetFileNameWithoutExtension(candidate);
+                if (!TrySliceCodeTail(stem, movieCode, out string tail)) continue;
+                string rem = tail;
+                while (rem.Length > 0) {
+                    Match uc = HeadUcTokenRegex.Match(rem);
+                    if (uc.Success) { rem = rem[uc.Length..]; continue; }
+                    Match u = HeadUTokenRegex.Match(rem);
+                    if (u.Success) { rem = rem[u.Length..]; continue; }
+                    Match letter = HeadLetterPartTokenRegex.Match(rem);
+                    if (letter.Success) {
+                        char c = char.ToUpperInvariant(letter.Groups["letter"].Value[0]);
+                        if (c == 'A') sawA = true;
+                        else if (c == 'B') sawB = true;
+                        break;
+                    }
+                    Match noise = HeadQualityNoiseTokenRegex.Match(rem);
+                    if (noise.Success) { rem = rem[noise.Length..]; continue; }
+                    break;
+                }
+            }
+        }
+        return sawA && sawB;
+    }
+
+    internal static int? ExtractExplicitPartIndex(string filePath, int? dbPartIndex) =>
+        ExtractExplicitPartIndex(filePath, dbPartIndex, movieCode: null, originalFileName: null);
+
+    internal static int? ExtractExplicitPartIndex(
+        string filePath,
+        int? dbPartIndex,
+        string? movieCode,
+        string? originalFileName,
+        bool treatLetterAsPart = false) =>
+        ParseCodeDecorations(filePath, movieCode, originalFileName, dbPartIndex, treatLetterAsPart).PartNumber;
 
     private static (
         Dictionary<long, string> EditionKeyByFileId,
@@ -1550,15 +1832,40 @@ public sealed class FileOrganizerService(
         Dictionary<long, bool> HasSubtitleByFileId,
         bool HasMixedEditions,
         bool HasMixedSubtitles,
-        Dictionary<long, int> PartNumberByFileId)
+        Dictionary<long, int> PartNumberByFileId,
+        Dictionary<long, string> PartTokenByFileId,
+        Dictionary<long, string> CodeEditionSuffixByFileId)
         AnalyzeMultiFileRenameLayout(IReadOnlyList<MediaFileRow> files, string movieCode, string movieLabels)
     {
         var editionKeyById = new Dictionary<long, string>(files.Count);
         var editionTagById = new Dictionary<long, string?>(files.Count);
         var hasSubById = new Dictionary<long, bool>(files.Count);
         var partById = new Dictionary<long, int>(files.Count);
-        if (files.Count <= 1)
-            return (editionKeyById, editionTagById, hasSubById, false, false, partById);
+        var partTokenById = new Dictionary<long, string>(files.Count);
+        var codeSuffixById = new Dictionary<long, string>(files.Count);
+
+        bool hasLetterPartSet = HasSiblingLetterPartSet(
+            files.Select(f => (f.Path, (string?)f.OriginalFileName)).ToList(),
+            movieCode);
+
+        var parsedById = new Dictionary<long, CodeDecorationInfo>(files.Count);
+        foreach (MediaFileRow file in files) {
+            CodeDecorationInfo info = ParseCodeDecorations(file.Path, movieCode, file.OriginalFileName, file.PartIndex, hasLetterPartSet);
+            parsedById[file.Id] = info;
+            codeSuffixById[file.Id] = info.EditionSuffix;
+        }
+
+        if (files.Count <= 1) {
+            foreach (MediaFileRow file in files) {
+                CodeDecorationInfo info = parsedById[file.Id];
+                if (info.PartNumber is int p && !string.IsNullOrEmpty(info.PartToken)
+                    && (!info.IsLegacyTail || ExplicitPartSuffixRegex.IsMatch(Path.GetFileNameWithoutExtension(file.Path)))) {
+                    partById[file.Id] = p;
+                    partTokenById[file.Id] = info.PartToken;
+                }
+            }
+            return (editionKeyById, editionTagById, hasSubById, false, false, partById, partTokenById, codeSuffixById);
+        }
 
         bool movieMarkedCensored = movieLabels.Split(" - ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Any(t => string.Equals(t, "有码", StringComparison.OrdinalIgnoreCase));
@@ -1570,10 +1877,13 @@ public sealed class FileOrganizerService(
                 isStandardScraped: false,
                 movieCode: movieCode);
             string stored = file.Edition?.Trim() ?? string.Empty;
-            bool isUncensored = detected.IsUncensored || stored.Contains("无码", StringComparison.Ordinal);
+            CodeDecorationInfo deco = parsedById[file.Id];
+            bool letterPartOverridesCSubtitle = deco.IsLetterPart && string.Equals(deco.PartToken, "-C", StringComparison.OrdinalIgnoreCase) && !stored.Contains("字幕", StringComparison.Ordinal);
+
+            bool isUncensored = detected.IsUncensored || deco.EditionSuffix is "-UC" or "-U" || stored.Contains("无码", StringComparison.Ordinal);
             bool isCracked = !isUncensored && (detected.IsCracked || stored.Contains("AI-破解", StringComparison.OrdinalIgnoreCase) || stored.Contains("破解", StringComparison.Ordinal));
             bool isCensored = !isUncensored && !isCracked && (detected.IsCensored || stored.Contains("有码", StringComparison.Ordinal) || movieMarkedCensored);
-            bool hasSubtitle = detected.HasSubtitle || stored.Contains("字幕", StringComparison.Ordinal);
+            bool hasSubtitle = (!letterPartOverridesCSubtitle && detected.HasSubtitle) || deco.EditionSuffix is "-UC" or "-C" || stored.Contains("字幕", StringComparison.Ordinal);
 
             string key = isUncensored ? "uncensored"
                 : isCracked ? "cracked"
@@ -1603,26 +1913,28 @@ public sealed class FileOrganizerService(
         bool hasMixedEditions = editionKeyById.Values.Distinct(StringComparer.Ordinal).Count() >= 2;
         bool hasMixedSubtitles = hasSubById.Values.Distinct().Count() >= 2;
 
-        // Assign -partN ONLY within same-edition groups that form an explicit multi-part set.
+        // Assign part markers ONLY within same-edition groups that form an explicit multi-part set.
         // Different editions (e.g. 无码 + 有码) stay count == 1 per group and never receive -part1/-part2.
         foreach (var group in files.GroupBy(f => editionKeyById[f.Id])) {
             List<MediaFileRow> groupFiles = group.ToList();
             if (groupFiles.Count < 2) continue;
 
             var explicitParts = groupFiles
-                .Select(f => ExtractExplicitPartIndex(f.Path, f.PartIndex))
+                .Select(f => parsedById[f.Id].PartNumber)
                 .ToList();
             bool allExplicitAndDistinct = explicitParts.All(p => p.HasValue)
                 && explicitParts.Select(p => p!.Value).Distinct().Count() == groupFiles.Count;
             if (!allExplicitAndDistinct) continue;
 
-            int[] assigned = AssignPartNumbers(groupFiles);
-            for (int i = 0; i < groupFiles.Count; i++) {
-                partById[groupFiles[i].Id] = assigned[i];
+            foreach (MediaFileRow f in groupFiles) {
+                CodeDecorationInfo info = parsedById[f.Id];
+                int partNum = info.PartNumber!.Value;
+                partById[f.Id] = partNum;
+                partTokenById[f.Id] = !string.IsNullOrEmpty(info.PartToken) ? info.PartToken : $"-part{partNum}";
             }
         }
 
-        return (editionKeyById, editionTagById, hasSubById, hasMixedEditions, hasMixedSubtitles, partById);
+        return (editionKeyById, editionTagById, hasSubById, hasMixedEditions, hasMixedSubtitles, partById, partTokenById, codeSuffixById);
     }
 
     private static string BuildFileSpecificLabels(
@@ -1653,25 +1965,6 @@ public sealed class FileOrganizerService(
             else tokens.Insert(0, fileEditionTag);
         }
         return string.Join(" - ", tokens);
-    }
-
-    private static int[] AssignPartNumbers(IReadOnlyList<MediaFileRow> files)
-    {
-        var assigned = new int[files.Count];
-        var used = new HashSet<int>();
-        for (int i = 0; i < files.Count; i++) {
-            int? explicitPart = ExtractExplicitPartIndex(files[i].Path, files[i].PartIndex);
-            if (explicitPart is int p && used.Add(p))
-                assigned[i] = p;
-        }
-        int next = 1;
-        for (int i = 0; i < files.Count; i++) {
-            if (assigned[i] > 0) continue;
-            while (used.Contains(next)) next++;
-            assigned[i] = next;
-            used.Add(next);
-        }
-        return assigned;
     }
 
     private static readonly HashSet<string> StarRatingTags = new(["五星", "四星", "三星", "二星", "一星"], StringComparer.Ordinal);
@@ -1727,7 +2020,8 @@ public sealed class FileOrganizerService(
         string informationSeparator = " - ",
         string listSeparator = " - ",
         bool trimTitle = true,
-        string? folderName = null)
+        string? folderName = null,
+        string? codeSuffix = null)
     {
         string year = v.ReleaseDate.Length >= 4 ? v.ReleaseDate[..4] : string.Empty;
         string runtime = v.DurationSeconds > 0 ? $"{Math.Round(v.DurationSeconds / 60d)}min" : string.Empty;
@@ -1737,10 +2031,14 @@ public sealed class FileOrganizerService(
         string effectiveLabels = FormatLabelsForTemplate(v.Labels, excludeStarTags: templateHasRating);
         string formattedActors = FormatActorsForTemplate(v.Actors, effectiveLabels, templateHasLabel, listSeparator);
         string Lists(string value) => value.Replace(" - ", listSeparator, StringComparison.Ordinal);
+        string normalizedCode = MetadataNamingPolicy.NormalizeMovieNumberOrEmpty(v.Code);
+        string renderedCode = normalizedCode.Length > 0 && !string.IsNullOrEmpty(codeSuffix)
+            ? normalizedCode + codeSuffix
+            : normalizedCode;
 
         var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
-            { "{VID}", MetadataNamingPolicy.NormalizeMovieNumberOrEmpty(v.Code) },
-            { "{Code}", MetadataNamingPolicy.NormalizeMovieNumberOrEmpty(v.Code) },
+            { "{VID}", renderedCode },
+            { "{Code}", renderedCode },
             { "{Label}", Lists(effectiveLabels) },
             { "{ActorNames}", formattedActors },
             { "{Actors}", formattedActors },

@@ -108,6 +108,11 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
         RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromMilliseconds(250));
 
+    private static readonly Regex LegacyTailExplicitPartRegex = new(
+        @"(?:[-_\s](?:part|cd|disc|disk)|[-_\s]?分集)[-_\s]*(?<part>0?[1-9]|[1-9]\d)$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
+
     private static bool IsLikelyWesternOrCreatorRelease(string rawStem) =>
         WesternDotDateReleaseRegex.IsMatch(rawStem)
         || WesternDotXxxReleaseRegex.IsMatch(rawStem)
@@ -273,6 +278,16 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
                 break;
             }
         } while (advanced);
+
+        if (partIndex is null) {
+            Match legacyTail = LegacyTailExplicitPartRegex.Match(rawStem.TrimEnd());
+            if (legacyTail.Success
+                && int.TryParse(legacyTail.Groups["part"].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int legacyParsed)
+                && legacyParsed is >= 1 and <= 99) {
+                partIndex = legacyParsed;
+                matchedRules.Add("LegacyTailPart");
+            }
+        }
 
         if (confidence < rules.MinimumAutoSyncConfidence) warnings.Add("BelowAutoSyncThreshold");
         return new(original, selected.Match.Value.ToUpperInvariant(), selected.Normalized,

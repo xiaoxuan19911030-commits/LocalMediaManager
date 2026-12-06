@@ -1236,6 +1236,9 @@ app.MapGet("/api/duplicates/multi-file", async (string? bucket, string? edition,
 app.MapPost("/api/duplicates/multi-file/clear-part-index", async (ProductWriter.ClearSuspectPartIndexCommand command, ProductWriter writer, CancellationToken token) => File.Exists(databasePath)
     ? Results.Ok(await writer.ClearSuspectPartIndexAsync(command, token))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
+app.MapPost("/api/duplicates/multi-file/visual-verify", async (MultiFileVisualVerifyCommand command, VisualDuplicateService visual, CancellationToken token) => File.Exists(databasePath)
+    ? Results.Ok(await visual.VerifyMultiFileMoviesAsync(command, token))
+    : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 app.MapPost("/api/duplicates/visual/scan", async (VisualDuplicateScanCommand? command, VisualDuplicateService visual, CancellationToken token) => File.Exists(databasePath)
     ? Results.Ok(await visual.StartScanAsync(command, token))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
@@ -1430,6 +1433,10 @@ app.MapGet("/api/actors/{actorId:long}/delete-preview", async (long actorId, Act
     Results.Ok(await catalog.PreviewDeleteAsync(actorId)));
 app.MapPost("/api/actors/{actorId:long}/delete", async (long actorId, ActorDeleteCommand command, ActorCatalogService catalog) =>
     Results.Ok(await catalog.DeleteAsync(actorId, command)));
+app.MapGet("/api/actors/empty-preview", async (bool? includeCustom, bool? includeUserEdited, ActorCatalogService catalog, CancellationToken token) =>
+    Results.Ok(await catalog.PreviewEmptyActorsCleanAsync(includeCustom ?? false, includeUserEdited ?? false, token)));
+app.MapPost("/api/actors/empty-clean", async (EmptyActorCleanCommand command, ActorCatalogService catalog, CancellationToken token) =>
+    Results.Ok(await catalog.CleanEmptyActorsAsync(command, token)));
 app.MapGet("/api/actors/recommendations", async (long? movieId, int? limit, ActorCatalogService catalog) =>
     Results.Ok(await catalog.ReadRecommendationsAsync(movieId, limit ?? 80)));
 app.MapPost("/api/actors/recommendations/adopt", async (ActorRecommendationAdoptCommand command, ActorCatalogService catalog) =>

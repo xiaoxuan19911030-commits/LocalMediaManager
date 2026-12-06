@@ -9,6 +9,7 @@ import LayersRoundedIcon from '@mui/icons-material/LayersRounded'
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import StopRoundedIcon from '@mui/icons-material/StopRounded'
+import VisibilityRoundedIcon from '@mui/icons-material/VisibilityRounded'
 import { Alert, Box, Button, Card, CardContent, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, MenuItem, Paper, Radio, Snackbar, Stack, Tab, Tabs, TextField, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
@@ -22,7 +23,7 @@ import { clientCapabilities } from '@/services/clientPlatform'
 import { movieThumbnailUrl, prefetchMovieImageTickets } from '@/services/imageResources'
 import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import { formatBytes, pathBaseName } from '@/utils/format'
-import type { DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateGroup, DuplicateMovie, DuplicateResults, MediaLibrary, MultiFileDuplicateFile, MultiFileDuplicateGroup, MultiFileDuplicateResults, SafeDeletePreviewCommand, VisualDuplicateGroup, VisualDuplicateItem, VisualDuplicateStatus } from '@/types/media'
+import type { DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateGroup, DuplicateMovie, DuplicateResults, MediaLibrary, MultiFileDuplicateFile, MultiFileDuplicateGroup, MultiFileDuplicateResults, MultiFileVisualVerifyMovie, SafeDeletePreviewCommand, VisualDuplicateGroup, VisualDuplicateItem, VisualDuplicateStatus } from '@/types/media'
 
 type DuplicateRule = 'all' | 'code' | 'path' | 'hash'
 type DuplicateTabMode = 'rules' | 'multiFile' | 'visual'
@@ -52,12 +53,18 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
   const [deleteSourceMode, setDeleteSourceMode] = useState<DuplicateTabMode>('rules')
 
   const [visualScope, setVisualScope] = useState<'uncoded' | 'all'>('uncoded')
+  const [visualMode, setVisualMode] = useState<'cross' | 'fast' | 'deep'>('cross')
+  const [visualLibraryId, setVisualLibraryId] = useState<number | 'all'>('all')
+  const [visualConcurrency, setVisualConcurrency] = useState<number | 'auto'>('auto')
   const [visualMaxDistance, setVisualMaxDistance] = useState<number>(10)
   const [visualStatus, setVisualStatus] = useState<VisualDuplicateStatus>()
   const [visualError, setVisualError] = useState('')
   const [visualExpanded, setVisualExpanded] = useState<Record<string, boolean>>({})
   const [visualSelectedGroups, setVisualSelectedGroups] = useState<string[]>([])
   const [visualKeepByGroup, setVisualKeepByGroup] = useState<Record<string, number>>({})
+  const [multiVerifyByMovie, setMultiVerifyByMovie] = useState<Record<number, MultiFileVisualVerifyMovie>>({})
+  const [multiVerifyBusyIds, setMultiVerifyBusyIds] = useState<Record<number, boolean>>({})
+  const [multiVerifyBatchBusy, setMultiVerifyBatchBusy] = useState(false)
 
   const [multiBucket, setMultiBucket] = useState<MultiFileBucketFilter>('all')
   const [multiEdition, setMultiEdition] = useState<MultiFileEditionFilter>('all')
@@ -217,8 +224,13 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     if (mode !== 'visual') return
     const controller = new AbortController()
     void loadVisualStatus(controller.signal)
+    if (multiLibraries.length === 0) {
+      bridge.libraries().then((items) => {
+        if (!controller.signal.aborted) setMultiLibraries(items.filter((lib) => lib.enabled))
+      }).catch(() => undefined)
+    }
     return () => controller.abort()
-  }, [loadVisualStatus, mode])
+  }, [loadVisualStatus, mode, multiLibraries.length])
   useEffect(() => {
     if (mode !== 'visual' || visualStatus?.state !== 'Running') return
     const controller = new AbortController()
@@ -339,6 +351,46 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     previewMultiDelete(targetMovieIds, targetFileIds)
   }
 
+  const verifyMultiMovies = (movieIds: number[], isBatch = false) => {
+    const ids = Array.from(new Set(movieIds.filter((id) => id > 0))).slice(0, 30)
+    if (ids.length === 0 || busy || multiVerifyBatchBusy) return
+    if (isBatch) setMultiVerifyBatchBusy(true)
+    setMultiVerifyBusyIds((current) => {
+      const next = { ...current }
+      for (const id of ids) next[id] = true
+      return next
+    })
+    bridge.verifyMultiFileDuplicates(ids, 10)
+      .then((res) => {
+        if (!res.ffmpegAvailable) {
+          setNotice('未检测到 FFmpeg，无法执行视觉画面复核。')
+          return
+        }
+        setMultiVerifyByMovie((current) => {
+          const next = { ...current }
+          for (const item of res.items) next[item.movieId] = item
+          return next
+        })
+        const dupCount = res.items.filter((i) => i.verdict === 'duplicate').length
+        const partialCount = res.items.filter((i) => i.verdict === 'partial_overlap').length
+        const distinctCount = res.items.filter((i) => i.verdict === 'distinct').length
+        if (ids.length === 1 && res.items[0]) {
+          setNotice(`视觉复核完成：${res.items[0].label}`)
+        } else {
+          setNotice(`批量视觉复核完成（共 ${res.verifiedMovies} 部）：确认重复 ${dupCount} 部、疑似片段 ${partialCount} 部、画面独立 ${distinctCount} 部`)
+        }
+      })
+      .catch((reason: Error) => setNotice(reason.message))
+      .finally(() => {
+        if (isBatch) setMultiVerifyBatchBusy(false)
+        setMultiVerifyBusyIds((current) => {
+          const next = { ...current }
+          for (const id of ids) delete next[id]
+          return next
+        })
+      })
+  }
+
   const confirmClearSuspectPartIndex = () => {
     if (visibleSuspectPartMovieIds.length === 0 || busy) return
     setBusy('multi-clear-parts')
@@ -399,7 +451,13 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     if (busy) return
     setBusy('visual-start')
     setVisualError('')
-    bridge.startVisualDuplicateScan({ scope: visualScope, maxDistance: visualMaxDistance }).then((status) => {
+    bridge.startVisualDuplicateScan({
+      scope: visualScope,
+      libraryId: visualLibraryId === 'all' ? undefined : visualLibraryId,
+      maxDistance: visualMaxDistance,
+      mode: visualMode,
+      concurrency: visualConcurrency === 'auto' ? undefined : visualConcurrency,
+    }).then((status) => {
       setVisualStatus(status)
       setVisualSelectedGroups([])
       syncVisualGroupDefaults(status)
@@ -492,14 +550,30 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
   </Box>
 
   const visualFilters = <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25} useFlexGap sx={{ alignItems: { xs: 'stretch', sm: 'center' }, flexWrap: 'wrap' }}>
-    <TextField select size="small" label="扫描范围" value={visualScope} onChange={event => setVisualScope(event.target.value as 'uncoded' | 'all')} sx={{ width: { xs: '100%', sm: 230 } }} disabled={visualRunning}>
+    <TextField select size="small" label="扫描范围" value={visualScope} onChange={event => setVisualScope(event.target.value as 'uncoded' | 'all')} sx={{ width: { xs: '100%', sm: 210 } }} disabled={visualRunning}>
       <MenuItem value="uncoded">仅无番号 / 未识别影片</MenuItem>
       <MenuItem value="all">全部本地可访问影片</MenuItem>
     </TextField>
-    <TextField select size="small" label="视觉严格度" value={visualMaxDistance} onChange={event => setVisualMaxDistance(Number(event.target.value))} sx={{ width: { xs: '100%', sm: 265 } }} disabled={visualRunning}>
+    <TextField select size="small" label="匹配模式" value={visualMode} onChange={event => setVisualMode(event.target.value as 'cross' | 'fast' | 'deep')} sx={{ width: { xs: '100%', sm: 245 } }} disabled={visualRunning}>
+      <MenuItem value="cross">跨时长 / 片段模式（推荐）</MenuItem>
+      <MenuItem value="fast">极速同长模式（万片快筛）</MenuItem>
+      <MenuItem value="deep">高精度深度模式（64 帧）</MenuItem>
+    </TextField>
+    <TextField select size="small" label="所属媒体库" value={visualLibraryId === 'all' ? 'all' : String(visualLibraryId)} onChange={event => setVisualLibraryId(event.target.value === 'all' ? 'all' : Number(event.target.value))} sx={{ width: { xs: '100%', sm: 180 } }} disabled={visualRunning}>
+      <MenuItem value="all">全部媒体库</MenuItem>
+      {multiLibraries.map((lib) => <MenuItem key={lib.id} value={String(lib.id)}>{lib.name}</MenuItem>)}
+    </TextField>
+    <TextField select size="small" label="视觉严格度" value={visualMaxDistance} onChange={event => setVisualMaxDistance(Number(event.target.value))} sx={{ width: { xs: '100%', sm: 225 } }} disabled={visualRunning}>
       <MenuItem value={6}>严格（汉明距 ≤ 6 / ≥90%）</MenuItem>
       <MenuItem value={10}>标准推荐（汉明距 ≤ 10 / ≥84%）</MenuItem>
       <MenuItem value={14}>宽松（汉明距 ≤ 14 / ≥78%）</MenuItem>
+    </TextField>
+    <TextField select size="small" label="并行线程" value={visualConcurrency === 'auto' ? 'auto' : String(visualConcurrency)} onChange={event => setVisualConcurrency(event.target.value === 'auto' ? 'auto' : Number(event.target.value))} sx={{ width: { xs: '100%', sm: 120 } }} disabled={visualRunning}>
+      <MenuItem value="auto">自动</MenuItem>
+      <MenuItem value="2">2 并发</MenuItem>
+      <MenuItem value="4">4 并发</MenuItem>
+      <MenuItem value="6">6 并发</MenuItem>
+      <MenuItem value="8">8 并发</MenuItem>
     </TextField>
     {visualSelectedGroups.length > 0 && <StatusBadge tone="info" label={`已纳入 ${visualSelectedGroups.length} 组`}/>}
   </Stack>
@@ -523,11 +597,24 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
         <Stack spacing={1}>
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ justifyContent: 'space-between', alignItems: { sm: 'center' } }}>
             <Typography variant="body2" sx={{ fontWeight: 750 }}>
-              正在提取关键帧视觉指纹：{visualProcessed} / {visualTotal}（缓存命中 {visualStatus.cachedHits}，新提取 {visualStatus.newlyExtracted}{visualStatus.failedCount > 0 ? `，失败 ${visualStatus.failedCount}` : ''}）
+              {visualStatus?.phase === 'clustering'
+                ? '正在通过 LSH 多段索引与时间偏移聚类比对视觉相似组…'
+                : `正在提取关键帧视觉指纹：${visualProcessed} / ${visualTotal}（缓存命中 ${visualStatus.cachedHits}，新提取 ${visualStatus.newlyExtracted}${visualStatus.failedCount > 0 ? `，失败 ${visualStatus.failedCount}` : ''}）`}
             </Typography>
-            <StatusBadge tone="info" label={`${visualProgress}%`}/>
+            <Stack direction="row" spacing={.75} sx={{ alignItems: 'center' }}>
+              {Boolean(visualStatus?.itemsPerSecond && visualStatus.itemsPerSecond > 0) && (
+                <Chip size="small" variant="outlined" label={`${visualStatus!.itemsPerSecond!.toFixed(1)} 部/秒`}/>
+              )}
+              {formatVisualEta(visualStatus?.estimatedRemainingSeconds) && (
+                <Chip size="small" variant="outlined" label={formatVisualEta(visualStatus?.estimatedRemainingSeconds)!}/>
+              )}
+              <StatusBadge tone="info" label={`${visualProgress}%`}/>
+            </Stack>
           </Stack>
           <LinearProgress variant={visualTotal > 0 ? 'determinate' : 'indeterminate'} value={visualProgress} sx={{ borderRadius: 999 }}/>
+          <Typography variant="caption" color="text.secondary">
+            每完成 25 部会自动保存二进制缓存进度，取消后下次重扫可秒级跳过已提取影片。
+          </Typography>
         </Stack>
       </Paper>
     )}
@@ -604,6 +691,9 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     <Button size="small" variant="contained" color="error" startIcon={<DeleteOutlineRoundedIcon/>} disabled={multiCheckedPairs.mediaFileIds.length === 0 || Boolean(busy)} onClick={() => previewMultiDelete()}>
       清理所选多余文件 ({multiCheckedPairs.mediaFileIds.length})
     </Button>
+    <Button size="small" variant="outlined" color="info" startIcon={<VisibilityRoundedIcon/>} disabled={visibleMultiGroups.length === 0 || Boolean(busy) || multiVerifyBatchBusy} onClick={() => verifyMultiMovies(visibleMultiGroups.map((g) => g.movieId), true)}>
+      {multiVerifyBatchBusy ? '视觉复核中…' : `批量视觉复核 (${Math.min(visibleMultiGroups.length, 30)})`}
+    </Button>
     <Button size="small" variant="outlined" color="warning" disabled={!visibleMultiGroups.some((g) => g.bucket === 'cross_edition') || Boolean(busy)} onClick={selectAndPreviewOldCensoredInCrossEdition}>
       一键选删旧有码
     </Button>
@@ -623,7 +713,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
           ? <EmptyState title="没有匹配的多文件记录" description="当前搜索条件下没有匹配的番号、标题或文件路径。"/>
           : <Stack spacing={1.5}>
             <Alert severity="info">
-              同片多文件指扫库时已合并在同一部影片下的多份视频。清理仅删除勾选的多余视频文件记录与文件，每部影片至少保留 1 个视频，影片评分、收藏、标签、封面与 NFO 完整保留；只读资料库禁止删除原文件。
+              同片多文件指扫库时已合并在同一部影片下的多份视频。清理仅删除勾选的多余视频文件记录与文件，每部影片至少保留 1 个视频，影片评分、收藏、标签、封面与 NFO 完整保留；只读资料库禁止删除原文件。对难以按文件名/时长区分的条目，可点击「视觉复核」直接抽帧比对画面。
             </Alert>
             {visibleMultiGroups.map((group) => (
               <MultiFileDuplicateGroupCard
@@ -631,6 +721,9 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
                 group={group}
                 expanded={multiExpanded[group.movieId] ?? true}
                 checkedDeleteIds={multiDeleteIdsByMovie[group.movieId] ?? []}
+                verifyResult={multiVerifyByMovie[group.movieId]}
+                verifying={Boolean(multiVerifyBusyIds[group.movieId])}
+                onVerify={() => verifyMultiMovies([group.movieId])}
                 onToggleFile={(file, checked) => toggleMultiDeleteFile(group, file, checked)}
                 onToggleExpand={(open) => setMultiExpanded((current) => ({ ...current, [group.movieId]: open }))}
                 onOpen={() => navigate(`/movies/${group.movieId}`)}
@@ -674,6 +767,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
         refreshAction(load, '重新扫描')
       ] : mode === 'multiFile' ? [
         { key: 'multi-delete-selected', label: `清理所选多余文件 (${multiCheckedPairs.mediaFileIds.length})`, icon: <DeleteOutlineRoundedIcon/>, variant: 'contained', color: 'error', disabled: multiCheckedPairs.mediaFileIds.length === 0 || Boolean(busy), onClick: () => previewMultiDelete() },
+        { key: 'multi-verify-batch', label: multiVerifyBatchBusy ? '视觉复核中…' : `批量视觉复核 (${Math.min(visibleMultiGroups.length, 30)})`, icon: <VisibilityRoundedIcon/>, variant: 'outlined', color: 'info', disabled: visibleMultiGroups.length === 0 || Boolean(busy) || multiVerifyBatchBusy, onClick: () => verifyMultiMovies(visibleMultiGroups.map((g) => g.movieId), true) },
         { key: 'multi-select-old-censored', label: '一键选删旧有码', variant: 'outlined', color: 'warning', disabled: !visibleMultiGroups.some((g) => g.bucket === 'cross_edition') || Boolean(busy), onClick: selectAndPreviewOldCensoredInCrossEdition },
         { key: 'multi-clear-parts', label: `清除误判分段 (${visibleSuspectPartMovieIds.length})`, icon: <CleaningServicesRoundedIcon/>, variant: 'outlined', disabled: visibleSuspectPartMovieIds.length === 0 || Boolean(busy), onClick: () => setMultiClearPartsOpen(true) },
         refreshAction(() => void loadMultiFileDuplicates(), '刷新排查')
@@ -871,6 +965,9 @@ function VisualDuplicateGroupCard({ group, expanded, keepId, selectedForProcessi
           <Checkbox checked={selectedForProcessing} onChange={(event) => onProcessingChange(event.target.checked)} slotProps={{ input: { 'aria-label': `纳入视觉处理 ${group.groupKey}` } }}/>
           <StatusBadge label={`视觉相似 ${similarity}%`} tone={similarity >= 90 ? 'warning' : 'info'}/>
           <Chip size="small" variant="outlined" label={`汉明距 ${group.averageHammingDistance.toFixed(1)}`}/>
+          {group.matchKind === 'partial_overlap' && <Chip size="small" color="warning" variant="outlined" label="片段包含 / 时长不同"/>}
+          {group.matchKind === 'offset_match' && <Chip size="small" color="info" variant="outlined" label={`时间轴偏移 ${Math.round(group.estimatedOffsetSeconds ?? 0) >= 0 ? '+' : ''}${Math.round(group.estimatedOffsetSeconds ?? 0)}s`}/>}
+          {Boolean(group.matchedFrames && group.matchedFrames > 0) && <Chip size="small" variant="outlined" label={`重合 ${group.matchedFrames} 帧`}/>}
           <StatusBadge label={`${group.count} 部`} tone="neutral"/>
           {keepId > 0 && <StatusBadge label={`保留 ID ${keepId}`} tone="success"/>}
         </Stack>
@@ -981,10 +1078,24 @@ function filterMultiFileGroups(groups: MultiFileDuplicateGroup[], search: string
   })
 }
 
-function MultiFileDuplicateGroupCard({ group, expanded, checkedDeleteIds, onToggleFile, onToggleExpand, onOpen }: {
+function formatVisualEta(seconds?: number | null): string | null {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return null
+  const rounded = Math.round(seconds)
+  if (rounded < 60) return `预计剩余 ${rounded}s`
+  const mins = Math.floor(rounded / 60)
+  const secs = rounded % 60
+  if (mins < 60) return `预计剩余 ${mins} 分 ${secs.toString().padStart(2, '0')} 秒`
+  const hours = Math.floor(mins / 60)
+  return `预计剩余 ${hours} 小时 ${mins % 60} 分`
+}
+
+function MultiFileDuplicateGroupCard({ group, expanded, checkedDeleteIds, verifyResult, verifying, onVerify, onToggleFile, onToggleExpand, onOpen }: {
   group: MultiFileDuplicateGroup
   expanded: boolean
   checkedDeleteIds: number[]
+  verifyResult?: MultiFileVisualVerifyMovie
+  verifying?: boolean
+  onVerify: () => void
   onToggleFile: (file: MultiFileDuplicateFile, checked: boolean) => void
   onToggleExpand: (open: boolean) => void
   onOpen: () => void
@@ -997,6 +1108,10 @@ function MultiFileDuplicateGroupCard({ group, expanded, checkedDeleteIds, onTogg
     : group.sameEditionSubType === 'cracked' ? '双 AI-破解'
     : undefined
   const recommended = group.files.find((f) => f.recommendedKeep)
+  const verifyColor = verifyResult?.verdict === 'duplicate' ? 'error'
+    : verifyResult?.verdict === 'partial_overlap' ? 'warning'
+    : verifyResult?.verdict === 'distinct' ? 'success'
+    : 'default'
   return <Card variant="outlined" sx={{ borderRadius: 2 }}>
     <CardContent sx={{ py: 1.25, '&:last-child': { pb: 1.25 } }}>
       <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.25} useFlexGap sx={{ alignItems: { xs: 'stretch', md: 'center' }, justifyContent: 'space-between' }}>
@@ -1007,6 +1122,7 @@ function MultiFileDuplicateGroupCard({ group, expanded, checkedDeleteIds, onTogg
               <StatusBadge label={group.bucketLabel} tone={bucketTone}/>
               {subTypeText && <Chip size="small" variant="outlined" color="warning" label={subTypeText}/>}
               {group.hasSuspectPart && <Chip size="small" variant="outlined" color="warning" label="疑似误判分段"/>}
+              {verifyResult && <Chip size="small" color={verifyColor} label={verifyResult.label}/>}
               <Typography sx={{ fontWeight: 900, overflowWrap: 'anywhere' }}>{group.code || `ID ${group.movieId}`}</Typography>
               <StatusBadge label={`${group.files.length} 个文件`} tone="neutral"/>
               {checkedDeleteIds.length > 0 && <StatusBadge label={`待删 ${checkedDeleteIds.length} 个`} tone="error"/>}
@@ -1015,6 +1131,7 @@ function MultiFileDuplicateGroupCard({ group, expanded, checkedDeleteIds, onTogg
           </Stack>
         </Stack>
         <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: { xs: 'flex-start', md: 'flex-end' } }}>
+          <Button size="small" variant="outlined" color="info" startIcon={<VisibilityRoundedIcon/>} disabled={verifying} onClick={onVerify}>{verifying ? '复核中…' : '视觉复核'}</Button>
           <Button size="small" variant="outlined" onClick={() => onToggleExpand(!expanded)} startIcon={expanded ? <ExpandLessRoundedIcon/> : <ExpandMoreRoundedIcon/>}>{expanded ? '收起' : '展开'}</Button>
           <Button size="small" variant="outlined" startIcon={<OpenInNewRoundedIcon/>} onClick={onOpen}>详情</Button>
         </Stack>
@@ -1023,6 +1140,11 @@ function MultiFileDuplicateGroupCard({ group, expanded, checkedDeleteIds, onTogg
         <Chip size="small" icon={<CheckCircleRoundedIcon/>} color="info" label={`建议保留：${recommended.fileName}`}/>
         {recommended.keepReasons.map((reason) => <Chip key={reason} size="small" variant="outlined" label={`✓ ${reason}`}/>)}
       </Stack>}
+      {verifyResult && (
+        <Alert severity={verifyResult.verdict === 'duplicate' ? 'error' : verifyResult.verdict === 'partial_overlap' ? 'warning' : verifyResult.verdict === 'distinct' ? 'success' : 'info'} sx={{ mt: .75, py: .25 }}>
+          {verifyResult.summary}
+        </Alert>
+      )}
       {group.hasSuspectPart && group.suspectPartReason && (
         <Alert severity="warning" sx={{ mt: .75, py: .25 }}>{group.suspectPartReason}</Alert>
       )}

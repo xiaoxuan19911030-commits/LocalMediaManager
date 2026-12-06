@@ -218,6 +218,174 @@ public sealed class VisualDuplicateServiceTests : IDisposable
         Assert.True(rowsWithCover[0].HasCover);
     }
 
+    [Fact]
+    public void ComputePHash64_DistinguishesGradientsAndDetectsFlatFrames()
+    {
+        byte[] flat = Enumerable.Repeat((byte)128, 32 * 32).ToArray();
+        var (_, flatIsFlat) = VisualDuplicateService.ComputePHash64(flat);
+        Assert.True(flatIsFlat);
+
+        byte[] horiz = new byte[32 * 32];
+        byte[] vert = new byte[32 * 32];
+        for (int y = 0; y < 32; y++)
+        for (int x = 0; x < 32; x++)
+        {
+            horiz[y * 32 + x] = (byte)(x * 8);
+            vert[y * 32 + x] = (byte)(y * 8);
+        }
+
+        var (hHash, hFlat) = VisualDuplicateService.ComputePHash64(horiz);
+        var (vHash, vFlat) = VisualDuplicateService.ComputePHash64(vert);
+        Assert.False(hFlat);
+        Assert.False(vFlat);
+        Assert.True(VisualDuplicateService.HammingDistance(hHash, vHash) > 8);
+    }
+
+    [Fact]
+    public void BuildSampleTimestamps_ProducesExpectedCountsForModes()
+    {
+        double[] fast = VisualDuplicateService.BuildSampleTimestamps(3600, "fast");
+        double[] cross = VisualDuplicateService.BuildSampleTimestamps(3600, "cross");
+        double[] deep = VisualDuplicateService.BuildSampleTimestamps(3600, "deep");
+
+        Assert.Equal(12, fast.Length);
+        Assert.Equal(40, cross.Length);
+        Assert.Equal(63, deep.Length);
+        Assert.All(cross, t => Assert.InRange(t, 0.1, 3599.9));
+    }
+
+    [Fact]
+    public void CompareDenseFingerprints_DetectsPartialOverlapAndOffsetMatchWhileRejectingDistinctParts()
+    {
+        ulong[] shared = Enumerable.Range(1, 24)
+            .Select(i => 0x0F0F0F0F0F0F0F0FUL * (ulong)i ^ 0xA5A55A5A3C3CC3C3UL)
+            .ToArray();
+
+        // Movie A: 3600s full video sampled every ~150s
+        var samplesA = Enumerable.Range(0, 24)
+            .Select(i => new DenseFrameSample(100f + i * 145f, shared[i]))
+            .ToArray();
+        var fpA = new DenseVideoFingerprint(1, 10, 2_000_000_000, 10, 3600, 2, samplesA);
+
+        // Movie B: 1800s truncated copy covering the first half of A's scenes
+        var samplesShort = Enumerable.Range(0, 12)
+            .Select(i => new DenseFrameSample(100f + i * 145f, shared[i]))
+            .ToArray();
+        var fpShort = new DenseVideoFingerprint(2, 20, 1_000_000_000, 10, 1800, 2, samplesShort);
+
+        DenseMatchResult partial = VisualDuplicateService.CompareDenseFingerprints(fpA, fpShort, maxDistance: 10, mode: "cross");
+        Assert.True(partial.Matched);
+        Assert.Equal("partial_overlap", partial.MatchKind);
+        Assert.True(partial.MatchedFrames >= 5);
+
+        // Movie C: Same length but +30s intro added -> shifted timestamps
+        var samplesShifted = Enumerable.Range(0, 24)
+            .Select(i => new DenseFrameSample(130f + i * 145f, shared[i]))
+            .ToArray();
+        var fpShifted = new DenseVideoFingerprint(3, 30, 2_050_000_000, 10, 3630, 2, samplesShifted);
+
+        DenseMatchResult shifted = VisualDuplicateService.CompareDenseFingerprints(fpA, fpShifted, maxDistance: 10, mode: "cross");
+        Assert.True(shifted.Matched);
+        Assert.Equal("offset_match", shifted.MatchKind);
+        Assert.InRange(Math.Abs(shifted.EstimatedOffsetSeconds), 20, 40);
+
+        // Movie D: Separate part (orthogonal bit patterns, no shared frames)
+        var samplesPart2 = Enumerable.Range(0, 24)
+            .Select(i => new DenseFrameSample(100f + i * 145f, ~shared[i]))
+            .ToArray();
+        var fpPart2 = new DenseVideoFingerprint(4, 40, 1_900_000_000, 10, 3600, 2, samplesPart2);
+
+        DenseMatchResult distinct = VisualDuplicateService.CompareDenseFingerprints(fpA, fpPart2, maxDistance: 10, mode: "cross");
+        Assert.False(distinct.Matched);
+    }
+
+    [Fact]
+    public void ClusterDenseGroups_LshIndexesLargeSetAndIgnoresMegaBucketLogoHashes()
+    {
+        const ulong studioLogoHash = 0x1122334455667788UL;
+        var candidates = new List<DenseCandidate>(420);
+
+        for (int i = 0; i < 420; i++)
+        {
+            ulong seed = (ulong)(i + 1) * 0x9E3779B97F4A7C15UL;
+            var samples = new DenseFrameSample[12];
+            // First 2 frames simulate an identical studio opening logo across 30 videos (mega-bucket > 25)
+            for (int s = 0; s < 12; s++)
+            {
+                ulong h = (i < 30 && s < 2)
+                    ? studioLogoHash
+                    : (seed ^ ((ulong)s * 0xBF58476D1CE4E5B9UL));
+                samples[s] = new(30f + s * 60f, h);
+            }
+
+            // Force item 5 and item 350 to actually share all 12 frames (true duplicate)
+            if (i == 350)
+                samples = candidates[5].Fingerprint.Samples.ToArray();
+
+            var row = new VisualDuplicateService.DbMovieRow(
+                MovieId: 1000 + i,
+                MediaFileId: 2000 + i,
+                Code: "",
+                Title: $"Video {i}",
+                FileName: $"video-{i}.mp4",
+                FilePath: $@"C:\media\video-{i}.mp4",
+                FileSize: 500_000_000 + i * 1000L,
+                ResolutionWidth: 1920,
+                ResolutionHeight: 1080,
+                DurationSeconds: 1200,
+                LibraryName: "Local",
+                SourceType: "Local",
+                Edition: null,
+                Rating: 0,
+                Favorite: false,
+                HasCover: true);
+            candidates.Add(new(row, new(1000 + i, 2000 + i, row.FileSize, 1, 1200, 1, samples)));
+        }
+
+        IReadOnlyList<VisualDuplicateGroupDto> groups = VisualDuplicateService.ClusterDenseGroups(candidates, maxDistance: 10, mode: "cross");
+
+        Assert.Single(groups);
+        Assert.Equal(2, groups[0].Count);
+        Assert.Contains(groups[0].Items, item => item.MovieId == 1005);
+        Assert.Contains(groups[0].Items, item => item.MovieId == 1350);
+    }
+
+    [Fact]
+    public void SaveAndLoadDenseIndex_RoundTripsBinaryV2Fingerprints()
+    {
+        string cacheDir = Path.Combine(root, "cache");
+        string indexPath = Path.Combine(cacheDir, "fingerprints-v2.bin");
+        var input = new Dictionary<long, DenseVideoFingerprint>
+        {
+            [42] = new(
+                MovieId: 7,
+                MediaFileId: 42,
+                FileSize: 123_456_789,
+                LastWriteTicks: 987_654_321,
+                DurationSeconds: 2456.5,
+                Tier: 2,
+                Samples:
+                [
+                    new(12.5f, 0x0123456789ABCDEFUL),
+                    new(1200.25f, 0xFEDCBA9876543210UL)
+                ])
+        };
+
+        VisualDuplicateService.SaveDenseIndex(cacheDir, indexPath, input);
+        Dictionary<long, DenseVideoFingerprint> loaded = VisualDuplicateService.LoadDenseIndex(indexPath);
+
+        Assert.True(loaded.TryGetValue(42, out DenseVideoFingerprint? fp));
+        Assert.NotNull(fp);
+        Assert.Equal(7, fp.MovieId);
+        Assert.Equal(123_456_789, fp.FileSize);
+        Assert.Equal(987_654_321, fp.LastWriteTicks);
+        Assert.Equal(2456.5, fp.DurationSeconds, 3);
+        Assert.Equal((byte)2, fp.Tier);
+        Assert.Equal(2, fp.Samples.Count);
+        Assert.Equal(0x0123456789ABCDEFUL, fp.Samples[0].Hash);
+        Assert.Equal(1200.25f, fp.Samples[1].Second, 2);
+    }
+
     public void Dispose()
     {
         SqliteConnection.ClearAllPools();

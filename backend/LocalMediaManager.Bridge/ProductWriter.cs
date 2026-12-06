@@ -109,10 +109,23 @@ public sealed class ProductWriter(string databasePath)
         if (!await reader.ReadAsync()) throw new KeyNotFoundException("影片不存在。");
         string code = reader.GetString(0); string fileName = reader.GetString(1); double rating = reader.GetDouble(2); bool hasRating = reader.GetInt64(3) == 1;
         await reader.DisposeAsync();
+        var formerActorIds = new List<long>();
+        if (await TableExistsAsync(connection, transaction, "MovieActors")) {
+            await using var aq = connection.CreateCommand();
+            aq.Transaction = transaction;
+            aq.CommandText = "SELECT DISTINCT ActorId FROM MovieActors WHERE MovieId=$id AND ActorId>0";
+            aq.Parameters.AddWithValue("$id", movieId);
+            await using var ar = await aq.ExecuteReaderAsync();
+            while (await ar.ReadAsync()) formerActorIds.Add(ar.GetInt64(0));
+        }
         await DetachMovieFromGroupsAsync(connection, transaction, movieId);
         await SafeDeleteWorkflowService.RetainMovieResourcesAsync(
             connection, transaction, null, movieId, CancellationToken.None, includeMetadataSnapshot: false);
         await ExecuteAsync(connection, transaction, "DELETE FROM Movies WHERE Id=$id", ("$id", movieId));
+        if (formerActorIds.Count > 0) {
+            await ActorCatalogService.CleanupOrphanedSystemActorsInTransactionAsync(
+                connection, transaction, formerActorIds, CancellationToken.None);
+        }
         await SafeDeleteWorkflowService.MarkOrphanScanStaleAsync(connection, transaction, CancellationToken.None);
         long audit = await AuditAsync(connection, transaction, "MovieDelete", "Movie", movieId,
             new { Code = code, FileName = fileName, Rating = hasRating ? rating : (double?)null }, new { BackupPath = backupPath });

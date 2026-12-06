@@ -283,6 +283,20 @@ public sealed class MovieNumberExtractorTests
         Assert.False(extractor.AreEquivalent("IPX-991", "991"));
     }
 
+    [Theory]
+    [InlineData("FC2-PPV-1234567-1+无码+标题.mp4", "FC2-PPV-1234567", 1)]
+    [InlineData("FC2-PPV-1234567-C-2+标题.mp4", "FC2-PPV-1234567", 2)]
+    [InlineData("ABP-555-UC-cd2+无码+标题.mp4", "ABP-555", 2)]
+    [InlineData("FC2-PPV-1234567+无码+标题-part1.mp4", "FC2-PPV-1234567", 1)]
+    [InlineData("FC2-PPV-1234567 - 标题-cd2.mp4", "FC2-PPV-1234567", 2)]
+    [InlineData("FC2-PPV-1234567+无码+系列第1集-1.mp4", "FC2-PPV-1234567", null)]
+    public void SecondaryRecognitionExtractsCodeAttachedAndLegacyTailPartsWithoutFalseTitleNumber(string source, string expectedCode, int? expectedPart)
+    {
+        MovieNumberExtractionResult result = Create().Extract(source);
+        Assert.Equal(expectedCode, result.NormalizedNumber);
+        Assert.Equal(expectedPart, result.PartIndex);
+    }
+
     private static MovieNumberExtractor Create() => new(FindRuleFile());
 
     private static string FindRuleFile()

@@ -407,6 +407,16 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                     await ProductWriter.DetachMovieFromGroupsAsync(connection, transaction, groupedId);
             }
 
+            var formerActorIds = new List<long>();
+            if (await SqlitePriority.TableExistsAsync(connection, "MovieActors", token, (SqliteTransaction)transaction)) {
+                await using var aq = connection.CreateCommand();
+                aq.Transaction = (SqliteTransaction)transaction;
+                aq.CommandText = "SELECT DISTINCT ActorId FROM MovieActors WHERE MovieId IN (SELECT value FROM json_each($ids)) AND ActorId>0";
+                aq.Parameters.AddWithValue("$ids", idsJson);
+                await using var ar = await aq.ExecuteReaderAsync(token);
+                while (await ar.ReadAsync(token)) formerActorIds.Add(ar.GetInt64(0));
+            }
+
             foreach (long purgeMovieId in batch)
                 await SafeDeleteWorkflowService.RetainMovieResourcesAsync(
                     connection, (SqliteTransaction)transaction, null, purgeMovieId, token, includeMetadataSnapshot: false);
@@ -417,6 +427,10 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 del.CommandText = "DELETE FROM Movies WHERE Id IN (SELECT value FROM json_each($ids))";
                 del.Parameters.AddWithValue("$ids", idsJson);
                 deleted += await del.ExecuteNonQueryAsync(token);
+            }
+            if (formerActorIds.Count > 0) {
+                await ActorCatalogService.CleanupOrphanedSystemActorsInTransactionAsync(
+                    connection, (SqliteTransaction)transaction, formerActorIds, token);
             }
             await SafeDeleteWorkflowService.MarkOrphanScanStaleAsync(connection, (SqliteTransaction)transaction, token);
             await transaction.CommitAsync(token);

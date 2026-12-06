@@ -258,7 +258,7 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(settings, /copyTextToClipboard/)
 
   const tasksPageSource = read('src/pages/TasksPage.tsx')
-  assert.match(tasksPageSource, /124px 92px minmax\(185px,1\.05fr\) minmax\(180px,1\.25fr\) minmax\(220px,1\.25fr\) 140px 104px/)
+  assert.match(tasksPageSource, /168px 92px minmax\(140px,0\.72fr\) minmax\(180px,1\.25fr\) minmax\(220px,1\.25fr\) 140px 104px/)
   assert.match(tasksPageSource, /justifyContent:\s*'flex-end'/)
 
   const nginxTemplate = read('fnos/app/docker/nginx.conf.template')
@@ -375,7 +375,7 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(librariesSource, /AI短剧、剧集/)
   assert.doesNotMatch(librariesSource, /只读保护承诺：/)
 
-  assert.match(tasksPageSource, /124px 92px minmax\(185px,1\.05fr\) minmax\(180px,1\.25fr\) minmax\(220px,1\.25fr\) 140px 104px/)
+  assert.match(tasksPageSource, /168px 92px minmax\(140px,0\.72fr\) minmax\(180px,1\.25fr\) minmax\(220px,1\.25fr\) 140px 104px/)
   assert.match(shell, /gridTemplateColumns:\s*'max-content minmax\(0,1fr\)'/)
 
   const movieWallSource = read('src/components/workspace/MovieWall.tsx')

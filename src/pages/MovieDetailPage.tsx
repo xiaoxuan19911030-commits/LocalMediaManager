@@ -186,9 +186,80 @@ function playbackFileTooltip(file: PlaybackFile, isPlaying: boolean, isSuspectDu
   </Box>
 }
 
-const playbackPartNumber = (file: PlaybackFile) => {
+const stripStem = (fileName: string) => fileName.replace(/\.[^.]+$/, '')
+
+function sliceCodeHeadTail(stem: string, movieCode?: string | null): string | null {
+  const head = stem.split('+')[0].trim()
+  if (!head || !movieCode?.trim()) return null
+  const upper = movieCode.trim().toUpperCase()
+  const fc2 = /^FC2-PPV-(\d+)$/i.exec(upper)
+  let pattern: string
+  if (fc2) {
+    pattern = `(?<![A-Z0-9])FC(?:2)?[\\s._-]*(?:PPV[\\s._-]*)?0*${fc2[1]}(?!\\d)`
+  } else {
+    const segs = upper.match(/[A-Z]+|\d+/g)
+    if (!segs || segs.length === 0) return null
+    const parts = segs.map((seg, idx) => {
+      const esc = seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return idx === segs.length - 1 && /^\d+$/.test(seg) ? `0*${esc}` : esc
+    })
+    const boundary = /^\d+$/.test(segs[segs.length - 1]) ? '(?!\\d)' : '(?![A-Z])'
+    pattern = `(?<![A-Z0-9])${parts.join('[\\s._-]*')}${boundary}`
+  }
+  const m = new RegExp(pattern, 'i').exec(head)
+  return m ? head.slice(m.index + m[0].length) : null
+}
+
+function hasSiblingLetterPartSet(files: PlaybackFile[], movieCode?: string | null): boolean {
+  if (files.length < 2 || !movieCode?.trim()) return false
+  let sawA = false
+  let sawB = false
+  for (const file of files) {
+    let rem = sliceCodeHeadTail(stripStem(file.fileName), movieCode)
+    if (rem === null) continue
+    while (rem.length > 0) {
+      const ed = /^[-_.\s]*(?:UC|CU|U)(?=$|[^A-Za-z0-9])/i.exec(rem)
+      if (ed) { rem = rem.slice(ed[0].length); continue }
+      const letter = /^[-_.]+([A-E])(?=$|[^A-Za-z0-9])/i.exec(rem)
+      if (letter) {
+        const ch = letter[1].toUpperCase()
+        if (ch === 'A') sawA = true
+        else if (ch === 'B') sawB = true
+        break
+      }
+      const noise = /^[-_.\s]*(?:AI4K|UPSCALE|2160P|1080P|720P|480P|HDR|REMASTER|FHD|UHD|HD|SD|4KS|8K|4K|2K|1K|VR)/i.exec(rem)
+      if (noise) { rem = rem.slice(noise[0].length); continue }
+      break
+    }
+  }
+  return sawA && sawB
+}
+
+const playbackPartNumber = (file: PlaybackFile, movieCode?: string | null, allowLetterParts = false) => {
   if (Number.isFinite(file.partIndex) && (file.partIndex ?? 0) > 0) return file.partIndex as number
-  const value = /(?:part|cd|disc|分集)[ _-]*(\d+)/i.exec(file.fileName)?.[1]
+  const stem = stripStem(file.fileName)
+  let rem = sliceCodeHeadTail(stem, movieCode)
+  if (rem !== null) {
+    while (rem.length > 0) {
+      const uc = /^[-_.\s]*(?:UC|CU|U)(?=$|[^A-Za-z0-9])/i.exec(rem)
+      if (uc) { rem = rem.slice(uc[0].length); continue }
+      if (allowLetterParts) {
+        const letter = /^[-_.]+([A-E])(?=$|[^A-Za-z0-9])/i.exec(rem)
+        if (letter) return letter[1].toUpperCase().charCodeAt(0) - 64
+      } else {
+        const c = /^[-_.\s]*C(?=$|[^A-Za-z0-9])/i.exec(rem)
+        if (c) { rem = rem.slice(c[0].length); continue }
+      }
+      const kw = /^[-_.\s]*(?:part|cd|disc|disk)[-_\s.]*(0?[1-9]|[1-9]\d)(?=$|[^A-Za-z0-9])/i.exec(rem)
+      if (kw) return Number(kw[1])
+      const num = /^[-_.]+(?!(?:19\d{2}|20\d{2}|480|720|1080|1440|2160)(?=$|[^A-Za-z0-9]))(0?[1-9])(?=$|[^A-Za-z0-9])(?!-\d{1,2}(?:$|[^0-9]))/i.exec(rem)
+      if (num) return Number(num[1])
+      const noise = /^[-_.\s]*(?:AI4K|UPSCALE|2160P|1080P|720P|480P|HDR|REMASTER|FHD|UHD|HD|SD|4KS|8K|4K|2K|1K|VR)/i.exec(rem)
+      if (noise) { rem = rem.slice(noise[0].length); continue }
+      break
+    }
+  }
+  const value = /(?:[-_\s](?:part|cd|disc|disk)|[-_\s]?分集)[-_\s]*(0?[1-9]|[1-9]\d)(?:$|\s*\+)/i.exec(stem)?.[1]
   return value ? Number(value) : 0
 }
 
@@ -200,22 +271,28 @@ function playbackEditionKey(file: PlaybackFile) {
   return 'other'
 }
 
-function hasNearDuplicateDurations(files: PlaybackFile[]) {
+function hasNearDuplicateDurations(files: PlaybackFile[], movieDurationSeconds?: number | null) {
+  if (files.every(f => (f.durationSeconds ?? 0) > 0) && (movieDurationSeconds ?? 0) >= 600) {
+    const sum = files.reduce((acc, f) => acc + (f.durationSeconds ?? 0), 0)
+    if (Math.abs(sum - movieDurationSeconds!) / movieDurationSeconds! <= 0.15) return false
+  }
   for (let i = 0; i < files.length; i++) {
     const da = files[i].durationSeconds ?? 0
     if (da < 600) continue
     for (let j = i + 1; j < files.length; j++) {
       const db = files[j].durationSeconds ?? 0
       if (db < 600) continue
-      if (Math.abs(da - db) / Math.max(da, db) <= 0.15) return true
+      const diff = Math.abs(da - db)
+      if (diff <= 15 || diff / Math.max(da, db) <= 0.02) return true
     }
   }
   return false
 }
 
-function buildPlaybackLabelMap(files: PlaybackFile[]) {
+function buildPlaybackLabelMap(files: PlaybackFile[], movieCode?: string | null, movieDurationSeconds?: number | null) {
   const result = new Map<number, { label: string; isSuspectDup: boolean; partNumber: number }>()
   if (files.length === 0) return result
+  const allowLetterParts = hasSiblingLetterPartSet(files, movieCode)
   const groups = new Map<string, PlaybackFile[]>()
   for (const file of files) {
     const key = playbackEditionKey(file)
@@ -225,8 +302,8 @@ function buildPlaybackLabelMap(files: PlaybackFile[]) {
   }
   const hasMixed = groups.size >= 2
   for (const [, groupFiles] of groups) {
-    const parts = groupFiles.map(playbackPartNumber)
-    const isNearDup = groupFiles.length > 1 && hasNearDuplicateDurations(groupFiles)
+    const parts = groupFiles.map(file => playbackPartNumber(file, movieCode, allowLetterParts))
+    const isNearDup = groupFiles.length > 1 && hasNearDuplicateDurations(groupFiles, movieDurationSeconds)
     const isValidMultiPart = groupFiles.length > 1
       && !isNearDup
       && parts.every(p => p > 0)
@@ -1216,7 +1293,10 @@ export default function MovieDetailPage() {
     }).catch(() => undefined)
   }, [movie?.id, playableFiles])
   const selectedPrimaryFileId = playableFiles[0]?.id
-  const playbackLabels = useMemo(() => buildPlaybackLabelMap(playableFiles), [playableFiles])
+  const playbackLabels = useMemo(
+    () => buildPlaybackLabelMap(playableFiles, movie?.code, movie?.durationSeconds),
+    [playableFiles, movie?.code, movie?.durationSeconds],
+  )
   const [showAllFilePaths, setShowAllFilePaths] = useState(false)
   useEffect(() => {
     const movieId = movie?.id
@@ -2554,6 +2634,30 @@ export default function MovieDetailPage() {
           {capabilities.canOpenLocalFolder && <Button variant="outlined" size="small" startIcon={<CameraAltRoundedIcon/>} onClick={openImageFolder}>打开图片目录</Button>}
           {movie.numberRecognition && <Button variant="outlined" size="small" startIcon={<RefreshRoundedIcon/>} disabled={busy} onClick={reidentifyNumber}>重新识别</Button>}
           {movie.numberRecognition && <Button variant="outlined" size="small" disabled={busy} onClick={() => { setManualNumber(movie.code || ''); setNumberDialog(true) }}>修改番号</Button>}
+          <input
+            ref={subtitleUploadInputRef}
+            type="file"
+            accept=".srt,.ass,.ssa,.vtt"
+            multiple
+            style={{ display: 'none' }}
+            onChange={(event) => {
+              const files = event.target.files
+              void handleUploadSubtitles(files).finally(() => { event.target.value = '' })
+            }}
+          />
+          <Tooltip placement="top" title="保存到媒体资源目录，不改动电影原目录（支持 .srt / .ass / .ssa / .vtt）">
+            <span>
+              <Button
+                variant="outlined"
+                size="small"
+                startIcon={<SubtitlesRoundedIcon/>}
+                disabled={subtitleBusy}
+                onClick={() => subtitleUploadInputRef.current?.click()}
+              >
+                {subtitleBusy ? '处理中…' : '导入字幕'}
+              </Button>
+            </span>
+          </Tooltip>
           <Button variant="text" size="small" color="error" startIcon={<DeleteOutlineRoundedIcon/>} onClick={previewDelete} sx={{ ml: 'auto' }}>{isReadOnlyLibrary ? '仅从资料库移除' : '永久删除原始影片'}</Button>
         </Stack>
 
@@ -2666,17 +2770,6 @@ export default function MovieDetailPage() {
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '64px minmax(0,1fr)', sm: '72px minmax(0,1fr)' }, columnGap: 1.5, alignItems: 'center', minWidth: 0 }}>
             <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 750 }}>外挂字幕</Typography>
             <Stack direction="row" spacing={.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
-              <input
-                ref={subtitleUploadInputRef}
-                type="file"
-                accept=".srt,.ass,.ssa,.vtt"
-                multiple
-                style={{ display: 'none' }}
-                onChange={(event) => {
-                  const files = event.target.files
-                  void handleUploadSubtitles(files).finally(() => { event.target.value = '' })
-                }}
-              />
               {subtitleTracks.length > 0 ? subtitleTracks.map(track => (
                 <Chip
                   key={`${track.source ?? 'sidecar'}:${track.fileName}:${track.index}`}
@@ -2696,18 +2789,6 @@ export default function MovieDetailPage() {
                   }}
                 />
               )) : <Typography variant="body2" color="text.secondary">暂无</Typography>}
-              <Tooltip title="保存到媒体资源目录，不改动电影原目录（支持 .srt / .ass / .ssa / .vtt）">
-                <Button
-                  size="small"
-                  variant="outlined"
-                  startIcon={<SubtitlesRoundedIcon sx={{ fontSize: 15 }}/>}
-                  disabled={subtitleBusy}
-                  onClick={() => subtitleUploadInputRef.current?.click()}
-                  sx={{ py: .2, px: 1 }}
-                >
-                  {subtitleBusy ? '处理中…' : '导入字幕'}
-                </Button>
-              </Tooltip>
             </Stack>
           </Box>
           {movie.numberRecognition && (

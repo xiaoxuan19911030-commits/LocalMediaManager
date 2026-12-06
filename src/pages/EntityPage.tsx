@@ -1,4 +1,5 @@
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
+import CleaningServicesRoundedIcon from '@mui/icons-material/CleaningServicesRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
@@ -8,7 +9,7 @@ import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SettingsSuggestRoundedIcon from '@mui/icons-material/SettingsSuggestRounded'
-import { Alert, Box, Button, Card, CardActionArea, CardActions, CardContent, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CardActionArea, CardActions, CardContent, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, FormControlLabel, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
@@ -23,7 +24,7 @@ import { bridge } from '@/services/bridge'
 import { prefetchActorImageTickets, actorAvatarUrl } from '@/services/imageResources'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
-import type { ActorRepairPreview, EntityCard, MediaLibrary, TagCategory } from '@/types/media'
+import type { ActorRepairPreview, EmptyActorCleanPreview, EntityCard, MediaLibrary, TagCategory } from '@/types/media'
 
 const defaultPageSize = 48
 const readable = (value: string) => value && !value.includes('\uFFFD') ? value : '名称待修复'
@@ -83,6 +84,15 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const [actorDescription, setActorDescription] = useState('')
   const [undoAudit, setUndoAudit] = useState<number>()
   const [profileCompleting, setProfileCompleting] = useState(false)
+  const [emptyCleanOpen, setEmptyCleanOpen] = useState(false)
+  const [emptyCleanPreview, setEmptyCleanPreview] = useState<EmptyActorCleanPreview | null>(null)
+  const [emptyCleanLoading, setEmptyCleanLoading] = useState(false)
+  const [emptyCleanBusy, setEmptyCleanBusy] = useState(false)
+  const [emptyCleanIncludeCustom, setEmptyCleanIncludeCustom] = useState(false)
+  const [emptyCleanIncludeUserEdited, setEmptyCleanIncludeUserEdited] = useState(false)
+  const [emptyCleanExcludedIds, setEmptyCleanExcludedIds] = useState<number[]>([])
+  const [emptyCleanFilter, setEmptyCleanFilter] = useState('')
+  const [emptyCleanError, setEmptyCleanError] = useState('')
   const [suffixBackfilling, setSuffixBackfilling] = useState(false)
   const [autoTagPromptOpen, setAutoTagPromptOpen] = useState(false)
   const { isMobile } = useMobileLayout()
@@ -310,6 +320,61 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       .finally(() => setProfileCompleting(false))
   }
 
+  const loadEmptyActorsPreview = (includeCustom: boolean, includeUserEdited: boolean) => {
+    setEmptyCleanLoading(true)
+    setEmptyCleanError('')
+    bridge.previewEmptyActorsClean(includeCustom, includeUserEdited)
+      .then((preview) => {
+        setEmptyCleanPreview(preview)
+        setEmptyCleanExcludedIds([])
+      })
+      .catch((reason: Error) => setEmptyCleanError(reason.message))
+      .finally(() => setEmptyCleanLoading(false))
+  }
+
+  const openEmptyActorsDialog = () => {
+    setEmptyCleanOpen(true)
+    setEmptyCleanIncludeCustom(false)
+    setEmptyCleanIncludeUserEdited(false)
+    setEmptyCleanFilter('')
+    setEmptyCleanExcludedIds([])
+    loadEmptyActorsPreview(false, false)
+  }
+
+  const confirmEmptyActorsClean = () => {
+    if (!emptyCleanPreview || emptyCleanBusy) return
+    const excludedSet = new Set(emptyCleanExcludedIds)
+    const remainingCount = Math.max(0, emptyCleanPreview.eligibleCount - emptyCleanExcludedIds.length)
+    if (remainingCount === 0) return
+    setEmptyCleanBusy(true)
+    setEmptyCleanError('')
+    const useAllMatching = emptyCleanPreview.truncated
+    bridge.cleanEmptyActors(
+      useAllMatching
+        ? {
+            confirmationToken: emptyCleanPreview.confirmationToken,
+            includeCustom: emptyCleanIncludeCustom,
+            includeUserEdited: emptyCleanIncludeUserEdited,
+            allMatching: true,
+            excludedIds: emptyCleanExcludedIds,
+          }
+        : {
+            confirmationToken: emptyCleanPreview.confirmationToken,
+            includeCustom: emptyCleanIncludeCustom,
+            includeUserEdited: emptyCleanIncludeUserEdited,
+            actorIds: emptyCleanPreview.items.filter(item => !excludedSet.has(item.id)).map(item => item.id),
+          },
+    )
+      .then((res) => {
+        setEmptyCleanOpen(false)
+        setEmptyCleanPreview(null)
+        setNotice(res.message)
+        load()
+      })
+      .catch((reason: Error) => setEmptyCleanError(reason.message))
+      .finally(() => setEmptyCleanBusy(false))
+  }
+
   const backfillSuffixTags = () => {
     if (!customTagMode || suffixBackfilling) return
     setSuffixBackfilling(true)
@@ -346,6 +411,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const primaryActions: WorkspaceAction[] | undefined = actorMode
     ? [
       { key: 'custom-actors', label: '自定义演员管理', icon: <SettingsSuggestRoundedIcon/>, variant: 'contained', onClick: () => navigate('/actors/custom') },
+      { key: 'clean-empty-actors', label: '清理空演员', icon: <CleaningServicesRoundedIcon/>, variant: 'outlined', onClick: openEmptyActorsDialog },
       { key: 'repair', label: '检查关系', icon: <HandymanRoundedIcon/>, variant: 'outlined', onClick: repairActors },
       { key: 'complete-profiles', label: profileCompleting ? '创建中' : '补全全部演员', icon: <GroupsRoundedIcon/>, variant: 'outlined', disabled: profileCompleting, onClick: completeActorProfiles },
     ]
@@ -396,6 +462,92 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
     <Dialog open={Boolean(editItem)} onClose={() => { setEditItem(null); setCreating(false); setTagCategoryId('') }} fullWidth maxWidth={actorMode ? 'sm' : 'xs'}><DialogTitle>{creating ? (tagCategoryId === 'new' ? '新建主分类' : '新建标签') : `编辑${actorMode ? '演员' : '标签'}`}</DialogTitle><DialogContent dividers><TextField autoFocus fullWidth margin="normal" label={creating && tagCategoryId === 'new' ? '主分类名称' : '名称'} placeholder={creating && tagCategoryId === 'new' ? '输入新的主分类名称' : undefined} value={editName} onChange={(event) => setEditName(event.target.value)} slotProps={{ htmlInput: { maxLength: 100 } }}/>{customTagMode && creating && <TextField select fullWidth margin="normal" label="所属分类" value={tagCategoryId} onChange={(event) => setTagCategoryId(event.target.value === 'new' ? 'new' : Number(event.target.value))}>{tagCategories.filter(category => !category.isSystem).map(category => <MenuItem key={category.id} value={category.id}>{category.name}</MenuItem>)}<MenuItem value="new">＋ 新建主分类</MenuItem></TextField>}{actorMode && <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 160px' }, gap: 1.5 }}><TextField label="别名" value={actorAlias} onChange={(event) => setActorAlias(event.target.value)}/><TextField select label="性别" value={actorGender} onChange={(event) => setActorGender(event.target.value)}><MenuItem value="">未设置</MenuItem><MenuItem value="0">未知</MenuItem><MenuItem value="1">男</MenuItem><MenuItem value="2">女</MenuItem></TextField><TextField label="生日" type="date" value={actorBirthDate.slice(0, 10)} onChange={(event) => setActorBirthDate(event.target.value)} slotProps={{ inputLabel: { shrink: true } }}/><TextField label="简介" multiline minRows={3} value={actorDescription} onChange={(event) => setActorDescription(event.target.value)} sx={{ gridColumn: { sm: '1 / -1' } }}/></Box>}</DialogContent><DialogActions><Button onClick={() => { setEditItem(null); setCreating(false); setTagCategoryId('') }}>取消</Button><Button variant="contained" disabled={!editName.trim() || (customTagMode && creating && tagCategoryId === '')} onClick={saveEdit}>保存</Button></DialogActions></Dialog>
     <Dialog open={Boolean(deletePreview || deleteFeedback)} onClose={() => { if (deletePending) return; setDeletePreview(null); setDeleteFeedback(null) }} fullWidth maxWidth="xs"><DialogTitle>{deleteFeedback?.title ?? (deletePreview && deletePreview.count > 0 ? '无法删除标签' : '确认删除标签')}</DialogTitle><DialogContent dividers><DialogContentText>{deletePending ? '正在处理，请稍候…' : deleteFeedback?.message ?? (deletePreview && deletePreview.count > 0 ? `标签“${deletePreview.item.name}”当前关联 ${deletePreview.count} 部影片，不能直接删除。请先处理这些影片的标签关联。` : `确定删除标签“${deletePreview?.item.name ?? ''}”吗？该标签目前没有关联影片。`)}</DialogContentText></DialogContent><DialogActions>{deleteFeedback ? <><Button disabled={deletePending} onClick={() => { setDeletePreview(null); setDeleteFeedback(null) }}>关闭</Button>{deleteFeedback.canRefreshPreview && <Button variant="contained" disabled={deletePending || !deletePreview} onClick={refreshDeletePreview}>{deletePending ? '正在获取…' : '重新获取删除预览'}</Button>}</> : <><Button disabled={deletePending} onClick={() => setDeletePreview(null)}>取消</Button>{deletePreview && deletePreview.count > 0 ? <Button variant="contained" disabled={deletePending} onClick={viewRelatedMovies}>查看关联影片</Button> : <Button color="error" variant="contained" disabled={deletePending} onClick={confirmDelete}>{deletePending ? '删除中…' : '确认删除'}</Button>}</>}</DialogActions></Dialog>
     <Dialog open={Boolean(actorRepair)} onClose={() => setActorRepair(undefined)} fullWidth maxWidth="sm"><DialogTitle>修复演员关系？</DialogTitle><DialogContent dividers><Alert severity="warning" sx={{ mb: 1.5 }}>将修复 {actorRepair?.affectedRelations ?? 0} 条 ActorID=0 关系。</Alert>{actorRepair?.warnings.map((warning) => <Typography key={warning} variant="body2">{warning}</Typography>)}</DialogContent><DialogActions><Button onClick={() => setActorRepair(undefined)}>取消</Button><Button color="warning" variant="contained" onClick={confirmActorRepair}>确认修复</Button></DialogActions></Dialog>
+    {actorMode && <Dialog open={emptyCleanOpen} onClose={() => { if (!emptyCleanBusy) setEmptyCleanOpen(false) }} fullWidth maxWidth="sm">
+      <DialogTitle>清理 0 部影片的空演员</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={1.25}>
+          <Alert severity="info">仅清理全库真实关联影片数为 0 的演员（离线或停用媒体库中的影片仍计入关联，绝不误删）；关联的本地头像文件不会直接硬删，而是转入「孤立资源」受控回收。</Alert>
+          {emptyCleanError && <Alert severity="error">{emptyCleanError}</Alert>}
+          {emptyCleanLoading && !emptyCleanPreview ? (
+            <Box sx={{ py: 3, display: 'grid', placeItems: 'center' }}><CircularProgress size={28}/></Box>
+          ) : emptyCleanPreview && (
+            <>
+              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                <Chip size="small" color={emptyCleanPreview.eligibleCount > 0 ? 'warning' : 'success'} label={`本次可清理 ${Math.max(0, emptyCleanPreview.eligibleCount - emptyCleanExcludedIds.length)} 位`}/>
+                <Chip size="small" variant="outlined" label={`系统/同步 ${emptyCleanPreview.systemCount} 位`}/>
+                <Chip size="small" variant="outlined" label={`已保护自定义 ${emptyCleanPreview.customCount} 位`}/>
+                <Chip size="small" variant="outlined" label={`已保护手工编辑资料 ${emptyCleanPreview.userEditedCount} 位`}/>
+                {emptyCleanPreview.avatarFileCount > 0 && <Chip size="small" variant="outlined" color="info" label={`头像转孤立资源 ${emptyCleanPreview.avatarFileCount} 个`}/>}
+              </Stack>
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+                <FormControlLabel
+                  control={<Checkbox size="small" checked={emptyCleanIncludeCustom} disabled={emptyCleanLoading || emptyCleanBusy} onChange={(e) => { const next = e.target.checked; setEmptyCleanIncludeCustom(next); loadEmptyActorsPreview(next, emptyCleanIncludeUserEdited) }}/>}
+                  label={`同时包含 0 影片的自定义演员 (${emptyCleanPreview.customCount})`}
+                />
+                <FormControlLabel
+                  control={<Checkbox size="small" checked={emptyCleanIncludeUserEdited} disabled={emptyCleanLoading || emptyCleanBusy} onChange={(e) => { const next = e.target.checked; setEmptyCleanIncludeUserEdited(next); loadEmptyActorsPreview(emptyCleanIncludeCustom, next) }}/>}
+                  label={`同时包含已手工编辑资料的演员 (${emptyCleanPreview.userEditedCount})`}
+                />
+              </Stack>
+              {emptyCleanPreview.eligibleCount === 0 ? (
+                <Typography variant="body2" color="text.secondary" sx={{ py: 1 }}>当前没有符合条件的 0 部影片空演员。</Typography>
+              ) : (
+                <>
+                  <TextField
+                    size="small"
+                    placeholder="按演员姓名或别名筛选预览列表"
+                    value={emptyCleanFilter}
+                    onChange={(e) => setEmptyCleanFilter(e.target.value)}
+                  />
+                  {emptyCleanPreview.truncated && (
+                    <Typography variant="caption" color="text.secondary">共 {emptyCleanPreview.eligibleCount} 位，下方展示前 500 位（确认后将清理全部未取消勾选的匹配项）。</Typography>
+                  )}
+                  <Box sx={{ maxHeight: 280, overflowY: 'auto', border: 1, borderColor: 'divider', borderRadius: 1, p: .75 }}>
+                    <Stack spacing={.25}>
+                      {emptyCleanPreview.items
+                        .filter(item => {
+                          const q = emptyCleanFilter.trim().toLocaleLowerCase()
+                          if (!q) return true
+                          return item.name.toLocaleLowerCase().includes(q) || (item.alias ?? '').toLocaleLowerCase().includes(q)
+                        })
+                        .map(item => {
+                          const checked = !emptyCleanExcludedIds.includes(item.id)
+                          return <Box key={item.id} sx={{ display: 'flex', alignItems: 'center', gap: .75, px: .5, py: .25, borderRadius: 1, '&:hover': { bgcolor: 'action.hover' } }}>
+                            <Checkbox
+                              size="small"
+                              checked={checked}
+                              disabled={emptyCleanBusy}
+                              onChange={(_, nextChecked) => {
+                                setEmptyCleanExcludedIds(prev => nextChecked ? prev.filter(id => id !== item.id) : prev.includes(item.id) ? prev : [...prev, item.id])
+                              }}
+                            />
+                            <Typography variant="body2" sx={{ fontWeight: 700, minWidth: 0, flex: '1 1 auto' }} noWrap>{readable(item.name)}</Typography>
+                            {item.alias && <Typography variant="caption" color="text.secondary" noWrap sx={{ maxWidth: 160 }}>{item.alias}</Typography>}
+                            {item.isCustom && <Chip size="small" variant="outlined" label="自定义"/>}
+                            {item.hasUserEditedProfile && <Chip size="small" variant="outlined" color="info" label="已编辑"/>}
+                            {item.hasAvatar && <Chip size="small" variant="outlined" label="含头像"/>}
+                          </Box>
+                        })}
+                    </Stack>
+                  </Box>
+                </>
+              )}
+            </>
+          )}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={() => setEmptyCleanOpen(false)} disabled={emptyCleanBusy}>取消</Button>
+        <Button
+          color="error"
+          variant="contained"
+          disabled={emptyCleanLoading || emptyCleanBusy || !emptyCleanPreview || Math.max(0, emptyCleanPreview.eligibleCount - emptyCleanExcludedIds.length) === 0}
+          onClick={confirmEmptyActorsClean}
+        >
+          {emptyCleanBusy ? '清理中…' : `确认清理 (${emptyCleanPreview ? Math.max(0, emptyCleanPreview.eligibleCount - emptyCleanExcludedIds.length) : 0})`}
+        </Button>
+      </DialogActions>
+    </Dialog>}
     {customTagMode && <AutoTagBackfillDialog open={autoTagPromptOpen} running={suffixBackfilling} onClose={() => setAutoTagPromptOpen(false)} onConfirm={backfillSuffixTags}/>}
   </>
 

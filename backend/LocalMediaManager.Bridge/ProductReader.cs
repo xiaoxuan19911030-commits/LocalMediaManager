@@ -2688,7 +2688,9 @@ public static class ProductReader
         bool IsPrimary,
         int? PartIndex,
         string StoredEdition,
-        string CreatedAt);
+        string CreatedAt,
+        double MovieDurationSeconds = 0,
+        string OriginalFileName = "");
 
     public static async Task<MultiFileDuplicateResultsDto> ReadMultiFileDuplicatesAsync(
         string databasePath,
@@ -2720,6 +2722,7 @@ public static class ProductReader
             bool hasDuration = await HasColumnCachedAsync(connection, databasePath, "MediaFiles", "DurationSeconds");
             bool hasWidth = await HasColumnCachedAsync(connection, databasePath, "MediaFiles", "ResolutionWidth");
             bool hasHeight = await HasColumnCachedAsync(connection, databasePath, "MediaFiles", "ResolutionHeight");
+            bool hasOriginalFileName = await HasColumnCachedAsync(connection, databasePath, "MediaFiles", "OriginalFileName");
 
             string onlineCondition = hasAvailabilityColumn ? "COALESCE(l.AvailabilityStatus,'Online')='Online'" : "1=1";
             string effectiveLibType = MediaLibraryType.SqlEffectiveTypeExpression("l", hasLibraryType, hasIsFolder, hasIsReadOnlySidecar);
@@ -2728,6 +2731,7 @@ public static class ProductReader
             string durationExpr = hasDuration ? "COALESCE(f.DurationSeconds,0)" : "0";
             string widthExpr = hasWidth ? "COALESCE(f.ResolutionWidth,0)" : "0";
             string heightExpr = hasHeight ? "COALESCE(f.ResolutionHeight,0)" : "0";
+            string originalFileNameExpr = hasOriginalFileName ? "COALESCE(f.OriginalFileName,'')" : "''";
 
             await using SqliteCommand cmd = connection.CreateCommand();
             cmd.CommandText = $"""
@@ -2748,7 +2752,8 @@ public static class ProductReader
                        ({effectiveLibType})='Standard' AS IsStandard,
                        COALESCE(f.FilePath,''), COALESCE(f.FileName,''), COALESCE(f.FileSize,0),
                        {widthExpr}, {heightExpr}, {durationExpr}, COALESCE(f.IsPrimary,0),
-                       {partExpr}, {editionExpr}, COALESCE(f.CreatedAt,'')
+                       {partExpr}, {editionExpr}, COALESCE(f.CreatedAt,''),
+                       COALESCE(m.DurationSeconds,0), {originalFileNameExpr}
                   FROM MultiMovies mm
                   JOIN Movies m ON m.Id=mm.MovieId
                   JOIN MediaFiles f ON f.MovieId=m.Id AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'
@@ -2780,7 +2785,9 @@ public static class ProductReader
                     IsPrimary: r.GetInt64(15) == 1,
                     PartIndex: r.IsDBNull(16) ? null : Convert.ToInt32(r.GetInt64(16)),
                     StoredEdition: r.GetString(17),
-                    CreatedAt: r.GetString(18)));
+                    CreatedAt: r.GetString(18),
+                    MovieDurationSeconds: r.GetDouble(19),
+                    OriginalFileName: r.GetString(20)));
             }
         }
 
@@ -2798,17 +2805,29 @@ public static class ProductReader
                 int? ExplicitPartNumber,
                 bool HasExplicitPartMarker)>(movieRows.Count);
 
+            string groupCode = movieRows[0].Code;
+            bool hasLetterPartSet = FileOrganizerService.HasSiblingLetterPartSet(
+                movieRows.Select(row => (string.IsNullOrWhiteSpace(row.FilePath) ? row.FileName : row.FilePath, (string?)row.OriginalFileName)).ToList(),
+                groupCode);
+
             foreach (MultiFileRawRow row in movieRows) {
+                string pathOrName = string.IsNullOrWhiteSpace(row.FilePath) ? row.FileName : row.FilePath;
+                FileOrganizerService.CodeDecorationInfo deco = FileOrganizerService.ParseCodeDecorations(
+                    pathOrName, row.Code, row.OriginalFileName, row.PartIndex, hasLetterPartSet);
                 FileEditionInfo detected = FilenameSuffixTagService.DetectFileEdition(
-                    string.IsNullOrWhiteSpace(row.FilePath) ? row.FileName : row.FilePath,
+                    pathOrName,
                     FilenameSuffixTagService.ExtractDedicatedFolderHint(row.FilePath),
                     isStandardScraped: false,
                     movieCode: row.Code);
                 string stored = row.StoredEdition.Trim();
-                bool isUncensored = detected.IsUncensored || stored.Contains("无码", StringComparison.Ordinal);
+                bool letterPartOverridesCSubtitle = deco.IsLetterPart
+                    && string.Equals(deco.PartToken, "-C", StringComparison.OrdinalIgnoreCase)
+                    && !stored.Contains("字幕", StringComparison.Ordinal);
+
+                bool isUncensored = detected.IsUncensored || deco.EditionSuffix is "-UC" or "-U" || stored.Contains("无码", StringComparison.Ordinal);
                 bool isCracked = !isUncensored && (detected.IsCracked || stored.Contains("AI-破解", StringComparison.OrdinalIgnoreCase) || stored.Contains("破解", StringComparison.Ordinal));
                 bool isCensored = !isUncensored && !isCracked && (detected.IsCensored || stored.Contains("有码", StringComparison.Ordinal) || (row.IsStandardLibrary && row.IsScraped));
-                bool hasSubtitle = detected.HasSubtitle || stored.Contains("字幕", StringComparison.Ordinal);
+                bool hasSubtitle = (!letterPartOverridesCSubtitle && detected.HasSubtitle) || deco.EditionSuffix is "-UC" or "-C" || stored.Contains("字幕", StringComparison.Ordinal);
 
                 string key = isUncensored ? "uncensored"
                     : isCracked ? "cracked"
@@ -2830,17 +2849,8 @@ public static class ProductReader
                     ? stored
                     : (hasSubtitle && baseLabel != "未标注" ? $"{baseLabel} · 字幕" : hasSubtitle ? "字幕" : baseLabel);
 
-                string stem = Path.GetFileNameWithoutExtension(string.IsNullOrWhiteSpace(row.FilePath) ? row.FileName : row.FilePath);
-                int? namePart = null;
-                System.Text.RegularExpressions.Match partMatch = System.Text.RegularExpressions.Regex.Match(
-                    stem,
-                    @"(?:[-_\s]part|[-_]cd|[-_]disc|分集)[ _-]*(\d+)$",
-                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                if (partMatch.Success && int.TryParse(partMatch.Groups[1].Value, CultureInfo.InvariantCulture, out int parsed) && parsed is >= 1 and <= 99) {
-                    namePart = parsed;
-                }
-                int? effectivePart = namePart ?? (row.PartIndex is >= 1 and <= 99 ? row.PartIndex : null);
-                bool hasMarker = row.PartIndex is > 0 || namePart.HasValue;
+                int? effectivePart = deco.PartNumber ?? (row.PartIndex is >= 1 and <= 99 ? row.PartIndex : null);
+                bool hasMarker = row.PartIndex is > 0 || !string.IsNullOrEmpty(deco.PartToken);
                 parsedFiles.Add((row, label, key, tier, hasSubtitle, effectivePart, hasMarker));
             }
 
@@ -2877,22 +2887,29 @@ public static class ProductReader
                             groupSuspectReason = "同版本文件分段号重复或残缺，疑似重复副本误标分段";
                             break;
                         }
-                        bool nearDuplicateDuration = false;
-                        for (int a = 0; a < groupItems.Count && !nearDuplicateDuration; a++) {
-                            double da = groupItems[a].Row.DurationSeconds;
-                            if (da < 600) continue;
-                            for (int b = a + 1; b < groupItems.Count; b++) {
-                                double db = groupItems[b].Row.DurationSeconds;
-                                if (db < 600) continue;
-                                if (Math.Abs(da - db) / Math.Max(da, db) <= 0.15) {
-                                    nearDuplicateDuration = true;
-                                    break;
+                        bool allHaveDurations = groupItems.All(g => g.Row.DurationSeconds > 0);
+                        double movieDuration = groupItems[0].Row.MovieDurationSeconds;
+                        bool durationsMatchMovieTotal = allHaveDurations && movieDuration >= 600
+                            && Math.Abs(groupItems.Sum(g => g.Row.DurationSeconds) - movieDuration) / movieDuration <= 0.15;
+                        if (!durationsMatchMovieTotal) {
+                            bool nearDuplicateDuration = false;
+                            for (int a = 0; a < groupItems.Count && !nearDuplicateDuration; a++) {
+                                double da = groupItems[a].Row.DurationSeconds;
+                                if (da < 600) continue;
+                                for (int b = a + 1; b < groupItems.Count; b++) {
+                                    double db = groupItems[b].Row.DurationSeconds;
+                                    if (db < 600) continue;
+                                    double diff = Math.Abs(da - db);
+                                    if (diff <= 15 || diff / Math.Max(da, db) <= 0.02) {
+                                        nearDuplicateDuration = true;
+                                        break;
+                                    }
                                 }
                             }
-                        }
-                        if (nearDuplicateDuration) {
-                            groupSuspectReason = "同版本文件时长高度接近，疑似完整影片重复而非真实上下集";
-                            break;
+                            if (nearDuplicateDuration) {
+                                groupSuspectReason = "同版本文件时长几乎一致（相差 ≤ 2%），疑似完整影片重复而非真实上下集";
+                                break;
+                            }
                         }
                     }
                 }

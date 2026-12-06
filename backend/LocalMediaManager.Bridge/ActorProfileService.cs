@@ -176,7 +176,7 @@ public sealed class ActorProfileService(string databasePath)
         return connection;
     }
 
-    private static Dictionary<string, ActorProfileFieldSource> ParseSources(string? json)
+    internal static Dictionary<string, ActorProfileFieldSource> ParseSources(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return new(StringComparer.OrdinalIgnoreCase);
         try { return JsonSerializer.Deserialize<Dictionary<string, ActorProfileFieldSource>>(json, JsonOptions) ?? new(StringComparer.OrdinalIgnoreCase); }

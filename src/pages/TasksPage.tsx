@@ -574,8 +574,8 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovi
       {task.errorMessage && <Typography variant="caption" sx={{ display: 'block', color: 'rgba(255,255,255,0.78)', overflowWrap: 'anywhere' }}>{task.errorMessage}</Typography>}
     </Stack>
   ) : ''
-  return <Card sx={{ px: 1.75, py: 1.1 }}><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '124px 92px minmax(185px,1.05fr) minmax(180px,1.25fr) minmax(220px,1.25fr) 140px 104px' }, gap: 1.5, alignItems: 'center' }}>
-    <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', minWidth: 0 }}><Icon color={complete ? 'success' : completedWithErrors ? 'warning' : failedTask ? 'error' : 'primary'}/><Typography noWrap sx={{ fontWeight: 750 }}>{labelForType(task.type)}</Typography></Box>
+  return <Card sx={{ px: 1.75, py: 1.1 }}><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '168px 92px minmax(140px,0.72fr) minmax(180px,1.25fr) minmax(220px,1.25fr) 140px 104px' }, gap: 1.5, alignItems: 'center' }}>
+    <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', minWidth: 0 }}><Icon color={complete ? 'success' : completedWithErrors ? 'warning' : failedTask ? 'error' : 'primary'}/><Typography noWrap title={labelForType(task.type)} sx={{ fontWeight: 750 }}>{labelForType(task.type)}</Typography></Box>
     <Box sx={{ display: 'flex', alignItems: 'center', minWidth: 0 }}><TaskStatusBadge status={task.status}/></Box>
     <Box sx={{ minWidth: 0 }}>
       {task.currentMovieId ? <Typography component="button" type="button" onClick={() => onOpenMovie(task.currentMovieId!)} noWrap title={labelForTaskName(task)} sx={{ appearance: 'none', border: 0, bgcolor: 'transparent', p: 0, m: 0, font: 'inherit', color: 'primary.main', cursor: 'pointer', maxWidth: '100%', textAlign: 'left', display: 'block', '&:hover': { textDecoration: 'underline' } }}>{labelForTaskName(task)}</Typography> : <Typography noWrap title={labelForTaskName(task)}>{labelForTaskName(task)}</Typography>}

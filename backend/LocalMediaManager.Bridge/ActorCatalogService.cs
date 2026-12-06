@@ -51,6 +51,40 @@ public sealed record ActorDuplicateGroupDto(
 public sealed record ActorLinkMatchedResult(long ActorId, int LinkedCount, long TotalMovies, string Message);
 public sealed record ActorLinkAllMatchedResult(int ScannedActors, int UpdatedActors, int LinkedRelations, string Message);
 public sealed record ActorDeleteCommand(string ConfirmationToken, bool UnlinkMovies = false);
+public sealed record EmptyActorItemDto(
+    long Id,
+    string Name,
+    string Source,
+    string? Alias,
+    bool IsCustom,
+    bool HasUserEditedProfile,
+    bool HasAvatar,
+    string? CreatedAt);
+public sealed record EmptyActorCleanPreviewDto(
+    int TotalEmpty,
+    int EligibleCount,
+    int SystemCount,
+    int CustomCount,
+    int UserEditedCount,
+    int AvatarFileCount,
+    bool IncludeCustom,
+    bool IncludeUserEdited,
+    string ConfirmationToken,
+    IReadOnlyList<EmptyActorItemDto> Items,
+    bool Truncated);
+public sealed record EmptyActorCleanCommand(
+    string ConfirmationToken,
+    bool IncludeCustom = false,
+    bool IncludeUserEdited = false,
+    IReadOnlyList<long>? ActorIds = null,
+    IReadOnlyList<long>? ExcludedIds = null,
+    bool AllMatching = false);
+public sealed record EmptyActorCleanResultDto(
+    int DeletedCount,
+    int SkippedCount,
+    int RetainedAvatarCount,
+    long? AuditId,
+    string Message);
 
 public sealed class ActorCatalogService(string databasePath)
 {
@@ -58,6 +92,7 @@ public sealed class ActorCatalogService(string databasePath)
     private const string ActiveMovieExistsSql =
         "EXISTS(SELECT 1 FROM MediaFiles mf WHERE mf.MovieId=m.Id AND mf.IsPrimary=1 AND mf.MediaType='Video' AND COALESCE(mf.ExistsState,'')<>'Missing')";
     private readonly ConcurrentDictionary<string, PreviewGrant> deleteGrants = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, EmptyCleanGrant> emptyCleanGrants = new(StringComparer.Ordinal);
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
     private static string Normalize(string value) => value.Trim().ToLowerInvariant();
 
@@ -530,6 +565,284 @@ public sealed class ActorCatalogService(string databasePath)
             ? $"已解除 {unlinkedMovieIds.Count} 部影片关联并删除自定义演员「{name}」。"
             : $"已删除自定义演员「{name}」。";
         return new(true, audit, message);
+    }
+
+    internal static bool HasUserEditedProfileFields(string? sourcesJson)
+    {
+        if (string.IsNullOrWhiteSpace(sourcesJson)) return false;
+        Dictionary<string, ActorProfileFieldSource> sources = ActorProfileService.ParseSources(sourcesJson);
+        return sources.Values.Any(static v => v.UserEdited);
+    }
+
+    internal static async Task<int> CleanupOrphanedSystemActorsInTransactionAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        IReadOnlyList<long> candidateActorIds,
+        CancellationToken token = default)
+    {
+        long[] ids = candidateActorIds.Distinct().Where(id => id > 0).ToArray();
+        if (ids.Length == 0) return 0;
+        if (!await SqlitePriority.TableExistsAsync(connection, "Actors", transaction: transaction)
+            || !await SqlitePriority.TableExistsAsync(connection, "MovieActors", transaction: transaction))
+            return 0;
+
+        bool hasSource = await ColumnExistsAsync(connection, "Actors", "Source", transaction);
+        bool hasSourcesJson = await ColumnExistsAsync(connection, "Actors", "ProfileFieldSourcesJson", transaction);
+        string sourceExpr = hasSource ? "COALESCE(a.Source,'Scraper')" : "'Scraper'";
+        string jsonExpr = hasSourcesJson ? "COALESCE(a.ProfileFieldSourcesJson,'')" : "''";
+
+        var eligibleIds = new List<long>(ids.Length);
+        foreach (long[] idChunk in ids.Chunk(400)) {
+            await using var cmd = connection.CreateCommand();
+            cmd.Transaction = transaction;
+            cmd.CommandText = $"""
+                SELECT a.Id, {sourceExpr}, {jsonExpr}
+                  FROM Actors a
+                 WHERE a.Id IN (SELECT value FROM json_each($ids))
+                   AND a.Id > 0
+                   AND NOT EXISTS (
+                       SELECT 1 FROM MovieActors ma
+                       JOIN Movies m ON m.Id = ma.MovieId
+                      WHERE ma.ActorId = a.Id
+                   )
+                """;
+            cmd.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(idChunk));
+            await using var r = await cmd.ExecuteReaderAsync(token);
+            while (await r.ReadAsync(token)) {
+                string source = r.IsDBNull(1) ? "Scraper" : r.GetString(1);
+                string sourcesJson = r.IsDBNull(2) ? string.Empty : r.GetString(2);
+                if (string.Equals(source, "User", StringComparison.OrdinalIgnoreCase)) continue;
+                if (HasUserEditedProfileFields(sourcesJson)) continue;
+                eligibleIds.Add(r.GetInt64(0));
+            }
+        }
+
+        if (eligibleIds.Count == 0) return 0;
+
+        int retained = await SafeDeleteWorkflowService.RetainActorResourcesAsync(connection, transaction, eligibleIds, token);
+        foreach (long[] idChunk in eligibleIds.Chunk(400)) {
+            string jsonIds = JsonSerializer.Serialize(idChunk);
+            await ExecuteAsync(connection, transaction,
+                "DELETE FROM MovieActors WHERE ActorId IN (SELECT value FROM json_each($ids)); DELETE FROM Actors WHERE Id IN (SELECT value FROM json_each($ids));",
+                ("$ids", jsonIds));
+        }
+        if (retained > 0)
+            await SafeDeleteWorkflowService.MarkOrphanScanStaleAsync(connection, transaction, token);
+
+        return eligibleIds.Count;
+    }
+
+    public async Task<EmptyActorCleanPreviewDto> PreviewEmptyActorsCleanAsync(
+        bool includeCustom = false,
+        bool includeUserEdited = false,
+        CancellationToken token = default)
+    {
+        await using var connection = await OpenAsync(SqliteOpenMode.ReadOnly);
+        bool hasSource = await ColumnExistsAsync(connection, "Actors", "Source");
+        bool hasSourcesJson = await ColumnExistsAsync(connection, "Actors", "ProfileFieldSourcesJson");
+        bool hasImages = await SqlitePriority.TableExistsAsync(connection, "Images");
+        string sourceExpr = hasSource ? "COALESCE(a.Source,'Scraper')" : "'Scraper'";
+        string jsonExpr = hasSourcesJson ? "COALESCE(a.ProfileFieldSourcesJson,'')" : "''";
+        string avatarExpr = hasImages
+            ? "EXISTS(SELECT 1 FROM Images i WHERE i.ActorId=a.Id AND COALESCE(trim(i.FilePath),'')<>'')"
+            : "0";
+
+        var allEmpty = new List<(EmptyActorItemDto Item, bool Eligible)>();
+        int systemCount = 0;
+        int customCount = 0;
+        int userEditedCount = 0;
+        var eligibleIds = new List<long>();
+
+        await using (var cmd = connection.CreateCommand()) {
+            cmd.CommandText = $"""
+                SELECT a.Id, a.Name, {sourceExpr}, a.Alias, {jsonExpr}, {avatarExpr}, COALESCE(a.CreatedAt,'')
+                  FROM Actors a
+                 WHERE a.Id > 0
+                   AND NOT EXISTS (
+                       SELECT 1 FROM MovieActors ma
+                       JOIN Movies m ON m.Id = ma.MovieId
+                      WHERE ma.ActorId = a.Id
+                   )
+                 ORDER BY a.Id DESC
+                """;
+            await using var r = await cmd.ExecuteReaderAsync(token);
+            while (await r.ReadAsync(token)) {
+                long id = r.GetInt64(0);
+                string name = r.GetString(1);
+                string source = r.IsDBNull(2) ? "Scraper" : r.GetString(2);
+                string? alias = r.IsDBNull(3) ? null : r.GetString(3);
+                string sourcesJson = r.IsDBNull(4) ? string.Empty : r.GetString(4);
+                bool hasAvatar = !r.IsDBNull(5) && r.GetInt64(5) == 1;
+                string? createdAt = r.IsDBNull(6) ? null : r.GetString(6);
+
+                bool isCustom = string.Equals(source, "User", StringComparison.OrdinalIgnoreCase);
+                bool hasUserEdited = !isCustom && HasUserEditedProfileFields(sourcesJson);
+                if (isCustom) customCount++;
+                else if (hasUserEdited) userEditedCount++;
+                else systemCount++;
+
+                bool eligible = (!isCustom || includeCustom) && (!hasUserEdited || includeUserEdited);
+                if (eligible) eligibleIds.Add(id);
+
+                allEmpty.Add((new(
+                    id,
+                    name,
+                    source,
+                    string.IsNullOrWhiteSpace(alias) ? null : alias,
+                    isCustom,
+                    hasUserEdited,
+                    hasAvatar,
+                    string.IsNullOrWhiteSpace(createdAt) ? null : createdAt), eligible));
+            }
+        }
+
+        int avatarFileCount = 0;
+        if (hasImages && eligibleIds.Count > 0) {
+            foreach (long[] idChunk in eligibleIds.Chunk(400)) {
+                await using var imgCmd = connection.CreateCommand();
+                imgCmd.CommandText = "SELECT COUNT(DISTINCT FilePath) FROM Images WHERE ActorId IN (SELECT value FROM json_each($ids)) AND COALESCE(trim(FilePath),'')<>''";
+                imgCmd.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(idChunk));
+                avatarFileCount += Convert.ToInt32(await imgCmd.ExecuteScalarAsync(token) ?? 0);
+            }
+        }
+
+        List<EmptyActorItemDto> eligibleItems = allEmpty.Where(x => x.Eligible).Select(x => x.Item).ToList();
+        const int MaxPreviewItems = 500;
+        bool truncated = eligibleItems.Count > MaxPreviewItems;
+        IReadOnlyList<EmptyActorItemDto> previewItems = truncated ? eligibleItems.Take(MaxPreviewItems).ToArray() : eligibleItems;
+
+        string confirmToken = GrantEmptyClean(includeCustom, includeUserEdited);
+        return new(
+            TotalEmpty: allEmpty.Count,
+            EligibleCount: eligibleItems.Count,
+            SystemCount: systemCount,
+            CustomCount: customCount,
+            UserEditedCount: userEditedCount,
+            AvatarFileCount: avatarFileCount,
+            IncludeCustom: includeCustom,
+            IncludeUserEdited: includeUserEdited,
+            ConfirmationToken: confirmToken,
+            Items: previewItems,
+            Truncated: truncated);
+    }
+
+    public async Task<EmptyActorCleanResultDto> CleanEmptyActorsAsync(EmptyActorCleanCommand command, CancellationToken token = default)
+    {
+        ConsumeEmptyClean(command.ConfirmationToken, command.IncludeCustom, command.IncludeUserEdited);
+
+        await using var connection = await OpenAsync();
+        await using var tx = (SqliteTransaction)await connection.BeginTransactionAsync(token);
+
+        bool hasSource = await ColumnExistsAsync(connection, "Actors", "Source", tx);
+        bool hasSourcesJson = await ColumnExistsAsync(connection, "Actors", "ProfileFieldSourcesJson", tx);
+        string sourceExpr = hasSource ? "COALESCE(a.Source,'Scraper')" : "'Scraper'";
+        string jsonExpr = hasSourcesJson ? "COALESCE(a.ProfileFieldSourcesJson,'')" : "''";
+
+        var candidateRows = new List<(long Id, string Name, string Source, string SourcesJson, bool HasMovies)>();
+        if (command.AllMatching) {
+            long[] excluded = (command.ExcludedIds ?? []).Distinct().Where(id => id > 0).ToArray();
+            await using var q = connection.CreateCommand();
+            q.Transaction = tx;
+            q.CommandText = $"""
+                SELECT a.Id, a.Name, {sourceExpr}, {jsonExpr}, 0
+                  FROM Actors a
+                 WHERE a.Id > 0
+                   AND NOT EXISTS (
+                       SELECT 1 FROM MovieActors ma
+                       JOIN Movies m ON m.Id = ma.MovieId
+                      WHERE ma.ActorId = a.Id
+                   )
+                   AND a.Id NOT IN (SELECT value FROM json_each($excluded))
+                 ORDER BY a.Id
+                """;
+            q.Parameters.AddWithValue("$excluded", JsonSerializer.Serialize(excluded));
+            await using var r = await q.ExecuteReaderAsync(token);
+            while (await r.ReadAsync(token)) {
+                candidateRows.Add((
+                    r.GetInt64(0),
+                    r.GetString(1),
+                    r.IsDBNull(2) ? "Scraper" : r.GetString(2),
+                    r.IsDBNull(3) ? string.Empty : r.GetString(3),
+                    false));
+            }
+        } else {
+            long[] ids = (command.ActorIds ?? []).Distinct().Where(id => id > 0).ToArray();
+            if (ids.Length == 0)
+                throw new ArgumentException("请选择至少 1 位需要清理的空演员。");
+            foreach (long[] idChunk in ids.Chunk(400)) {
+                await using var q = connection.CreateCommand();
+                q.Transaction = tx;
+                q.CommandText = $"""
+                    SELECT a.Id, a.Name, {sourceExpr}, {jsonExpr},
+                           EXISTS (
+                               SELECT 1 FROM MovieActors ma
+                               JOIN Movies m ON m.Id = ma.MovieId
+                              WHERE ma.ActorId = a.Id
+                           )
+                      FROM Actors a
+                     WHERE a.Id > 0 AND a.Id IN (SELECT value FROM json_each($ids))
+                    """;
+                q.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(idChunk));
+                await using var r = await q.ExecuteReaderAsync(token);
+                while (await r.ReadAsync(token)) {
+                    candidateRows.Add((
+                        r.GetInt64(0),
+                        r.GetString(1),
+                        r.IsDBNull(2) ? "Scraper" : r.GetString(2),
+                        r.IsDBNull(3) ? string.Empty : r.GetString(3),
+                        !r.IsDBNull(4) && r.GetInt64(4) == 1));
+                }
+            }
+        }
+
+        var eligible = new List<(long Id, string Name)>();
+        int skipped = 0;
+        foreach (var row in candidateRows) {
+            if (row.HasMovies) {
+                skipped++;
+                continue;
+            }
+            bool isCustom = string.Equals(row.Source, "User", StringComparison.OrdinalIgnoreCase);
+            bool hasUserEdited = !isCustom && HasUserEditedProfileFields(row.SourcesJson);
+            if ((isCustom && !command.IncludeCustom) || (hasUserEdited && !command.IncludeUserEdited)) {
+                skipped++;
+                continue;
+            }
+            eligible.Add((row.Id, row.Name));
+        }
+
+        if (eligible.Count == 0) {
+            await tx.CommitAsync(token);
+            string emptyMsg = skipped > 0
+                ? $"无可清理空演员（已跳过 {skipped} 位受保护或已重新关联影片的演员）。"
+                : "当前没有可清理的 0 影片演员。";
+            return new(0, skipped, 0, null, emptyMsg);
+        }
+
+        long[] eligibleIds = eligible.Select(x => x.Id).ToArray();
+        int retainedAvatars = await SafeDeleteWorkflowService.RetainActorResourcesAsync(connection, tx, eligibleIds, token);
+
+        foreach (long[] idChunk in eligibleIds.Chunk(400)) {
+            string idsJson = JsonSerializer.Serialize(idChunk);
+            await ExecuteAsync(connection, tx,
+                "DELETE FROM MovieActors WHERE ActorId IN (SELECT value FROM json_each($ids)); DELETE FROM Actors WHERE Id IN (SELECT value FROM json_each($ids));",
+                ("$ids", idsJson));
+        }
+        if (retainedAvatars > 0)
+            await SafeDeleteWorkflowService.MarkOrphanScanStaleAsync(connection, tx, token);
+
+        long audit = await AuditAsync(connection, tx, "EmptyActorsClean", "Actor", null,
+            new { SampleNames = eligible.Take(20).Select(x => x.Name).ToArray(), TotalCandidates = candidateRows.Count },
+            new { DeletedCount = eligible.Count, SkippedCount = skipped, RetainedAvatarCount = retainedAvatars, command.IncludeCustom, command.IncludeUserEdited });
+        await tx.CommitAsync(token);
+
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        string msg = retainedAvatars > 0
+            ? $"已清理 {eligible.Count} 位 0 影片演员（跳过 {skipped} 位；{retainedAvatars} 条头像记录已转入孤立资源池）。"
+            : skipped > 0
+                ? $"已清理 {eligible.Count} 位 0 影片演员（跳过 {skipped} 位）。"
+                : $"已清理 {eligible.Count} 位 0 影片演员。";
+        return new(eligible.Count, skipped, retainedAvatars, audit, msg);
     }
 
     public async Task<IReadOnlyList<ActorRecommendationDto>> ReadRecommendationsAsync(long? movieId = null, int limit = 80)
@@ -1521,6 +1834,24 @@ public sealed class ActorCatalogService(string databasePath)
             throw new UnauthorizedAccessException("确认令牌无效或已过期，请重新获取删除预览。");
     }
 
+    private string GrantEmptyClean(bool includeCustom, bool includeUserEdited)
+    {
+        string token = Convert.ToHexString(Guid.NewGuid().ToByteArray());
+        emptyCleanGrants[token] = new(includeCustom, includeUserEdited, DateTimeOffset.UtcNow.AddMinutes(10));
+        return token;
+    }
+
+    private void ConsumeEmptyClean(string token, bool includeCustom, bool includeUserEdited)
+    {
+        if (string.IsNullOrWhiteSpace(token)
+            || !emptyCleanGrants.TryRemove(token, out var grant)
+            || grant.IncludeCustom != includeCustom
+            || grant.IncludeUserEdited != includeUserEdited
+            || grant.ExpiresAt < DateTimeOffset.UtcNow) {
+            throw new UnauthorizedAccessException("清理空演员确认令牌无效或已过期，请重新预览后再试。");
+        }
+    }
+
     private async Task EnsureSchemaReadyAsync(SqliteConnection connection)
     {
         if (!await SqlitePriority.TableExistsAsync(connection, "ActorCategories") || !await ColumnExistsAsync(connection, "Actors", "Source"))
@@ -1619,6 +1950,7 @@ public sealed class ActorCatalogService(string databasePath)
     }
 
     private sealed record PreviewGrant(long ActorId, DateTimeOffset ExpiresAt);
+    private sealed record EmptyCleanGrant(bool IncludeCustom, bool IncludeUserEdited, DateTimeOffset ExpiresAt);
     private sealed record ExistingActorEntry(
         long Id,
         string Name,
