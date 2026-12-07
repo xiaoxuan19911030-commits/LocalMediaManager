@@ -8,7 +8,8 @@ public sealed record FnosScraperDeployCommand(
     string Action,
     int? AmanePort = null,
     int? MetaTubePort = null,
-    string? ProxyUrl = null);
+    string? ProxyUrl = null,
+    int? JavinizerPort = null);
 
 public sealed record FnosScraperDeployStatusDto(
     bool Supported,
@@ -37,7 +38,12 @@ public sealed record FnosScraperDeployStatusDto(
     string ConfiguredProxy,
     string Message,
     string Error,
-    long UpdatedAt);
+    long UpdatedAt,
+    int JavinizerPort = 8765,
+    string JavinizerUrl = "",
+    bool JavinizerExists = false,
+    bool JavinizerRunning = false,
+    string JavinizerStatus = "");
 
 /// <summary>
 /// Mediates optional, user-initiated deployment of the standalone `lmm-scraper`
@@ -48,6 +54,7 @@ public sealed partial class FnosScraperDeployService
 {
     private const int DefaultAmanePort = 18086;
     private const int DefaultMetaTubePort = 8080;
+    private const int DefaultJavinizerPort = 8765;
     private const string DefaultProjectName = "lmm-scraper";
     private static readonly HashSet<string> AllowedActions = new(StringComparer.Ordinal)
     {
@@ -92,7 +99,8 @@ public sealed partial class FnosScraperDeployService
                     statusSnapshot?.AmanePort is > 0 ? statusSnapshot.AmanePort : DefaultAmanePort,
                     statusSnapshot?.MetaTubePort is > 0 ? statusSnapshot.MetaTubePort : DefaultMetaTubePort,
                     statusSnapshot?.ConfiguredProxy ?? "",
-                    DateTimeOffset.UtcNow.ToUnixTimeSeconds()), token);
+                    DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                    statusSnapshot?.JavinizerPort is > 0 ? statusSnapshot.JavinizerPort : DefaultJavinizerPort), token);
             }
         }
 
@@ -105,6 +113,7 @@ public sealed partial class FnosScraperDeployService
             string hostIp = current?.HostLanIp ?? "";
             int amanePort = pending.AmanePort is >= 1024 and <= 65535 ? pending.AmanePort : DefaultAmanePort;
             int metaTubePort = pending.MetaTubePort is >= 1024 and <= 65535 ? pending.MetaTubePort : DefaultMetaTubePort;
+            int javinizerPort = pending.JavinizerPort is int jp and >= 1024 and <= 65535 ? jp : DefaultJavinizerPort;
             return new FnosScraperDeployStatusDto(
                 Supported: true,
                 ProjectName: DefaultProjectName,
@@ -132,7 +141,12 @@ public sealed partial class FnosScraperDeployService
                 ConfiguredProxy: pending.ProxyUrl,
                 Message: DescribeQueuedAction(pending.Action),
                 Error: "",
-                UpdatedAt: DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                UpdatedAt: DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                JavinizerPort: javinizerPort,
+                JavinizerUrl: BuildServiceUrl(hostIp, javinizerPort),
+                JavinizerExists: current?.JavinizerExists ?? false,
+                JavinizerRunning: current?.JavinizerRunning ?? false,
+                JavinizerStatus: current?.JavinizerStatus ?? "排队中");
         }
 
         if (current is null)
@@ -207,11 +221,13 @@ public sealed partial class FnosScraperDeployService
         PersistedStatus? previous = await ReadPersistedStatusAsync(token);
         int defaultAmane = previous?.AmanePort is >= 1024 and <= 65535 ? previous.AmanePort : DefaultAmanePort;
         int defaultMetaTube = previous?.MetaTubePort is >= 1024 and <= 65535 ? previous.MetaTubePort : DefaultMetaTubePort;
+        int defaultJavinizer = previous?.JavinizerPort is >= 1024 and <= 65535 ? previous.JavinizerPort : DefaultJavinizerPort;
 
         int amanePort = ValidatePort(command.AmanePort, defaultAmane, "Amane 端口");
         int metaTubePort = ValidatePort(command.MetaTubePort, defaultMetaTube, "MetaTube 端口");
-        if (amanePort == metaTubePort)
-            throw new ArgumentException("Amane 端口与 MetaTube 端口不能相同。");
+        int javinizerPort = ValidatePort(command.JavinizerPort, defaultJavinizer, "Javinizer 端口");
+        if (amanePort == metaTubePort || amanePort == javinizerPort || metaTubePort == javinizerPort)
+            throw new ArgumentException("Amane、MetaTube 与 Javinizer 端口不能相同。");
 
         string proxyUrl = ValidateProxyUrl(command.ProxyUrl);
         string requestId = Guid.NewGuid().ToString("N")[..16];
@@ -222,7 +238,8 @@ public sealed partial class FnosScraperDeployService
             amanePort,
             metaTubePort,
             proxyUrl,
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds()), token);
+            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            javinizerPort), token);
 
         string amaneToken = await ReadAmaneTokenAsync(token);
         string hostIp = previous?.HostLanIp ?? "";
@@ -264,7 +281,12 @@ public sealed partial class FnosScraperDeployService
             ConfiguredProxy: proxyUrl,
             Message: queuedMsg,
             Error: "",
-            UpdatedAt: DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            UpdatedAt: DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            JavinizerPort: javinizerPort,
+            JavinizerUrl: BuildServiceUrl(hostIp, javinizerPort),
+            JavinizerExists: previous?.JavinizerExists ?? false,
+            JavinizerRunning: previous?.JavinizerRunning ?? false,
+            JavinizerStatus: previous?.JavinizerStatus ?? "排队中");
     }
 
     internal static int ValidatePort(int? value, int fallback, string label)
@@ -295,6 +317,7 @@ public sealed partial class FnosScraperDeployService
     {
         int amanePort = persisted.AmanePort is >= 1024 and <= 65535 ? persisted.AmanePort : DefaultAmanePort;
         int metaTubePort = persisted.MetaTubePort is >= 1024 and <= 65535 ? persisted.MetaTubePort : DefaultMetaTubePort;
+        int javinizerPort = persisted.JavinizerPort is >= 1024 and <= 65535 ? persisted.JavinizerPort : DefaultJavinizerPort;
         string hostIp = persisted.HostLanIp ?? "";
         bool hasToken = !string.IsNullOrWhiteSpace(amaneToken);
         return new FnosScraperDeployStatusDto(
@@ -324,7 +347,12 @@ public sealed partial class FnosScraperDeployService
             ConfiguredProxy: persisted.ConfiguredProxy ?? "",
             Message: persisted.Message ?? "",
             Error: persisted.Error ?? "",
-            UpdatedAt: persisted.UpdatedAt);
+            UpdatedAt: persisted.UpdatedAt,
+            JavinizerPort: javinizerPort,
+            JavinizerUrl: BuildServiceUrl(hostIp, javinizerPort),
+            JavinizerExists: persisted.JavinizerExists,
+            JavinizerRunning: persisted.JavinizerRunning,
+            JavinizerStatus: persisted.JavinizerStatus ?? "未创建");
     }
 
     private static FnosScraperDeployStatusDto UnsupportedStatus() =>
@@ -398,7 +426,8 @@ public sealed partial class FnosScraperDeployService
         int AmanePort,
         int MetaTubePort,
         string ProxyUrl,
-        long RequestedAt);
+        long RequestedAt,
+        int? JavinizerPort = null);
 
     private sealed record PersistedStatus(
         [property: JsonPropertyName("projectName")] string? ProjectName,
@@ -423,7 +452,11 @@ public sealed partial class FnosScraperDeployService
         [property: JsonPropertyName("configuredProxy")] string? ConfiguredProxy,
         [property: JsonPropertyName("message")] string? Message,
         [property: JsonPropertyName("error")] string? Error,
-        [property: JsonPropertyName("updatedAt")] long UpdatedAt);
+        [property: JsonPropertyName("updatedAt")] long UpdatedAt,
+        [property: JsonPropertyName("javinizerPort")] int JavinizerPort = DefaultJavinizerPort,
+        [property: JsonPropertyName("javinizerExists")] bool JavinizerExists = false,
+        [property: JsonPropertyName("javinizerRunning")] bool JavinizerRunning = false,
+        [property: JsonPropertyName("javinizerStatus")] string? JavinizerStatus = null);
 
     [GeneratedRegex("[\\s\"'`$|&;<>\\\\\\x00-\\x1f\\x7f]")]
     private static partial Regex ForbiddenProxyCharPattern();

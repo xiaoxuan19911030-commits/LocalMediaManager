@@ -19,9 +19,17 @@ public sealed class MetadataSyncAutomationHandler
     private const string TaskType = "MetadataSync";
 
     private readonly Func<CancellationToken, Task<BatchTaskMutationResult>> enqueue;
+    private readonly Func<CancellationToken, Task<IReadOnlyList<long>>>? enqueueBatchIds;
 
     public MetadataSyncAutomationHandler(MetadataSyncExecutor executor)
-        : this(token => executor.EnqueueLibraryAsync(null, onlyUnscraped: true).WaitAsync(token)) { }
+        : this(token => executor.EnqueueLibraryAsync(null, onlyUnscraped: true).WaitAsync(token))
+    {
+        enqueueBatchIds = async token =>
+        {
+            SyncBatchLaunchResult result = await executor.EnqueueLibraryWithIdsAsync(null, onlyUnscraped: true).WaitAsync(token);
+            return result.TaskIds;
+        };
+    }
 
     internal MetadataSyncAutomationHandler(Func<CancellationToken, Task<BatchTaskMutationResult>> enqueue)
     {
@@ -41,6 +49,21 @@ public sealed class MetadataSyncAutomationHandler
         // run record supports a nullable TaskId for exactly this batch case.
         _ = await enqueue(cancellationToken).ConfigureAwait(false);
         return null;
+    }
+
+    public async Task<IReadOnlyList<long>> ExecuteBatchAsync(
+        AutomationPlan plan,
+        AutomationSchedule schedule,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentNullException.ThrowIfNull(schedule);
+        ValidateBinding(plan, schedule);
+
+        if (enqueueBatchIds is not null)
+            return await enqueueBatchIds(cancellationToken).ConfigureAwait(false);
+        _ = await enqueue(cancellationToken).ConfigureAwait(false);
+        return [];
     }
 
     internal static void ValidateBinding(AutomationPlan plan, AutomationSchedule schedule)

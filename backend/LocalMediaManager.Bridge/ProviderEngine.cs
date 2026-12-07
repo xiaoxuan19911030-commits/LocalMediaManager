@@ -99,27 +99,31 @@ public static class ProviderCatalog
     private static readonly IReadOnlyDictionary<string, ProviderDescriptor> Descriptors =
         new Dictionary<string, ProviderDescriptor>(StringComparer.OrdinalIgnoreCase) {
             ["Amane"] = Describe("Amane", 1, 250,
-                ["Title", "OriginalTitle", "Actors", "Genres", "Studio", "Publisher", "Series", "ReleaseDate", "Description", "Plot", "Poster", "Fanart", "SearchByCode"], requiresAuthentication: true),
+                ["Title", "OriginalTitle", "Actors", "Genres", "Director", "Studio", "Publisher", "Series", "ReleaseDate", "Duration", "Description", "Plot", "Poster", "Fanart", "Preview", "Rating", "SourceURL", "SearchByCode"], requiresAuthentication: true),
             ["MetaTube"] = Describe("MetaTube", 2, 150,
                 ["Title", "OriginalTitle", "Actors", "Genres", "Director", "Studio", "Publisher", "Series", "ReleaseDate", "Duration", "Description", "Plot", "Poster", "Fanart", "Preview", "Rating", "NFO", "SourceURL", "SearchByCode", "SearchByTitle"]),
-            ["JavBus"] = Describe("JavBus", 3, 900,
-                ["Title", "Actors", "Genres", "Director", "Studio", "Publisher", "Series", "ReleaseDate", "Duration", "Poster", "Preview", "SourceURL", "SearchByCode", "Detail"]),
+            ["Javinizer"] = Describe("Javinizer", 3, 200,
+                ["Title", "OriginalTitle", "Actors", "Genres", "Director", "Studio", "Publisher", "Series", "ReleaseDate", "Duration", "Description", "Plot", "Poster", "Fanart", "Preview", "Rating", "SourceURL", "SearchByCode", "Detail"]),
+            ["JavBus"] = Describe("JavBus", 4, 900,
+                ["Title", "Actors", "Genres", "Director", "Studio", "Publisher", "Series", "ReleaseDate", "Duration", "Poster", "Fanart", "Preview", "SourceURL", "SearchByCode", "Detail"]),
         };
 
     public static IReadOnlyList<ProviderDescriptor> All => Descriptors.Values.OrderBy(value => value.Priority).ToArray();
 
     public static IReadOnlyDictionary<string, IReadOnlyList<string>> DefaultPriorities { get; } =
         new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase) {
-            ["Actors"] = ["Amane", "JavBus", "MetaTube"],
-            ["Genres"] = ["JavBus", "MetaTube"],
-            ["Poster"] = ["Amane", "MetaTube", "JavBus"],
-            ["Fanart"] = ["MetaTube"],
-            ["NFO"] = ["MetaTube"],
-            ["Description"] = ["MetaTube"],
-            ["Series"] = ["MetaTube", "JavBus"],
-            ["Director"] = ["JavBus", "MetaTube"],
-            ["Studio"] = ["JavBus", "MetaTube"],
-            ["ReleaseDate"] = ["JavBus", "MetaTube"],
+            ["Actors"] = ["Amane", "JavBus", "Javinizer", "MetaTube"],
+            ["Genres"] = ["Amane", "MetaTube", "Javinizer", "JavBus"],
+            ["Poster"] = ["Amane", "MetaTube", "Javinizer", "JavBus"],
+            ["Fanart"] = ["Amane", "MetaTube", "Javinizer", "JavBus"],
+            ["Preview"] = ["Amane", "MetaTube", "Javinizer", "JavBus"],
+            ["NFO"] = ["Amane", "MetaTube", "Javinizer"],
+            ["Description"] = ["Amane", "MetaTube", "Javinizer"],
+            ["Series"] = ["Amane", "MetaTube", "Javinizer", "JavBus"],
+            ["Director"] = ["Amane", "Javinizer", "JavBus", "MetaTube"],
+            ["Studio"] = ["Amane", "MetaTube", "Javinizer", "JavBus"],
+            ["ReleaseDate"] = ["Amane", "MetaTube", "Javinizer", "JavBus"],
+            ["Duration"] = ["Amane", "MetaTube", "Javinizer", "JavBus"],
         };
 
     public static ProviderDescriptor Get(string provider) => Descriptors.TryGetValue(provider, out ProviderDescriptor? descriptor)
@@ -215,6 +219,7 @@ public sealed class ProviderManager
     public bool IsEnabled(string provider, MetadataProviderContext context) => provider.ToUpperInvariant() switch {
         "AMANE" => context.Amane.Enabled,
         "METATUBE" => context.MetaTube.Enabled,
+        "JAVINIZER" => context.Javinizer.Enabled,
         "JAVBUS" => context.JavBus.Enabled,
         _ => false,
     };

@@ -97,7 +97,8 @@ public static class MetadataHealthDefinition
     public static string Title(string movieAlias) => $"trim(COALESCE({movieAlias}.Title,''))<>''";
     public static string ReleaseDate(string movieAlias) => $"trim(COALESCE({movieAlias}.ReleaseDate,''))<>''";
     public static string Description(string movieAlias) => $"trim(COALESCE({movieAlias}.Description,''))<>''";
-    public static string Duration(string movieAlias) => $"COALESCE({movieAlias}.DurationSeconds,0)>0";
+    public static string Duration(string movieAlias) =>
+        $"(COALESCE({movieAlias}.DurationSeconds,0)>0 OR EXISTS(SELECT 1 FROM MediaFiles hmf WHERE hmf.MovieId={movieAlias}.Id AND hmf.MediaType='Video' AND COALESCE(hmf.ExistsState,'')<>'Missing' AND COALESCE(hmf.DurationSeconds,0)>0))";
     public static string NfoDatabase(string movieAlias, bool hasNfoDocuments = false) => NfoPredicate(
         movieAlias, hasNfoDocuments, path => $"trim(COALESCE({path},''))<>''");
 

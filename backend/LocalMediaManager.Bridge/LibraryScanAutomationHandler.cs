@@ -42,25 +42,46 @@ public sealed class LibraryScanAutomationHandler
         return EnqueueEnabledLibrariesAsync(fullScan, token);
     }
 
+    public async Task<IReadOnlyList<long>> HandleBatchAsync(AutomationPlan plan, AutomationSchedule schedule, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentNullException.ThrowIfNull(schedule);
+        if (!plan.PlanKey.Equals(PlanKey, StringComparison.OrdinalIgnoreCase) ||
+            !schedule.TaskType.Equals("LibraryScan", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("自动扫描处理器收到的计划类型不正确。");
+
+        bool fullScan = schedule.ScheduleKey.Equals(FullScheduleKey, StringComparison.OrdinalIgnoreCase);
+        if (!fullScan && !schedule.ScheduleKey.Equals(IncrementalScheduleKey, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("自动扫描处理器收到未知的扫描子调度。");
+
+        return await EnqueueEnabledLibrariesBatchAsync(fullScan, token);
+    }
+
     public Func<AutomationPlan, AutomationSchedule, CancellationToken, Task<long?>> AsSchedulerHandler()
         => HandleAsync;
 
     private async Task<long?> EnqueueEnabledLibrariesAsync(bool fullScan, CancellationToken token)
     {
+        IReadOnlyList<long> taskIds = await EnqueueEnabledLibrariesBatchAsync(fullScan, token);
+        return taskIds.Count > 0 ? taskIds[^1] : null;
+    }
+
+    private async Task<IReadOnlyList<long>> EnqueueEnabledLibrariesBatchAsync(bool fullScan, CancellationToken token)
+    {
         IReadOnlyList<long> ids = await ReadEnabledLibraryIdsAsync(token);
         if (ids.Count == 0)
             throw new InvalidOperationException("没有启用的媒体库，自动扫描未创建任务。");
 
-        long? lastTaskId = null;
+        var taskIds = new List<long>(ids.Count);
         foreach (long id in ids)
         {
             token.ThrowIfCancellationRequested();
             // Metadata synchronization has its own automation plan. Keeping this
             // false also preserves the user's separation between scan and sync.
             ScanLaunchResult launch = await libraries.StartScanAsync(id, new(FullScan: fullScan, AutoSync: false));
-            lastTaskId = launch.TaskId;
+            taskIds.Add(launch.TaskId);
         }
-        return lastTaskId;
+        return taskIds;
     }
 
     private async Task<IReadOnlyList<long>> ReadEnabledLibraryIdsAsync(CancellationToken token)

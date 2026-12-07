@@ -8,10 +8,23 @@ public sealed class UnifiedAutomationScheduler : BackgroundService
     private readonly AutomationPlanStore store;
     private readonly string owner = $"bridge-{Environment.ProcessId}-{Guid.NewGuid():N}";
     private readonly ConcurrentDictionary<string, Func<AutomationPlan, AutomationSchedule, CancellationToken, Task<long?>>> handlers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, Func<AutomationPlan, AutomationSchedule, CancellationToken, Task<IReadOnlyList<long>>>> batchHandlers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<long, IReadOnlyList<long>> pendingBatchTaskIds = new();
     private readonly TimeSpan pollInterval;
 
     public UnifiedAutomationScheduler(AutomationPlanStore store, TimeSpan? pollInterval = null) { this.store = store; this.pollInterval = pollInterval ?? TimeSpan.FromSeconds(30); }
     public void RegisterHandler(string taskType, Func<AutomationPlan, AutomationSchedule, CancellationToken, Task<long?>> handler) => handlers[taskType.Trim()] = handler ?? throw new ArgumentNullException(nameof(handler));
+    public void RegisterBatchHandler(string taskType, Func<AutomationPlan, AutomationSchedule, CancellationToken, Task<IReadOnlyList<long>>> handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        string key = taskType.Trim();
+        batchHandlers[key] = handler;
+        handlers[key] = async (plan, schedule, token) =>
+        {
+            IReadOnlyList<long> ids = await handler(plan, schedule, token).ConfigureAwait(false);
+            return ids.Count > 0 ? ids[0] : null;
+        };
+    }
     public Task RunOnceAsync(CancellationToken token = default) => TickAsync(token);
 
     public async Task<string> RunScheduleNowAsync(long planId, long scheduleId, CancellationToken token = default)
@@ -48,7 +61,19 @@ public sealed class UnifiedAutomationScheduler : BackgroundService
             try
             {
                 long? taskId;
-                try { taskId = await handler(plan, schedule, CancellationToken.None); }
+                IReadOnlyList<long>? batchIds = null;
+                try
+                {
+                    if (batchHandlers.TryGetValue(schedule.TaskType, out var batchHandler))
+                    {
+                        batchIds = await batchHandler(plan, schedule, CancellationToken.None);
+                        taskId = batchIds.Count > 0 ? batchIds[0] : null;
+                    }
+                    else
+                    {
+                        taskId = await handler(plan, schedule, CancellationToken.None);
+                    }
+                }
                 finally { heartbeatStop.Cancel(); try { await heartbeat; } catch (OperationCanceledException) { } }
 
                 AutomationScheduleDefinition definition = ToDefinition(plan, schedule);
@@ -59,6 +84,7 @@ public sealed class UnifiedAutomationScheduler : BackgroundService
                         : AutomationSchedulerCore.GetNextOccurrence(definition, now, now))
                     : null;
                 await store.FinishRunAsync(runId, "Completed", taskId, token: CancellationToken.None);
+                if (batchIds is { Count: > 1 }) pendingBatchTaskIds[runId] = batchIds;
                 await store.MarkScheduleDueAsync(schedule.Id, occurrenceKey, next, "Completed", taskId, CancellationToken.None);
             }
             catch (Exception ex)
@@ -115,6 +141,23 @@ public sealed class UnifiedAutomationScheduler : BackgroundService
 
     private async Task TickAsync(CancellationToken token)
     {
+        try
+        {
+            await store.ReconcileCompletedTaskRunsAsync(token);
+            foreach (KeyValuePair<long, IReadOnlyList<long>> pending in pendingBatchTaskIds.ToArray())
+            {
+                DateTimeOffset? completedAt = await store.TryReadBatchCompletionAsync(pending.Value, token);
+                if (completedAt is { } finished)
+                {
+                    await store.UpdateRunFinishedAtAsync(pending.Key, finished, token);
+                    pendingBatchTaskIds.TryRemove(pending.Key, out _);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException)
+        {
+            Console.Error.WriteLine($"AUTOMATION_RECONCILE_FAILED: {ex.Message}");
+        }
         IReadOnlyList<AutomationPlan> plans;
         try { plans = await store.ReadPlansAsync(token); } catch (Exception ex) when (ex is SqliteException or IOException) { Console.Error.WriteLine($"AUTOMATION_SCHEDULER_READ_FAILED: {ex.Message}"); return; }
         foreach (AutomationPlan plan in plans.Where(p => p.IsEnabled))
@@ -161,10 +204,23 @@ public sealed class UnifiedAutomationScheduler : BackgroundService
                     using CancellationTokenSource heartbeatStop = CancellationTokenSource.CreateLinkedTokenSource(token);
                     Task heartbeat = LeaseHeartbeatAsync(schedule.Id, heartbeatStop.Token);
                     long? taskId;
-                    try { taskId = await handler(plan, schedule, token); }
+                    IReadOnlyList<long>? batchIds = null;
+                    try
+                    {
+                        if (batchHandlers.TryGetValue(schedule.TaskType, out var batchHandler))
+                        {
+                            batchIds = await batchHandler(plan, schedule, token);
+                            taskId = batchIds.Count > 0 ? batchIds[0] : null;
+                        }
+                        else
+                        {
+                            taskId = await handler(plan, schedule, token);
+                        }
+                    }
                     finally { heartbeatStop.Cancel(); try { await heartbeat; } catch (OperationCanceledException) { } }
                     DateTimeOffset? next = AutomationSchedulerCore.GetNextOccurrence(definition, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
                     await store.FinishRunAsync(runId, "Completed", taskId, token: token);
+                    if (batchIds is { Count: > 1 }) pendingBatchTaskIds[runId] = batchIds;
                     await store.MarkScheduleDueAsync(schedule.Id, decision.OccurrenceKey, next, "Completed", taskId, token);
                     if (hasFullIncrementalPair
                         && schedule.ScheduleKey.Equals(AutomationSchedulerCore.FullScanScheduleKey, StringComparison.OrdinalIgnoreCase)

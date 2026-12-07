@@ -1793,10 +1793,14 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
         var completeStage1 = new ProviderMetadata(
             "Amane", "ABP-001", "ABP-001", "Title", "Plot",
             "Director", "Studio", "Publisher", "Series", 7200, "2024-01-01",
-            null, ["Drama"], ["Actor A"], [posterImg]);
+            null, ["Drama"], ["Actor A"], [posterImg, fanartImg],
+            FieldSources: new Dictionary<string, string> { ["Director"] = "Amane", ["Series"] = "Amane" });
         Assert.True(MetadataSyncExecutor.Stage1SatisfiesDeepTargets(completeStage1, movie, null, overwrite: false));
 
-        var partialStage1 = completeStage1 with { Actors = [] };
+        var missingFanartStage1 = completeStage1 with { Images = [posterImg] };
+        Assert.False(MetadataSyncExecutor.Stage1SatisfiesDeepTargets(missingFanartStage1, movie, null, overwrite: false));
+
+        var partialStage1 = missingFanartStage1 with { Actors = [] };
         Assert.False(MetadataSyncExecutor.Stage1SatisfiesDeepTargets(partialStage1, movie, null, overwrite: false));
         Assert.True(MetadataSyncExecutor.Stage1SatisfiesDeepTargets(partialStage1, movie, new HashSet<string>(["Poster"], StringComparer.OrdinalIgnoreCase), overwrite: false));
         Assert.False(MetadataSyncExecutor.Stage1SatisfiesDeepTargets(partialStage1, movie, new HashSet<string>(["Fanart"], StringComparer.OrdinalIgnoreCase), overwrite: false));

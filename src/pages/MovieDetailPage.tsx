@@ -1734,7 +1734,7 @@ export default function MovieDetailPage() {
     },
     (task) => setSyncTask(task),
   )
-  const syncMetadata = (source?: 'Amane' | 'MetaTube' | 'JavBus') => {
+  const syncMetadata = (source?: 'Amane' | 'MetaTube' | 'Javinizer' | 'JavBus') => {
     setSyncMenuAnchor(null)
     if (!movie) return
     const targetId = movie.id
@@ -3377,6 +3377,7 @@ export default function MovieDetailPage() {
         <MenuItem onClick={() => syncMetadata()}>自动多源同步（补缺）</MenuItem>
         <MenuItem onClick={() => syncMetadata('Amane')}>仅使用 Amane 同步</MenuItem>
         <MenuItem onClick={() => syncMetadata('MetaTube')}>仅使用 MetaTube 同步</MenuItem>
+        <MenuItem onClick={() => syncMetadata('Javinizer')}>仅使用 Javinizer 同步</MenuItem>
         <MenuItem onClick={() => syncMetadata('JavBus')}>仅使用 JavBus 同步</MenuItem>
         <MenuItem onClick={() => { setSyncMenuAnchor(null); setCandidateDialogOpen(true) }}>选择候选匹配…</MenuItem>
         <Divider/>

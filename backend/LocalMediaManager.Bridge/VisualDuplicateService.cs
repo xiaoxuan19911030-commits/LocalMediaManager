@@ -170,8 +170,10 @@ public sealed class VisualDuplicateService(
     private static readonly SemaphoreSlim FrameExtractGate = new(3, 3);
 
     private readonly object stateLock = new();
+    private readonly ConcurrentDictionary<long, CancellationTokenSource> activeVerifyCts = new();
     private CancellationTokenSource? activeCts;
     private Task? activeTask;
+    private bool scanStarting;
     private VisualDuplicateStatusDto latestStatus = new(
         "Idle", "uncoded", null, 10, 0, 0, 0, 0, 0, true, null, null, [],
         Mode: "cross", Concurrency: DefaultConcurrency(), Phase: "idle", ItemsPerSecond: 0, EstimatedRemainingSeconds: null, TaskId: null);
@@ -465,58 +467,87 @@ public sealed class VisualDuplicateService(
         int maxDistance = Math.Clamp(command?.MaxDistance ?? 10, 2, 24);
         string mode = NormalizeMode(command?.Mode);
         int concurrency = Math.Clamp(command?.Concurrency ?? DefaultConcurrency(), 1, 8);
-        string? ffmpegPath = await ResolveFfmpegPathAsync(token);
 
-        long? createdTaskId = null;
-        if (ffmpegPath is not null)
-        {
-            createdTaskId = await TryCreateVisualTaskAsync(
-                "VisualDuplicateScan",
-                scope == "all" ? "全局视觉查重" : "无番号视觉查重",
-                CancellationToken.None);
-        }
-
-        CancellationTokenSource? previousCts;
         lock (stateLock)
         {
-            if (activeTask is not null && !activeTask.IsCompleted)
+            if (scanStarting || (activeTask is not null && !activeTask.IsCompleted))
                 return latestStatus;
-
-            previousCts = activeCts;
-            activeCts = new CancellationTokenSource();
-            latestStatus = new(
-                ffmpegPath is null ? "Failed" : "Running",
-                scope,
-                libraryId,
-                maxDistance,
-                0, 0, 0, 0, 0,
-                ffmpegPath is not null,
-                DateTimeOffset.UtcNow.ToString("O"),
-                ffmpegPath is null ? "未检测到 FFmpeg，无法抽取关键帧进行视觉去重。" : null,
-                [],
-                Mode: mode,
-                Concurrency: concurrency,
-                Phase: ffmpegPath is null ? "idle" : "extracting",
-                ItemsPerSecond: 0,
-                EstimatedRemainingSeconds: null,
-                TaskId: createdTaskId);
-
-            if (ffmpegPath is null)
-            {
-                activeCts.Dispose();
-                activeCts = null;
-                return latestStatus;
-            }
-
-            CancellationToken scanToken = activeCts.Token;
-            activeTask = Task.Run(() => RunScanAsync(scope, libraryId, maxDistance, mode, concurrency, ffmpegPath, createdTaskId, scanToken), CancellationToken.None);
+            scanStarting = true;
         }
 
-        previousCts?.Dispose();
-        return GetStatus();
+        long? createdTaskId = null;
+        bool taskLaunched = false;
+        try
+        {
+            string? ffmpegPath = await ResolveFfmpegPathAsync(token);
+            if (ffmpegPath is not null)
+            {
+                createdTaskId = await TryCreateVisualTaskAsync(
+                    "VisualDuplicateScan",
+                    scope == "all" ? "全局视觉查重" : "无番号视觉查重",
+                    CancellationToken.None);
+            }
+
+            CancellationTokenSource? previousCts;
+            lock (stateLock)
+            {
+                if (activeTask is not null && !activeTask.IsCompleted)
+                    return latestStatus;
+
+                previousCts = activeCts;
+                activeCts = new CancellationTokenSource();
+                latestStatus = new(
+                    ffmpegPath is null ? "Failed" : "Running",
+                    scope,
+                    libraryId,
+                    maxDistance,
+                    0, 0, 0, 0, 0,
+                    ffmpegPath is not null,
+                    DateTimeOffset.UtcNow.ToString("O"),
+                    ffmpegPath is null ? "未检测到 FFmpeg，无法抽取关键帧进行视觉去重。" : null,
+                    [],
+                    Mode: mode,
+                    Concurrency: concurrency,
+                    Phase: ffmpegPath is null ? "idle" : "extracting",
+                    ItemsPerSecond: 0,
+                    EstimatedRemainingSeconds: null,
+                    TaskId: createdTaskId);
+
+                if (ffmpegPath is null)
+                {
+                    activeCts.Dispose();
+                    activeCts = null;
+                    return latestStatus;
+                }
+
+                CancellationToken scanToken = activeCts.Token;
+                activeTask = Task.Run(() => RunScanAsync(scope, libraryId, maxDistance, mode, concurrency, ffmpegPath, createdTaskId, scanToken), CancellationToken.None);
+                taskLaunched = true;
+            }
+
+            previousCts?.Dispose();
+            return GetStatus();
+        }
+        finally
+        {
+            lock (stateLock)
+                scanStarting = false;
+            if (!taskLaunched && createdTaskId is > 0)
+                await TryFinalizeVisualTaskAsync(createdTaskId, "Cancelled", "Cancelled", 0, 0, "扫描启动未完成，已取消。", "扫描启动未完成，已取消。");
+        }
     }
 
-    public VisualDuplicateStatusDto Cancel()
+    public bool IsExecuting(long taskId)
+    {
+        if (taskId <= 0) return false;
+        if (activeVerifyCts.ContainsKey(taskId)) return true;
+        lock (stateLock)
+            return activeTask is not null && !activeTask.IsCompleted && latestStatus.TaskId == taskId;
+    }
+
+    public VisualDuplicateStatusDto Cancel() => CancelAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+    public async Task<VisualDuplicateStatusDto> CancelAsync(CancellationToken token = default)
     {
         long? taskIdToCancel = null;
         lock (stateLock)
@@ -525,14 +556,65 @@ public sealed class VisualDuplicateService(
             {
                 try { activeCts.Cancel(); } catch { }
                 taskIdToCancel = latestStatus.TaskId;
-                latestStatus = latestStatus with { State = "Cancelled", Error = "用户已取消视觉查重扫描。" };
+                latestStatus = latestStatus with { State = "Cancelled", Phase = "idle", EstimatedRemainingSeconds = null, Error = "用户已取消视觉查重扫描。" };
             }
-            if (taskIdToCancel is > 0)
+        }
+        await TryAppendVisualTaskLogAsync(taskIdToCancel, "Warning", "用户请求取消视觉查重扫描。");
+        if (taskIdToCancel is > 0)
+            _ = await TryFinalizeVisualTaskAsync(taskIdToCancel.Value, "Cancelled", "Cancelled", 0, 0, "用户已取消视觉查重扫描。", "用户已取消视觉查重扫描。");
+        return GetStatus();
+    }
+
+    public async Task<TaskMutationResult> CancelTaskAsync(long taskId, CancellationToken token = default)
+    {
+        bool matchedActiveScan = false;
+        lock (stateLock)
+        {
+            if (activeCts is not null && activeTask is not null && !activeTask.IsCompleted && latestStatus.TaskId == taskId)
             {
-                long tid = taskIdToCancel.Value;
-                _ = Task.Run(() => TryFinalizeVisualTaskAsync(tid, "Cancelled", "Cancelled", 0, 0, "用户已取消视觉查重扫描。", "用户已取消视觉查重扫描。"));
+                matchedActiveScan = true;
+                try { activeCts.Cancel(); } catch { }
+                latestStatus = latestStatus with { State = "Cancelled", Phase = "idle", EstimatedRemainingSeconds = null, Error = "用户已取消视觉查重扫描。" };
             }
-            return latestStatus;
+        }
+        bool matchedActiveVerify = false;
+        if (activeVerifyCts.TryGetValue(taskId, out CancellationTokenSource? verifyCts))
+        {
+            matchedActiveVerify = true;
+            try { verifyCts.Cancel(); } catch { }
+        }
+        bool updated = await TryFinalizeVisualTaskAsync(taskId, "Cancelled", "Cancelled", 0, 0, "用户已取消视觉任务。", "用户已取消视觉任务。");
+        if (updated || matchedActiveScan || matchedActiveVerify)
+            await TryAppendVisualTaskLogAsync(taskId, "Warning", matchedActiveScan ? "用户已取消视觉查重扫描。" : "用户已终止该视觉任务。");
+        return new(taskId, "Cancelled", "已停止视觉查重任务。");
+    }
+
+    public async Task RecoverInterruptedTasksAsync(CancellationToken token = default)
+    {
+        if (!File.Exists(databasePath)) return;
+        try
+        {
+            await SqliteBusyRetry.ExecuteAsync(async ct =>
+            {
+                await using SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, ct);
+                if (!await TableExistsAsync(connection, "Tasks", ct)) return;
+                bool hasStage = await ColumnExistsAsync(connection, "Tasks", "Stage", ct);
+                bool hasSummary = await ColumnExistsAsync(connection, "Tasks", "ResultSummary", ct);
+                bool hasUpdated = await ColumnExistsAsync(connection, "Tasks", "UpdatedAt", ct);
+                var sets = new List<string> { "Status='Cancelled'", "ErrorMessage=$msg", "CompletedAt=$at" };
+                if (hasStage) sets.Add("Stage='Cancelled'");
+                if (hasSummary) sets.Add("ResultSummary=$msg");
+                if (hasUpdated) sets.Add("UpdatedAt=$at");
+                await using SqliteCommand cmd = connection.CreateCommand();
+                cmd.CommandText = $"UPDATE Tasks SET {string.Join(", ", sets)} WHERE TaskType IN ('VisualDuplicateScan','VisualDuplicateVerify') AND Status IN ('Running','Pending','Preparing')";
+                cmd.Parameters.AddWithValue("$msg", "服务重启时自动中止未完成的视觉查重任务。");
+                cmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+                await cmd.ExecuteNonQueryAsync(ct);
+            }, token, maxAttempts: 4);
+        }
+        catch
+        {
+            // Non-fatal: startup recovery must not abort host boot.
         }
     }
 
@@ -1435,15 +1517,20 @@ public sealed class VisualDuplicateService(
         object cacheLock = new();
         var sw = Stopwatch.StartNew();
         long lastTaskProgressAt = 0;
+        long lastTaskLogAt = Environment.TickCount64;
+        int lastTaskLogDone = 0;
 
         try
         {
+            string scopeLabel = scope == "all" ? "全局" : "无番号";
+            await TryAppendVisualTaskLogAsync(taskId, "Info", $"开始视觉查重扫描：范围={scopeLabel}，模式={mode}，并发={concurrency}，正在查询候选视频...");
             List<DbMovieRow> rows = await QueryCandidatesAsync(scope, libraryId, token);
             cacheDir = await mediaStorage.ResolveVisualFingerprintCacheDirectoryAsync(token);
             binIndexPath = Path.Combine(cacheDir, "fingerprints-v2.bin");
             cache = LoadDenseIndex(binIndexPath);
             byte requestedTier = TierForMode(mode);
 
+            await TryAppendVisualTaskLogAsync(taskId, "Info", $"已查询到 {rows.Count} 个候选视频，已加载 {cache.Count} 条历史指纹缓存，正在校验本地文件状态...");
             UpdateStatus(s => s with { TotalCandidates = rows.Count, Phase = "extracting" });
             await TryUpdateVisualTaskProgressAsync(taskId, "extracting", rows.Count, 0, null);
 
@@ -1467,7 +1554,7 @@ public sealed class VisualDuplicateService(
                     && cached.FileSize == fi.Length
                     && cached.LastWriteTicks == fi.LastWriteTimeUtc.Ticks
                     && cached.Tier >= requestedTier
-                    && cached.Samples.Count > 0)
+                    && cached.Samples.Count(s => s.Hash != 0UL) >= 2)
                 {
                     cacheHits++;
                     processed++;
@@ -1524,11 +1611,16 @@ public sealed class VisualDuplicateService(
                     }
                     DenseVideoFingerprint? extracted = await ExtractDenseFingerprintAsync(
                         ffmpegPath, ffprobePath, row, fi, mode, requestedTier, ct);
+                    if (extracted is not null && row.DurationSeconds <= 0.5d && extracted.DurationSeconds > 0.5d)
+                        await TryPersistProbedDurationAsync(row.MovieId, row.MediaFileId, extracted.DurationSeconds);
 
                     Dictionary<long, DenseVideoFingerprint>? checkpointSnapshot = null;
+                    int checkpointCount = 0;
                     bool shouldWriteTaskProgress = false;
+                    bool shouldWriteStepLog = false;
                     int taskDone = 0;
                     string? progressSummary = null;
+                    string? stepLogMessage = null;
                     lock (cacheLock)
                     {
                         processed++;
@@ -1549,10 +1641,16 @@ public sealed class VisualDuplicateService(
                         if (newlyExtractedSinceSave >= CheckpointSaveInterval)
                         {
                             checkpointSnapshot = new Dictionary<long, DenseVideoFingerprint>(cache);
+                            checkpointCount = checkpointSnapshot.Count;
                             newlyExtractedSinceSave = 0;
                         }
 
                         long nowTick = Environment.TickCount64;
+                        double elapsedSec = Math.Max(0.25d, extractSw.Elapsed.TotalSeconds);
+                        double rate = Math.Round(extractedInRun / elapsedSec, 2);
+                        int remaining = Math.Max(0, extractionTargets.Count - extractedInRun);
+                        int? eta = rate > 0.01d ? (int)Math.Ceiling(remaining / rate) : null;
+
                         if (nowTick - lastTaskProgressAt >= 2000)
                         {
                             lastTaskProgressAt = nowTick;
@@ -1561,10 +1659,15 @@ public sealed class VisualDuplicateService(
                             progressSummary = $"提取指纹中：已完成 {processed}/{rows.Count}（缓存命中 {cacheHits}，新提取 {newlyExtracted}，失败 {failed}）";
                         }
 
-                        double elapsedSec = Math.Max(0.25d, extractSw.Elapsed.TotalSeconds);
-                        double rate = Math.Round(extractedInRun / elapsedSec, 2);
-                        int remaining = Math.Max(0, extractionTargets.Count - extractedInRun);
-                        int? eta = rate > 0.01d ? (int)Math.Ceiling(remaining / rate) : null;
+                        if ((processed - lastTaskLogDone >= 25) || (nowTick - lastTaskLogAt >= 15000 && processed > lastTaskLogDone))
+                        {
+                            lastTaskLogAt = nowTick;
+                            lastTaskLogDone = processed;
+                            shouldWriteStepLog = true;
+                            string itemTag = !string.IsNullOrWhiteSpace(row.Code) ? row.Code : row.FileName;
+                            stepLogMessage = $"正在提取视频指纹：{processed}/{rows.Count}（当前：{itemTag}，缓存命中 {cacheHits}，新提取 {newlyExtracted}，速率 {rate:F1} 个/秒）";
+                        }
+
                         UpdateStatus(s => s with
                         {
                             Processed = processed,
@@ -1576,9 +1679,14 @@ public sealed class VisualDuplicateService(
                     }
 
                     if (checkpointSnapshot is not null && !string.IsNullOrEmpty(binIndexPath))
+                    {
                         SaveDenseIndex(cacheDir, binIndexPath, checkpointSnapshot);
+                        await TryAppendVisualTaskLogAsync(taskId, "Info", $"已保存指纹缓存检查点（累计 {checkpointCount} 条）。");
+                    }
                     if (shouldWriteTaskProgress)
                         await TryUpdateVisualTaskProgressAsync(taskId, "extracting", rows.Count, taskDone, progressSummary);
+                    if (shouldWriteStepLog && !string.IsNullOrEmpty(stepLogMessage))
+                        await TryAppendVisualTaskLogAsync(taskId, "Info", stepLogMessage);
                 });
 
             string clusteringSummary = $"指纹阶段完成（缓存命中 {cacheHits}，新提取 {newlyExtracted}，失败 {failed}{(missingDuringExtract > 0 ? $"，缺失跳过 {missingDuringExtract}" : "")}），正在聚类比对 {candidates.Count} 组指纹…";
@@ -1657,16 +1765,35 @@ public sealed class VisualDuplicateService(
         if (ffmpegPath is null)
             return new(false, 0, 0, 0, []);
 
-        long? verifyTaskId = await TryCreateVisualTaskAsync("VisualDuplicateVerify", $"多文件视觉复核（{movieIds.Length} 部）", token);
+        var movieLabels = await QueryMovieLabelsAsync(movieIds, token);
+        string firstLabel = movieLabels.TryGetValue(movieIds[0], out string? lbl) && !string.IsNullOrWhiteSpace(lbl)
+            ? lbl
+            : $"影片 #{movieIds[0]}";
+        string displayLabel = movieIds.Length == 1 ? firstLabel : $"{firstLabel} 等 {movieIds.Length} 部";
+        long? singleMovieId = movieIds.Length == 1 ? movieIds[0] : null;
+        string payloadJson = JsonSerializer.Serialize(new { MovieIds = movieIds, Label = displayLabel });
+        long? verifyTaskId = await TryCreateVisualTaskCoreAsync(
+            "VisualDuplicateVerify",
+            $"多文件视觉复核：{displayLabel}",
+            token,
+            singleMovieId,
+            payloadJson);
+
+        using var linkedVerifyCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        if (verifyTaskId is > 0)
+            activeVerifyCts[verifyTaskId.Value] = linkedVerifyCts;
+        CancellationToken verifyToken = linkedVerifyCts.Token;
+
         string? ffprobePath = ResolveSiblingFfprobePath(ffmpegPath);
-        string cacheDir = await mediaStorage.ResolveVisualFingerprintCacheDirectoryAsync(token);
+        string cacheDir = await mediaStorage.ResolveVisualFingerprintCacheDirectoryAsync(verifyToken);
         string binIndexPath = Path.Combine(cacheDir, "fingerprints-v2.bin");
         Dictionary<long, DenseVideoFingerprint> cache = LoadDenseIndex(binIndexPath);
         object cacheLock = new();
 
         try
         {
-            var filesByMovie = await QueryMultiFilesForVerificationAsync(movieIds, token);
+            await TryAppendVisualTaskLogAsync(verifyTaskId, "Info", $"开始多文件视觉复核：{displayLabel}（共 {movieIds.Length} 部）。");
+            var filesByMovie = await QueryMultiFilesForVerificationAsync(movieIds, verifyToken);
             int newlyExtracted = 0;
             int cachedHits = 0;
             var toExtract = new List<DbMovieRow>();
@@ -1680,10 +1807,12 @@ public sealed class VisualDuplicateService(
                     && cached.FileSize == fi.Length
                     && cached.LastWriteTicks == fi.LastWriteTimeUtc.Ticks
                     && cached.Tier >= 2
-                    && cached.Samples.Count > 0)
+                    && cached.Samples.Count(s => s.Hash != 0UL) >= 2)
                 {
                     cachedHits++;
                     fpByFileId[row.MediaFileId] = cached;
+                    if (row.DurationSeconds <= 0.5d && cached.DurationSeconds > 0.5d)
+                        await TryPersistProbedDurationAsync(row.MovieId, row.MediaFileId, cached.DurationSeconds);
                 }
                 else
                 {
@@ -1697,7 +1826,7 @@ public sealed class VisualDuplicateService(
                 int conc = DefaultConcurrency();
                 await Parallel.ForEachAsync(
                     toExtract,
-                    new ParallelOptions { MaxDegreeOfParallelism = conc, CancellationToken = token },
+                    new ParallelOptions { MaxDegreeOfParallelism = conc, CancellationToken = verifyToken },
                     async (row, ct) =>
                     {
                         await SqlitePriority.WaitForCpuBackgroundTurnAsync(ct);
@@ -1705,6 +1834,8 @@ public sealed class VisualDuplicateService(
                         if (!fi.Exists) return;
                         DenseVideoFingerprint? fp = await ExtractDenseFingerprintAsync(ffmpegPath, ffprobePath, row, fi, "cross", 2, ct);
                         if (fp is null) return;
+                        if (row.DurationSeconds <= 0.5d && fp.DurationSeconds > 0.5d)
+                            await TryPersistProbedDurationAsync(row.MovieId, row.MediaFileId, fp.DurationSeconds);
                         fpByFileId[row.MediaFileId] = fp;
                         lock (cacheLock)
                         {
@@ -1823,6 +1954,8 @@ public sealed class VisualDuplicateService(
             }
 
             movieDtos.Add(new(movieId, verdict, label, summary, maxSim, matchedFrames, estOffset, pairs));
+            string itemLabel = movieLabels.TryGetValue(movieId, out string? ml) && !string.IsNullOrWhiteSpace(ml) ? ml : $"#{movieId}";
+            await TryAppendVisualTaskLogAsync(verifyTaskId, "Info", $"{itemLabel}：{label}（{summary}）");
         }
 
         string verifySummary = $"视觉复核完成：共 {movieDtos.Count} 部（命中缓存 {cachedHits}，新提取 {newlyExtracted}）。";
@@ -1842,34 +1975,123 @@ public sealed class VisualDuplicateService(
             await TryFinalizeVisualTaskAsync(verifyTaskId, "Failed", "Failed", movieIds.Length, 0, error.Message, error.Message);
             throw;
         }
+        finally
+        {
+            if (verifyTaskId is > 0)
+                activeVerifyCts.TryRemove(verifyTaskId.Value, out _);
+        }
     }
 
-    private async Task<long?> TryCreateVisualTaskAsync(string taskType, string summary, CancellationToken token)
+    private Task<long?> TryCreateVisualTaskAsync(string taskType, string summary, CancellationToken token) =>
+        TryCreateVisualTaskCoreAsync(taskType, summary, token, null, null);
+
+    private async Task<long?> TryCreateVisualTaskCoreAsync(
+        string taskType,
+        string summary,
+        CancellationToken token,
+        long? currentMovieId,
+        string? payloadJson)
     {
         if (!File.Exists(databasePath)) return null;
         try
         {
-            await using SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, token);
-            if (!await TableExistsAsync(connection, "Tasks", token)) return null;
-            bool hasStage = await ColumnExistsAsync(connection, "Tasks", "Stage", token);
-            bool hasSummary = await ColumnExistsAsync(connection, "Tasks", "ResultSummary", token);
-            bool hasUpdated = await ColumnExistsAsync(connection, "Tasks", "UpdatedAt", token);
-            string now = DateTimeOffset.UtcNow.ToString("O");
-            var cols = new List<string> { "TaskType", "Status", "Progress", "TotalItems", "CompletedItems", "CreatedAt", "StartedAt" };
-            var vals = new List<string> { "$type", "'Running'", "0", "0", "0", "$at", "$at" };
-            if (hasStage) { cols.Add("Stage"); vals.Add("'Running'"); }
-            if (hasSummary) { cols.Add("ResultSummary"); vals.Add("$summary"); }
-            if (hasUpdated) { cols.Add("UpdatedAt"); vals.Add("$at"); }
-            await using SqliteCommand cmd = connection.CreateCommand();
-            cmd.CommandText = $"INSERT INTO Tasks({string.Join(",", cols)}) VALUES({string.Join(",", vals)}); SELECT last_insert_rowid();";
-            cmd.Parameters.AddWithValue("$type", taskType);
-            cmd.Parameters.AddWithValue("$at", now);
-            if (hasSummary) cmd.Parameters.AddWithValue("$summary", summary);
-            return Convert.ToInt64(await cmd.ExecuteScalarAsync(token));
+            return await SqliteBusyRetry.ExecuteAsync(async ct =>
+            {
+                await using SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, ct);
+                if (!await TableExistsAsync(connection, "Tasks", ct)) return (long?)null;
+                bool hasStage = await ColumnExistsAsync(connection, "Tasks", "Stage", ct);
+                bool hasSummary = await ColumnExistsAsync(connection, "Tasks", "ResultSummary", ct);
+                bool hasUpdated = await ColumnExistsAsync(connection, "Tasks", "UpdatedAt", ct);
+                bool hasMovieId = currentMovieId is > 0 && await ColumnExistsAsync(connection, "Tasks", "CurrentMovieId", ct);
+                bool hasPayload = !string.IsNullOrWhiteSpace(payloadJson) && await ColumnExistsAsync(connection, "Tasks", "PayloadJson", ct);
+                string now = DateTimeOffset.UtcNow.ToString("O");
+                var cols = new List<string> { "TaskType", "Status", "Progress", "TotalItems", "CompletedItems", "CreatedAt", "StartedAt" };
+                var vals = new List<string> { "$type", "'Running'", "0", "0", "0", "$at", "$at" };
+                if (hasStage) { cols.Add("Stage"); vals.Add("'Running'"); }
+                if (hasSummary) { cols.Add("ResultSummary"); vals.Add("$summary"); }
+                if (hasUpdated) { cols.Add("UpdatedAt"); vals.Add("$at"); }
+                if (hasMovieId) { cols.Add("CurrentMovieId"); vals.Add("$movieId"); }
+                if (hasPayload) { cols.Add("PayloadJson"); vals.Add("$payload"); }
+                await using SqliteCommand cmd = connection.CreateCommand();
+                cmd.CommandText = $"INSERT INTO Tasks({string.Join(",", cols)}) VALUES({string.Join(",", vals)}); SELECT last_insert_rowid();";
+                cmd.Parameters.AddWithValue("$type", taskType);
+                cmd.Parameters.AddWithValue("$at", now);
+                if (hasSummary) cmd.Parameters.AddWithValue("$summary", summary);
+                if (hasMovieId) cmd.Parameters.AddWithValue("$movieId", currentMovieId!.Value);
+                if (hasPayload) cmd.Parameters.AddWithValue("$payload", payloadJson!);
+                return (long?)Convert.ToInt64(await cmd.ExecuteScalarAsync(ct));
+            }, token, maxAttempts: 4);
         }
         catch
         {
             return null;
+        }
+    }
+
+    private async Task<Dictionary<long, string>> QueryMovieLabelsAsync(long[] movieIds, CancellationToken token)
+    {
+        var map = new Dictionary<long, string>(movieIds.Length);
+        if (!File.Exists(databasePath) || movieIds.Length == 0) return map;
+        try
+        {
+            await using SqliteConnection connection = await SqlitePriority.OpenReadOnlyAsync(databasePath, token);
+            if (!await TableExistsAsync(connection, "Movies", token)) return map;
+            await using SqliteCommand cmd = connection.CreateCommand();
+            cmd.CommandText = """
+                SELECT m.Id, COALESCE(NULLIF(trim(m.Code),''), NULLIF(trim(m.Title),''), NULLIF(trim(mf.FileName),''), '')
+                  FROM Movies m
+                  LEFT JOIN MediaFiles mf ON mf.MovieId=m.Id AND mf.IsPrimary=1 AND mf.MediaType='Video'
+                 WHERE m.Id IN (SELECT value FROM json_each($ids))
+                """;
+            cmd.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(movieIds));
+            await using SqliteDataReader r = await cmd.ExecuteReaderAsync(token);
+            while (await r.ReadAsync(token))
+            {
+                string label = r.IsDBNull(1) ? "" : r.GetString(1).Trim();
+                if (!string.IsNullOrWhiteSpace(label))
+                    map[r.GetInt64(0)] = label;
+            }
+        }
+        catch
+        {
+            // Non-fatal: label query falls back to movie id.
+        }
+        return map;
+    }
+
+    private async Task TryPersistProbedDurationAsync(long movieId, long mediaFileId, double durationSeconds)
+    {
+        if (durationSeconds <= 0.5d || !File.Exists(databasePath)) return;
+        long roundedSeconds = Math.Max(1L, (long)Math.Round(durationSeconds));
+        try
+        {
+            await SqliteBusyRetry.ExecuteAsync(async ct =>
+            {
+                await using SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, ct);
+                string at = DateTimeOffset.UtcNow.ToString("O");
+                await using (SqliteCommand mfCmd = connection.CreateCommand())
+                {
+                    mfCmd.CommandText = "UPDATE MediaFiles SET DurationSeconds=$dur, UpdatedAt=$at WHERE Id=$fid AND COALESCE(DurationSeconds,0)<=0";
+                    mfCmd.Parameters.AddWithValue("$dur", roundedSeconds);
+                    mfCmd.Parameters.AddWithValue("$at", at);
+                    mfCmd.Parameters.AddWithValue("$fid", mediaFileId);
+                    await mfCmd.ExecuteNonQueryAsync(ct);
+                }
+                HashSet<string> locks = await MovieManualEditLocks.ReadLockedFieldsAsync(connection, null, movieId, ct);
+                if (!MovieManualEditLocks.IsLocked(locks, "DurationSeconds"))
+                {
+                    await using SqliteCommand mCmd = connection.CreateCommand();
+                    mCmd.CommandText = "UPDATE Movies SET DurationSeconds=$dur, UpdatedAt=$at WHERE Id=$mid AND COALESCE(DurationSeconds,0)<=0";
+                    mCmd.Parameters.AddWithValue("$dur", roundedSeconds);
+                    mCmd.Parameters.AddWithValue("$at", at);
+                    mCmd.Parameters.AddWithValue("$mid", movieId);
+                    await mCmd.ExecuteNonQueryAsync(ct);
+                }
+            }, CancellationToken.None, maxAttempts: 3);
+        }
+        catch
+        {
+            // Non-fatal: probed duration backfill must not fail extraction.
         }
     }
 
@@ -1878,26 +2100,29 @@ public sealed class VisualDuplicateService(
         if (taskId is not > 0 || !File.Exists(databasePath)) return;
         try
         {
-            await using SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, CancellationToken.None);
-            if (!await TableExistsAsync(connection, "Tasks", CancellationToken.None)) return;
-            bool hasStage = await ColumnExistsAsync(connection, "Tasks", "Stage", CancellationToken.None);
-            bool hasSummary = await ColumnExistsAsync(connection, "Tasks", "ResultSummary", CancellationToken.None);
-            bool hasUpdated = await ColumnExistsAsync(connection, "Tasks", "UpdatedAt", CancellationToken.None);
-            double progress = total > 0 ? Math.Round(Math.Clamp(done * 100d / total, 0d, 99d), 1) : 0d;
-            var sets = new List<string> { "Progress=$progress", "TotalItems=$total", "CompletedItems=$done" };
-            if (hasStage) sets.Add("Stage=$stage");
-            if (hasSummary && summary is not null) sets.Add("ResultSummary=$summary");
-            if (hasUpdated) sets.Add("UpdatedAt=$at");
-            await using SqliteCommand cmd = connection.CreateCommand();
-            cmd.CommandText = $"UPDATE Tasks SET {string.Join(", ", sets)} WHERE Id=$id AND Status='Running'";
-            cmd.Parameters.AddWithValue("$progress", progress);
-            cmd.Parameters.AddWithValue("$total", total);
-            cmd.Parameters.AddWithValue("$done", done);
-            cmd.Parameters.AddWithValue("$id", taskId.Value);
-            if (hasStage) cmd.Parameters.AddWithValue("$stage", stage);
-            if (hasSummary && summary is not null) cmd.Parameters.AddWithValue("$summary", summary);
-            if (hasUpdated) cmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
-            await cmd.ExecuteNonQueryAsync(CancellationToken.None);
+            await SqliteBusyRetry.ExecuteAsync(async ct =>
+            {
+                await using SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, ct);
+                if (!await TableExistsAsync(connection, "Tasks", ct)) return;
+                bool hasStage = await ColumnExistsAsync(connection, "Tasks", "Stage", ct);
+                bool hasSummary = await ColumnExistsAsync(connection, "Tasks", "ResultSummary", ct);
+                bool hasUpdated = await ColumnExistsAsync(connection, "Tasks", "UpdatedAt", ct);
+                double progress = total > 0 ? Math.Round(Math.Clamp(done * 100d / total, 0d, 99d), 1) : 0d;
+                var sets = new List<string> { "Progress=$progress", "TotalItems=$total", "CompletedItems=$done" };
+                if (hasStage) sets.Add("Stage=$stage");
+                if (hasSummary && summary is not null) sets.Add("ResultSummary=$summary");
+                if (hasUpdated) sets.Add("UpdatedAt=$at");
+                await using SqliteCommand cmd = connection.CreateCommand();
+                cmd.CommandText = $"UPDATE Tasks SET {string.Join(", ", sets)} WHERE Id=$id AND Status NOT IN ('Completed','Failed','Cancelled','NoResult','Blocked')";
+                cmd.Parameters.AddWithValue("$progress", progress);
+                cmd.Parameters.AddWithValue("$total", total);
+                cmd.Parameters.AddWithValue("$done", done);
+                cmd.Parameters.AddWithValue("$id", taskId.Value);
+                if (hasStage) cmd.Parameters.AddWithValue("$stage", stage);
+                if (hasSummary && summary is not null) cmd.Parameters.AddWithValue("$summary", summary);
+                if (hasUpdated) cmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+                await cmd.ExecuteNonQueryAsync(ct);
+            }, CancellationToken.None, maxAttempts: 4);
         }
         catch
         {
@@ -1905,37 +2130,44 @@ public sealed class VisualDuplicateService(
         }
     }
 
-    private async Task TryFinalizeVisualTaskAsync(long? taskId, string status, string stage, int total, int done, string? summary, string? error)
+    private async Task<bool> TryFinalizeVisualTaskAsync(long? taskId, string status, string stage, int total, int done, string? summary, string? error)
     {
-        if (taskId is not > 0 || !File.Exists(databasePath)) return;
+        if (taskId is not > 0 || !File.Exists(databasePath)) return false;
         try
         {
-            await using SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, CancellationToken.None);
-            if (!await TableExistsAsync(connection, "Tasks", CancellationToken.None)) return;
-            bool hasStage = await ColumnExistsAsync(connection, "Tasks", "Stage", CancellationToken.None);
-            bool hasSummary = await ColumnExistsAsync(connection, "Tasks", "ResultSummary", CancellationToken.None);
-            bool hasUpdated = await ColumnExistsAsync(connection, "Tasks", "UpdatedAt", CancellationToken.None);
-            double progress = status == "Completed" ? 100d : (total > 0 ? Math.Round(Math.Clamp(done * 100d / total, 0d, 100d), 1) : 0d);
-            var sets = new List<string> { "Status=$status", "Progress=$progress", "ErrorMessage=$error", "CompletedAt=$at" };
-            if (total > 0) { sets.Add("TotalItems=$total"); sets.Add("CompletedItems=$done"); }
-            if (hasStage) sets.Add("Stage=$stage");
-            if (hasSummary) sets.Add("ResultSummary=$summary");
-            if (hasUpdated) sets.Add("UpdatedAt=$at");
-            await using SqliteCommand cmd = connection.CreateCommand();
-            cmd.CommandText = $"UPDATE Tasks SET {string.Join(", ", sets)} WHERE Id=$id";
-            cmd.Parameters.AddWithValue("$status", status);
-            cmd.Parameters.AddWithValue("$progress", progress);
-            cmd.Parameters.AddWithValue("$error", (object?)error ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
-            cmd.Parameters.AddWithValue("$id", taskId.Value);
-            if (total > 0) { cmd.Parameters.AddWithValue("$total", total); cmd.Parameters.AddWithValue("$done", done); }
-            if (hasStage) cmd.Parameters.AddWithValue("$stage", stage);
-            if (hasSummary) cmd.Parameters.AddWithValue("$summary", (object?)summary ?? DBNull.Value);
-            await cmd.ExecuteNonQueryAsync(CancellationToken.None);
+            return await SqliteBusyRetry.ExecuteAsync(async ct =>
+            {
+                await using SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, ct);
+                if (!await TableExistsAsync(connection, "Tasks", ct)) return false;
+                bool hasStage = await ColumnExistsAsync(connection, "Tasks", "Stage", ct);
+                bool hasSummary = await ColumnExistsAsync(connection, "Tasks", "ResultSummary", ct);
+                bool hasUpdated = await ColumnExistsAsync(connection, "Tasks", "UpdatedAt", ct);
+                double progress = status == "Completed" ? 100d : (total > 0 ? Math.Round(Math.Clamp(done * 100d / total, 0d, 100d), 1) : 0d);
+                var sets = new List<string> { "Status=$status", "Progress=$progress", "ErrorMessage=$error", "CompletedAt=$at" };
+                if (total > 0) { sets.Add("TotalItems=$total"); sets.Add("CompletedItems=$done"); }
+                if (hasStage) sets.Add("Stage=$stage");
+                if (hasSummary) sets.Add("ResultSummary=$summary");
+                if (hasUpdated) sets.Add("UpdatedAt=$at");
+                await using SqliteCommand cmd = connection.CreateCommand();
+                string statusGuard = string.Equals(status, "Cancelled", StringComparison.Ordinal)
+                    ? " AND Status NOT IN ('Completed','Failed','Cancelled','NoResult','Blocked')"
+                    : " AND Status<>'Cancelled'";
+                cmd.CommandText = $"UPDATE Tasks SET {string.Join(", ", sets)} WHERE Id=$id{statusGuard}";
+                cmd.Parameters.AddWithValue("$status", status);
+                cmd.Parameters.AddWithValue("$progress", progress);
+                cmd.Parameters.AddWithValue("$error", (object?)error ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+                cmd.Parameters.AddWithValue("$id", taskId.Value);
+                if (total > 0) { cmd.Parameters.AddWithValue("$total", total); cmd.Parameters.AddWithValue("$done", done); }
+                if (hasStage) cmd.Parameters.AddWithValue("$stage", stage);
+                if (hasSummary) cmd.Parameters.AddWithValue("$summary", (object?)summary ?? DBNull.Value);
+                return await cmd.ExecuteNonQueryAsync(ct) > 0;
+            }, CancellationToken.None, maxAttempts: 4);
         }
         catch
         {
             // Non-fatal: final status update must not fail scan completion.
+            return false;
         }
     }
 
@@ -1944,15 +2176,18 @@ public sealed class VisualDuplicateService(
         if (taskId is not > 0 || !File.Exists(databasePath)) return;
         try
         {
-            await using SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, CancellationToken.None);
-            if (!await TableExistsAsync(connection, "TaskLogs", CancellationToken.None)) return;
-            await using SqliteCommand cmd = connection.CreateCommand();
-            cmd.CommandText = "INSERT INTO TaskLogs(TaskId,Level,Message,CreatedAt) VALUES($task,$level,$message,$at)";
-            cmd.Parameters.AddWithValue("$task", taskId.Value);
-            cmd.Parameters.AddWithValue("$level", level);
-            cmd.Parameters.AddWithValue("$message", message);
-            cmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
-            await cmd.ExecuteNonQueryAsync(CancellationToken.None);
+            await SqliteBusyRetry.ExecuteAsync(async ct =>
+            {
+                await using SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, ct);
+                if (!await TableExistsAsync(connection, "TaskLogs", ct)) return;
+                await using SqliteCommand cmd = connection.CreateCommand();
+                cmd.CommandText = "INSERT INTO TaskLogs(TaskId,Level,Message,CreatedAt) VALUES($task,$level,$message,$at)";
+                cmd.Parameters.AddWithValue("$task", taskId.Value);
+                cmd.Parameters.AddWithValue("$level", level);
+                cmd.Parameters.AddWithValue("$message", message);
+                cmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+                await cmd.ExecuteNonQueryAsync(ct);
+            }, CancellationToken.None, maxAttempts: 4);
         }
         catch
         {

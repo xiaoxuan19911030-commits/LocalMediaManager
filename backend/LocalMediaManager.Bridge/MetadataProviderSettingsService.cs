@@ -56,6 +56,8 @@ public sealed record MetadataProviderContext(MetaTubeSettingsDto MetaTube, JavBu
     ProviderNetworkSettingsDto? Network = null)
 {
     public AmaneSettingsDto Amane { get; init; } = SettingsDefaults.Amane;
+    public JavinizerSettingsDto Javinizer { get; init; } = SettingsDefaults.Javinizer;
+    public Crawl4AiSettingsDto Crawl4Ai { get; init; } = SettingsDefaults.Crawl4Ai;
     public string? CurrentMoviePath { get; init; }
     public IReadOnlySet<string>? RequestedFields { get; init; }
     public bool ForceRefresh { get; init; }
@@ -74,11 +76,13 @@ public sealed record MetadataProviderContext(MetaTubeSettingsDto MetaTube, JavBu
     public int TimeoutSeconds(string provider) =>
         provider.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? JavBus.TimeoutSeconds
         : provider.Equals("Amane", StringComparison.OrdinalIgnoreCase) ? Amane.TimeoutSeconds
+        : provider.Equals("Javinizer", StringComparison.OrdinalIgnoreCase) ? Javinizer.TimeoutSeconds
         : MetaTube.TimeoutSeconds;
 
     public bool DownloadImages(string provider) =>
         provider.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? JavBus.DownloadImages
         : provider.Equals("Amane", StringComparison.OrdinalIgnoreCase) ? Amane.DownloadImages
+        : provider.Equals("Javinizer", StringComparison.OrdinalIgnoreCase) ? Javinizer.DownloadImages
         : MetaTube.DownloadImages;
 }
 
@@ -134,6 +138,8 @@ public sealed class MetadataProviderSettingsService(string databasePath)
             BuildNetwork(values))
         {
             Amane = BuildAmane(values),
+            Javinizer = BuildJavinizer(values),
+            Crawl4Ai = BuildCrawl4Ai(values),
         };
     }
 
@@ -433,4 +439,88 @@ public sealed class MetadataProviderSettingsService(string databasePath)
         if (!values.TryGetValue(key, out string? raw)) return fallback;
         try { return JsonSerializer.Deserialize<string>(raw) ?? fallback; } catch (JsonException) { return fallback; }
     }
+
+    public async Task<JavinizerSettingsDto> ReadJavinizerAsync() => BuildJavinizer(await ReadAllMetadataValuesAsync());
+
+    public async Task<Crawl4AiSettingsDto> ReadCrawl4AiAsync() => BuildCrawl4Ai(await ReadAllMetadataValuesAsync());
+
+    public static JavinizerSettingsDto BuildJavinizer(IReadOnlyDictionary<string, string> values)
+    {
+        JavinizerSettingsDto defaults = SettingsDefaults.Javinizer;
+        return new(
+            Bool(values, "metadata.javinizer.enabled", defaults.Enabled),
+            Text(values, "metadata.javinizer.baseUrl", defaults.BaseUrl),
+            Text(values, "metadata.javinizer.apiToken", defaults.ApiToken),
+            Int(values, "metadata.javinizer.timeoutSeconds", defaults.TimeoutSeconds),
+            Bool(values, "metadata.javinizer.downloadImages", defaults.DownloadImages),
+            Bool(values, "metadata.javinizer.fillMissingOnly", defaults.FillMissingOnly));
+    }
+
+    public static Crawl4AiSettingsDto BuildCrawl4Ai(IReadOnlyDictionary<string, string> values)
+    {
+        Crawl4AiSettingsDto defaults = SettingsDefaults.Crawl4Ai;
+        return new(
+            Bool(values, "metadata.crawl4ai.enabled", defaults.Enabled),
+            Text(values, "metadata.crawl4ai.apiKey", defaults.ApiKey),
+            Math.Clamp(Int(values, "metadata.crawl4ai.timeoutSeconds", defaults.TimeoutSeconds), 10, 120),
+            Math.Clamp(Int(values, "metadata.crawl4ai.maxBatchSize", defaults.MaxBatchSize), 1, 50),
+            Bool(values, "metadata.crawl4ai.downloadImages", defaults.DownloadImages));
+    }
+
+    public static JavinizerSettingsDto NormalizeJavinizer(JavinizerSettingsDto input)
+    {
+        string baseUrl = NormalizeOptionalHttpUrl(input.BaseUrl, SettingsDefaults.Javinizer.BaseUrl, "Javinizer 服务地址");
+        return new(
+            input.Enabled,
+            baseUrl,
+            input.ApiToken?.Trim() ?? "",
+            Math.Clamp(input.TimeoutSeconds, 10, 180),
+            input.DownloadImages,
+            true,
+            input.ApiTokenUpdateRequested);
+    }
+
+    public static Crawl4AiSettingsDto NormalizeCrawl4Ai(Crawl4AiSettingsDto input) => new(
+        input.Enabled,
+        input.ApiKey?.Trim() ?? "",
+        Math.Clamp(input.TimeoutSeconds, 10, 120),
+        Math.Clamp(input.MaxBatchSize, 1, 50),
+        input.DownloadImages,
+        input.ApiKeyUpdateRequested);
+
+    public static async Task StoreJavinizerAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, JavinizerSettingsDto clean)
+    {
+        await StoreAsync(connection, transaction, "metadata.javinizer.enabled", clean.Enabled, "boolean");
+        await StoreAsync(connection, transaction, "metadata.javinizer.baseUrl", clean.BaseUrl, "string");
+        await StoreAsync(connection, transaction, "metadata.javinizer.apiToken", clean.ApiToken, "secret");
+        await StoreAsync(connection, transaction, "metadata.javinizer.timeoutSeconds", clean.TimeoutSeconds, "integer");
+        await StoreAsync(connection, transaction, "metadata.javinizer.downloadImages", clean.DownloadImages, "boolean");
+        await StoreAsync(connection, transaction, "metadata.javinizer.fillMissingOnly", true, "boolean");
+    }
+
+    public static async Task StoreCrawl4AiAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, Crawl4AiSettingsDto clean)
+    {
+        await StoreAsync(connection, transaction, "metadata.crawl4ai.enabled", clean.Enabled, "boolean");
+        await StoreAsync(connection, transaction, "metadata.crawl4ai.apiKey", clean.ApiKey, "secret");
+        await StoreAsync(connection, transaction, "metadata.crawl4ai.timeoutSeconds", clean.TimeoutSeconds, "integer");
+        await StoreAsync(connection, transaction, "metadata.crawl4ai.maxBatchSize", clean.MaxBatchSize, "integer");
+        await StoreAsync(connection, transaction, "metadata.crawl4ai.downloadImages", clean.DownloadImages, "boolean");
+    }
 }
+
+public sealed record JavinizerSettingsDto(
+    bool Enabled = false,
+    string BaseUrl = "http://127.0.0.1:8765/",
+    string ApiToken = "",
+    int TimeoutSeconds = 60,
+    bool DownloadImages = true,
+    bool FillMissingOnly = true,
+    bool ApiTokenUpdateRequested = false);
+
+public sealed record Crawl4AiSettingsDto(
+    bool Enabled = false,
+    string ApiKey = "",
+    int TimeoutSeconds = 45,
+    int MaxBatchSize = 20,
+    bool DownloadImages = true,
+    bool ApiKeyUpdateRequested = false);

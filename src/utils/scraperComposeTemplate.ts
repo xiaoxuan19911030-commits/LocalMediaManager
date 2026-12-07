@@ -1,6 +1,7 @@
 export interface ScraperComposeTemplateOptions {
   amanePort?: number
   metaTubePort?: number
+  javinizerPort?: number
   proxyUrl?: string
   dataDir?: string
 }
@@ -26,6 +27,7 @@ function normalizeProxy(value: string | undefined): string {
 export function buildScraperComposeYaml(options: ScraperComposeTemplateOptions = {}): string {
   const amanePort = normalizePort(options.amanePort, 18086)
   const metaTubePort = normalizePort(options.metaTubePort, 8080)
+  const javinizerPort = normalizePort(options.javinizerPort, 8765)
   const proxy = normalizeProxy(options.proxyUrl)
   const dataDir = (options.dataDir ?? './scraper-data').trim().replace(/[\\/]+$/, '') || './scraper-data'
 
@@ -69,6 +71,22 @@ export function buildScraperComposeYaml(options: ScraperComposeTemplateOptions =
     ...proxyLines,
     '    volumes:',
     `      - ${dataDir}/metatube-data:/config`,
+    '',
+    '  javinizer:',
+    '    image: ghcr.io/javinizer/javinizer-go:latest',
+    '    container_name: lmm-javinizer',
+    '    restart: unless-stopped',
+    '    ports:',
+    `      - "${javinizerPort}:8765"`,
+    '    environment:',
+    '      JAVINIZER_HOME: /javinizer',
+    '      JAVINIZER_CONFIG: /javinizer/config.yaml',
+    '      JAVINIZER_DB: /javinizer/javinizer.db',
+    '      JAVINIZER_LOG_DIR: /javinizer/logs',
+    '      JAVINIZER_TEMP_DIR: /javinizer/temp',
+    ...proxyLines,
+    '    volumes:',
+    `      - ${dataDir}/javinizer-data:/javinizer`,
     '',
   ].join('\n')
 }

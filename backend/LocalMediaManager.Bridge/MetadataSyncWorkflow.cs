@@ -1308,6 +1308,11 @@ public sealed partial class MetadataSyncExecutor(
     }
 
     public async Task<BatchTaskMutationResult> EnqueueLibraryAsync(long? libraryId = null, bool onlyUnscraped = false) {
+        SyncBatchLaunchResult result = await EnqueueLibraryWithIdsAsync(libraryId, onlyUnscraped);
+        return new(result.Count, result.Message);
+    }
+
+    public async Task<SyncBatchLaunchResult> EnqueueLibraryWithIdsAsync(long? libraryId = null, bool onlyUnscraped = false) {
         await using var connection = await OpenAsync();
         bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
         if (libraryId.HasValue) {
@@ -1316,7 +1321,7 @@ public sealed partial class MetadataSyncExecutor(
             bool isFolder = hasFolderColumn
                 && await ScalarLongAsync(connection, "SELECT COALESCE(IsFolder,0) FROM Libraries WHERE Id=$id", ("$id", libraryId.Value)) == 1;
             if (isFolder || MediaLibraryType.Parse(type) != LibraryType.Standard)
-                return new(0, "非标准媒体库不创建元数据同步任务；仅支持截图任务。");
+                return new(0, 0, 0, 0, [], [], "非标准媒体库不创建元数据同步任务；仅支持截图任务。");
         }
         string standardFolderFilter = hasFolderColumn ? " AND COALESCE(l.IsFolder,0)=0" : string.Empty;
         await using var command = connection.CreateCommand();
@@ -1343,12 +1348,12 @@ public sealed partial class MetadataSyncExecutor(
             while (await reader.ReadAsync()) ids.Add(reader.GetInt64(0));
         }
         if (ids.Count == 0)
-            return new(0, libraryId.HasValue ? "库中没有可同步的影片。" : "没有可同步的影片。");
+            return new(0, 0, 0, 0, [], [], libraryId.HasValue ? "库中没有可同步的影片。" : "没有可同步的影片。");
         (int created, int reused, int skipped, List<long> taskIds, List<SyncBatchItemIssue> issues) =
             await EnqueueManyAsync(ids, "Library", null, CancellationToken.None);
         int failed = issues.Count - skipped;
         string scope = libraryId.HasValue ? $"库内 {ids.Count} 部影片" : $"全部 {ids.Count} 部影片";
-        return new(ids.Count,
+        return new(ids.Count, reused, skipped, failed, taskIds, issues,
             $"{scope}：新建 {created} 项，已有任务 {reused} 项，跳过 {skipped} 项，未创建 {failed} 项；任务完成后才会更新同步状态。");
     }
 
@@ -1548,7 +1553,16 @@ public sealed partial class MetadataSyncExecutor(
                     await logs.EnqueueDetachedAsync(taskId, "Info", $"【两段式深度同步】第一阶段常规查找未完成（{error.Message}），准备升级至全站深度检索。", cancellationToken);
                 }
 
-                if (Stage1SatisfiesDeepTargets(stage1Metadata, movie, targets, overwrite)) {
+                IReadOnlyList<string>? enabledHealthFields = null;
+                if (targets is null || targets.Count == 0) {
+                    try {
+                        await using SqliteConnection healthConn = await OpenReadOnlyAsync(cancellationToken);
+                        enabledHealthFields = await MetadataHealthRules.ReadEnabledFieldsAsync(healthConn, cancellationToken);
+                    } catch {
+                        // Fallback to default core deep-check rules if settings lookup fails.
+                    }
+                }
+                if (Stage1SatisfiesDeepTargets(stage1Metadata, movie, targets, overwrite, enabledHealthFields)) {
                     metadata = stage1Metadata;
                     await logs.EnqueueDetachedAsync(taskId, "Info", "【两段式深度同步】常规缓存/基础路由已补齐目标字段，跳过全站深度扩展。", cancellationToken);
                 } else {
@@ -1760,34 +1774,44 @@ public sealed partial class MetadataSyncExecutor(
     {
         if (actorImageImporter is null || metadata.ActorImages is not { Count: > 0 }) return;
         if (targets is not null && !targets.Contains("Actors")) return;
-        string providerName = (metadata.Provider ?? string.Empty).Split('/')[0];
-        if (!settings.DownloadImages(providerName)) return;
-        try {
-            string? bearerToken = providerName.Equals("Amane", StringComparison.OrdinalIgnoreCase) ? settings.Amane.ApiToken : null;
-            string? restrictedOrigin = providerName.Equals("Amane", StringComparison.OrdinalIgnoreCase)
-                ? settings.Amane.BaseUrl
-                : providerName.Equals("JavBus", StringComparison.OrdinalIgnoreCase)
-                    ? settings.JavBus.BaseUrl
-                    : null;
-            string? cookie = providerName.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? settings.JavBus.Cookie : null;
-            MovieImageImportResult result = await actorImageImporter.ImportActorImagesAsync(
-                metadata.ActorImages,
-                providerName,
-                Math.Min(settings.TimeoutSeconds(providerName), 30),
-                overwrite: false,
-                cancellationToken,
-                bearerToken: bearerToken,
-                restrictedOrigin: restrictedOrigin,
-                cookie: cookie,
-                network: settings.NetworkSettings);
-            if (result.ActorImagesDownloaded > 0)
-                await logs.EnqueueDetachedAsync(taskId, "Info", $"顺带补齐演员头像：{result.ActorImagesDownloaded} 张（来源：{providerName}）。", cancellationToken);
-            foreach (string warning in result.Warnings.Take(5))
-                await logs.EnqueueDetachedAsync(taskId, "Warning", $"演员头像补充提示：{warning}", cancellationToken);
-        } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
-            throw;
-        } catch (Exception error) {
-            await logs.EnqueueDetachedAsync(taskId, "Warning", $"演员头像顺带补齐跳过：{error.Message}", cancellationToken);
+        string defaultProvider = (metadata.Provider ?? string.Empty).Split('/')[0];
+        foreach (IGrouping<string, ActorImageMetadata> group in metadata.ActorImages
+                     .GroupBy(item => string.IsNullOrWhiteSpace(item.Provider) ? defaultProvider : item.Provider.Split('/')[0], StringComparer.OrdinalIgnoreCase)) {
+            string providerName = group.Key;
+            if (string.IsNullOrWhiteSpace(providerName) || !settings.DownloadImages(providerName)) continue;
+            try {
+                string? bearerToken = providerName.Equals("Amane", StringComparison.OrdinalIgnoreCase)
+                    ? settings.Amane.ApiToken
+                    : providerName.Equals("Javinizer", StringComparison.OrdinalIgnoreCase)
+                        ? settings.Javinizer.ApiToken
+                        : null;
+                string? restrictedOrigin = providerName.Equals("Amane", StringComparison.OrdinalIgnoreCase)
+                    ? settings.Amane.BaseUrl
+                    : providerName.Equals("JavBus", StringComparison.OrdinalIgnoreCase)
+                        ? settings.JavBus.BaseUrl
+                        : providerName.Equals("Javinizer", StringComparison.OrdinalIgnoreCase)
+                            ? settings.Javinizer.BaseUrl
+                            : null;
+                string? cookie = providerName.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? settings.JavBus.Cookie : null;
+                MovieImageImportResult result = await actorImageImporter.ImportActorImagesAsync(
+                    group.ToArray(),
+                    providerName,
+                    Math.Min(settings.TimeoutSeconds(providerName), 30),
+                    overwrite: false,
+                    cancellationToken,
+                    bearerToken: bearerToken,
+                    restrictedOrigin: restrictedOrigin,
+                    cookie: cookie,
+                    network: settings.NetworkSettings);
+                if (result.ActorImagesDownloaded > 0)
+                    await logs.EnqueueDetachedAsync(taskId, "Info", $"顺带补齐演员头像：{result.ActorImagesDownloaded} 张（来源：{providerName}）。", cancellationToken);
+                foreach (string warning in result.Warnings.Take(5))
+                    await logs.EnqueueDetachedAsync(taskId, "Warning", $"演员头像补充提示：{warning}", cancellationToken);
+            } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+                throw;
+            } catch (Exception error) {
+                await logs.EnqueueDetachedAsync(taskId, "Warning", $"演员头像顺带补齐跳过：{error.Message}", cancellationToken);
+            }
         }
     }
 
@@ -2012,6 +2036,10 @@ public sealed partial class MetadataSyncExecutor(
             && Uri.TryCreate(settings.Amane.BaseUrl, UriKind.Absolute, out Uri? amaneUri))
             return new(RestrictedHost: amaneUri.Host, BearerToken: settings.Amane.ApiToken,
                 UseKnownSourceReferer: true, AmaneCacheBaseUrl: settings.Amane.BaseUrl);
+        if (source.Equals("Javinizer", StringComparison.OrdinalIgnoreCase)
+            && Uri.TryCreate(settings.Javinizer.BaseUrl, UriKind.Absolute, out Uri? javUri))
+            return new(RestrictedHost: javUri.Host, BearerToken: settings.Javinizer.ApiToken,
+                UseKnownSourceReferer: true);
         return source.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? JavBusImageOptions(settings.JavBus) : null;
     }
     private static string? NormalizeSyncCode(string value) {
@@ -2036,7 +2064,8 @@ public sealed partial class MetadataSyncExecutor(
         return $"EXISTS(SELECT 1 FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId={movieIdExpr} AND f.IsPrimary=1 AND f.MediaType='Video' AND {nonStandard}) AND NOT EXISTS(SELECT 1 FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId={movieIdExpr} AND f.IsPrimary=1 AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' AND {standard})";
     }
 
-    internal static bool Stage1SatisfiesDeepTargets(ProviderMetadata? metadata, SyncMovie movie, IReadOnlySet<string>? targets, bool overwrite)
+    internal static bool Stage1SatisfiesDeepTargets(ProviderMetadata? metadata, SyncMovie movie, IReadOnlySet<string>? targets, bool overwrite,
+        IReadOnlyCollection<string>? enabledHealthFields = null)
     {
         if (metadata is null) return false;
         if (targets is { Count: > 0 }) {
@@ -2094,10 +2123,39 @@ public sealed partial class MetadataSyncExecutor(
             }
             return true;
         }
-        return !string.IsNullOrWhiteSpace(metadata.Title)
-            && !string.IsNullOrWhiteSpace(metadata.ReleaseDate)
+        bool coreComplete = (!string.IsNullOrWhiteSpace(metadata.Title)
+                || (!overwrite && !string.IsNullOrWhiteSpace(movie.Title) && !string.Equals(movie.Title, movie.Code, StringComparison.OrdinalIgnoreCase)))
+            && (!string.IsNullOrWhiteSpace(metadata.ReleaseDate) || (!overwrite && !string.IsNullOrWhiteSpace(movie.ReleaseDate)))
             && metadata.Actors.Count > 0
-            && metadata.Images.Count > 0;
+            && metadata.Genres.Count > 0
+            && (!string.IsNullOrWhiteSpace(metadata.Studio) || !string.IsNullOrWhiteSpace(metadata.Publisher))
+            && HasImageType(metadata, "Poster")
+            && HasImageType(metadata, "Fanart");
+        if (!coreComplete) return false;
+        if (enabledHealthFields is { Count: > 0 }) {
+            foreach (string key in enabledHealthFields) {
+                switch (key.ToLowerInvariant()) {
+                    case "preview":
+                        if (!HasImageType(metadata, "Preview")) return false;
+                        break;
+                    case "director":
+                        if (string.IsNullOrWhiteSpace(metadata.Director)) return false;
+                        break;
+                    case "series":
+                        if (string.IsNullOrWhiteSpace(metadata.Series)) return false;
+                        break;
+                    case "description":
+                        if (string.IsNullOrWhiteSpace(metadata.Description) && (overwrite || string.IsNullOrWhiteSpace(movie.Description)))
+                            return false;
+                        break;
+                    case "duration":
+                        if (metadata.DurationSeconds is not > 0 && (overwrite || movie.DurationSeconds <= 0))
+                            return false;
+                        break;
+                }
+            }
+        }
+        return true;
 
         static bool HasImageType(ProviderMetadata m, string type) =>
             m.Images.Any(img => MediaStoragePathResolver.NormalizeResourceType(img.Type).Equals(type, StringComparison.OrdinalIgnoreCase))
@@ -2130,6 +2188,8 @@ public sealed partial class MetadataSyncExecutor(
             (not null, not null) => MergeActorImages(primary.ActorImages, fallback.ActorImages),
         };
 
+        Dictionary<string, string>? mergedFieldSources = MergeFieldSources(primary.FieldSources, fallback.FieldSources);
+
         return primary with {
             Title = !string.IsNullOrWhiteSpace(primary.Title) ? primary.Title : fallback.Title,
             OriginalTitle = !string.IsNullOrWhiteSpace(primary.OriginalTitle) ? primary.OriginalTitle : fallback.OriginalTitle,
@@ -2148,7 +2208,27 @@ public sealed partial class MetadataSyncExecutor(
             Rating = primary.Rating ?? fallback.Rating,
             Country = !string.IsNullOrWhiteSpace(primary.Country) ? primary.Country : fallback.Country,
             ActorImages = mergedActorImages,
+            FieldSources = mergedFieldSources,
         };
+
+        static Dictionary<string, string>? MergeFieldSources(
+            IReadOnlyDictionary<string, string>? primarySources,
+            IReadOnlyDictionary<string, string>? fallbackSources)
+        {
+            if (primarySources is null && fallbackSources is null) return null;
+            var merged = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (fallbackSources is not null) {
+                foreach (KeyValuePair<string, string> entry in fallbackSources) {
+                    if (!string.IsNullOrWhiteSpace(entry.Value)) merged[entry.Key] = entry.Value;
+                }
+            }
+            if (primarySources is not null) {
+                foreach (KeyValuePair<string, string> entry in primarySources) {
+                    if (!string.IsNullOrWhiteSpace(entry.Value)) merged[entry.Key] = entry.Value;
+                }
+            }
+            return merged;
+        }
 
         static IReadOnlyList<ActorImageMetadata> MergeActorImages(
             IReadOnlyList<ActorImageMetadata> a, IReadOnlyList<ActorImageMetadata> b)
@@ -2162,7 +2242,7 @@ public sealed partial class MetadataSyncExecutor(
         }
     }
 
-    private static string? NormalizeSource(string? value) => value?.Trim().ToLowerInvariant() switch { "javbus" => "JavBus", "metatube" => "MetaTube", "amane" => "Amane", _ => null };
+    private static string? NormalizeSource(string? value) => value?.Trim().ToLowerInvariant() switch { "javbus" => "JavBus", "metatube" => "MetaTube", "amane" => "Amane", "javinizer" => "Javinizer", _ => null };
     private static bool IsAutomaticTrigger(string? trigger) =>
         string.Equals(trigger, "ScanImport", StringComparison.OrdinalIgnoreCase)
         || string.Equals(trigger, "Library", StringComparison.OrdinalIgnoreCase);
@@ -2210,7 +2290,8 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
     ImageGenerationTaskService imageGeneration, SafeDeleteWorkflowService safeDelete,
     ActorProfileCompleteTaskService actorProfileComplete, GeneratedCoverTaskService? generatedCover = null,
     MetadataCompletionWorkflow? completion = null, MetadataRepairWorkflow? repair = null, TaskLogService? logs = null,
-    LocalSidecarImportService? sidecarImport = null, VisualDuplicateService? visualDuplicate = null)
+    LocalSidecarImportService? sidecarImport = null, VisualDuplicateService? visualDuplicate = null,
+    Crawl4AiWebEnrichService? webEnrich = null)
 {
     private static readonly HashSet<string> TerminalStatuses = new(StringComparer.OrdinalIgnoreCase) { "Completed", "CompletedWithErrors", "CompletedWithWarnings", "NoResult", "Blocked", "Failed", "Cancelled" };
     private static bool IsImageGeneration(string type) => type is "Poster" or "Preview" or "Screenshot" or "GIF";
@@ -2220,14 +2301,21 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
     public async Task<TaskMutationResult> CancelAsync(long id)
     {
         string type = await TypeAsync(id);
-        if (type == "VisualDuplicateScan" && visualDuplicate is not null)
+        if (type is "VisualDuplicateScan" or "VisualDuplicateVerify" && visualDuplicate is not null)
         {
-            VisualDuplicateStatusDto cancelled = visualDuplicate.Cancel();
-            return new(id, cancelled.State, "已请求取消视觉查重扫描。");
+            return await visualDuplicate.CancelTaskAsync(id);
         }
+        if (type == "WebEnrich" && webEnrich is not null)
+            return await webEnrich.CancelAsync(id);
         return type switch { "Sync"=>await sync.CancelAsync(id), "MetadataCompletion" when completion is not null=>await completion.CancelAsync(id), "MetadataRepair" when repair is not null=>await repair.CancelAsync(id), "SidecarImport" when sidecarImport is not null=>await sidecarImport.CancelAsync(id), "ImageCacheRebuild"=>await imageCache.CancelAsync(id), "Organizer"=>await organizer.CancelAsync(id), "ActorProfileComplete"=>await actorProfileComplete.CancelAsync(id), "GeneratedCover" when generatedCover is not null=>await generatedCover.CancelAsync(id), var t when IsImageGeneration(t)=>await imageGeneration.CancelAsync(id), var t when IsDelete(t)=>await safeDelete.CancelAsync(id), _=>await libraries.CancelTaskAsync(id) };
     }
-    public async Task<object> RetryAsync(long id)=>(await TypeAsync(id)) switch { "Sync"=>await sync.RetryAsync(id), "ImageCacheRebuild"=>await imageCache.RetryAsync(id), "Organizer"=>await organizer.RetryAsync(id), "ActorProfileComplete"=>await actorProfileComplete.RetryAsync(id), var type when IsImageGeneration(type)=>await imageGeneration.RetryAsync(id), var type when IsDelete(type)=>await safeDelete.RetryAsync(id), _=>await libraries.RetryTaskAsync(id) };
+    public async Task<object> RetryAsync(long id)
+    {
+        string type = await TypeAsync(id);
+        if (type == "WebEnrich" && webEnrich is not null)
+            return await webEnrich.RetryAsync(id);
+        return type switch { "Sync"=>await sync.RetryAsync(id), "ImageCacheRebuild"=>await imageCache.RetryAsync(id), "Organizer"=>await organizer.RetryAsync(id), "ActorProfileComplete"=>await actorProfileComplete.RetryAsync(id), var t when IsImageGeneration(t)=>await imageGeneration.RetryAsync(id), var t when IsDelete(t)=>await safeDelete.RetryAsync(id), _=>await libraries.RetryTaskAsync(id) };
+    }
     public async Task<TaskCleanupResult> DeleteAsync(long id)
     {
         // PreviewReady is a plan awaiting a decision, not active work. Discard
@@ -2487,7 +2575,8 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
         || imageGeneration?.IsExecuting(id) == true || safeDelete?.IsExecuting(id) == true
         || actorProfileComplete?.IsExecuting(id) == true || generatedCover?.IsExecuting(id) == true
         || completion?.IsExecuting(id) == true || repair?.IsExecuting(id) == true
-        || sidecarImport?.IsExecuting(id) == true;
+        || sidecarImport?.IsExecuting(id) == true || visualDuplicate?.IsExecuting(id) == true
+        || webEnrich?.IsExecuting(id) == true;
 
     public async Task<BatchTaskMutationResult> CancelBatchAsync(IReadOnlyList<long> ids)
     {

@@ -11,7 +11,7 @@ using System.Text.Json;
 
 namespace LocalMediaManager.Bridge;
 
-public sealed record ActorImageMetadata(string Name, string ImageUrl);
+public sealed record ActorImageMetadata(string Name, string ImageUrl, string? Provider = null);
 public sealed record MetadataSearchResult(string Provider, string ExternalId, string Code, string? Title,
     string? ReleaseDate = null, string? CoverUrl = null, string? Source = null);
 public sealed record JavBusUrlTestCommand(string Url, string? Cookie = null, int TimeoutSeconds = 15,
@@ -373,7 +373,7 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
         string? name = FirstString(source, nameKeys);
         string? image = FirstImageUrl(source, baseUrl, "image_url", "avatar_url", "photo_url", "portrait_url", "thumbnail_url", "thumb_url", "url", "image", "avatar", "photo", "portrait", "thumbnail");
         if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(image))
-            result.Add(new(name.Trim(), StripFragment(image)));
+            result.Add(new(name.Trim(), StripFragment(image), "MetaTube"));
     }
     private static string? FirstImageUrl(JsonElement source, string baseUrl, params string[] names) {
         foreach (string name in names) {
@@ -397,15 +397,18 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
 }
 
 public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvider metaTube, JavBusProvider javBus,
-    IMovieNumberExtractor? movieNumberExtractor = null, AdaptiveMetadataConcurrency? adaptiveConcurrency = null) : IMetadataProvider, IImageFallbackProvider
+    IMovieNumberExtractor? movieNumberExtractor = null, AdaptiveMetadataConcurrency? adaptiveConcurrency = null,
+    JavinizerProvider? javinizer = null) : IMetadataProvider, IImageFallbackProvider
 {
+    private readonly JavinizerProvider javinizer = javinizer ?? new JavinizerProvider();
     private readonly ProviderManager providerManager = new(
-        new IMetadataProvider[] { amane, metaTube, javBus }, movieNumberExtractor);
+        new IMetadataProvider[] { amane, metaTube, javinizer ?? new JavinizerProvider(), javBus }, movieNumberExtractor);
     public string Name => "Metadata";
 
     public CompositeMetadataProvider(ProviderManager providerManager, AmaneProvider amane, MetaTubeProvider metaTube,
-        JavBusProvider javBus, IMovieNumberExtractor? movieNumberExtractor = null, AdaptiveMetadataConcurrency? adaptiveConcurrency = null)
-        : this(amane, metaTube, javBus, movieNumberExtractor, adaptiveConcurrency)
+        JavBusProvider javBus, IMovieNumberExtractor? movieNumberExtractor = null, AdaptiveMetadataConcurrency? adaptiveConcurrency = null,
+        JavinizerProvider? javinizer = null)
+        : this(amane, metaTube, javBus, movieNumberExtractor, adaptiveConcurrency, javinizer)
     {
         this.providerManager = providerManager;
     }
@@ -413,7 +416,7 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
     // Compatibility constructor for existing tests and callers that do not need Amane explicitly.
     public CompositeMetadataProvider(MetaTubeProvider metaTube, JavBusProvider javBus,
         IMovieNumberExtractor? movieNumberExtractor = null)
-        : this(new AmaneProvider(), metaTube, javBus, movieNumberExtractor, null) { }
+        : this(new AmaneProvider(), metaTube, javBus, movieNumberExtractor, null, new JavinizerProvider()) { }
 
     public async Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext settings, CancellationToken cancellationToken)
     {
@@ -493,7 +496,8 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
             cancellationToken.ThrowIfCancellationRequested();
             string sourceName = source.Descriptor.Name;
             if (!settings.DownloadImages(sourceName)) continue;
-            // Never submit a brand-new Amane remote task just because Amane's own image failed seconds ago.
+            // Never submit a brand-new Amane remote task just because Amane's own image failed seconds ago;
+            // attemptedUrls already filters out any exact URLs that failed from peers like MetaTube/JavBus.
             if (sourceName.Equals("Amane", StringComparison.OrdinalIgnoreCase) && failedProviders.Contains("Amane")) continue;
             try {
                 MetadataProviderContext scoped = settings with { PreferredSource = sourceName, RequestedFields = needed.ToHashSet(StringComparer.OrdinalIgnoreCase) };
@@ -530,6 +534,7 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
         var warnings = new List<string>();
         var sources = new List<(string Name, IMetadataProvider Provider, bool Enabled)> {
             ("MetaTube", metaTube, settings.MetaTube.Enabled),
+            ("Javinizer", javinizer, settings.Javinizer.Enabled),
             ("JavBus", javBus, settings.JavBus.Enabled),
         };
         if (!string.IsNullOrWhiteSpace(settings.PreferredSource)) {
@@ -634,6 +639,7 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
 
     private static MetadataConcurrencyLane? SupplementLane(string provider) =>
         provider.Equals("MetaTube", StringComparison.OrdinalIgnoreCase) ? MetadataConcurrencyLane.MetaTubeSupplement
+        : provider.Equals("Javinizer", StringComparison.OrdinalIgnoreCase) ? MetadataConcurrencyLane.JavinizerSupplement
         : provider.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? MetadataConcurrencyLane.JavBusSupplement
         : null;
 
@@ -642,6 +648,7 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
 
     private static string ResolveSourceName(string provider) =>
         provider.Equals("Amane", StringComparison.OrdinalIgnoreCase) ? "Amane"
+        : provider.Equals("Javinizer", StringComparison.OrdinalIgnoreCase) ? "Javinizer"
         : provider.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? "JavBus"
         : "MetaTube";
 
@@ -740,11 +747,14 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
     private static bool HasSufficientAmaneCoreMetadata(ProviderMetadata metadata) =>
         !string.IsNullOrWhiteSpace(metadata.Title)
         && !string.IsNullOrWhiteSpace(metadata.ReleaseDate)
-        && (HasImageType(metadata.Images, "Poster") || HasImageType(metadata.Images, "Fanart"))
-        && (metadata.Actors.Count > 0 || metadata.Genres.Count > 0 || !string.IsNullOrWhiteSpace(metadata.Studio));
+        && HasImageType(metadata.Images, "Poster")
+        && HasImageType(metadata.Images, "Fanart")
+        && metadata.Actors.Count > 0
+        && metadata.Genres.Count > 0
+        && (!string.IsNullOrWhiteSpace(metadata.Studio) || !string.IsNullOrWhiteSpace(metadata.Publisher));
 
-    // Only hit JavBus during standard sync when core metadata or Poster is missing;
-    // optional fields (Director/Publisher/Series/Preview) are often absent on every site
+    // Only hit JavBus during standard sync when core metadata or Poster/Fanart is missing;
+    // optional fields (Director/Publisher/Preview) are often absent on every site
     // and belong to targeted MetadataCompletion rather than hammering JavBus on 70% of titles.
     private static bool NeedsJavBusSupplement(ProviderMetadata metadata) =>
         string.IsNullOrWhiteSpace(metadata.Title)
@@ -753,7 +763,8 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
         || string.IsNullOrWhiteSpace(metadata.ReleaseDate)
         || metadata.Actors.Count == 0
         || metadata.Genres.Count == 0
-        || !HasImageType(metadata.Images, "Poster");
+        || !HasImageType(metadata.Images, "Poster")
+        || !HasImageType(metadata.Images, "Fanart");
 
     private static ProviderMetadata Merge(ProviderMetadata primary, ProviderMetadata fallback) => primary with {
         Title = FirstText(primary.Title, fallback.Title),
@@ -1479,7 +1490,10 @@ internal static class JavBusParser
         string? title = Title(html);
         var images = new List<MetadataImage>();
         string? cover = Absolute(First(BigImage, html), webUrl);
-        if (!string.IsNullOrWhiteSpace(cover)) images.Add(new("Poster", cover));
+        if (!string.IsNullOrWhiteSpace(cover)) {
+            images.Add(new("Poster", cover));
+            images.Add(new("Fanart", cover));
+        }
         images.AddRange(Sample.Matches(html).Select(match => Absolute(Html(match.Groups[1].Value), webUrl))
             .Where(value => !string.IsNullOrWhiteSpace(value)).Distinct(StringComparer.OrdinalIgnoreCase).Take(30)
             .Select(value => new MetadataImage("Preview", value!)));
@@ -1556,7 +1570,7 @@ internal static class JavBusParser
                 string? image = Absolute(First(Image, body), webUrl);
                 string name = Html(body);
                 return !string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(image) && !IsPlaceholderActorImage(image)
-                    ? new ActorImageMetadata(name, image)
+                    ? new ActorImageMetadata(name, image, "JavBus")
                     : null;
             })
             .Where(value => value is not null)

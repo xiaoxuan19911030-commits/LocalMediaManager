@@ -192,6 +192,33 @@ public sealed class AutomationMaintenanceHandler
                 }
             }
 
+            bool hasAutomationRuns = false;
+            await using (var tblCheck = connection.CreateCommand())
+            {
+                tblCheck.Transaction = tx;
+                tblCheck.CommandText = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='AutomationPlanRuns' LIMIT 1";
+                hasAutomationRuns = await tblCheck.ExecuteScalarAsync(token) is not null;
+            }
+            if (hasAutomationRuns)
+            {
+                await using var syncRuns = connection.CreateCommand();
+                syncRuns.Transaction = tx;
+                syncRuns.CommandText = """
+                    UPDATE AutomationPlanRuns
+                       SET FinishedAt = (SELECT t.CompletedAt FROM Tasks t WHERE t.Id = AutomationPlanRuns.TaskId),
+                           UpdatedAt = $now
+                     WHERE TaskId IN (SELECT Id FROM EligibleMaintenanceTaskIds)
+                       AND EXISTS (
+                           SELECT 1 FROM Tasks t
+                            WHERE t.Id = AutomationPlanRuns.TaskId
+                              AND t.CompletedAt IS NOT NULL
+                              AND (AutomationPlanRuns.FinishedAt IS NULL OR julianday(t.CompletedAt) > julianday(AutomationPlanRuns.FinishedAt))
+                       )
+                    """;
+                syncRuns.Parameters.AddWithValue("$now", now);
+                await syncRuns.ExecuteNonQueryAsync(token);
+            }
+
             await using var deleteCommand = connection.CreateCommand();
             deleteCommand.Transaction = tx;
             deleteCommand.CommandText = delete;

@@ -251,13 +251,17 @@ public sealed class AmaneApiClient
                     throw new InvalidOperationException("Amane 来源快照中的番号不匹配，已拒绝关联。");
             }
         }
-        bool usefulText = new[] { "title", "plot", "release", "studio", "publisher", "series" }
+        bool usefulText = new[] { "title", "plot", "description", "summary", "release", "release_date", "studio", "publisher", "series", "poster_url", "thumb_url" }
             .Any(key => Text(metadata, key) is string value && !string.IsNullOrWhiteSpace(value)
                 && !value.Equals(task.Number, StringComparison.OrdinalIgnoreCase));
-        bool usefulList = new[] { "actors", "poster_urls", "thumb_urls" }.Any(key =>
+        bool usefulList = new[] { "actors", "directors", "genres", "tags", "poster_urls", "thumb_urls", "extrafanart", "preview_urls" }.Any(key =>
             metadata.TryGetProperty(key, out JsonElement list) && list.ValueKind == JsonValueKind.Array
                 && list.EnumerateArray().Any(value => value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())));
-        if (!usefulText && !usefulList)
+        bool usefulExtraDict = metadata.TryGetProperty("extrafanart_urls", out JsonElement extraObj) && extraObj.ValueKind == JsonValueKind.Object
+            && extraObj.EnumerateObject().Any(prop =>
+                (prop.Value.ValueKind == JsonValueKind.Array && prop.Value.GetArrayLength() > 0)
+                || (prop.Value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(prop.Value.GetString())));
+        if (!usefulText && !usefulList && !usefulExtraDict)
             return new(task.Id, "no_result", null, completed.Clone(), "任务结束但未返回可用资料。", Detail: detail.Clone(),
                 MetadataReadMilliseconds: detailTimer.ElapsedMilliseconds);
         // Detail retains actor_ids and file association evidence for the existing LMM import pipeline.

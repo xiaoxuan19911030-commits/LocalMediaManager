@@ -324,6 +324,74 @@ public sealed class AutomationPlanStore
         q.Parameters.AddWithValue("$status", status); q.Parameters.AddWithValue("$task", (object?)taskId ?? DBNull.Value); q.Parameters.AddWithValue("$error", (object?)error ?? DBNull.Value); q.Parameters.AddWithValue("$at", Now()); q.Parameters.AddWithValue("$id", runId); await q.ExecuteNonQueryAsync(token);
     }
 
+    public async Task UpdateRunFinishedAtAsync(long runId, DateTimeOffset finishedAt, CancellationToken token = default)
+    {
+        await using SqliteConnection c = await OpenAsync(token);
+        await using SqliteCommand q = c.CreateCommand();
+        q.CommandText = """
+            UPDATE AutomationPlanRuns
+               SET FinishedAt=$finished,
+                   UpdatedAt=$at
+             WHERE Id=$id
+               AND (FinishedAt IS NULL OR julianday($finished) > julianday(FinishedAt))
+            """;
+        q.Parameters.AddWithValue("$finished", finishedAt.ToString("O"));
+        q.Parameters.AddWithValue("$at", Now());
+        q.Parameters.AddWithValue("$id", runId);
+        await q.ExecuteNonQueryAsync(token);
+    }
+
+    public async Task ReconcileCompletedTaskRunsAsync(CancellationToken token = default)
+    {
+        await using SqliteConnection c = await OpenAsync(token);
+        if (!await SqlitePriority.TableExistsAsync(c, "Tasks", token)) return;
+        await using SqliteCommand q = c.CreateCommand();
+        q.CommandText = """
+            UPDATE AutomationPlanRuns
+               SET FinishedAt = (
+                       SELECT t.CompletedAt
+                         FROM Tasks t
+                        WHERE t.Id = AutomationPlanRuns.TaskId
+                          AND t.Status IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')
+                          AND t.CompletedAt IS NOT NULL
+                   ),
+                   UpdatedAt = $at
+             WHERE TaskId IS NOT NULL
+               AND EXISTS (
+                   SELECT 1
+                     FROM Tasks t
+                    WHERE t.Id = AutomationPlanRuns.TaskId
+                      AND t.Status IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')
+                      AND t.CompletedAt IS NOT NULL
+                      AND (AutomationPlanRuns.FinishedAt IS NULL OR julianday(t.CompletedAt) > julianday(AutomationPlanRuns.FinishedAt))
+               )
+            """;
+        q.Parameters.AddWithValue("$at", Now());
+        await q.ExecuteNonQueryAsync(token);
+    }
+
+    public async Task<DateTimeOffset?> TryReadBatchCompletionAsync(IReadOnlyList<long> taskIds, CancellationToken token = default)
+    {
+        if (taskIds.Count == 0) return null;
+        await using SqliteConnection c = await OpenAsync(token);
+        if (!await SqlitePriority.TableExistsAsync(c, "Tasks", token)) return null;
+        await using SqliteCommand q = c.CreateCommand();
+        q.CommandText = """
+            SELECT COUNT(*),
+                   SUM(CASE WHEN Status IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled') THEN 1 ELSE 0 END),
+                   MAX(CASE WHEN Status IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled') THEN CompletedAt ELSE NULL END)
+              FROM Tasks
+             WHERE Id IN (SELECT value FROM json_each($ids))
+            """;
+        q.Parameters.AddWithValue("$ids", System.Text.Json.JsonSerializer.Serialize(taskIds));
+        await using SqliteDataReader r = await q.ExecuteReaderAsync(token);
+        if (!await r.ReadAsync(token)) return null;
+        long found = r.GetInt64(0);
+        long done = r.IsDBNull(1) ? 0 : r.GetInt64(1);
+        if (found == 0 || done < found) return null;
+        return Date(r, 2);
+    }
+
     public async Task MarkScheduleDueAsync(long scheduleId, string occurrenceKey, DateTimeOffset? nextRunAt, string status, long? taskId = null, CancellationToken token = default)
     {
         await using SqliteConnection c = await OpenAsync(token); await using SqliteCommand q = c.CreateCommand(); q.CommandText = "UPDATE AutomationPlanSchedules SET LastRunAt=$last,LastOccurrenceKey=$occurrence,NextRunAt=$next,LastStatus=$status,LastTaskId=COALESCE($task,LastTaskId),UpdatedAt=$last WHERE Id=$id";
@@ -332,7 +400,29 @@ public sealed class AutomationPlanStore
 
     public async Task<IReadOnlyList<AutomationPlanRun>> ReadRunsAsync(long planId, long? scheduleId = null, int limit = 100, CancellationToken token = default)
     {
-        await using SqliteConnection c = await OpenAsync(token); await using SqliteCommand q = c.CreateCommand(); q.CommandText = "SELECT Id,PlanId,ScheduleId,ScheduleKey,OccurrenceKey,TaskId,Attempt,Status,StartedAt,FinishedAt,ErrorMessage,CreatedAt,UpdatedAt FROM AutomationPlanRuns WHERE PlanId=$plan AND ($schedule IS NULL OR ScheduleId=$schedule) ORDER BY CreatedAt DESC,Id DESC LIMIT $limit";
+        await using SqliteConnection c = await OpenAsync(token);
+        bool hasTasksTable = await SqlitePriority.TableExistsAsync(c, "Tasks", token);
+        await using SqliteCommand q = c.CreateCommand();
+        q.CommandText = hasTasksTable
+            ? """
+              SELECT r.Id,r.PlanId,r.ScheduleId,r.ScheduleKey,r.OccurrenceKey,r.TaskId,r.Attempt,r.Status,r.StartedAt,
+                     CASE
+                       WHEN t.Id IS NULL THEN r.FinishedAt
+                       WHEN t.Status IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')
+                            AND t.CompletedAt IS NOT NULL
+                         THEN CASE
+                                WHEN r.FinishedAt IS NOT NULL AND julianday(r.FinishedAt) > julianday(t.CompletedAt) THEN r.FinishedAt
+                                ELSE t.CompletedAt
+                              END
+                       ELSE NULL
+                     END AS EffectiveFinishedAt,
+                     r.ErrorMessage,r.CreatedAt,r.UpdatedAt
+                FROM AutomationPlanRuns r
+                LEFT JOIN Tasks t ON t.Id=r.TaskId
+               WHERE r.PlanId=$plan AND ($schedule IS NULL OR r.ScheduleId=$schedule)
+               ORDER BY r.CreatedAt DESC,r.Id DESC LIMIT $limit
+              """
+            : "SELECT Id,PlanId,ScheduleId,ScheduleKey,OccurrenceKey,TaskId,Attempt,Status,StartedAt,FinishedAt,ErrorMessage,CreatedAt,UpdatedAt FROM AutomationPlanRuns WHERE PlanId=$plan AND ($schedule IS NULL OR ScheduleId=$schedule) ORDER BY CreatedAt DESC,Id DESC LIMIT $limit";
         q.Parameters.AddWithValue("$plan", planId); q.Parameters.AddWithValue("$schedule", (object?)scheduleId ?? DBNull.Value); q.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 500));
         var result = new List<AutomationPlanRun>(); await using SqliteDataReader r = await q.ExecuteReaderAsync(token); while (await r.ReadAsync(token)) result.Add(ReadRun(r)); return result;
     }
@@ -340,8 +430,27 @@ public sealed class AutomationPlanStore
     public async Task<IReadOnlyList<AutomationPlanRun>> ReadAllRunsAsync(int limit = 200, CancellationToken token = default)
     {
         await using SqliteConnection c = await OpenAsync(token);
+        bool hasTasksTable = await SqlitePriority.TableExistsAsync(c, "Tasks", token);
         await using SqliteCommand q = c.CreateCommand();
-        q.CommandText = "SELECT Id,PlanId,ScheduleId,ScheduleKey,OccurrenceKey,TaskId,Attempt,Status,StartedAt,FinishedAt,ErrorMessage,CreatedAt,UpdatedAt FROM AutomationPlanRuns ORDER BY CreatedAt DESC,Id DESC LIMIT $limit";
+        q.CommandText = hasTasksTable
+            ? """
+              SELECT r.Id,r.PlanId,r.ScheduleId,r.ScheduleKey,r.OccurrenceKey,r.TaskId,r.Attempt,r.Status,r.StartedAt,
+                     CASE
+                       WHEN t.Id IS NULL THEN r.FinishedAt
+                       WHEN t.Status IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')
+                            AND t.CompletedAt IS NOT NULL
+                         THEN CASE
+                                WHEN r.FinishedAt IS NOT NULL AND julianday(r.FinishedAt) > julianday(t.CompletedAt) THEN r.FinishedAt
+                                ELSE t.CompletedAt
+                              END
+                       ELSE NULL
+                     END AS EffectiveFinishedAt,
+                     r.ErrorMessage,r.CreatedAt,r.UpdatedAt
+                FROM AutomationPlanRuns r
+                LEFT JOIN Tasks t ON t.Id=r.TaskId
+               ORDER BY r.CreatedAt DESC,r.Id DESC LIMIT $limit
+              """
+            : "SELECT Id,PlanId,ScheduleId,ScheduleKey,OccurrenceKey,TaskId,Attempt,Status,StartedAt,FinishedAt,ErrorMessage,CreatedAt,UpdatedAt FROM AutomationPlanRuns ORDER BY CreatedAt DESC,Id DESC LIMIT $limit";
         q.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 500));
         var result = new List<AutomationPlanRun>();
         await using SqliteDataReader r = await q.ExecuteReaderAsync(token);

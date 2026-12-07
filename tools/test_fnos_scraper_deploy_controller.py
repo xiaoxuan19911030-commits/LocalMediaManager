@@ -34,11 +34,13 @@ class ScraperDeployValidationTests(unittest.TestCase):
             'requestId': 'req-123',
             'amanePort': 18086,
             'metaTubePort': 8080,
+            'javinizerPort': 8765,
             'proxyUrl': 'http://192.168.1.50:7890',
         })
         self.assertEqual(valid['action'], 'deploy')
         self.assertEqual(valid['amanePort'], 18086)
         self.assertEqual(valid['metaTubePort'], 8080)
+        self.assertEqual(valid['javinizerPort'], 8765)
 
         with self.assertRaises(s.ScraperError):
             s.validate_request({'action': 'exec', 'requestId': 'r1'})
@@ -47,16 +49,22 @@ class ScraperDeployValidationTests(unittest.TestCase):
         with self.assertRaises(s.ScraperError):
             s.validate_request({'action': 'deploy', 'amanePort': 18086, 'metaTubePort': 18086})
         with self.assertRaises(s.ScraperError):
+            s.validate_request({'action': 'deploy', 'amanePort': 18086, 'metaTubePort': 8080, 'javinizerPort': 8080})
+        with self.assertRaises(s.ScraperError):
             s.validate_request({'action': 'deploy', 'requestId': '../bad'})
 
     def test_render_compose_and_env_are_isolated_from_core_lmm(self):
-        yaml_text = s.render_scraper_compose(18086, 8080)
+        yaml_text = s.render_scraper_compose(18086, 8080, 8765)
         self.assertIn('name: lmm-scraper', yaml_text)
         self.assertIn('container_name: lmm-amane', yaml_text)
         self.assertIn('container_name: lmm-metatube', yaml_text)
+        self.assertIn('container_name: lmm-javinizer', yaml_text)
         self.assertIn('ghcr.io/metatube-community/metatube-server:latest', yaml_text)
+        self.assertIn('ghcr.io/javinizer/javinizer-go:latest', yaml_text)
         self.assertIn('./amane-data:/data', yaml_text)
         self.assertIn('./metatube-data:/config', yaml_text)
+        self.assertIn('./javinizer-data:/javinizer', yaml_text)
+        self.assertNotIn('flaresolverr', yaml_text.lower())
         self.assertNotIn('localmediamanager-server', yaml_text)
         self.assertEqual(s.render_scraper_env('http://192.168.1.50:7890'), 'SCRAPER_PROXY=http://192.168.1.50:7890\n')
 
@@ -107,6 +115,7 @@ class ScraperDeployExecutionTests(unittest.TestCase):
             'requestId': 'deploy01',
             'amanePort': 18087,
             'metaTubePort': 8081,
+            'javinizerPort': 8766,
             'proxyUrl': 'http://192.168.1.50:7890',
         }), encoding='utf-8')
 
@@ -120,6 +129,8 @@ class ScraperDeployExecutionTests(unittest.TestCase):
         compose_text = (self.pkgvar / 'scraper' / 'docker-compose.yml').read_text(encoding='utf-8')
         self.assertIn('"18087:8000"', compose_text)
         self.assertIn('"8081:8080"', compose_text)
+        self.assertIn('"8766:8765"', compose_text)
+        self.assertNotIn('flaresolverr', compose_text.lower())
         env_text = (self.pkgvar / 'scraper' / '.env').read_text(encoding='utf-8')
         self.assertEqual(env_text, 'SCRAPER_PROXY=http://192.168.1.50:7890\n')
 
@@ -134,6 +145,8 @@ class ScraperDeployExecutionTests(unittest.TestCase):
         self.assertEqual(status_json['hostLanIp'], '192.168.1.88')
         self.assertTrue(status_json['amaneRunning'])
         self.assertTrue(status_json['metaTubeRunning'])
+        self.assertTrue(status_json['javinizerRunning'])
+        self.assertEqual(status_json['javinizerPort'], 8766)
         self.assertTrue(status_json['amaneTokenReady'])
         self.assertTrue(any(args[:3] == ['compose', '-p', 'lmm-scraper'] and 'up' in args for args, _ in commands))
 

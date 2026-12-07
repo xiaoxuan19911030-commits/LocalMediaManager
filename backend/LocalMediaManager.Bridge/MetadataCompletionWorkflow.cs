@@ -24,7 +24,9 @@ public sealed record MetadataCompletionScanCommand(
     int Concurrency = 4,
     int MaxMovies = 20,
     int? SelectionSeed = null,
-    IReadOnlyDictionary<string, IReadOnlyList<string>>? ProviderPriorities = null);
+    IReadOnlyDictionary<string, IReadOnlyList<string>>? ProviderPriorities = null,
+    bool Preview = false,
+    bool Duration = false);
 
 public sealed record MetadataCompletionLaunchResult(long TaskId, string Status, string Message);
 public sealed record MetadataCompletionExecuteCommand(string ConfirmationToken);
@@ -202,7 +204,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
     private const int MaximumP1Movies = 20;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly string[] KnownFields = [
-        "Actors", "Genres", "Poster", "Fanart", "NFO", "Description", "Series", "Director", "Studio", "ReleaseDate",
+        "Actors", "Genres", "Poster", "Fanart", "Preview", "NFO", "Description", "Series", "Director", "Studio", "ReleaseDate", "Duration",
     ];
     private static readonly string[] RequiredFields = ["ReleaseDate", "Studio", "Actors", "Genres", "Poster", "Fanart", "NFO"];
     private static readonly string[] P1CoverageFields = ["Actors", "Genres", "Poster", "Fanart", "NFO"];
@@ -737,11 +739,11 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
                 ProviderMetadata metadata = fetched.Metadata;
                 nfoSource ??= metadata;
                 var provided = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (string field in providerFields.Where(field => field is not ("Poster" or "Fanart" or "NFO"))) {
+                foreach (string field in providerFields.Where(field => field is not ("Poster" or "Fanart" or "Preview" or "NFO"))) {
                     if (HasValue(metadata, field)) provided.Add(field);
                 }
 
-                string[] imageTargets = providerFields.Where(field => field is "Poster" or "Fanart" && HasValue(metadata, field)).ToArray();
+                string[] imageTargets = providerFields.Where(field => field is "Poster" or "Fanart" or "Preview" && HasValue(metadata, field)).ToArray();
                 if (imageTargets.Length > 0 && !checkedContext.DownloadImages(provider)) {
                     errors.Add($"{provider}:ImageDownloadDisabled");
                     AddItemLog(itemLogs, provider, "ImageDownload", "Warning",
@@ -897,12 +899,18 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
                 foreach ((string actorProvider, IReadOnlyList<ActorImageMetadata> batch) in pendingActorImages) {
                     AddItemLog(itemLogs, actorProvider, "ActorImages", "Info",
                         $"开始补充演员头像（{batch.Count} 项）。", attempts, timer.ElapsedMilliseconds);
-                    string? bearerToken = actorProvider.Equals("Amane", StringComparison.OrdinalIgnoreCase) ? checkedContext.Amane.ApiToken : null;
+                    string? bearerToken = actorProvider.Equals("Amane", StringComparison.OrdinalIgnoreCase)
+                        ? checkedContext.Amane.ApiToken
+                        : actorProvider.Equals("Javinizer", StringComparison.OrdinalIgnoreCase)
+                            ? checkedContext.Javinizer.ApiToken
+                            : null;
                     string? restrictedOrigin = actorProvider.Equals("Amane", StringComparison.OrdinalIgnoreCase)
                         ? checkedContext.Amane.BaseUrl
-                        : actorProvider.Equals("JavBus", StringComparison.OrdinalIgnoreCase)
-                            ? checkedContext.JavBus.BaseUrl
-                            : null;
+                        : actorProvider.Equals("Javinizer", StringComparison.OrdinalIgnoreCase)
+                            ? checkedContext.Javinizer.BaseUrl
+                            : actorProvider.Equals("JavBus", StringComparison.OrdinalIgnoreCase)
+                                ? checkedContext.JavBus.BaseUrl
+                                : null;
                     string? cookie = actorProvider.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? checkedContext.JavBus.Cookie : null;
                     MovieImageImportResult actorImages = await actorImageImporter.ImportActorImagesAsync(
                         batch, actorProvider, checkedContext.TimeoutSeconds(actorProvider), overwrite: false, token,
@@ -1179,12 +1187,14 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         Add(options.Genres, !movie.Genres, "Genres");
         Add(options.Poster, !movie.Poster, "Poster");
         Add(options.Fanart, !movie.Fanart, "Fanart");
+        Add(options.Preview, !movie.Preview, "Preview");
         Add(options.Nfo, movie.NfoMissing, "NFO");
         Add(options.Description, !movie.HasDescription, "Description");
         Add(options.Series, !movie.Series, "Series");
         Add(options.Director, !movie.Director, "Director");
         Add(options.Studio, !movie.Studio, "Studio");
         Add(options.ReleaseDate, !movie.HasReleaseDate, "ReleaseDate");
+        Add(options.Duration, movie.DurationSeconds <= 0, "Duration");
         return result;
     }
 
@@ -1210,8 +1220,9 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         if (movie.FanartProtected) result.Add("Fanart");
         if (movie.NfoProtected) result.Add("NFO");
         if (manualLocks is { Count: > 0 }) {
-            foreach (string field in new[] { "Actors", "Genres", "Description", "Series", "Director", "Studio", "ReleaseDate" }) {
-                if (MovieManualEditLocks.IsLocked(manualLocks, field) && !result.Contains(field, StringComparer.OrdinalIgnoreCase))
+            foreach (string field in new[] { "Actors", "Genres", "Description", "Series", "Director", "Studio", "ReleaseDate", "Duration" }) {
+                string lockKey = field == "Duration" ? "DurationSeconds" : field;
+                if (MovieManualEditLocks.IsLocked(manualLocks, lockKey) && !result.Contains(field, StringComparer.OrdinalIgnoreCase))
                     result.Add(field);
             }
         }
@@ -1274,6 +1285,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (settings.JavBus.Enabled) result.Add("JavBus");
         if (settings.MetaTube.Enabled) result.Add("MetaTube");
+        if (settings.Javinizer.Enabled) result.Add("Javinizer");
         if (settings.Amane.Enabled) result.Add("Amane");
         return result;
     }
@@ -1287,12 +1299,14 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         "Genres" => metadata.Genres.Count > 0,
         "Poster" => metadata.Images.Concat(metadata.FallbackImages ?? []).Any(image => MediaStoragePathResolver.NormalizeResourceType(image.Type) == "Poster"),
         "Fanart" => metadata.Images.Concat(metadata.FallbackImages ?? []).Any(image => MediaStoragePathResolver.NormalizeResourceType(image.Type) == "Fanart"),
+        "Preview" => metadata.Images.Concat(metadata.FallbackImages ?? []).Any(image => MediaStoragePathResolver.NormalizeResourceType(image.Type) == "Preview"),
         "NFO" => true,
         "Description" => !string.IsNullOrWhiteSpace(metadata.Description),
         "Series" => !string.IsNullOrWhiteSpace(metadata.Series),
         "Director" => !string.IsNullOrWhiteSpace(metadata.Director),
         "Studio" => !string.IsNullOrWhiteSpace(metadata.Studio) || !string.IsNullOrWhiteSpace(metadata.Publisher),
         "ReleaseDate" => !string.IsNullOrWhiteSpace(metadata.ReleaseDate),
+        "Duration" => metadata.DurationSeconds is > 0,
         _ => false,
     };
 
@@ -1307,7 +1321,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
             Studio = targets.Contains("Studio") ? value.Studio : null,
             Publisher = targets.Contains("Studio") ? value.Publisher : null,
             Series = targets.Contains("Series") ? value.Series : null,
-            DurationSeconds = null,
+            DurationSeconds = targets.Contains("Duration") ? value.DurationSeconds : null,
             ReleaseDate = targets.Contains("ReleaseDate") ? value.ReleaseDate : null,
             WebUrl = null,
             Genres = targets.Contains("Genres") ? value.Genres : [],
@@ -1358,6 +1372,10 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
             && Uri.TryCreate(settings.Amane.BaseUrl, UriKind.Absolute, out Uri? uri))
             return new(RestrictedHost: uri.Host, BearerToken: settings.Amane.ApiToken,
                 UseKnownSourceReferer: true, AmaneCacheBaseUrl: settings.Amane.BaseUrl);
+        if (provider.Equals("Javinizer", StringComparison.OrdinalIgnoreCase)
+            && Uri.TryCreate(settings.Javinizer.BaseUrl, UriKind.Absolute, out Uri? javUri))
+            return new(RestrictedHost: javUri.Host, BearerToken: settings.Javinizer.ApiToken,
+                UseKnownSourceReferer: true);
         return JavBusImageOptions(provider, settings.JavBus);
     }
 
@@ -1372,7 +1390,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         await using SqliteCommand command = connection.CreateCommand();
         string director = hasDirectors ? MetadataHealthDefinition.Directors("m", true) : "0=1";
         command.CommandText = $"""
-            SELECT m.Id,COALESCE(m.Code,''),m.Title,m.Description,m.ReleaseDate,COALESCE(m.DurationSeconds,0),m.NfoPath,
+            SELECT m.Id,COALESCE(m.Code,''),m.Title,m.Description,m.ReleaseDate,COALESCE(NULLIF(m.DurationSeconds,0), mf.DurationSeconds, 0),m.NfoPath,
                    mf.FilePath,mf.FileName,
                    CASE WHEN {MetadataHealthDefinition.Number("m")} THEN 1 ELSE 0 END,
                    CASE WHEN {MetadataHealthDefinition.Title("m")} THEN 1 ELSE 0 END,
@@ -1388,7 +1406,8 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
                    CASE WHEN {director} THEN 1 ELSE 0 END,
                    CASE WHEN EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.ImageType='Poster' AND (i.IsLocked=1 OR i.Ownership='User')) THEN 1 ELSE 0 END,
                    CASE WHEN EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.ImageType IN ('Fanart','BigPic') AND (i.IsLocked=1 OR i.Ownership='User')) THEN 1 ELSE 0 END,
-                   CASE WHEN EXISTS(SELECT 1 FROM NfoDocuments n WHERE n.MovieId=m.Id AND (n.IsLocked=1 OR n.Ownership='User')) THEN 1 ELSE 0 END
+                   CASE WHEN EXISTS(SELECT 1 FROM NfoDocuments n WHERE n.MovieId=m.Id AND (n.IsLocked=1 OR n.Ownership='User')) THEN 1 ELSE 0 END,
+                   CASE WHEN {MetadataHealthDefinition.ImagePhysical("m", "Preview")} THEN 1 ELSE 0 END
               FROM Movies m
               JOIN MediaFiles mf ON mf.Id=(SELECT x.Id FROM MediaFiles x
                                             WHERE x.MovieId=m.Id AND x.IsPrimary=1 AND x.MediaType='Video'
@@ -1420,7 +1439,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         return new(reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),
             reader.IsDBNull(3) ? null : reader.GetString(3), reader.IsDBNull(4) ? null : reader.GetString(4),
             reader.GetInt32(5), reader.IsDBNull(6) ? null : reader.GetString(6), reader.GetString(7), reader.GetString(8),
-            B(9), B(10), B(11), B(12), B(13), B(14), B(15), B(16), !B(17), B(18), B(19), B(20), B(21), B(22), B(23));
+            B(9), B(10), B(11), B(12), B(13), B(14), B(15), B(16), !B(17), B(18), B(19), B(20), B(21), B(22), B(23), B(24));
     }
 
     private async Task<CompletionSnapshot> CaptureSnapshotAsync(long movieId, CancellationToken token)
@@ -1945,7 +1964,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         long MovieId, string Code, string? Title, string? Description, string? ReleaseDate, int DurationSeconds,
         string? NfoPath, string VideoPath, string FileName, bool HasNumber, bool HasTitle, bool HasReleaseDate,
         bool Studio, bool Actors, bool Genres, bool Poster, bool Fanart, bool NfoMissing, bool HasDescription,
-        bool Series, bool Director, bool PosterProtected, bool FanartProtected, bool NfoProtected)
+        bool Series, bool Director, bool PosterProtected, bool FanartProtected, bool NfoProtected, bool Preview = false)
     {
         public bool Complete => HasNumber && HasTitle && HasReleaseDate && Studio && Actors && Genres && Poster && Fanart && !NfoMissing;
     }

@@ -8,6 +8,7 @@ import DescriptionRoundedIcon from '@mui/icons-material/DescriptionRounded'
 import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
 import FolderOffRoundedIcon from '@mui/icons-material/FolderOffRounded'
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
+import TravelExploreRoundedIcon from '@mui/icons-material/TravelExploreRounded'
 import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Menu, MenuItem, Pagination, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Tooltip, Typography } from '@mui/material'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
@@ -71,6 +72,8 @@ export default function SmartOrganizationPage() {
   const [submitting, setSubmitting] = useState(false)
   const [syncingMovieId, setSyncingMovieId] = useState<number>()
   const [batchSyncing, setBatchSyncing] = useState(false)
+  const [enrichingMovieId, setEnrichingMovieId] = useState<number>()
+  const [batchEnriching, setBatchEnriching] = useState(false)
   const [screenshotMovieId, setScreenshotMovieId] = useState<number>()
   const [screenshotBackfilling, setScreenshotBackfilling] = useState(false)
   const [health, setHealth] = useState<Awaited<ReturnType<typeof bridge.healthCheckLatest>>>(null)
@@ -344,6 +347,42 @@ export default function SmartOrganizationPage() {
     }
   }
 
+  const showWebEnrichError = (reason: unknown) => {
+    const message = (reason as Error).message || '提交联网补缺任务失败'
+    const needsConfig = /Crawl4AI|密钥|开启|启用/.test(message)
+    showToast({
+      message,
+      severity: 'error',
+      ...(needsConfig ? { actionLabel: '前往配置', onAction: () => navigate('/settings?category=plugins') } : {}),
+    })
+  }
+
+  const webEnrichSingleMovie = async (movieId: number) => {
+    setEnrichingMovieId(movieId)
+    try {
+      const result = await bridge.enqueueWebEnrich([movieId])
+      showToast({ message: result.message || `已将影片 #${movieId} 提交 Crawl4AI 联网补缺。`, severity: 'success' })
+    } catch (reason) {
+      showWebEnrichError(reason)
+    } finally {
+      setEnrichingMovieId(undefined)
+    }
+  }
+
+  const webEnrichSelectedMovies = async () => {
+    if (selectedMeta.length === 0) return
+    setBatchEnriching(true)
+    try {
+      const result = await bridge.enqueueWebEnrich(selectedMeta)
+      setSelectedMeta([])
+      showToast({ message: result.message || `已将 ${result.count} 部影片加入 Crawl4AI 联网补缺队列。`, severity: 'success' })
+    } catch (reason) {
+      showWebEnrichError(reason)
+    } finally {
+      setBatchEnriching(false)
+    }
+  }
+
   const undoIgnoreAction = async (movieIds: number[], ignored: boolean) => {
     setBatchIgnoring(true)
     try {
@@ -559,10 +598,13 @@ export default function SmartOrganizationPage() {
                     {category === 'metadata' && (
                       metadataSubFilter !== 'ignored' ? (
                         <>
-                          <Button variant="outlined" size="small" startIcon={<SyncRoundedIcon/>} disabled={selectedMeta.length === 0 || batchSyncing || batchIgnoring} onClick={() => void syncSelectedMovies()}>
+                          <Button variant="outlined" size="small" startIcon={<SyncRoundedIcon/>} disabled={selectedMeta.length === 0 || batchSyncing || batchEnriching || batchIgnoring} onClick={() => void syncSelectedMovies()}>
                             {batchSyncing ? '同步中…' : `深度同步 (${selectedMeta.length})`}
                           </Button>
-                          <Button variant="outlined" color="inherit" size="small" disabled={selectedMeta.length === 0 || batchIgnoring || batchSyncing} onClick={() => void ignoreMovies(selectedMeta)} sx={{ color: 'text.secondary', borderColor: 'divider' }}>
+                          <Button variant="outlined" size="small" startIcon={<TravelExploreRoundedIcon/>} disabled={selectedMeta.length === 0 || batchEnriching || batchSyncing || batchIgnoring} onClick={() => void webEnrichSelectedMovies()}>
+                            {batchEnriching ? '补缺中…' : `联网补缺 (${selectedMeta.length})`}
+                          </Button>
+                          <Button variant="outlined" color="inherit" size="small" disabled={selectedMeta.length === 0 || batchIgnoring || batchSyncing || batchEnriching} onClick={() => void ignoreMovies(selectedMeta)} sx={{ color: 'text.secondary', borderColor: 'divider' }}>
                             {batchIgnoring ? '忽略中…' : `忽略 (${selectedMeta.length})`}
                           </Button>
                         </>
@@ -674,6 +716,8 @@ export default function SmartOrganizationPage() {
               onToggleAllMeta={() => setSelectedMeta(current => current.length === selectableMetaIds.length ? [] : selectableMetaIds)}
               onSyncMovie={(id) => void syncSingleMovie(id)}
               syncingMovieId={syncingMovieId}
+              onWebEnrichMovie={(id) => void webEnrichSingleMovie(id)}
+              enrichingMovieId={enrichingMovieId}
               isIgnoredMetadataView={category === 'metadata' && metadataSubFilter === 'ignored'}
               ignoringMovieId={ignoringMovieId}
               onIgnoreMovie={(id) => void ignoreMovies([id], id)}
@@ -900,6 +944,8 @@ function IssueTable({
   onToggleAllMeta,
   onSyncMovie,
   syncingMovieId,
+  onWebEnrichMovie,
+  enrichingMovieId,
   isIgnoredMetadataView,
   ignoringMovieId,
   onIgnoreMovie,
@@ -924,6 +970,8 @@ function IssueTable({
   onToggleAllMeta: () => void
   onSyncMovie: (id: number) => void
   syncingMovieId?: number
+  onWebEnrichMovie?: (id: number) => void
+  enrichingMovieId?: number
   isIgnoredMetadataView?: boolean
   ignoringMovieId?: number
   onIgnoreMovie?: (id: number) => void
@@ -979,7 +1027,7 @@ function IssueTable({
               <TableCell sx={{ width: 155, fontWeight: 700 }}>{category === 'images' ? '缺失图片' : '状态'}</TableCell>
               {category === 'metadata' && <TableCell sx={{ width: 220, fontWeight: 700, display: { xs: 'none', md: 'table-cell' } }}>缺失项</TableCell>}
               <TableCell sx={{ fontWeight: 700, display: { xs: 'none', sm: 'table-cell' } }}>详情</TableCell>
-              <TableCell align="right" sx={{ width: 210, fontWeight: 700 }}>操作</TableCell>
+              <TableCell align="right" sx={{ width: category === 'metadata' ? 270 : 210, fontWeight: 700 }}>操作</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
@@ -1045,9 +1093,14 @@ function IssueTable({
                     <Stack direction="row" spacing={0.5} sx={{ justifyContent: 'flex-end', flexWrap: 'nowrap' }}>
                       {canSelectMetadata && !isIgnoredMetadataView && (
                         <>
-                          <Button size="small" variant="outlined" disabled={busy || syncingMovieId === item.movieId} onClick={() => onSyncMovie(item.movieId!)}>
+                          <Button size="small" variant="outlined" disabled={busy || syncingMovieId === item.movieId || enrichingMovieId === item.movieId} onClick={() => onSyncMovie(item.movieId!)}>
                             {syncingMovieId === item.movieId ? '同步中…' : '同步'}
                           </Button>
+                          {onWebEnrichMovie && (
+                            <Button size="small" variant="outlined" disabled={busy || enrichingMovieId === item.movieId || syncingMovieId === item.movieId} onClick={() => onWebEnrichMovie(item.movieId!)}>
+                              {enrichingMovieId === item.movieId ? '补缺中…' : '联网补缺'}
+                            </Button>
+                          )}
                           {onIgnoreMovie && (
                             <Button size="small" color="inherit" disabled={busy || ignoringMovieId === item.movieId} onClick={() => onIgnoreMovie(item.movieId!)} sx={{ color: 'text.secondary', minWidth: 0 }}>
                               忽略

@@ -1528,6 +1528,10 @@ public static class ProductReader
                     string? value = search.GetString();
                     return string.IsNullOrWhiteSpace(value) ? "演员信息补全" : $"演员信息补全：{value.Trim()}";
                 }
+                if (type == "VisualDuplicateVerify" && json.RootElement.TryGetProperty("Label", out var verifyLabel)) {
+                    string? value = verifyLabel.GetString();
+                    if (!string.IsNullOrWhiteSpace(value)) return value.Trim();
+                }
             } catch (System.Text.Json.JsonException) { }
         }
         return type switch {
@@ -1540,6 +1544,7 @@ public static class ProductReader
             "MetadataRepair" => "元数据修复",
             "ImageCacheRebuild" => "图片缓存重建",
             "GeneratedCover" => "备用封面生成",
+            "WebEnrich" => "Crawl4AI 联网补缺",
             "Scan" => "媒体库扫描",
             _ => type,
         };
@@ -3131,7 +3136,12 @@ public static class ProductReader
                         ? (p.Row.MediaFileId == clusterKeepId ? $"簇 #{clusterId} 建议保留" : $"簇 #{clusterId} 同片重复副本")
                         : (hasAnyMultiMemberCluster
                             ? (p.HasExplicitPartMarker ? "独立分集 / 短片段（未勾选）" : "独立时长片段（未勾选，建议视觉复核）")
-                            : "时长差异较大，请人工或视觉复核")
+                            : (parsedFiles.Any(other =>
+                                    other.Row.MediaFileId != p.Row.MediaFileId
+                                    && string.Equals(other.EditionKey, p.EditionKey, StringComparison.Ordinal)
+                                    && (p.Row.DurationSeconds <= 0 || other.Row.DurationSeconds <= 0))
+                                ? "缺少时长信息，请人工或视觉复核"
+                                : "时长差异较大，请人工或视觉复核"))
                     : null;
                 fileDtos.Add(new(
                     MediaFileId: p.Row.MediaFileId,

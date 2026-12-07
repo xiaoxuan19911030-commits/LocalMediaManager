@@ -214,24 +214,40 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
         var images = new List<MetadataImage>();
         var fallbackImages = new List<MetadataImage>();
         AddPrimaryAndFallbacks(images, fallbackImages, metadata, "poster_urls", "Poster", settings.Amane.BaseUrl);
+        AddSingleImageFallback(images, fallbackImages, metadata, "poster_url", "Poster", settings.Amane.BaseUrl);
         AddPrimaryAndFallbacks(images, fallbackImages, metadata, "thumb_urls", "Fanart", settings.Amane.BaseUrl);
+        AddSingleImageFallback(images, fallbackImages, metadata, "thumb_url", "Fanart", settings.Amane.BaseUrl);
         AddPrimaryAndFallbacks(images, fallbackImages, metadata, "fanart_urls", "Fanart", settings.Amane.BaseUrl);
         if (!images.Any(image => image.Type.Equals("Poster", StringComparison.OrdinalIgnoreCase))) {
             AddPrimaryAndFallbacks(images, fallbackImages, metadata, "thumb_urls", "Poster", settings.Amane.BaseUrl);
+            AddSingleImageFallback(images, fallbackImages, metadata, "thumb_url", "Poster", settings.Amane.BaseUrl);
             if (!images.Any(image => image.Type.Equals("Poster", StringComparison.OrdinalIgnoreCase)))
                 AddPrimaryAndFallbacks(images, fallbackImages, metadata, "fanart_urls", "Poster", settings.Amane.BaseUrl);
         }
         AddImages(images, metadata, "preview_urls", "Preview", settings.Amane.BaseUrl, maxCount: 30);
         AddImages(images, metadata, "extrafanart", "Preview", settings.Amane.BaseUrl, maxCount: 30);
+        AddSiteGroupedImages(images, metadata, "extrafanart_urls", "Preview", settings.Amane.BaseUrl, maxCount: 30);
+        if (!images.Any(image => image.Type.Equals("Fanart", StringComparison.OrdinalIgnoreCase))) {
+            string? fallbackFanart = images.FirstOrDefault(image => image.Type.Equals("Preview", StringComparison.OrdinalIgnoreCase))?.Url
+                ?? images.FirstOrDefault(image => image.Type.Equals("Poster", StringComparison.OrdinalIgnoreCase))?.Url;
+            if (!string.IsNullOrWhiteSpace(fallbackFanart))
+                images.Add(new("Fanart", fallbackFanart, "Amane"));
+        }
         string? release = Text(metadata, "release") ?? Text(metadata, "release_date");
+        string? director = Strings(metadata, "directors").FirstOrDefault() ?? Text(metadata, "director");
+        int? runtimeMinutes = Int(metadata, "runtime");
+        int? durationSeconds = runtimeMinutes is > 0 ? runtimeMinutes * 60 : Int(metadata, "duration");
+        decimal? rating = PositiveDecimal(metadata, "score") ?? FirstDictionaryDecimal(metadata, "scores") ?? Decimal(metadata, "rating");
+        string? sourceUrl = FirstDictionaryUrl(metadata, "source_urls", settings.Amane.BaseUrl) ?? Text(metadata, "url");
+        string? plot = Text(metadata, "plot") ?? Text(metadata, "description") ?? Text(metadata, "summary") ?? Text(metadata, "outline");
         IReadOnlyList<ActorImageMetadata>? actorImages = settings.Amane.DownloadImages
             ? await ReadCachedActorImagesAsync(api, completed.Detail, settings.Amane.BaseUrl, cancellationToken)
             : null;
         ProviderMetadata mapped = new(Name, queryNumber, returnedCode,
-            Text(metadata, "title"), Text(metadata, "plot") ?? Text(metadata, "description"),
-            Text(metadata, "director"), Text(metadata, "studio"), Text(metadata, "publisher"), Text(metadata, "series"),
-            Int(metadata, "duration"), release, Text(metadata, "url"), genres, actors, images,
-            Decimal(metadata, "rating"), Text(metadata, "original_title"), Text(metadata, "country"),
+            Text(metadata, "title"), plot,
+            director, Text(metadata, "studio"), Text(metadata, "publisher"), Text(metadata, "series"),
+            durationSeconds, release, sourceUrl, genres, actors, images,
+            rating, Text(metadata, "original_title"), Text(metadata, "country"),
             ActorImages: actorImages is { Count: > 0 } ? actorImages : null,
             FallbackImages: fallbackImages);
         if (settings.ResponseCapture is not null) await settings.ResponseCapture(Name, "json", raw, cancellationToken);
@@ -258,7 +274,7 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
                 string resolved = Uri.TryCreate(imageUrl, UriKind.Absolute, out Uri? abs)
                     ? abs.ToString()
                     : new Uri(new Uri(baseUrl), imageUrl).ToString();
-                result.Add(new(actorName, resolved));
+                result.Add(new(actorName, resolved, "Amane"));
             } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
                 throw;
             } catch {
@@ -379,12 +395,92 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
 
     private static int CountUsefulFields(JsonElement metadata)
     {
-        string[] scalar = ["title", "plot", "description", "director", "studio", "publisher", "series", "release", "release_date", "duration", "url", "rating", "original_title", "country"];
+        string[] scalar = ["title", "plot", "description", "summary", "outline", "director", "studio", "publisher", "series", "release", "release_date", "duration", "runtime", "url", "rating", "score", "original_title", "country", "poster_url", "thumb_url"];
         int count = scalar.Count(key => metadata.TryGetProperty(key, out JsonElement value) && value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)
             && (value.ValueKind != JsonValueKind.String || !string.IsNullOrWhiteSpace(value.GetString())));
-        count += new[] { "actors", "genres", "tags", "poster_urls", "thumb_urls" }.Sum(key =>
+        count += new[] { "actors", "directors", "genres", "tags", "poster_urls", "thumb_urls", "extrafanart", "preview_urls" }.Sum(key =>
             metadata.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.Array ? value.GetArrayLength() : 0);
+        if (metadata.TryGetProperty("extrafanart_urls", out JsonElement extraDict) && extraDict.ValueKind == JsonValueKind.Object) {
+            count += extraDict.EnumerateObject().Sum(prop => prop.Value.ValueKind == JsonValueKind.Array ? prop.Value.GetArrayLength() : (prop.Value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(prop.Value.GetString()) ? 1 : 0));
+        }
         return count;
+    }
+
+    private static void AddSingleImageFallback(List<MetadataImage> images, List<MetadataImage> fallbackImages,
+        JsonElement source, string key, string type, string baseUrl)
+    {
+        string? value = Text(source, key);
+        if (string.IsNullOrWhiteSpace(value)) return;
+        if (value.StartsWith('/')) value = baseUrl.TrimEnd('/') + value;
+        bool hasPrimary = images.Any(existing => existing.Type.Equals(type, StringComparison.OrdinalIgnoreCase));
+        if (!hasPrimary) {
+            images.Add(new(type, value, "Amane"));
+        } else if (!images.Any(existing => existing.Type.Equals(type, StringComparison.OrdinalIgnoreCase) && existing.Url.Equals(value, StringComparison.OrdinalIgnoreCase))
+            && !fallbackImages.Any(existing => existing.Type.Equals(type, StringComparison.OrdinalIgnoreCase) && existing.Url.Equals(value, StringComparison.OrdinalIgnoreCase))) {
+            fallbackImages.Add(new(type, value, "Amane"));
+        }
+    }
+
+    private static void AddSiteGroupedImages(List<MetadataImage> images, JsonElement source, string key, string type, string baseUrl, int maxCount = int.MaxValue)
+    {
+        if (!source.TryGetProperty(key, out JsonElement value)) return;
+        if (value.ValueKind == JsonValueKind.Array) {
+            AddImages(images, source, key, type, baseUrl, maxCount);
+            return;
+        }
+        if (value.ValueKind != JsonValueKind.Object) return;
+        int currentCount = images.Count(existing => existing.Type.Equals(type, StringComparison.OrdinalIgnoreCase));
+        foreach (JsonProperty siteEntry in value.EnumerateObject()) {
+            if (currentCount >= maxCount) break;
+            if (siteEntry.Value.ValueKind == JsonValueKind.Array) {
+                foreach (JsonElement item in siteEntry.Value.EnumerateArray()) {
+                    if (currentCount >= maxCount) break;
+                    string? raw = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
+                    if (TryAddDistinctImage(images, type, raw, baseUrl)) currentCount++;
+                }
+            } else if (siteEntry.Value.ValueKind == JsonValueKind.String) {
+                if (TryAddDistinctImage(images, type, siteEntry.Value.GetString(), baseUrl)) currentCount++;
+            }
+        }
+    }
+
+    private static bool TryAddDistinctImage(List<MetadataImage> images, string type, string? value, string baseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        if (value.StartsWith('/')) value = baseUrl.TrimEnd('/') + value;
+        if (images.Any(existing => existing.Type.Equals(type, StringComparison.OrdinalIgnoreCase)
+            && existing.Url.Equals(value, StringComparison.OrdinalIgnoreCase)))
+            return false;
+        images.Add(new(type, value, "Amane"));
+        return true;
+    }
+
+    private static decimal? PositiveDecimal(JsonElement source, string key) =>
+        Decimal(source, key) is > 0m and var v ? v : null;
+
+    private static decimal? FirstDictionaryDecimal(JsonElement source, string key)
+    {
+        if (source.ValueKind != JsonValueKind.Object || !source.TryGetProperty(key, out JsonElement dict) || dict.ValueKind != JsonValueKind.Object)
+            return null;
+        foreach (JsonProperty item in dict.EnumerateObject()) {
+            if (item.Value.ValueKind == JsonValueKind.Number && item.Value.TryGetDecimal(out decimal d) && d > 0m)
+                return d;
+        }
+        return null;
+    }
+
+    private static string? FirstDictionaryUrl(JsonElement source, string key, string baseUrl)
+    {
+        if (source.ValueKind != JsonValueKind.Object || !source.TryGetProperty(key, out JsonElement dict) || dict.ValueKind != JsonValueKind.Object)
+            return null;
+        foreach (JsonProperty item in dict.EnumerateObject()) {
+            if (item.Value.ValueKind != JsonValueKind.String) continue;
+            string? v = item.Value.GetString();
+            if (string.IsNullOrWhiteSpace(v)) continue;
+            if (Uri.TryCreate(v, UriKind.Absolute, out Uri? abs) && abs.Scheme is "http" or "https") return abs.ToString();
+            if (v.StartsWith('/') && Uri.TryCreate(baseUrl.TrimEnd('/') + v, UriKind.Absolute, out Uri? rel) && rel.Scheme is "http" or "https") return rel.ToString();
+        }
+        return null;
     }
 
     private static void AddPrimaryAndFallbacks(List<MetadataImage> images, List<MetadataImage> fallbackImages,

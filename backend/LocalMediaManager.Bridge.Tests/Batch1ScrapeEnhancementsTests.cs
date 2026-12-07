@@ -282,8 +282,9 @@ public sealed class Batch1ScrapeEnhancementsTests : IAsyncLifetime
             ffmpegSettings: new FfmpegPluginSettingsService(Database));
 
         DiagnosticsOverviewDto overview = await diagnostics.ProbeOverviewAsync(CancellationToken.None);
-        Assert.Equal(6, overview.Items.Count);
+        Assert.Equal(7, overview.Items.Count);
         Assert.Contains(overview.Items, item => item.Key == "MetaTube" && item.Category == "影片来源" && item.Reachable);
+        Assert.Contains(overview.Items, item => item.Key == "Javinizer" && item.Category == "影片来源");
         ServiceDiagnosticCardDto javBusCard = Assert.Single(overview.Items, item => item.Key == "JavBus");
         Assert.Equal("VerificationBlocked", javBusCard.Status);
         Assert.Equal("需要验证拦截", javBusCard.StatusLabel);

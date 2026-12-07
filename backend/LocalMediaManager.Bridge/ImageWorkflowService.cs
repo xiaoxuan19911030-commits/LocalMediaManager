@@ -952,6 +952,19 @@ public sealed class ImageGenerationTaskService(
                 cmd.Parameters.AddWithValue("$movie", movieId);
                 await cmd.ExecuteNonQueryAsync(token);
             }
+            long? primaryDur = probed.FirstOrDefault(p => p.Id > 0)?.DurationSeconds;
+            if (primaryDur is > 0) {
+                HashSet<string> locks = await MovieManualEditLocks.ReadLockedFieldsAsync(write, tx, movieId, token);
+                if (!MovieManualEditLocks.IsLocked(locks, "DurationSeconds")) {
+                    await using SqliteCommand movieCmd = write.CreateCommand();
+                    movieCmd.Transaction = tx;
+                    movieCmd.CommandText = "UPDATE Movies SET DurationSeconds=$dur, UpdatedAt=$at WHERE Id=$movie AND COALESCE(DurationSeconds,0)<=0";
+                    movieCmd.Parameters.AddWithValue("$dur", primaryDur.Value);
+                    movieCmd.Parameters.AddWithValue("$at", at);
+                    movieCmd.Parameters.AddWithValue("$movie", movieId);
+                    await movieCmd.ExecuteNonQueryAsync(token);
+                }
+            }
             await tx.CommitAsync(token);
         }
         return new(probed.Count, probed);
@@ -1355,10 +1368,17 @@ public sealed class ImageGenerationTaskService(
             TimeSpan? duration = await ProbeDurationAsync(ffprobe, videoPath, token);
             if (duration is { TotalSeconds: > 0 }) {
                 long durationSeconds = Math.Max(1L, (long)Math.Round(duration.Value.TotalSeconds));
+                string at = Now();
                 await using SqliteConnection durConn = await OpenAsync(SqliteOpenMode.ReadWrite, token);
                 await ExecuteAsync(durConn,
                     "UPDATE MediaFiles SET DurationSeconds=$dur,UpdatedAt=$at WHERE MovieId=$movie AND FilePath=$path AND COALESCE(DurationSeconds,0)<=0",
-                    token, ("$dur", durationSeconds), ("$at", Now()), ("$movie", input.MovieId), ("$path", videoPath));
+                    token, ("$dur", durationSeconds), ("$at", at), ("$movie", input.MovieId), ("$path", videoPath));
+                HashSet<string> locks = await MovieManualEditLocks.ReadLockedFieldsAsync(durConn, null, input.MovieId, token);
+                if (!MovieManualEditLocks.IsLocked(locks, "DurationSeconds")) {
+                    await ExecuteAsync(durConn,
+                        "UPDATE Movies SET DurationSeconds=$dur,UpdatedAt=$at WHERE Id=$movie AND COALESCE(DurationSeconds,0)<=0",
+                        token, ("$dur", durationSeconds), ("$at", at), ("$movie", input.MovieId));
+                }
             }
             if (input.Type.Equals("Screenshot", StringComparison.OrdinalIgnoreCase))
                 await GenerateScreenshotsAsync(taskId, input.MovieId, ffmpeg, videoPath, duration, settings, token);

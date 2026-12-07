@@ -250,11 +250,13 @@ builder.Services.AddSingleton(serviceProvider => new SettingsSaveCoordinator(
     serviceProvider.GetRequiredService<AmaneConfigSyncService>()));
 builder.Services.AddSingleton<MetaTubeProvider>();
 builder.Services.AddSingleton<AmaneProvider>();
+builder.Services.AddSingleton<JavinizerProvider>();
 builder.Services.AddSingleton<JavBusProvider>();
 builder.Services.AddSingleton(serviceProvider => new ProviderManager(
     new IMetadataProvider[] {
         serviceProvider.GetRequiredService<AmaneProvider>(),
         serviceProvider.GetRequiredService<MetaTubeProvider>(),
+        serviceProvider.GetRequiredService<JavinizerProvider>(),
         serviceProvider.GetRequiredService<JavBusProvider>(),
     }, serviceProvider.GetRequiredService<IMovieNumberExtractor>()));
 builder.Services.AddSingleton<ProviderPlaygroundService>();
@@ -289,7 +291,8 @@ builder.Services.AddSingleton(serviceProvider => new ProviderDiagnosticsService(
     minnanoActors: serviceProvider.GetRequiredService<MinnanoActorProfileProvider>(),
     wikipediaActors: serviceProvider.GetRequiredService<WikipediaJpActorProfileProvider>(),
     ffmpegLocator: serviceProvider.GetRequiredService<FfmpegLocator>(),
-    ffmpegSettings: serviceProvider.GetRequiredService<FfmpegPluginSettingsService>()));
+    ffmpegSettings: serviceProvider.GetRequiredService<FfmpegPluginSettingsService>(),
+    javinizerMovie: serviceProvider.GetRequiredService<JavinizerProvider>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<ProviderDiagnosticsService>());
 builder.Services.AddSingleton<MetadataResourceGates>();
 builder.Services.AddSingleton<AdaptiveMetadataScheduler>();
@@ -300,7 +303,8 @@ builder.Services.AddSingleton<IMetadataProvider>(serviceProvider => new Composit
     serviceProvider.GetRequiredService<MetaTubeProvider>(),
     serviceProvider.GetRequiredService<JavBusProvider>(),
     serviceProvider.GetRequiredService<IMovieNumberExtractor>(),
-    serviceProvider.GetRequiredService<AdaptiveMetadataConcurrency>()));
+    serviceProvider.GetRequiredService<AdaptiveMetadataConcurrency>(),
+    serviceProvider.GetRequiredService<JavinizerProvider>()));
 builder.Services.AddSingleton<IMetadataCompletionProviderClient, MetadataCompletionProviderClient>();
 builder.Services.AddSingleton<CandidateCoverPreviewStore>();
 builder.Services.AddSingleton(serviceProvider => new MetadataSyncExecutor(
@@ -396,6 +400,21 @@ builder.Services.AddSingleton(serviceProvider => new LocalSidecarImportService(
     serviceProvider.GetRequiredService<MetadataHealthAnalysisService>(),
     serviceProvider.GetRequiredService<TaskLogService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<LocalSidecarImportService>());
+builder.Services.AddSingleton<Crawl4AiRateLimiter>();
+builder.Services.AddSingleton(serviceProvider => new Crawl4AiClient(
+    serviceProvider.GetRequiredService<Crawl4AiRateLimiter>()));
+builder.Services.AddSingleton(serviceProvider => new Crawl4AiWebEnrichService(
+    databasePath,
+    serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
+    serviceProvider.GetRequiredService<MetadataProviderSettingsService>(),
+    serviceProvider.GetRequiredService<Crawl4AiClient>(),
+    serviceProvider.GetRequiredService<MetadataWriteService>(),
+    serviceProvider.GetRequiredService<ImageDownloadService>(),
+    serviceProvider.GetRequiredService<TaskLogService>(),
+    serviceProvider.GetRequiredService<IMovieNumberExtractor>(),
+    serviceProvider.GetRequiredService<MetadataHealthAnalysisService>(),
+    serviceProvider.GetRequiredService<DashboardSnapshotService>()));
+builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<Crawl4AiWebEnrichService>());
 builder.Services.AddSingleton(serviceProvider => new TaskCommandService(databasePath,
     serviceProvider.GetRequiredService<LibraryWorkflowService>(),
     serviceProvider.GetRequiredService<MetadataSyncExecutor>(),
@@ -409,7 +428,8 @@ builder.Services.AddSingleton(serviceProvider => new TaskCommandService(database
     serviceProvider.GetRequiredService<MetadataRepairWorkflow>(),
     serviceProvider.GetRequiredService<TaskLogService>(),
     serviceProvider.GetRequiredService<LocalSidecarImportService>(),
-    serviceProvider.GetRequiredService<VisualDuplicateService>()));
+    serviceProvider.GetRequiredService<VisualDuplicateService>(),
+    serviceProvider.GetRequiredService<Crawl4AiWebEnrichService>()));
 
 var app = builder.Build();
 // Register business adapters only after the complete service graph exists. Disabled
@@ -418,10 +438,11 @@ var app = builder.Build();
     await app.Services.GetRequiredService<AutomationPlanStore>().EnsureBuiltInPlansAsync();
     if (File.Exists(databasePath)) {
         await FilenameSuffixTagService.ReconcileLegacyMosaicCategoriesAsync(databasePath);
+        await app.Services.GetRequiredService<VisualDuplicateService>().RecoverInterruptedTasksAsync();
     }
     UnifiedAutomationScheduler scheduler = app.Services.GetRequiredService<UnifiedAutomationScheduler>();
-    scheduler.RegisterHandler("LibraryScan", app.Services.GetRequiredService<LibraryScanAutomationHandler>().AsSchedulerHandler());
-    scheduler.RegisterHandler("MetadataSync", app.Services.GetRequiredService<MetadataSyncAutomationHandler>().ExecuteAsync);
+    scheduler.RegisterBatchHandler("LibraryScan", app.Services.GetRequiredService<LibraryScanAutomationHandler>().HandleBatchAsync);
+    scheduler.RegisterBatchHandler("MetadataSync", app.Services.GetRequiredService<MetadataSyncAutomationHandler>().ExecuteBatchAsync);
     AutomationMaintenanceHandler maintenance = app.Services.GetRequiredService<AutomationMaintenanceHandler>();
     scheduler.RegisterHandler("DatabaseBackup", maintenance.BackupAsync);
     scheduler.RegisterHandler("Cleanup", maintenance.CleanupAsync);
@@ -439,11 +460,9 @@ var app = builder.Build();
         return scan.TaskId;
     });
     ImageGenerationTaskService imageGeneration = app.Services.GetRequiredService<ImageGenerationTaskService>();
-    scheduler.RegisterHandler("MissingScreenshotBackfill", async (_, _, token) => {
-        IReadOnlyList<long> taskIds = await imageGeneration.EnqueueMissingScreenshotsBatchAsync(
-            ImageGenerationTaskService.DefaultMissingScreenshotBatchLimit, token);
-        return taskIds.Count > 0 ? taskIds[0] : null;
-    });
+    scheduler.RegisterBatchHandler("MissingScreenshotBackfill", (_, _, token) =>
+        imageGeneration.EnqueueMissingScreenshotsBatchAsync(
+            ImageGenerationTaskService.DefaultMissingScreenshotBatchLimit, token));
 }
 PerformanceDiagnosticsRuntime.Service = app.Services.GetRequiredService<PerformanceDiagnosticsService>();
 app.Lifetime.ApplicationStarted.Register(() => {
@@ -787,6 +806,22 @@ app.MapPut("/api/settings/providers/metatube", async (MetaTubeSettingsDto input,
     Results.Ok(await settings.SaveMetaTubeAsync(input)));
 app.MapPost("/api/settings/providers/amane/test", async (AmaneSettingsDto input, AmaneProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) =>
     Results.Ok(await provider.TestConnectionAsync(new(await settingsService.ReadMetaTubeAsync(), await settingsService.ReadJavBusAsync(), Network: await settingsService.ReadNetworkAsync()) { Amane = MetadataProviderSettingsService.NormalizeAmane(input) }, token)));
+app.MapPost("/api/settings/providers/javinizer/test", async (JavinizerSettingsDto input, JavinizerProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) => {
+    JavinizerSettingsDto clean = MetadataProviderSettingsService.NormalizeJavinizer(input);
+    if (!clean.ApiTokenUpdateRequested && string.IsNullOrWhiteSpace(clean.ApiToken)) {
+        JavinizerSettingsDto saved = await settingsService.ReadJavinizerAsync();
+        if (!string.IsNullOrWhiteSpace(saved.ApiToken)) clean = clean with { ApiToken = saved.ApiToken };
+    }
+    return Results.Ok(await provider.TestConnectionAsync(new(await settingsService.ReadMetaTubeAsync(), await settingsService.ReadJavBusAsync(), Network: await settingsService.ReadNetworkAsync()) { Javinizer = clean }, token));
+});
+app.MapPost("/api/settings/providers/crawl4ai/test", async (Crawl4AiSettingsDto input, Crawl4AiWebEnrichService enrich, MetadataProviderSettingsService settingsService, CancellationToken token) => {
+    Crawl4AiSettingsDto clean = MetadataProviderSettingsService.NormalizeCrawl4Ai(input);
+    if (!clean.ApiKeyUpdateRequested && string.IsNullOrWhiteSpace(clean.ApiKey)) {
+        Crawl4AiSettingsDto saved = await settingsService.ReadCrawl4AiAsync();
+        if (!string.IsNullOrWhiteSpace(saved.ApiKey)) clean = clean with { ApiKey = saved.ApiKey };
+    }
+    return Results.Ok(await enrich.TestConnectionAsync(clean, await settingsService.ReadNetworkAsync(), token));
+});
 app.MapPost("/api/settings/providers/metatube/test", async (MetaTubeSettingsDto input, MetaTubeProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) =>
     Results.Ok(await provider.TestConnectionAsync(new(input with { BaseUrl = input.BaseUrl.Trim().TrimEnd('/') + "/" }, await settingsService.ReadJavBusAsync(), Network: await settingsService.ReadNetworkAsync()), token)));
 app.MapPost("/api/settings/providers/javbus/test", async (JavBusSettingsDto input, JavBusProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) =>
@@ -1255,7 +1290,7 @@ app.MapPost("/api/duplicates/visual/scan", async (VisualDuplicateScanCommand? co
     ? Results.Ok(await visual.StartScanAsync(command, token))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 app.MapGet("/api/duplicates/visual/status", async (VisualDuplicateService visual, CancellationToken token) => Results.Ok(await visual.GetStatusSyncedAsync(token)));
-app.MapPost("/api/duplicates/visual/cancel", (VisualDuplicateService visual) => Results.Ok(visual.Cancel()));
+app.MapPost("/api/duplicates/visual/cancel", async (VisualDuplicateService visual, CancellationToken token) => Results.Ok(await visual.CancelAsync(token)));
 
 app.MapGet("/api/maintenance/report", async (int? limit, int? offset) => File.Exists(databasePath)
     ? Results.Ok(await MaintenanceReader.ReadAsync(databasePath, imageRoot, bridgeUrl, Math.Clamp(limit ?? 50, 1, 200), Math.Max(offset ?? 0, 0)))
@@ -1621,6 +1656,10 @@ app.MapGet("/api/metadata/sidecar-import/{taskId:long}", async (long taskId, Loc
     Results.Ok(await sidecar.GetStatusAsync(taskId, token)));
 app.MapPost("/api/metadata/sidecar-import/{taskId:long}/cancel", async (long taskId, LocalSidecarImportService sidecar) =>
     Results.Ok(await sidecar.CancelAsync(taskId)));
+app.MapPost("/api/metadata/web-enrich", async (WebEnrichRequest request, Crawl4AiWebEnrichService enrich, CancellationToken token) =>
+    File.Exists(databasePath)
+        ? Results.Ok(await enrich.EnqueueAsync(request.MovieIds ?? [], token))
+        : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 app.MapPost("/api/organizer/duplicates/preview-delete", async (DuplicateDeletePlanCommand command, DuplicateOrganizerWorkflowService organizer, CancellationToken token) =>
     Results.Ok(await organizer.PreviewAsync(command, token)));
 app.MapPost("/api/organizer/duplicates/execute-delete", async (DuplicateDeleteExecuteRequest command, DuplicateOrganizerWorkflowService organizer, CancellationToken token) =>

@@ -22,9 +22,11 @@ import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage } from '@/components/workspace/Workspace'
 import { bridge, isUserStateOrPlaybackPath, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { clientCapabilities } from '@/services/clientPlatform'
+import { playMovie } from '@/services/desktopPlayback'
 import { mediaFileFrameUrl, prefetchMovieImageTickets } from '@/services/imageResources'
 import { showToast } from '@/services/toast'
 import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
+import { computeAlignedCompareTimestamps } from '@/utils/compareSampleTimestamps'
 import { formatBytes, pathBaseName } from '@/utils/format'
 import { formatTaskStatusLabel } from '@/utils/taskStatusLabel'
 import type { DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateGroup, DuplicateMovie, DuplicateResults, MediaLibrary, MultiFileDuplicateFile, MultiFileDuplicateGroup, MultiFileDuplicateResults, MultiFileVisualVerifyMovie, SafeDeletePreviewCommand, SmartDuplicateBreakdown, VisualDuplicateGroup, VisualDuplicateItem, VisualDuplicateStatus } from '@/types/media'
@@ -129,10 +131,14 @@ export function DuplicateOrganizerView({
   const [multiTrackedTaskId, setMultiTrackedTaskId] = useState<number>()
   const [moreMenuAnchor, setMoreMenuAnchor] = useState<HTMLElement | null>(null)
   const [compareTarget, setCompareTarget] = useState<CompareTarget | null>(null)
+  const [playingCompareEntryId, setPlayingCompareEntryId] = useState<number | null>(null)
   const [renameTarget, setRenameTarget] = useState<RenameKeptTarget | null>(null)
   const [renameFileStemDraft, setRenameFileStemDraft] = useState('')
   const [renameError, setRenameError] = useState('')
   const [renameSaving, setRenameSaving] = useState(false)
+  const multiVerifySigRef = useRef<Record<number, string>>({})
+  const multiVerifyByMovieRef = useRef<Record<number, MultiFileVisualVerifyMovie>>({})
+  multiVerifyByMovieRef.current = multiVerifyByMovie
 
   const [serverDeleteCaps, setServerDeleteCaps] = useState<{ permanentDelete: boolean; recycleBin: boolean }>(() => {
     const caps = clientCapabilities()
@@ -201,9 +207,9 @@ export function DuplicateOrganizerView({
   }, [load])
 
   const multiLoadSeqRef = useRef(0)
-  const loadMultiFileDuplicates = useCallback((signal?: AbortSignal) => {
+  const loadMultiFileDuplicates = useCallback((signal?: AbortSignal, silent = false) => {
     const seq = ++multiLoadSeqRef.current
-    setMultiData(undefined)
+    if (!silent) setMultiData(undefined)
     setMultiError('')
     return bridge.multiFileDuplicates({
       bucket: multiBucket,
@@ -220,13 +226,30 @@ export function DuplicateOrganizerView({
         for (const group of result.groups) next[group.movieId] ??= true
         return next
       })
+      const nextVerify: Record<number, MultiFileVisualVerifyMovie> = {}
+      const nextSigs: Record<number, string> = {}
       const initialDeletes: Record<number, number[]> = {}
       for (const group of result.groups) {
+        const sig = multiGroupFileSignature(group)
+        nextSigs[group.movieId] = sig
+        const existingVerify = multiVerifyByMovieRef.current[group.movieId]
+        const prevSig = multiVerifySigRef.current[group.movieId]
+        if (existingVerify && (!prevSig || prevSig === sig)) {
+          nextVerify[group.movieId] = existingVerify
+          const verifiedDeletes = computeClusterDeleteIdsFromVerify(group, existingVerify)
+          if (verifiedDeletes.length > 0 && verifiedDeletes.length < group.files.length) {
+            initialDeletes[group.movieId] = verifiedDeletes
+          }
+          continue
+        }
         const autoIds = group.files.filter((file) => file.autoSelectForDelete && !file.isReadOnlyLibrary).map((file) => file.mediaFileId)
         if (autoIds.length > 0 && autoIds.length < group.files.length) {
           initialDeletes[group.movieId] = autoIds
         }
       }
+      multiVerifySigRef.current = nextSigs
+      multiVerifyByMovieRef.current = nextVerify
+      setMultiVerifyByMovie(nextVerify)
       setMultiDeleteIdsByMovie(initialDeletes)
       return result
     }).catch((reason: Error) => {
@@ -599,7 +622,11 @@ export function DuplicateOrganizerView({
         }
         setMultiVerifyByMovie((current) => {
           const next = { ...current }
-          for (const item of res.items) next[item.movieId] = item
+          for (const item of res.items) {
+            next[item.movieId] = item
+            const group = multiData?.groups.find((g) => g.movieId === item.movieId)
+            if (group) multiVerifySigRef.current[item.movieId] = multiGroupFileSignature(group)
+          }
           return next
         })
         setMultiDeleteIdsByMovie((current) => {
@@ -611,6 +638,9 @@ export function DuplicateOrganizerView({
           }
           return next
         })
+        if (res.newlyExtracted > 0) {
+          void loadMultiFileDuplicates(undefined, true)
+        }
         const dupCount = res.items.filter((i) => i.verdict === 'duplicate').length
         const partialCount = res.items.filter((i) => i.verdict === 'partial_overlap').length
         const distinctCount = res.items.filter((i) => i.verdict === 'distinct').length
@@ -853,6 +883,24 @@ export function DuplicateOrganizerView({
       }
     })
   }, [compareTarget, data?.groups, multiData?.groups, multiDeleteIdsByMovie, multiVerifyByMovie, rulesDeleteIdsByGroup, visualDeleteIdsByGroup, visualStatus?.groups])
+
+  const compareTimestampsByEntryId = useMemo(
+    () => computeAlignedCompareTimestamps(compareEntries),
+    [compareEntries],
+  )
+
+  const handlePlayCompareEntry = (entry: CompareEntry) => {
+    if (playingCompareEntryId !== null) return
+    setPlayingCompareEntryId(entry.id)
+    void playMovie(
+      entry.movieId,
+      { query: '', sort: 'newest' },
+      entry.mediaFileId ?? undefined,
+      { code: entry.code, title: entry.title || entry.fileName },
+    )
+      .catch((reason: Error) => showToast({ message: reason.message, severity: 'error' }))
+      .finally(() => setPlayingCompareEntryId((current) => (current === entry.id ? null : current)))
+  }
 
   const rulesToolbar = (
     <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
@@ -1641,7 +1689,7 @@ export function DuplicateOrganizerView({
         <DialogContent dividers>
           <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 1.5 }}>
             {compareEntries.map((entry) => {
-              const sampleTimestamps = computeSampleTimestamps(entry.durationSeconds, entry.matchedSecond)
+              const sampleTimestamps = compareTimestampsByEntryId.get(entry.id) ?? [null]
               const disableCheck = Boolean(entry.isReadOnly) || compareEntries.length <= 1
               return (
                 <Paper
@@ -1684,11 +1732,23 @@ export function DuplicateOrganizerView({
                           </Typography>
                         </Box>
                       </Stack>
-                      <RowStatusCell
-                        isDelete={entry.checkedDelete}
-                        isRecommended={entry.recommendedKeep}
-                        isReadOnly={entry.isReadOnly}
-                      />
+                      <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          startIcon={<PlayArrowRoundedIcon sx={{ fontSize: 16 }}/>}
+                          disabled={playingCompareEntryId !== null}
+                          onClick={() => handlePlayCompareEntry(entry)}
+                          sx={{ minWidth: 0, px: 1, py: 0.2, fontSize: '0.72rem' }}
+                        >
+                          {playingCompareEntryId === entry.id ? '启动中…' : '播放'}
+                        </Button>
+                        <RowStatusCell
+                          isDelete={entry.checkedDelete}
+                          isRecommended={entry.recommendedKeep}
+                          isReadOnly={entry.isReadOnly}
+                        />
+                      </Stack>
                     </Stack>
 
                     <Stack spacing={0.75}>
@@ -1942,23 +2002,11 @@ function splitFileExtension(fileName: string): { stem: string; ext: string } {
   return { stem: fileName.slice(0, dot), ext: fileName.slice(dot) }
 }
 
-function computeSampleTimestamps(durationSeconds: number, matchedSecond?: number | null): Array<number | null> {
-  const safeDur = durationSeconds > 0 ? durationSeconds : 0
-  const clampSec = (s: number) => safeDur > 2 ? Math.max(0.5, Math.min(safeDur - 1.5, Math.round(s * 10) / 10)) : Math.max(0.5, Math.round(s * 10) / 10)
-  const raw: number[] = []
-  if (typeof matchedSecond === 'number' && matchedSecond > 0) raw.push(clampSec(matchedSecond))
-  if (safeDur > 4) {
-    for (const ratio of [0.2, 0.5, 0.8]) {
-      const candidate = clampSec(safeDur * ratio)
-      if (!raw.some((existing) => Math.abs(existing - candidate) < 3)) raw.push(candidate)
-      if (raw.length >= 3) break
-    }
-  }
-  while (raw.length > 0 && raw.length < 3 && safeDur <= 4) {
-    raw.push(raw[raw.length - 1])
-  }
-  if (raw.length === 0) return [null]
-  return raw.slice(0, 3)
+function multiGroupFileSignature(group: MultiFileDuplicateGroup): string {
+  return group.files
+    .map((f) => `${f.mediaFileId}:${f.fileSize}`)
+    .sort()
+    .join('|')
 }
 
 function computeClusterDeleteIdsFromVerify(group: MultiFileDuplicateGroup, verified: MultiFileVisualVerifyMovie): number[] {

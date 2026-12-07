@@ -4,6 +4,23 @@ export interface MetaTubeSettings {
   enabled: boolean; baseUrl: string; timeoutSeconds: number; downloadImages: boolean
   writeNfo: boolean; autoExecute: boolean; nonDestructive: boolean; skipRepeatedResourceFailures: boolean
 }
+export interface JavinizerSettings {
+  enabled: boolean
+  baseUrl: string
+  apiToken: string
+  timeoutSeconds: number
+  downloadImages: boolean
+  fillMissingOnly: boolean
+  apiTokenUpdateRequested?: boolean
+}
+export interface Crawl4AiSettings {
+  enabled: boolean
+  apiKey: string
+  timeoutSeconds: number
+  maxBatchSize: number
+  downloadImages: boolean
+  apiKeyUpdateRequested?: boolean
+}
 export interface AmaneSiteCookies {
   javDb: string
   javBus: string
@@ -129,6 +146,8 @@ export interface MetadataHealthSettings {
 export interface UnifiedSettings {
   amane?: AmaneSettings
   metaTube: MetaTubeSettings
+  javinizer?: JavinizerSettings
+  crawl4Ai?: Crawl4AiSettings
   javBus: JavBusSettings
   minnano: WebMetadataSettings
   wikipediaJp: WebMetadataSettings
@@ -358,6 +377,7 @@ export interface FnosScraperDeployCommand {
   amanePort?: number
   metaTubePort?: number
   proxyUrl?: string
+  javinizerPort?: number
 }
 
 export interface FnosScraperDeployStatus {
@@ -388,6 +408,11 @@ export interface FnosScraperDeployStatus {
   message: string
   error: string
   updatedAt: number
+  javinizerPort?: number
+  javinizerUrl?: string
+  javinizerExists?: boolean
+  javinizerRunning?: boolean
+  javinizerStatus?: string
 }
 
 export interface AmaneWebSessionResult {

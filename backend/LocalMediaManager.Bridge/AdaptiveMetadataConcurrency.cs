@@ -10,6 +10,7 @@ public enum MetadataConcurrencyLane
     ImageDownload,
     MetaTubeSupplement,
     JavBusSupplement,
+    JavinizerSupplement,
 }
 
 /// <summary>
@@ -31,6 +32,7 @@ public sealed class AdaptiveMetadataConcurrency
         lanes[MetadataConcurrencyLane.ImageDownload] = new(12, 25);
         lanes[MetadataConcurrencyLane.MetaTubeSupplement] = new(6, 12);
         lanes[MetadataConcurrencyLane.JavBusSupplement] = new(2, 4);
+        lanes[MetadataConcurrencyLane.JavinizerSupplement] = new(2, 6);
     }
 
     public int Capacity(MetadataConcurrencyLane lane) => lanes[lane].Gate.Capacity;
