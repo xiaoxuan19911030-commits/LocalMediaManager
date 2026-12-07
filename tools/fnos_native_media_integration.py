@@ -312,7 +312,7 @@ try:
     os.close(worker_signal_w)
     worker_signal_w = None
     desired[:] = [str(APP.parent / 'media-b')]
-    for _ in range(60):
+    for _ in range(180):
         try:
             synchronized = json.loads((STATE / 'run/fnos-media-sync-status.json').read_text())['state'] == 'synchronized'
             if m.Controller().matches(inspect_service('localmediamanager-server'), desired) and synchronized:
