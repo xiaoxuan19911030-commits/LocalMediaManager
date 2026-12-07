@@ -551,6 +551,13 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
         if (!options.UseKnownSourceReferer || imageUri.Scheme != Uri.UriSchemeHttps) return null;
         if (AppliesTo(imageUri, "javbus.com")) return new Uri("https://www.javbus.com/");
         if (AppliesTo(imageUri, "jdbstatic.com")) return new Uri("https://javdb.com/");
+        if (AppliesTo(imageUri, "heyzo.com")) return new Uri("https://www.heyzo.com/");
+        if (AppliesTo(imageUri, "1pondo.tv")) return new Uri("https://www.1pondo.tv/");
+        if (AppliesTo(imageUri, "caribbeancom.com")) return new Uri("https://www.caribbeancom.com/");
+        if (AppliesTo(imageUri, "10musume.com")) return new Uri("https://www.10musume.com/");
+        if (AppliesTo(imageUri, "pacopacomama.com")) return new Uri("https://www.pacopacomama.com/");
+        if (AppliesTo(imageUri, "contents.fc2.com")) return new Uri("https://adult.contents.fc2.com/");
+        if (AppliesTo(imageUri, "fc2ppvdb.com")) return new Uri("https://fc2ppvdb.com/");
         return null;
     }
     internal static async Task<HttpResponseMessage> SendWithRedirectsAsync(HttpClient client, string url,
@@ -739,9 +746,16 @@ public sealed class MetadataWriteService(string databasePath)
             ("$ratingLocked", ratingManuallyLocked ? 1 : 0), ("$normalizeCode", normalizeEquivalentCode ? 1 : 0),
             ("$markScraped", markScraped ? 1 : 0), ("$placeholderTitle", placeholderTitle ?? string.Empty), ("$at", Now()), ("$movie", movie.Id));
         using (WriterDiagnostics.BeginStage("MW_EXTERNAL_IDS", taskId.ToString(), "ExternalIds"))
+        {
             await ExecuteAsync(connection, transaction,
-            "INSERT OR IGNORE INTO ExternalIds(EntityType,EntityId,Provider,ExternalId) VALUES('Movie',$movie,$provider,$external)",
-            ("$movie", movie.Id), ("$provider", metadata.Provider), ("$external", metadata.ExternalId));
+                "INSERT OR IGNORE INTO ExternalIds(EntityType,EntityId,Provider,ExternalId) VALUES('Movie',$movie,$provider,$external)",
+                ("$movie", movie.Id), ("$provider", metadata.Provider), ("$external", metadata.ExternalId));
+            if (!string.IsNullOrWhiteSpace(metadata.Provider) && MetadataRatingNormalizer.IsPublicHttpUrl(metadata.WebUrl)) {
+                await ExecuteAsync(connection, transaction,
+                    "INSERT OR IGNORE INTO ExternalIds(EntityType,EntityId,Provider,ExternalId) VALUES('Movie',$movie,$provider,$external)",
+                    ("$movie", movie.Id), ("$provider", $"{metadata.Provider.Trim()}:url"), ("$external", metadata.WebUrl!.Trim()));
+            }
+        }
 
         // Optional relations are replaced only when the provider supplied a value. A missing
         // optional field is not an instruction to discard a previously stored relation.
@@ -1573,7 +1587,7 @@ public sealed partial class MetadataSyncExecutor(
                 await logs.EnqueueDetachedAsync(taskId, "Info", $"影片番号识别：原始文件名：{extraction.OriginalFileName}；匹配规则：{extraction.MatchedRule ?? "无"}；识别结果：{extraction.DetectedNumber ?? "无"}；标准番号：{extraction.NormalizedNumber ?? "无"}；置信度：{extraction.Confidence:0.00}；分集：{extraction.PartIndex?.ToString() ?? "无"}", cancellationToken);
             await StageAsync(taskId, "Preparing", 8, deepRetry ? $"深度准备影片 {movie.Code}" : $"准备影片 {movie.Code}", cancellationToken);
 
-            (HashSet<string>? enabledHealthSet, HashSet<string>? missingFieldsHint) =
+            (HashSet<string>? enabledHealthSet, HashSet<string>? missingFieldsHint, HashSet<string>? allMissingCatalogFields) =
                 await ReadEnabledHealthAndMissingFieldsAsync(movie, targets, overwrite, cancellationToken);
 
             var diagnosticHints = new ConcurrentQueue<string>();
@@ -1686,12 +1700,22 @@ public sealed partial class MetadataSyncExecutor(
                 }
 
                 IReadOnlyList<string>? enabledHealthFields = enabledHealthSet?.ToArray();
-                if (Stage1SatisfiesDeepTargets(stage1Metadata, movie, targets, overwrite, enabledHealthFields)) {
+                bool stage1HasRemainingCatalogGaps = !overwrite
+                    && targets is null
+                    && stage1Metadata is not null
+                    && allMissingCatalogFields is { Count: > 0 }
+                    && allMissingCatalogFields.Any(field =>
+                        !MetadataProviderCapabilities.Satisfies(stage1Metadata, new HashSet<string>([field], StringComparer.OrdinalIgnoreCase)));
+                if (Stage1SatisfiesDeepTargets(stage1Metadata, movie, targets, overwrite, enabledHealthFields)
+                    && !stage1HasRemainingCatalogGaps) {
                     metadata = stage1Metadata;
                     await logs.EnqueueDetachedAsync(taskId, "Info", "【两段式深度同步】常规缓存/基础路由已补齐目标字段，跳过全站深度扩展。", cancellationToken);
                 } else {
-                    HashSet<string>? stage2MissingHint = missingFieldsHint is not null
-                        ? new HashSet<string>(missingFieldsHint, StringComparer.OrdinalIgnoreCase)
+                    HashSet<string>? stage2BaseHints = allMissingCatalogFields is { Count: > 0 }
+                        ? allMissingCatalogFields
+                        : missingFieldsHint;
+                    HashSet<string>? stage2MissingHint = stage2BaseHints is not null
+                        ? new HashSet<string>(stage2BaseHints, StringComparer.OrdinalIgnoreCase)
                         : null;
                     if (stage2MissingHint is not null && !overwrite && stage1Metadata is not null) {
                         stage2MissingHint.RemoveWhere(field => MetadataProviderCapabilities.Satisfies(stage1Metadata, new HashSet<string>([field], StringComparer.OrdinalIgnoreCase)));
@@ -1728,7 +1752,7 @@ public sealed partial class MetadataSyncExecutor(
                 await logs.EnqueueDetachedAsync(taskId, "Info", $"定向修复字段：{string.Join("、", targets.Order())}", cancellationToken);
             }
             await logs.EnqueueDetachedAsync(taskId, "Info",
-                $"元数据解析完成：标题={(string.IsNullOrWhiteSpace(metadata.Title) ? 0 : 1)}；演员={metadata.Actors.Count}；导演={(string.IsNullOrWhiteSpace(metadata.Director) ? 0 : 1)}；系列={(string.IsNullOrWhiteSpace(metadata.Series) ? 0 : 1)}；标签={metadata.Genres.Count}；图片={metadata.Images.Count}",
+                $"元数据解析完成：标题={(string.IsNullOrWhiteSpace(metadata.Title) ? 0 : 1)}；演员={metadata.Actors.Count}；厂商={(string.IsNullOrWhiteSpace(metadata.Studio) && string.IsNullOrWhiteSpace(metadata.Publisher) ? 0 : 1)}；导演={(string.IsNullOrWhiteSpace(metadata.Director) ? 0 : 1)}；系列={(string.IsNullOrWhiteSpace(metadata.Series) ? 0 : 1)}；评分={(metadata.Rating is > 0 ? metadata.Rating.Value.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) : "无")}；标签={metadata.Genres.Count}；图片={metadata.Images.Count}",
                 cancellationToken);
 
             deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movie.Id, [movie.PrimaryFile, movie.NfoPath], cancellationToken);
@@ -2157,17 +2181,17 @@ public sealed partial class MetadataSyncExecutor(
         OriginalTitle = targets.Contains("Title") ? value.OriginalTitle : null,
         ActorImages = targets.Contains("Actors") ? value.ActorImages : [],
     };
-    private async Task<(HashSet<string>? EnabledHealthFields, HashSet<string>? MissingFieldsHint)> ReadEnabledHealthAndMissingFieldsAsync(
+    private async Task<(HashSet<string>? EnabledHealthFields, HashSet<string>? MissingFieldsHint, HashSet<string>? AllMissingCatalogFields)> ReadEnabledHealthAndMissingFieldsAsync(
         SyncMovie movie, HashSet<string>? targets, bool overwrite, CancellationToken token)
     {
         if (string.IsNullOrWhiteSpace(databasePath) || !File.Exists(databasePath))
-            return (null, null);
+            return (null, null, null);
         try {
             await using SqliteConnection conn = await OpenReadOnlyAsync(token);
             IReadOnlyList<string> enabledKeys = await MetadataHealthRules.ReadEnabledFieldsAsync(conn, token);
             var enabledSet = new HashSet<string>(enabledKeys, StringComparer.OrdinalIgnoreCase);
             if (overwrite || targets is { Count: > 0 })
-                return (enabledSet, null);
+                return (enabledSet, null, null);
 
             bool hasDirectors = await ScalarLongAsync(conn,
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='MovieDirectors'") > 0;
@@ -2181,37 +2205,48 @@ public sealed partial class MetadataSyncExecutor(
                        CASE WHEN {MetadataHealthDefinition.ProviderTags("m")} THEN 1 ELSE 0 END,
                        CASE WHEN {MetadataHealthDefinition.ImageDatabase("m", "Poster")} THEN 1 ELSE 0 END,
                        CASE WHEN {MetadataHealthDefinition.ImageDatabase("m", "Fanart")} THEN 1 ELSE 0 END,
-                       CASE WHEN {MetadataHealthDefinition.ImageDatabase("m", "Preview")} THEN 1 ELSE 0 END
+                       CASE WHEN {MetadataHealthDefinition.ImageDatabase("m", "Preview")} THEN 1 ELSE 0 END,
+                       CASE WHEN COALESCE(m.ProviderRating,0)>0 THEN 1 ELSE 0 END,
+                       CASE WHEN EXISTS(SELECT 1 FROM MovieStudios hms JOIN Studios hs ON hs.Id=hms.StudioId AND trim(COALESCE(hs.Name,''))<>'' WHERE hms.MovieId=m.Id AND hms.RelationType='Publisher') THEN 1 ELSE 0 END
                   FROM Movies m WHERE m.Id=$id
                 """;
             cmd.Parameters.AddWithValue("$id", movie.Id);
             await using SqliteDataReader reader = await cmd.ExecuteReaderAsync(token);
             if (!await reader.ReadAsync(token))
-                return (enabledSet, null);
+                return (enabledSet, null, null);
 
             var missing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            void AddIfEnabledMissing(string field, string key, bool isMissing)
+            var allMissingCatalog = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void AddMissing(string field, string? key, bool isMissing, bool requireHealthEnabledForCatalog = false)
             {
-                if (isMissing && enabledSet.Contains(key)) missing.Add(field);
+                if (!isMissing) return;
+                bool enabled = key is not null && enabledSet.Contains(key);
+                if (enabled) missing.Add(field);
+                if (!requireHealthEnabledForCatalog || enabled)
+                    allMissingCatalog.Add(field);
             }
 
             bool titleMissing = string.IsNullOrWhiteSpace(movie.Title)
                 || string.Equals(movie.Title.Trim(), movie.Code.Trim(), StringComparison.OrdinalIgnoreCase);
-            AddIfEnabledMissing("Title", "title", titleMissing);
-            AddIfEnabledMissing("Description", "description", string.IsNullOrWhiteSpace(movie.Description));
-            AddIfEnabledMissing("ReleaseDate", "releaseDate", string.IsNullOrWhiteSpace(movie.ReleaseDate));
-            AddIfEnabledMissing("Duration", "duration", reader.GetInt64(0) <= 0);
-            AddIfEnabledMissing("Director", "director", reader.GetInt64(1) <= 0);
-            AddIfEnabledMissing("Studio", "studio", reader.GetInt64(2) <= 0);
-            AddIfEnabledMissing("Series", "series", reader.GetInt64(3) <= 0);
-            AddIfEnabledMissing("Actors", "actors", reader.GetInt64(4) <= 0);
-            AddIfEnabledMissing("Genres", "officialTags", reader.GetInt64(5) <= 0);
-            AddIfEnabledMissing("Poster", "poster", reader.GetInt64(6) <= 0);
-            AddIfEnabledMissing("Fanart", "fanart", reader.GetInt64(7) <= 0);
-            AddIfEnabledMissing("Preview", "preview", reader.GetInt64(8) <= 0);
-            return (enabledSet, missing.Count > 0 ? missing : null);
+            AddMissing("Title", "title", titleMissing);
+            AddMissing("Description", "description", string.IsNullOrWhiteSpace(movie.Description));
+            AddMissing("ReleaseDate", "releaseDate", string.IsNullOrWhiteSpace(movie.ReleaseDate));
+            AddMissing("Duration", "duration", reader.GetInt64(0) <= 0);
+            AddMissing("Director", "director", reader.GetInt64(1) <= 0);
+            AddMissing("Studio", "studio", reader.GetInt64(2) <= 0);
+            AddMissing("Publisher", null, reader.GetInt64(10) <= 0);
+            AddMissing("Series", "series", reader.GetInt64(3) <= 0);
+            AddMissing("Rating", null, reader.GetInt64(9) <= 0);
+            AddMissing("Actors", "actors", reader.GetInt64(4) <= 0);
+            AddMissing("Genres", "officialTags", reader.GetInt64(5) <= 0);
+            AddMissing("Poster", "poster", reader.GetInt64(6) <= 0, requireHealthEnabledForCatalog: true);
+            AddMissing("Fanart", "fanart", reader.GetInt64(7) <= 0, requireHealthEnabledForCatalog: true);
+            AddMissing("Preview", "preview", reader.GetInt64(8) <= 0, requireHealthEnabledForCatalog: true);
+            return (enabledSet,
+                missing.Count > 0 ? missing : null,
+                allMissingCatalog.Count > 0 ? allMissingCatalog : null);
         } catch {
-            return (null, null);
+            return (null, null, null);
         }
     }
 
@@ -2274,8 +2309,14 @@ public sealed partial class MetadataSyncExecutor(
                     case "Studio":
                         if (string.IsNullOrWhiteSpace(metadata.Studio) && string.IsNullOrWhiteSpace(metadata.Publisher)) return false;
                         break;
+                    case "Publisher":
+                        if (string.IsNullOrWhiteSpace(metadata.Publisher)) return false;
+                        break;
                     case "Series":
                         if (string.IsNullOrWhiteSpace(metadata.Series)) return false;
+                        break;
+                    case "Rating":
+                        if (metadata.Rating is not > 0) return false;
                         break;
                     case "Actors":
                         if (metadata.Actors.Count == 0) return false;
@@ -2329,6 +2370,10 @@ public sealed partial class MetadataSyncExecutor(
                         if (metadata.DurationSeconds is not > 0 && (overwrite || movie.DurationSeconds <= 0))
                             return false;
                         break;
+                    case "rating":
+                        if (metadata.Rating is not > 0)
+                            return false;
+                        break;
                 }
             }
         }
@@ -2377,12 +2422,12 @@ public sealed partial class MetadataSyncExecutor(
             Series = !string.IsNullOrWhiteSpace(primary.Series) ? primary.Series : fallback.Series,
             DurationSeconds = primary.DurationSeconds is > 0 ? primary.DurationSeconds : fallback.DurationSeconds,
             ReleaseDate = !string.IsNullOrWhiteSpace(primary.ReleaseDate) ? primary.ReleaseDate : fallback.ReleaseDate,
-            WebUrl = !string.IsNullOrWhiteSpace(primary.WebUrl) ? primary.WebUrl : fallback.WebUrl,
+            WebUrl = MetadataRatingNormalizer.FirstPublicUrl(primary.WebUrl, fallback.WebUrl) ?? (!string.IsNullOrWhiteSpace(primary.WebUrl) ? primary.WebUrl : fallback.WebUrl),
             Genres = primary.Genres.Count > 0 ? primary.Genres : fallback.Genres,
             Actors = primary.Actors.Count > 0 ? primary.Actors : fallback.Actors,
             Images = mergedImages,
             FallbackImages = mergedFallbackImages,
-            Rating = primary.Rating ?? fallback.Rating,
+            Rating = primary.Rating is > 0 ? primary.Rating : (fallback.Rating is > 0 ? fallback.Rating : null),
             Country = !string.IsNullOrWhiteSpace(primary.Country) ? primary.Country : fallback.Country,
             ActorImages = mergedActorImages,
             FieldSources = mergedFieldSources,

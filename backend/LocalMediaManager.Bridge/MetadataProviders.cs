@@ -27,6 +27,48 @@ public sealed record ProviderMetadata(
     string? RawResponseHash = null, string? ErrorCode = null, string? ErrorMessage = null,
     IReadOnlyList<MetadataImage>? FallbackImages = null);
 
+internal static class MetadataRatingNormalizer
+{
+    private static readonly string[] FivePointSites = [
+        "dmm", "fanza", "mgs", "mgstage", "javdb", "fc2", "fc2club", "fc2ppvdb",
+        "heyzo", "1pondo", "carib", "caribbeancom", "caribbeancompr", "10musume",
+        "pacopacomama", "duga", "getchu", "r18", "r18dev", "jav321", "avbase",
+    ];
+
+    public static bool IsFivePointSite(string? siteOrUrl)
+    {
+        if (string.IsNullOrWhiteSpace(siteOrUrl)) return false;
+        string lower = siteOrUrl.Trim().ToLowerInvariant();
+        if (lower.Contains("javlibrary", StringComparison.Ordinal)
+            || lower.Contains("imdb", StringComparison.Ordinal)
+            || lower.Contains("tmdb", StringComparison.Ordinal))
+            return false;
+        return FivePointSites.Any(token => lower.Contains(token, StringComparison.Ordinal));
+    }
+
+    public static decimal? NormalizeToTenPoint(decimal? raw, bool fivePointScale = false)
+    {
+        if (raw is not > 0m || raw > 100m) return null;
+        decimal value = raw.Value;
+        if (value > 10m)
+            return Math.Round(value / 10m, 2, MidpointRounding.AwayFromZero);
+        if (fivePointScale && value <= 5m)
+            return Math.Round(value * 2m, 2, MidpointRounding.AwayFromZero);
+        return Math.Round(value, 2, MidpointRounding.AwayFromZero);
+    }
+
+    public static bool IsPublicHttpUrl(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        if (!Uri.TryCreate(value.Trim(), UriKind.Absolute, out Uri? uri)) return false;
+        if (uri.Scheme is not ("http" or "https")) return false;
+        return !ProviderHttpClients.IsInternalHost(uri.Host);
+    }
+
+    public static string? FirstPublicUrl(params string?[] values) =>
+        values.FirstOrDefault(IsPublicHttpUrl)?.Trim();
+}
+
 public static class ProviderMetadataEvidence
 {
     public static bool HasUsefulMetadata(ProviderMetadata value) =>
@@ -122,6 +164,7 @@ public static class MetadataProviderCapabilities
                 "Series" => !string.IsNullOrWhiteSpace(metadata.Series),
                 "ReleaseDate" => !string.IsNullOrWhiteSpace(metadata.ReleaseDate),
                 "Duration" => metadata.DurationSeconds is > 0,
+                "Rating" => metadata.Rating is > 0,
                 "Description" => !string.IsNullOrWhiteSpace(metadata.Description),
                 "Poster" or "Fanart" or "Preview" or "Screenshot" => metadata.Images.Any(image => MediaStoragePathResolver.NormalizeResourceType(image.Type).Equals(field, StringComparison.OrdinalIgnoreCase)),
                 _ => true,
@@ -218,6 +261,8 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
         if (string.IsNullOrWhiteSpace(code)) return null;
         string? releaseDate = NormalizeDate(NullableString(movie, "release_date"));
         int? runtimeMinutes = NullableInt(movie, "runtime");
+        decimal? rating = MetadataRatingNormalizer.NormalizeToTenPoint(NullableDecimal(movie, "score"), fivePointScale: true)
+            ?? MetadataRatingNormalizer.NormalizeToTenPoint(NullableDecimal(movie, "rating"), fivePointScale: false);
         string evidenceSource = $"MetaTube/{result.Provider}";
         string? directCover = FirstUrl(movie, "big_cover_url", "cover_url", "big_thumb_url", "thumb_url");
         string? fanart = FirstUrl(movie, "backdrop_url", "fanart_url", "background_url", "landscape_url")
@@ -249,6 +294,7 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
             NullableString(movie, "series"), runtimeMinutes is > 0 ? runtimeMinutes * 60 : null, releaseDate,
             NullableString(movie, "homepage") ?? detailUrl.ToString(), Strings(movie, "genres"), ActorNames(movie),
             images.DistinctBy(image => $"{image.Type}\u0000{image.Url}", StringComparer.OrdinalIgnoreCase).ToArray(),
+            Rating: rating,
             ActorImages: ActorImages(movie, settings.BaseUrl), FallbackImages: fallbackImages);
         metadata = ProviderMetadataEvidence.Attach(metadata, evidenceSource, movie.GetRawText(),
             Comparable(code) == Comparable(result.Code) ? 0.98 : 0.85);
@@ -337,6 +383,11 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
         if (!source.TryGetProperty(name, out JsonElement value)) return null;
         if (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number)) return number;
         return value.ValueKind == JsonValueKind.String && int.TryParse(value.GetString(), out number) ? number : null;
+    }
+    private static decimal? NullableDecimal(JsonElement source, string name) {
+        if (!source.TryGetProperty(name, out JsonElement value)) return null;
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out decimal number)) return number;
+        return value.ValueKind == JsonValueKind.String && decimal.TryParse(value.GetString(), NumberStyles.Number, CultureInfo.InvariantCulture, out number) ? number : null;
     }
     private static IReadOnlyList<string> Strings(JsonElement source, string name) {
         if (!source.TryGetProperty(name, out JsonElement values) || values.ValueKind != JsonValueKind.Array) return [];
@@ -654,7 +705,7 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
 
     private static readonly string[] DefaultDeepTrackedFields = [
         "Title", "OriginalTitle", "Description", "ReleaseDate", "Duration",
-        "Director", "Studio", "Series", "Actors", "Genres",
+        "Director", "Studio", "Publisher", "Series", "Rating", "Actors", "Genres",
         "Poster", "Fanart", "Preview",
     ];
 
@@ -759,7 +810,7 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
                 && !deep
                 && (settings.RequestedFields is null || settings.RequestedFields.Count == 0)
                 && sourceName.Equals("Amane", StringComparison.OrdinalIgnoreCase)
-                && HasSufficientAmaneCoreMetadata(merged, previewRequired)) {
+                && HasSufficientAmaneCoreMetadata(merged, previewRequired, settings.EnabledHealthFields)) {
                 await LogAsync(settings, "元数据路由", "Amane 已补齐核心资料与封面，跳过后续次级数据源重复同步", cancellationToken);
                 break;
             }
@@ -767,7 +818,7 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
                 && !deep
                 && (settings.RequestedFields is null || settings.RequestedFields.Count == 0)
                 && sourceName.Equals("MetaTube", StringComparison.OrdinalIgnoreCase)
-                && !NeedsJavBusSupplement(merged, previewRequired)) {
+                && !NeedsJavBusSupplement(merged, previewRequired, settings.EnabledHealthFields)) {
                 await LogAsync(settings, "元数据路由", "MetaTube 已覆盖 JavBus 可补字段，停止调用 JavBus", cancellationToken);
                 break;
             }
@@ -797,28 +848,51 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
         }
     }
 
-    private static bool HasSufficientAmaneCoreMetadata(ProviderMetadata metadata, bool previewRequired = false) =>
-        !string.IsNullOrWhiteSpace(metadata.Title)
-        && !string.IsNullOrWhiteSpace(metadata.ReleaseDate)
-        && HasImageType(metadata.Images, "Poster")
-        && HasImageType(metadata.Images, "Fanart")
-        && (!previewRequired || HasImageType(metadata.Images, "Preview"))
-        && metadata.Actors.Count > 0
-        && metadata.Genres.Count > 0
-        && (!string.IsNullOrWhiteSpace(metadata.Studio) || !string.IsNullOrWhiteSpace(metadata.Publisher));
+    private static bool HasSufficientAmaneCoreMetadata(ProviderMetadata metadata, bool previewRequired = false,
+        IReadOnlySet<string>? enabledHealthFields = null)
+    {
+        if (string.IsNullOrWhiteSpace(metadata.Title)
+            || string.IsNullOrWhiteSpace(metadata.ReleaseDate)
+            || !HasImageType(metadata.Images, "Poster")
+            || !HasImageType(metadata.Images, "Fanart")
+            || (previewRequired && !HasImageType(metadata.Images, "Preview"))
+            || metadata.Actors.Count == 0
+            || metadata.Genres.Count == 0
+            || (string.IsNullOrWhiteSpace(metadata.Studio) && string.IsNullOrWhiteSpace(metadata.Publisher)))
+            return false;
+        if (enabledHealthFields is { Count: > 0 }) {
+            if (enabledHealthFields.Contains("preview") && !HasImageType(metadata.Images, "Preview")) return false;
+            if (enabledHealthFields.Contains("director") && string.IsNullOrWhiteSpace(metadata.Director)) return false;
+            if (enabledHealthFields.Contains("series") && string.IsNullOrWhiteSpace(metadata.Series)) return false;
+            if (enabledHealthFields.Contains("description") && string.IsNullOrWhiteSpace(metadata.Description)) return false;
+            if (enabledHealthFields.Contains("duration") && metadata.DurationSeconds is not > 0) return false;
+            if (enabledHealthFields.Contains("rating") && metadata.Rating is not > 0) return false;
+        }
+        return true;
+    }
 
     // Only hit JavBus during standard sync when core metadata or Poster/Fanart is missing
-    // (or Preview when preview check is enabled); otherwise avoid unnecessary traffic.
-    private static bool NeedsJavBusSupplement(ProviderMetadata metadata, bool previewRequired = false) =>
-        string.IsNullOrWhiteSpace(metadata.Title)
-        || string.IsNullOrWhiteSpace(metadata.Studio)
-        || string.IsNullOrWhiteSpace(metadata.Series)
-        || string.IsNullOrWhiteSpace(metadata.ReleaseDate)
-        || metadata.Actors.Count == 0
-        || metadata.Genres.Count == 0
-        || !HasImageType(metadata.Images, "Poster")
-        || !HasImageType(metadata.Images, "Fanart")
-        || (previewRequired && !HasImageType(metadata.Images, "Preview"));
+    // (or enabled optional fields JavBus can provide are missing); otherwise avoid unnecessary traffic.
+    private static bool NeedsJavBusSupplement(ProviderMetadata metadata, bool previewRequired = false,
+        IReadOnlySet<string>? enabledHealthFields = null)
+    {
+        if (string.IsNullOrWhiteSpace(metadata.Title)
+            || string.IsNullOrWhiteSpace(metadata.Studio)
+            || string.IsNullOrWhiteSpace(metadata.Series)
+            || string.IsNullOrWhiteSpace(metadata.ReleaseDate)
+            || metadata.Actors.Count == 0
+            || metadata.Genres.Count == 0
+            || !HasImageType(metadata.Images, "Poster")
+            || !HasImageType(metadata.Images, "Fanart")
+            || (previewRequired && !HasImageType(metadata.Images, "Preview")))
+            return true;
+        if (enabledHealthFields is { Count: > 0 }) {
+            if (enabledHealthFields.Contains("preview") && !HasImageType(metadata.Images, "Preview")) return true;
+            if (enabledHealthFields.Contains("director") && string.IsNullOrWhiteSpace(metadata.Director)) return true;
+            if (enabledHealthFields.Contains("duration") && metadata.DurationSeconds is not > 0) return true;
+        }
+        return false;
+    }
 
     internal static ProviderMetadata Merge(ProviderMetadata primary, ProviderMetadata fallback) => primary with {
         Title = FirstText(primary.Title, fallback.Title),
@@ -830,7 +904,7 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
         Series = FirstText(primary.Series, fallback.Series),
         DurationSeconds = primary.DurationSeconds is > 0 ? primary.DurationSeconds : fallback.DurationSeconds,
         ReleaseDate = FirstText(primary.ReleaseDate, fallback.ReleaseDate),
-        WebUrl = FirstText(primary.WebUrl, fallback.WebUrl),
+        WebUrl = MetadataRatingNormalizer.FirstPublicUrl(primary.WebUrl, fallback.WebUrl) ?? FirstText(primary.WebUrl, fallback.WebUrl),
         Country = FirstText(primary.Country, fallback.Country),
         Rating = primary.Rating is > 0 ? primary.Rating : fallback.Rating,
         Genres = FillMissingValues(primary.Genres, fallback.Genres),

@@ -213,10 +213,16 @@ public sealed class JavinizerProvider : IMetadataProvider
         int? runtimeMinutes = IntOrNull(movieEl, "runtime");
         int? durationSeconds = runtimeMinutes is > 0 ? runtimeMinutes.Value * 60 : null;
         string? director = Str(movieEl, "director");
-        string? studio = Str(movieEl, "maker");
-        string? publisher = Str(movieEl, "label");
+        string? studio = FirstNonBlank(Str(movieEl, "maker"), Str(movieEl, "studio"), Str(movieEl, "seller"));
+        string? publisher = FirstNonBlank(Str(movieEl, "label"), Str(movieEl, "publisher"));
         string? series = Str(movieEl, "series");
-        decimal? rating = DecimalOrNull(movieEl, "rating_score");
+        decimal? rawRating = DecimalOrNull(movieEl, "rating_score")
+            ?? DecimalOrNull(movieEl, "score")
+            ?? DecimalOrNull(movieEl, "rating")
+            ?? NestedDecimal(movieEl, "rating", "score");
+        string? sourceNameHint = FirstNonBlank(Str(movieEl, "source_name"), Str(movieEl, "source_url"));
+        bool fivePoint = string.IsNullOrWhiteSpace(sourceNameHint) || MetadataRatingNormalizer.IsFivePointSite(sourceNameHint);
+        decimal? rating = MetadataRatingNormalizer.NormalizeToTenPoint(rawRating, fivePointScale: fivePoint);
         string? webUrl = ResolveOptionalUrl(baseUri, Str(movieEl, "source_url"));
 
         List<string> genres = ExtractGenres(movieEl);
@@ -232,6 +238,7 @@ public sealed class JavinizerProvider : IMetadataProvider
         if (durationSeconds is > 0) fieldSources["Duration"] = "Javinizer";
         if (!string.IsNullOrWhiteSpace(director)) fieldSources["Director"] = "Javinizer";
         if (!string.IsNullOrWhiteSpace(studio) || !string.IsNullOrWhiteSpace(publisher)) fieldSources["Studio"] = "Javinizer";
+        if (!string.IsNullOrWhiteSpace(publisher)) fieldSources["Publisher"] = "Javinizer";
         if (!string.IsNullOrWhiteSpace(series)) fieldSources["Series"] = "Javinizer";
         if (rating is > 0) fieldSources["Rating"] = "Javinizer";
         if (!string.IsNullOrWhiteSpace(webUrl)) fieldSources["SourceURL"] = "Javinizer";
@@ -446,6 +453,13 @@ public sealed class JavinizerProvider : IMetadataProvider
         if (el.ValueKind == JsonValueKind.String && decimal.TryParse(el.GetString(), NumberStyles.Number, CultureInfo.InvariantCulture, out decimal parsed))
             return parsed;
         return null;
+    }
+
+    private static decimal? NestedDecimal(JsonElement obj, string objectName, string fieldName)
+    {
+        if (!TryGetPropertyInsensitive(obj, objectName, out JsonElement inner) || inner.ValueKind != JsonValueKind.Object)
+            return null;
+        return DecimalOrNull(inner, fieldName);
     }
 
     private static string? FirstNonBlank(params string?[] candidates) =>

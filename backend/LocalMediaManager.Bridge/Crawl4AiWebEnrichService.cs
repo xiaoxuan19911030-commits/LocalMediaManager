@@ -55,14 +55,18 @@ public sealed record Crawl4AiExtractedMovie(
     string? FanartUrl,
     IReadOnlyList<string> PreviewUrls,
     double? CostCredits,
-    double? BalanceCredits);
+    double? BalanceCredits,
+    decimal? Rating = null,
+    int? DurationSecondsOverride = null);
 
 public sealed record Crawl4AiScrapedMedia(
     string? PosterUrl,
     string? FanartUrl,
     IReadOnlyList<string> PreviewUrls,
     double? CostCredits,
-    double? BalanceCredits);
+    double? BalanceCredits,
+    decimal? Rating = null,
+    int? DurationSecondsOverride = null);
 
 /// <summary>
 /// Enforces Crawl4AI Cloud plan limits: max concurrency 2 and max 10 requests per sliding minute.
@@ -313,6 +317,7 @@ public sealed class Crawl4AiClient(
                     ["studio"] = new { type = "string" },
                     ["publisher"] = new { type = "string" },
                     ["series"] = new { type = "string" },
+                    ["rating"] = new { type = "number" },
                     ["actors"] = new { type = "array", items = new { type = "string" } },
                     ["genres"] = new { type = "array", items = new { type = "string" } },
                     ["poster_url"] = new { type = "string" },
@@ -374,6 +379,7 @@ public sealed class Crawl4AiClient(
             Uri? pageUri = Uri.TryCreate(url, UriKind.Absolute, out Uri? u) ? u : null;
             string? mCode = null, mTitle = null, mOrigTitle = null, mDesc = null, mDate = null, mDirector = null, mStudio = null, mPublisher = null, mSeries = null, mPoster = null, mFanart = null;
             int? mRuntime = null;
+            decimal? mRating = null;
             var mActors = new List<string>();
             var mGenres = new List<string>();
             var mPreviews = new List<string>();
@@ -396,6 +402,12 @@ public sealed class Crawl4AiClient(
                 mStudio ??= Str(dataEl, "studio");
                 mPublisher ??= Str(dataEl, "publisher");
                 mSeries ??= Str(dataEl, "series");
+                if (mRating is null)
+                {
+                    decimal? rawRowRating = DecimalOrNull(dataEl, "rating") ?? DecimalOrNull(dataEl, "score");
+                    bool fiveScale = pageUri is not null && MetadataRatingNormalizer.IsFivePointSite(pageUri.Host);
+                    mRating = MetadataRatingNormalizer.NormalizeToTenPoint(rawRowRating, fivePointScale: fiveScale);
+                }
                 mPoster ??= ResolveHttpUrl(pageUri, Str(dataEl, "poster_url"));
                 mFanart ??= ResolveHttpUrl(pageUri, Str(dataEl, "fanart_url"));
                 foreach (string actor in StringList(dataEl, "actors"))
@@ -436,7 +448,8 @@ public sealed class Crawl4AiClient(
                 mFanart,
                 mPreviews,
                 cost,
-                balance);
+                balance,
+                mRating);
         }
     }
 
@@ -763,6 +776,15 @@ public sealed class Crawl4AiClient(
         return null;
     }
 
+    private static decimal? DecimalOrNull(JsonElement obj, string name)
+    {
+        if (!TryGetPropertyInsensitive(obj, name, out JsonElement el)) return null;
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetDecimal(out decimal num)) return num;
+        if (el.ValueKind == JsonValueKind.String && decimal.TryParse(el.GetString(), NumberStyles.Number, CultureInfo.InvariantCulture, out decimal parsed))
+            return parsed;
+        return null;
+    }
+
     private static bool TryGetPropertyInsensitive(JsonElement obj, string name, out JsonElement value)
     {
         if (obj.TryGetProperty(name, out value)) return true;
@@ -833,7 +855,8 @@ public sealed class Crawl4AiWebEnrichService(
     TaskLogService logs,
     IMovieNumberExtractor? movieNumberExtractor = null,
     MetadataHealthAnalysisService? healthService = null,
-    DashboardSnapshotService? dashboards = null) : BackgroundService
+    DashboardSnapshotService? dashboards = null,
+    FreeWebEnrichClient? freeClient = null) : BackgroundService
 {
     private const int WorkerConcurrency = 2;
     private readonly SemaphoreSlim wakeup = new(0, int.MaxValue);
@@ -850,16 +873,21 @@ public sealed class Crawl4AiWebEnrichService(
     public async Task<WebEnrichLaunchResult> EnqueueAsync(IReadOnlyList<long> movieIds, CancellationToken cancellationToken = default, bool skipAttempted = false)
     {
         Crawl4AiSettingsDto cfg = await settingsService.ReadCrawl4AiAsync().ConfigureAwait(false);
-        if (!cfg.Enabled)
-            throw new ArgumentException("请先在「设置 → 插件中心 → Crawl4AI 联网补缺」开启 Crawl4AI 联网补缺。");
-        if (string.IsNullOrWhiteSpace(cfg.ApiKey))
-            throw new ArgumentException("请先在「设置 → 插件中心 → Crawl4AI 联网补缺」配置 Crawl4AI API 密钥。");
+        bool hasCrawl4Ai = cfg.Enabled && !string.IsNullOrWhiteSpace(cfg.ApiKey);
+        if (freeClient is null)
+        {
+            if (!cfg.Enabled)
+                throw new ArgumentException("请先在「设置 → 插件中心 → Crawl4AI 联网补缺」开启 Crawl4AI 联网补缺。");
+            if (string.IsNullOrWhiteSpace(cfg.ApiKey))
+                throw new ArgumentException("请先在「设置 → 插件中心 → Crawl4AI 联网补缺」配置 Crawl4AI API 密钥。");
+        }
 
+        int batchCap = hasCrawl4Ai ? cfg.MaxBatchSize : Math.Max(cfg.MaxBatchSize, 50);
         long[] cleanIds = (movieIds ?? []).Where(id => id > 0).Distinct().ToArray();
         if (cleanIds.Length == 0)
             throw new ArgumentException("请选择至少 1 部需要联网补缺的影片。");
-        if (!skipAttempted && cleanIds.Length > cfg.MaxBatchSize)
-            throw new ArgumentException($"单批最多提交 {cfg.MaxBatchSize} 部影片（当前选择 {cleanIds.Length} 部），可在 Crawl4AI 设置中调整单批上限。");
+        if (!skipAttempted && cleanIds.Length > batchCap)
+            throw new ArgumentException($"单批最多提交 {batchCap} 部影片（当前选择 {cleanIds.Length} 部），可在 Crawl4AI 设置中调整单批上限。");
         if (skipAttempted && cleanIds.Length > 500)
             throw new ArgumentException("单次最多选择 500 部影片进行筛选提交。");
 
@@ -937,9 +965,10 @@ public sealed class Crawl4AiWebEnrichService(
                 eligible.Add((movieId, code, title));
             }
 
-            if (eligible.Count > cfg.MaxBatchSize)
-                throw new ArgumentException($"扣除已跳过的影片后仍有 {eligible.Count} 部待提交，超过单批上限 {cfg.MaxBatchSize} 部，可在 Crawl4AI 设置中调整单批上限。");
+            if (eligible.Count > batchCap)
+                throw new ArgumentException($"扣除已跳过的影片后仍有 {eligible.Count} 部待提交，超过单批上限 {batchCap} 部，可在 Crawl4AI 设置中调整单批上限。");
 
+            string initialProvider = hasCrawl4Ai ? "Crawl4AI" : "WebEnrich";
             foreach ((long movieId, string code, string title) in eligible)
             {
                 string label = !string.IsNullOrWhiteSpace(code) ? code : (!string.IsNullOrWhiteSpace(title) ? title : $"#{movieId}");
@@ -949,9 +978,10 @@ public sealed class Crawl4AiWebEnrichService(
                 insertCmd.Transaction = (SqliteTransaction)transaction;
                 insertCmd.CommandText = """
                     INSERT INTO Tasks(TaskType,Status,Stage,Provider,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId)
-                    VALUES('WebEnrich','Pending','Pending','Crawl4AI',0,1,0,$payload,$at,$at,$movie);
+                    VALUES('WebEnrich','Pending','Pending',$provider,0,1,0,$payload,$at,$at,$movie);
                     SELECT last_insert_rowid();
                     """;
+                insertCmd.Parameters.AddWithValue("$provider", initialProvider);
                 insertCmd.Parameters.AddWithValue("$payload", payload);
                 insertCmd.Parameters.AddWithValue("$at", now);
                 insertCmd.Parameters.AddWithValue("$movie", movieId);
@@ -971,7 +1001,8 @@ public sealed class Crawl4AiWebEnrichService(
             var skipParts = new List<string>();
             if (skippedAttempted > 0) skipParts.Add($"已查过无新增 {skippedAttempted} 部");
             if (skippedOther > 0) skipParts.Add($"无有效番号或已排队 {skippedOther} 部");
-            msg = $"已提交 {taskIds.Count} 部影片的 Crawl4AI 联网补缺任务"
+            string modeNote = hasCrawl4Ai ? "" : "（当前未配置 Crawl4AI 密钥，将执行免费官网直连与公开搜索）";
+            msg = $"已提交 {taskIds.Count} 部影片的联网补缺任务{modeNote}"
                 + (skipParts.Count > 0 ? $"（已跳过：{string.Join("、", skipParts)}）" : "")
                 + "。";
         }
@@ -1183,7 +1214,8 @@ public sealed class Crawl4AiWebEnrichService(
 
             Crawl4AiSettingsDto cfg = await settingsService.ReadCrawl4AiAsync().ConfigureAwait(false);
             ProviderNetworkSettingsDto network = await settingsService.ReadNetworkAsync().ConfigureAwait(false);
-            if (!cfg.Enabled || string.IsNullOrWhiteSpace(cfg.ApiKey))
+            bool hasCrawl4Ai = cfg.Enabled && !string.IsNullOrWhiteSpace(cfg.ApiKey);
+            if (freeClient is null && !hasCrawl4Ai)
                 throw new Crawl4AiApiException(Crawl4AiErrorKind.Auth, null, "Crawl4AI 未启用或未配置 API 密钥。");
 
             (SyncMovie movie, HashSet<string> requiredMissing, HashSet<string> allMissing) =
@@ -1202,187 +1234,357 @@ public sealed class Crawl4AiWebEnrichService(
             }
 
             string searchQuery = BuildSearchQuery(normalizedCode, requiredMissing);
-            await logs.WriteAsync(taskId, "Info", $"开始 Crawl4AI 联网补缺：{normalizedCode}，待补字段：{FormatFieldLabels(requiredMissing)}，搜索词：{searchQuery}。", ct).ConfigureAwait(false);
+            await logs.WriteAsync(taskId, "Info",
+                $"开始联网补缺：{normalizedCode}，待补字段：{FormatFieldLabels(requiredMissing)}，搜索词：{searchQuery}（模式：{(hasCrawl4Ai ? "免费直连/搜索优先 + Crawl4AI 兜底" : "仅免费直连与公开搜索")}）。",
+                ct).ConfigureAwait(false);
             await UpdateStageAsync(taskId, "FetchingMetadata", 20, ct).ConfigureAwait(false);
-
-            Crawl4AiSearchResult search = await client.SearchAsync(cfg, network, searchQuery, ct).ConfigureAwait(false);
-            LogUsageIfAny(taskId, "搜索完成", search.CostCredits, search.BalanceCredits, search.AllowanceLeft);
-
-            Crawl4AiSearchRow[] ranked = RankSearchRows(search.Rows, normalizedCode, requiredMissing);
-            if (ranked.Length == 0 && !searchQuery.Equals(normalizedCode, StringComparison.OrdinalIgnoreCase))
-            {
-                await logs.WriteAsync(taskId, "Info", $"精准搜索词未命中候选，自动回退纯番号搜索：{normalizedCode}。", ct).ConfigureAwait(false);
-                Crawl4AiSearchResult fallbackSearch = await client.SearchAsync(cfg, network, normalizedCode, ct).ConfigureAwait(false);
-                LogUsageIfAny(taskId, "回退搜索", fallbackSearch.CostCredits, fallbackSearch.BalanceCredits, fallbackSearch.AllowanceLeft);
-                ranked = RankSearchRows(fallbackSearch.Rows, normalizedCode, requiredMissing);
-            }
-            if (ranked.Length == 0 && TryGetFc2Digits(normalizedCode, out string fc2FallbackDigits))
-            {
-                string fc2FallbackQuery = $"FC2 {fc2FallbackDigits}";
-                await logs.WriteAsync(taskId, "Info", $"FC2 常规检索未命中，尝试紧凑搜索词：{fc2FallbackQuery}。", ct).ConfigureAwait(false);
-                Crawl4AiSearchResult fc2Search = await client.SearchAsync(cfg, network, fc2FallbackQuery, ct).ConfigureAwait(false);
-                LogUsageIfAny(taskId, "FC2 补充搜索", fc2Search.CostCredits, fc2Search.BalanceCredits, fc2Search.AllowanceLeft);
-                ranked = RankSearchRows(fc2Search.Rows, normalizedCode, requiredMissing);
-            }
-            if (ranked.Length == 0)
-            {
-                await CompleteWithoutWriteAsync(taskId, "NoResult", "未搜索到匹配页面", $"Crawl4AI 未检索到包含 {normalizedCode} 的公开网页结果。", ct).ConfigureAwait(false);
-                return;
-            }
 
             var remainingRequired = new HashSet<string>(requiredMissing, StringComparer.OrdinalIgnoreCase);
             var totalRequiredHits = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var accumulator = new WebEnrichAccumulator();
             bool usedSnippetActors = false;
-
-            if (remainingRequired.Contains("Actors"))
-            {
-                (IReadOnlyList<string> snippetActors, string? snippetSourceUrl) = TryExtractActorsFromSnippets(ranked, normalizedCode);
-                if (snippetActors.Count > 0)
-                {
-                    accumulator.MergeActors(snippetActors);
-                    if (!string.IsNullOrWhiteSpace(snippetSourceUrl))
-                        accumulator.SourceUrl ??= snippetSourceUrl;
-                    totalRequiredHits.Add("Actors");
-                    remainingRequired.Remove("Actors");
-                    usedSnippetActors = true;
-                    await logs.WriteAsync(
-                        taskId,
-                        "Info",
-                        $"已从百科搜索摘要直接提取到演员：{string.Join("、", snippetActors)}（来源：{snippetSourceUrl}，免页面提取扣分）。",
-                        ct).ConfigureAwait(false);
-                }
-            }
-
-            const int maxExtractPages = 3;
+            bool usedCrawl4Ai = false;
             int transientErrors = 0;
             int successfulPages = 0;
             Exception? lastTransientError = null;
-            foreach (Crawl4AiSearchRow candidate in ranked.Take(maxExtractPages))
-            {
-                if (remainingRequired.Count == 0)
-                    break;
+            var inspectedCleanUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var jsFallbackCandidates = new List<Crawl4AiSearchRow>();
 
-                ct.ThrowIfCancellationRequested();
-                bool imageOnlyMode = remainingRequired.All(f => f is "Preview" or "Poster" or "Fanart");
-                if (imageOnlyMode && cfg.DownloadImages)
-                {
-                    try
+            // Tier 1: Zero-credit official sites / public JSON APIs
+            if (freeClient is not null)
+            {
+                await freeClient.TryDirectLookupAsync(
+                    normalizedCode,
+                    remainingRequired,
+                    network,
+                    async directHit =>
                     {
-                        Crawl4AiScrapedMedia? scrapedMedia = await client.ScrapePageMediaAsync(cfg, network, candidate.Url, normalizedCode, ct).ConfigureAwait(false);
-                        if (scrapedMedia is not null)
+                        successfulPages++;
+                        List<string> hits = MergeExtractedPage(
+                            movie,
+                            remainingRequired,
+                            allMissing,
+                            includeImages: cfg.DownloadImages,
+                            directHit.Data,
+                            directHit.SourceUrl,
+                            accumulator);
+                        if (hits.Count > 0)
                         {
-                            successfulPages++;
-                            LogUsageIfAny(taskId, "页面媒体抓取", scrapedMedia.CostCredits, scrapedMedia.BalanceCredits, null);
-                            var mediaAsExtracted = new Crawl4AiExtractedMovie(
-                                normalizedCode, null, null, null, null, null, null, null, null, null,
-                                [], [], scrapedMedia.PosterUrl, scrapedMedia.FanartUrl, scrapedMedia.PreviewUrls,
-                                scrapedMedia.CostCredits, scrapedMedia.BalanceCredits);
-                            List<string> mediaHits = MergeExtractedPage(
-                                movie,
-                                remainingRequired,
-                                allMissing,
-                                includeImages: cfg.DownloadImages,
-                                mediaAsExtracted,
-                                candidate.Url,
-                                accumulator);
-                            if (mediaHits.Count > 0)
+                            foreach (string hit in hits)
                             {
-                                foreach (string hit in mediaHits)
+                                totalRequiredHits.Add(hit);
+                                remainingRequired.Remove(hit);
+                            }
+                            await logs.WriteAsync(
+                                taskId,
+                                "Info",
+                                $"【第 1 层 · 免费直连（{directHit.SiteName}）】命中：{FormatFieldLabels(hits)}（{directHit.SourceUrl}，未消耗 Crawl4AI 积分）。",
+                                ct).ConfigureAwait(false);
+                        }
+                        return remainingRequired.Count > 0;
+                    },
+                    info => logs.WriteAsync(taskId, "Info", $"【第 1 层】{info}", ct),
+                    ct).ConfigureAwait(false);
+            }
+
+            // Tier 2: Free multi-engine public search + static HTML / JSON-LD scraping
+            if (freeClient is not null && remainingRequired.Count > 0)
+            {
+                Crawl4AiSearchResult publicSearch = await freeClient.SearchPublicWebAsync(
+                    searchQuery,
+                    normalizedCode,
+                    remainingRequired,
+                    network,
+                    info => logs.WriteAsync(taskId, "Info", $"【第 2 层 · 公开搜索】{info}", ct),
+                    ct).ConfigureAwait(false);
+
+                if (publicSearch.Rows.Count > 0)
+                {
+                    await logs.WriteAsync(taskId, "Info", $"【第 2 层 · 公开搜索】筛选出 {publicSearch.Rows.Count} 个干净候选页（已屏蔽垃圾域名，未消耗积分）。", ct).ConfigureAwait(false);
+                    if (remainingRequired.Contains("Actors"))
+                    {
+                        (IReadOnlyList<string> snippetActors, string? snippetSourceUrl) = TryExtractActorsFromSnippets(publicSearch.Rows, normalizedCode);
+                        if (snippetActors.Count > 0)
+                        {
+                            accumulator.MergeActors(snippetActors);
+                            if (!string.IsNullOrWhiteSpace(snippetSourceUrl))
+                                accumulator.SourceUrl ??= snippetSourceUrl;
+                            totalRequiredHits.Add("Actors");
+                            remainingRequired.Remove("Actors");
+                            usedSnippetActors = true;
+                            await logs.WriteAsync(taskId, "Info",
+                                $"【第 2 层】已从公开搜索摘要直提演员：{string.Join("、", snippetActors)}（来源：{snippetSourceUrl}）。",
+                                ct).ConfigureAwait(false);
+                        }
+                    }
+
+                    const int maxFreeValidPages = 8;
+                    const int maxFreeTotalAttempts = 15;
+                    int freeValidInspected = 0;
+                    int freeTotalAttempts = 0;
+                    foreach (Crawl4AiSearchRow candidate in publicSearch.Rows)
+                    {
+                        if (remainingRequired.Count == 0 || freeValidInspected >= maxFreeValidPages || freeTotalAttempts >= maxFreeTotalAttempts)
+                            break;
+
+                        ct.ThrowIfCancellationRequested();
+                        freeTotalAttempts++;
+                        FreeHtmlPageOutcome outcome = await freeClient.FetchAndParseHtmlPageAsync(candidate.Url, normalizedCode, network, ct).ConfigureAwait(false);
+                        if (outcome.Status is FreeHtmlPageStatus.BlockedOrChallenge)
+                        {
+                            await logs.WriteAsync(taskId, "Info", $"【第 2 层】跳过受限或人机验证页（{outcome.Reason}）：{candidate.Url}", ct).ConfigureAwait(false);
+                            if (!IsStreamingTubeHost(candidate.Url) && jsFallbackCandidates.Count < 4)
+                                jsFallbackCandidates.Add(candidate);
+                            continue;
+                        }
+                        if (outcome.Status is FreeHtmlPageStatus.TransientError or FreeHtmlPageStatus.NotFound)
+                        {
+                            await logs.WriteAsync(taskId, "Info", $"【第 2 层】跳过不可达页（{outcome.Reason}）：{candidate.Url}", ct).ConfigureAwait(false);
+                            continue;
+                        }
+                        if (outcome.Status == FreeHtmlPageStatus.WrongCode || outcome.Data is null)
+                        {
+                            continue;
+                        }
+
+                        freeValidInspected++;
+                        successfulPages++;
+                        if (outcome.LooksJsRendered)
+                        {
+                            if (!IsStreamingTubeHost(candidate.Url) && jsFallbackCandidates.Count < 4)
+                                jsFallbackCandidates.Add(candidate);
+                            continue;
+                        }
+
+                        List<string> pageHits = MergeExtractedPage(
+                            movie,
+                            remainingRequired,
+                            allMissing,
+                            includeImages: cfg.DownloadImages,
+                            outcome.Data,
+                            candidate.Url,
+                            accumulator);
+                        if (pageHits.Count == 0)
+                        {
+                            inspectedCleanUrls.Add(candidate.Url.Trim().TrimEnd('/'));
+                            continue;
+                        }
+
+                        foreach (string hit in pageHits)
+                        {
+                            totalRequiredHits.Add(hit);
+                            remainingRequired.Remove(hit);
+                        }
+                        await logs.WriteAsync(taskId, "Info",
+                            $"【第 2 层 · 免费静态抓取】命中缺失字段：{FormatFieldLabels(pageHits)}（{candidate.Url}）。",
+                            ct).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    await logs.WriteAsync(taskId, "Info", "【第 2 层 · 公开搜索】未找到干净匹配的静态网页候选。", ct).ConfigureAwait(false);
+                }
+            }
+
+            // Tier 3: Crawl4AI Cloud fallback only when required fields remain AND Crawl4AI is configured
+            if (remainingRequired.Count > 0 && hasCrawl4Ai)
+            {
+                usedCrawl4Ai = true;
+                Crawl4AiSearchRow[] ranked;
+                if (jsFallbackCandidates.Count > 0)
+                {
+                    ranked = jsFallbackCandidates.ToArray();
+                    await logs.WriteAsync(taskId, "Info",
+                        $"【第 3 层 · Crawl4AI】直接复用第 2 层识别的 {ranked.Length} 个高置信/动态页，免重复搜索扣分。",
+                        ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    Crawl4AiSearchResult search = await client.SearchAsync(cfg, network, searchQuery, ct).ConfigureAwait(false);
+                    LogUsageIfAny(taskId, "搜索完成", search.CostCredits, search.BalanceCredits, search.AllowanceLeft);
+                    ranked = RankSearchRows(search.Rows, normalizedCode, remainingRequired);
+                    if (ranked.Length == 0 && !searchQuery.Equals(normalizedCode, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await logs.WriteAsync(taskId, "Info", $"精准搜索词未命中候选，自动回退纯番号搜索：{normalizedCode}。", ct).ConfigureAwait(false);
+                        Crawl4AiSearchResult fallbackSearch = await client.SearchAsync(cfg, network, normalizedCode, ct).ConfigureAwait(false);
+                        LogUsageIfAny(taskId, "回退搜索", fallbackSearch.CostCredits, fallbackSearch.BalanceCredits, fallbackSearch.AllowanceLeft);
+                        ranked = RankSearchRows(fallbackSearch.Rows, normalizedCode, remainingRequired);
+                    }
+                    if (ranked.Length == 0 && TryGetFc2Digits(normalizedCode, out string fc2FallbackDigits))
+                    {
+                        string fc2FallbackQuery = $"FC2 {fc2FallbackDigits}";
+                        await logs.WriteAsync(taskId, "Info", $"FC2 常规检索未命中，尝试紧凑搜索词：{fc2FallbackQuery}。", ct).ConfigureAwait(false);
+                        Crawl4AiSearchResult fc2Search = await client.SearchAsync(cfg, network, fc2FallbackQuery, ct).ConfigureAwait(false);
+                        LogUsageIfAny(taskId, "FC2 补充搜索", fc2Search.CostCredits, fc2Search.BalanceCredits, fc2Search.AllowanceLeft);
+                        ranked = RankSearchRows(fc2Search.Rows, normalizedCode, remainingRequired);
+                    }
+                }
+
+                ranked = ranked.Where(r => !inspectedCleanUrls.Contains(r.Url.Trim().TrimEnd('/'))).ToArray();
+                if (ranked.Length == 0 && totalRequiredHits.Count == 0)
+                {
+                    await CompleteWithoutWriteAsync(taskId, "NoResult", "未搜索到匹配页面", $"未检索到包含 {normalizedCode} 的有效候选网页结果。", ct).ConfigureAwait(false);
+                    return;
+                }
+
+                if (ranked.Length > 0 && remainingRequired.Contains("Actors"))
+                {
+                    (IReadOnlyList<string> snippetActors, string? snippetSourceUrl) = TryExtractActorsFromSnippets(ranked, normalizedCode);
+                    if (snippetActors.Count > 0)
+                    {
+                        accumulator.MergeActors(snippetActors);
+                        if (!string.IsNullOrWhiteSpace(snippetSourceUrl))
+                            accumulator.SourceUrl ??= snippetSourceUrl;
+                        totalRequiredHits.Add("Actors");
+                        remainingRequired.Remove("Actors");
+                        usedSnippetActors = true;
+                        await logs.WriteAsync(
+                            taskId,
+                            "Info",
+                            $"已从百科搜索摘要直接提取到演员：{string.Join("、", snippetActors)}（来源：{snippetSourceUrl}，免页面提取扣分）。",
+                            ct).ConfigureAwait(false);
+                    }
+                }
+
+                const int maxBilledPages = 3;
+                int billedPages = 0;
+                foreach (Crawl4AiSearchRow candidate in ranked.Take(8))
+                {
+                    if (remainingRequired.Count == 0 || billedPages >= maxBilledPages)
+                        break;
+
+                    ct.ThrowIfCancellationRequested();
+                    bool imageOnlyMode = remainingRequired.All(f => f is "Preview" or "Poster" or "Fanart");
+                    if (imageOnlyMode && cfg.DownloadImages)
+                    {
+                        try
+                        {
+                            Crawl4AiScrapedMedia? scrapedMedia = await client.ScrapePageMediaAsync(cfg, network, candidate.Url, normalizedCode, ct).ConfigureAwait(false);
+                            if (scrapedMedia is not null)
+                            {
+                                billedPages++;
+                                successfulPages++;
+                                LogUsageIfAny(taskId, "页面媒体抓取", scrapedMedia.CostCredits, scrapedMedia.BalanceCredits, null);
+                                var mediaAsExtracted = new Crawl4AiExtractedMovie(
+                                    normalizedCode, null, null, null, null, null, null, null, null, null,
+                                    [], [], scrapedMedia.PosterUrl, scrapedMedia.FanartUrl, scrapedMedia.PreviewUrls,
+                                    scrapedMedia.CostCredits, scrapedMedia.BalanceCredits);
+                                List<string> mediaHits = MergeExtractedPage(
+                                    movie,
+                                    remainingRequired,
+                                    allMissing,
+                                    includeImages: cfg.DownloadImages,
+                                    mediaAsExtracted,
+                                    candidate.Url,
+                                    accumulator);
+                                if (mediaHits.Count > 0)
                                 {
-                                    totalRequiredHits.Add(hit);
-                                    remainingRequired.Remove(hit);
+                                    foreach (string hit in mediaHits)
+                                    {
+                                        totalRequiredHits.Add(hit);
+                                        remainingRequired.Remove(hit);
+                                    }
+                                    await logs.WriteAsync(
+                                        taskId,
+                                        "Info",
+                                        $"通过轻量网页媒体抓取命中缺失图片：{FormatFieldLabels(mediaHits)}（{candidate.Url}）。",
+                                        ct).ConfigureAwait(false);
                                 }
-                                await logs.WriteAsync(
-                                    taskId,
-                                    "Info",
-                                    $"通过轻量网页媒体抓取命中缺失图片：{FormatFieldLabels(mediaHits)}（{candidate.Url}）。",
-                                    ct).ConfigureAwait(false);
-                                if (remainingRequired.Count == 0)
-                                    continue;
+                                else
+                                {
+                                    await logs.WriteAsync(
+                                        taskId,
+                                        "Info",
+                                        $"候选页媒体抓取未发现有效缺失图片，继续尝试下一页以节省积分：{candidate.Url}",
+                                        ct).ConfigureAwait(false);
+                                }
+                                // /tools/scrape already inspected full DOM/images on this URL and billed credits; never double-charge via /tools/extract.
+                                continue;
                             }
                         }
+                        catch (Crawl4AiApiException apiErr) when (apiErr.Kind == Crawl4AiErrorKind.InvalidResponse)
+                        {
+                            transientErrors++;
+                            lastTransientError = apiErr;
+                            await logs.WriteAsync(taskId, "Warning", $"候选页媒体抓取异常（{apiErr.Message}），免费跳过并继续尝试下一页：{candidate.Url}", ct).ConfigureAwait(false);
+                            continue;
+                        }
+                        catch (Exception webErr) when (webErr is HttpRequestException || (webErr is OperationCanceledException && !ct.IsCancellationRequested))
+                        {
+                            transientErrors++;
+                            lastTransientError = webErr;
+                            await logs.WriteAsync(taskId, "Warning", $"候选页媒体抓取超时或网络异常，继续尝试下一页：{candidate.Url}", ct).ConfigureAwait(false);
+                            continue;
+                        }
+                    }
+
+                    await logs.WriteAsync(taskId, "Info", $"尝试从公开网页提取资料：{candidate.Url}", ct).ConfigureAwait(false);
+                    Crawl4AiExtractedMovie? extracted;
+                    try
+                    {
+                        extracted = await client.ExtractAsync(cfg, network, candidate.Url, normalizedCode, remainingRequired, ct).ConfigureAwait(false);
                     }
                     catch (Crawl4AiApiException apiErr) when (apiErr.Kind == Crawl4AiErrorKind.InvalidResponse)
                     {
                         transientErrors++;
                         lastTransientError = apiErr;
-                        await logs.WriteAsync(taskId, "Warning", $"候选页媒体抓取异常（{apiErr.Message}），免费跳过并继续尝试下一页：{candidate.Url}", ct).ConfigureAwait(false);
+                        await logs.WriteAsync(taskId, "Warning", $"候选页提取失败（{apiErr.Message}），免费跳过并继续尝试下一页：{candidate.Url}", ct).ConfigureAwait(false);
                         continue;
                     }
                     catch (Exception webErr) when (webErr is HttpRequestException || (webErr is OperationCanceledException && !ct.IsCancellationRequested))
                     {
                         transientErrors++;
                         lastTransientError = webErr;
-                        await logs.WriteAsync(taskId, "Warning", $"候选页媒体抓取超时或网络异常，继续尝试下一页：{candidate.Url}", ct).ConfigureAwait(false);
+                        await logs.WriteAsync(taskId, "Warning", $"候选页提取网络异常或超时，继续尝试下一页：{candidate.Url}", ct).ConfigureAwait(false);
                         continue;
                     }
-                }
 
-                await logs.WriteAsync(taskId, "Info", $"尝试从公开网页提取资料：{candidate.Url}", ct).ConfigureAwait(false);
-                Crawl4AiExtractedMovie? extracted;
-                try
-                {
-                    extracted = await client.ExtractAsync(cfg, network, candidate.Url, normalizedCode, remainingRequired, ct).ConfigureAwait(false);
-                }
-                catch (Crawl4AiApiException apiErr) when (apiErr.Kind == Crawl4AiErrorKind.InvalidResponse)
-                {
-                    transientErrors++;
-                    lastTransientError = apiErr;
-                    await logs.WriteAsync(taskId, "Warning", $"候选页提取失败（{apiErr.Message}），免费跳过并继续尝试下一页：{candidate.Url}", ct).ConfigureAwait(false);
-                    continue;
-                }
-                catch (Exception webErr) when (webErr is HttpRequestException || (webErr is OperationCanceledException && !ct.IsCancellationRequested))
-                {
-                    transientErrors++;
-                    lastTransientError = webErr;
-                    await logs.WriteAsync(taskId, "Warning", $"候选页提取网络异常或超时，继续尝试下一页：{candidate.Url}", ct).ConfigureAwait(false);
-                    continue;
-                }
+                    if (extracted is null)
+                    {
+                        billedPages++;
+                        await logs.WriteAsync(taskId, "Info", $"候选页未返回结构化内容，继续尝试下一页：{candidate.Url}", ct).ConfigureAwait(false);
+                        continue;
+                    }
+                    billedPages++;
+                    successfulPages++;
+                    LogUsageIfAny(taskId, "页面提取", extracted.CostCredits, extracted.BalanceCredits, null);
 
-                if (extracted is null)
-                {
-                    await logs.WriteAsync(taskId, "Info", $"候选页未返回结构化内容，继续尝试下一页：{candidate.Url}", ct).ConfigureAwait(false);
-                    continue;
-                }
-                successfulPages++;
-                LogUsageIfAny(taskId, "页面提取", extracted.CostCredits, extracted.BalanceCredits, null);
+                    if (!string.IsNullOrWhiteSpace(extracted.Code) && !CodesMatch(normalizedCode, extracted.Code))
+                    {
+                        await logs.WriteAsync(taskId, "Warning", $"页面提取番号不匹配（目标 {normalizedCode}，实际 {extracted.Code}），已丢弃：{candidate.Url}", ct).ConfigureAwait(false);
+                        continue;
+                    }
 
-                if (!string.IsNullOrWhiteSpace(extracted.Code) && !CodesMatch(normalizedCode, extracted.Code))
-                {
-                    await logs.WriteAsync(taskId, "Warning", $"页面提取番号不匹配（目标 {normalizedCode}，实际 {extracted.Code}），已丢弃：{candidate.Url}", ct).ConfigureAwait(false);
-                    continue;
-                }
+                    List<string> pageRequiredHits = MergeExtractedPage(
+                        movie,
+                        remainingRequired,
+                        allMissing,
+                        includeImages: cfg.DownloadImages,
+                        extracted,
+                        candidate.Url,
+                        accumulator);
 
-                List<string> pageRequiredHits = MergeExtractedPage(
-                    movie,
-                    remainingRequired,
-                    allMissing,
-                    includeImages: cfg.DownloadImages,
-                    extracted,
-                    candidate.Url,
-                    accumulator);
+                    if (pageRequiredHits.Count == 0)
+                    {
+                        await logs.WriteAsync(
+                            taskId,
+                            "Info",
+                            $"候选页未包含当前缺失字段（{FormatFieldLabels(remainingRequired)}），继续尝试下一页：{candidate.Url}",
+                            ct).ConfigureAwait(false);
+                        continue;
+                    }
 
-                if (pageRequiredHits.Count == 0)
-                {
+                    foreach (string hit in pageRequiredHits)
+                    {
+                        totalRequiredHits.Add(hit);
+                        remainingRequired.Remove(hit);
+                    }
                     await logs.WriteAsync(
                         taskId,
                         "Info",
-                        $"候选页未包含当前缺失字段（{FormatFieldLabels(remainingRequired)}），继续尝试下一页：{candidate.Url}",
+                        $"本页命中缺失字段：{FormatFieldLabels(pageRequiredHits)}（{candidate.Url}）。",
                         ct).ConfigureAwait(false);
-                    continue;
                 }
-
-                foreach (string hit in pageRequiredHits)
-                {
-                    totalRequiredHits.Add(hit);
-                    remainingRequired.Remove(hit);
-                }
-                await logs.WriteAsync(
-                    taskId,
-                    "Info",
-                    $"本页命中缺失字段：{FormatFieldLabels(pageRequiredHits)}（{candidate.Url}）。",
-                    ct).ConfigureAwait(false);
             }
 
             if (totalRequiredHits.Count == 0)
@@ -1398,7 +1600,8 @@ public sealed class Crawl4AiWebEnrichService(
                 return;
             }
 
-            ProviderMetadata? filtered = accumulator.ToProviderMetadata(movie, requiredMissing, allMissing, cfg.DownloadImages, normalizedCode);
+            string enrichProvider = usedCrawl4Ai ? "Crawl4AI" : "WebEnrich";
+            ProviderMetadata? filtered = accumulator.ToProviderMetadata(movie, requiredMissing, allMissing, cfg.DownloadImages, normalizedCode, enrichProvider);
             if (filtered is null || !ProviderMetadataEvidence.HasUsefulMetadata(filtered))
             {
                 await CompleteWithoutWriteAsync(taskId, "NoResult", "网页中未发现可补充的缺失字段", "候选网页没有包含当前缺失的字段内容。", ct).ConfigureAwait(false);
@@ -1413,17 +1616,41 @@ public sealed class Crawl4AiWebEnrichService(
                 var storageMovie = new MediaStorageMovie(movie.Id, normalizedCode, movie.Title);
                 try
                 {
-                    IReadOnlyList<SavedImage> downloaded = await imageDownload.DownloadAsync(
+                    ImageDownloadOptions baseOptions = ImageDownloadService.OptionsForSource(await settingsService.ReadAllContextAsync(ct).ConfigureAwait(false), enrichProvider);
+                    ImageDownloadBatchResult batch = await imageDownload.DownloadBatchAsync(
                         pathResolver,
                         storageMovie,
                         filtered.Images,
                         cfg.TimeoutSeconds,
                         overwriteExisting: false,
                         ct,
-                        options: ImageDownloadService.OptionsForSource(await settingsService.ReadAllContextAsync(ct).ConfigureAwait(false), "Crawl4AI"),
+                        options: baseOptions,
+                        optionsForImage: img =>
+                        {
+                            if (accumulator.ImageReferers.TryGetValue(img.Url, out string? srcPage)
+                                && Uri.TryCreate(srcPage, UriKind.Absolute, out Uri? refUri)
+                                && Uri.TryCreate(img.Url, UriKind.Absolute, out Uri? imgUri)
+                                && refUri.Host.Equals(imgUri.Host, StringComparison.OrdinalIgnoreCase))
+                            {
+                                return baseOptions with
+                                {
+                                    RestrictedHost = imgUri.Host,
+                                    Referer = $"{refUri.Scheme}://{refUri.Host}/",
+                                };
+                            }
+                            return baseOptions;
+                        },
                         network: network).ConfigureAwait(false);
-                    savedImages.AddRange(downloaded);
-                    createdPaths.AddRange(downloaded.Where(i => i.Created).Select(i => i.Path));
+                    savedImages.AddRange(batch.Images);
+                    createdPaths.AddRange(batch.Images.Where(i => i.Created).Select(i => i.Path));
+                    if (batch.Failures.Count > 0)
+                    {
+                        string sampleFailure = string.Join("；", batch.Failures.Take(3).Select(f =>
+                            $"{f.Type}: {ImageDownloadService.SafeFailureReason(f.Error)}"));
+                        await logs.WriteAsync(taskId, "Warning",
+                            ProviderSecretRedactor.Redact($"部分缺失图片下载失败（成功 {batch.Images.Count} 张，失败 {batch.Failures.Count} 张）：{sampleFailure}"),
+                            ct).ConfigureAwait(false);
+                    }
                 }
                 catch (Exception imgErr) when (imgErr is not OperationCanceledException)
                 {
@@ -1436,6 +1663,7 @@ public sealed class Crawl4AiWebEnrichService(
                 || !string.IsNullOrWhiteSpace(filtered.Description)
                 || !string.IsNullOrWhiteSpace(filtered.ReleaseDate)
                 || filtered.DurationSeconds is > 0
+                || filtered.Rating is > 0
                 || !string.IsNullOrWhiteSpace(filtered.Director)
                 || !string.IsNullOrWhiteSpace(filtered.Studio)
                 || !string.IsNullOrWhiteSpace(filtered.Publisher)
@@ -1469,7 +1697,8 @@ public sealed class Crawl4AiWebEnrichService(
             healthService?.Invalidate();
             dashboards?.Invalidate();
 
-            await logs.WriteAsync(taskId, "Info", $"Crawl4AI 联网补缺完成：{humanSummary}", ct).ConfigureAwait(false);
+            string creditNote = usedCrawl4Ai ? "" : "（本次未消耗 Crawl4AI 积分）";
+            await logs.WriteAsync(taskId, "Info", $"联网补缺完成：{humanSummary}{creditNote}", ct).ConfigureAwait(false);
             await SqliteBusyRetry.ExecuteAsync(async token2 =>
             {
                 await using var conn = await OpenWriteAsync().ConfigureAwait(false);
@@ -1477,9 +1706,10 @@ public sealed class Crawl4AiWebEnrichService(
                 cmd.CommandText = """
                     UPDATE Tasks
                        SET Status='Completed', Stage='Completed', Progress=100, CompletedItems=1,
-                           ResultSummary=$summary, ResultJson=$resultJson, CompletedAt=$at, UpdatedAt=$at
+                           Provider=$provider, ResultSummary=$summary, ResultJson=$resultJson, CompletedAt=$at, UpdatedAt=$at
                      WHERE Id=$id AND Status<>'Cancelled'
                     """;
+                cmd.Parameters.AddWithValue("$provider", enrichProvider);
                 cmd.Parameters.AddWithValue("$summary", humanSummary);
                 cmd.Parameters.AddWithValue("$resultJson", resultJson);
                 cmd.Parameters.AddWithValue("$at", Now());
@@ -1571,6 +1801,23 @@ public sealed class Crawl4AiWebEnrichService(
         "badge", "qrcode", "qr_", "share-", "button",
     ];
 
+    private static readonly string[] SpamOrRedirectHosts =
+    [
+        "sites.google.com", "docs.google.com", "drive.google.com", "forms.gle",
+        "colab.research.google.com", "groups.google.com", "play.google.com", "translate.google.",
+        "linkedin.com", "pinterest.", "facebook.com", "instagram.com", "tiktok.com",
+        "youtube.com", "youtu.be", "github.com", "gitlab.com", "bitbucket.org",
+        "medium.com", "notion.site", "linktr.ee", "bit.ly", "tinyurl.com", "t.me",
+        "amazon.co.jp", "amazon.com", "rakuten.co.jp",
+    ];
+
+    private static bool IsStreamingTubeHost(string urlOrHost) =>
+        StreamingTubeHosts.Any(h => urlOrHost.Contains(h, StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsSpamOrRedirectHost(string host) =>
+        !string.IsNullOrWhiteSpace(host)
+        && SpamOrRedirectHosts.Any(h => host.Contains(h, StringComparison.OrdinalIgnoreCase));
+
     internal static string FormatCompletedSummary(
         ProviderMetadata metadata,
         IReadOnlyList<SavedImage> savedImages,
@@ -1584,6 +1831,7 @@ public sealed class Crawl4AiWebEnrichService(
         if (!string.IsNullOrWhiteSpace(metadata.Series)) items.Add(FieldLabel("Series"));
         if (!string.IsNullOrWhiteSpace(metadata.ReleaseDate)) items.Add(FieldLabel("ReleaseDate"));
         if (metadata.DurationSeconds is > 0) items.Add(FieldLabel("Duration"));
+        if (metadata.Rating is > 0) items.Add("评分");
         if (metadata.Genres.Count > 0) items.Add($"{FieldLabel("Genres")}（{metadata.Genres.Count} 项）");
         if (!string.IsNullOrWhiteSpace(metadata.Description)) items.Add(FieldLabel("Description"));
 
@@ -1643,7 +1891,7 @@ public sealed class Crawl4AiWebEnrichService(
         return normalizedCode;
     }
 
-    private static bool TryGetFc2Digits(string normalizedCode, out string digits)
+    internal static bool TryGetFc2Digits(string normalizedCode, out string digits)
     {
         Match m = Fc2CodeSuffixPattern.Match(normalizedCode ?? "");
         if (m.Success)
@@ -1701,7 +1949,7 @@ public sealed class Crawl4AiWebEnrichService(
         return false;
     }
 
-    private static bool ContainsCodeToken(string text, string codeToken)
+    internal static bool ContainsCodeToken(string text, string codeToken)
     {
         if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(codeToken))
             return false;
@@ -1750,6 +1998,8 @@ public sealed class Crawl4AiWebEnrichService(
 
             string urlLower = row.Url.ToLowerInvariant();
             string host = Uri.TryCreate(row.Url, UriKind.Absolute, out Uri? uri) ? uri.Host.ToLowerInvariant() : "";
+            if (IsSpamOrRedirectHost(host))
+                continue;
             string haystack = $"{row.Url} {row.Title} {row.Snippet}";
             int baseScore = 0;
             if (ContainsCodeTokenForRow(haystack, host, row.Url, normalizedCode)) baseScore += 10;
@@ -1923,17 +2173,23 @@ public sealed class Crawl4AiWebEnrichService(
             return false;
 
         string compact = normalizedCode.Replace("-", "", StringComparison.OrdinalIgnoreCase).ToLowerInvariant();
+        string dateSlug = Regex.Replace(normalizedCode, @"^(?:1PONDO|CARIB|10MUSUME|PACO|HEYDOUGA)-", "", RegexOptions.IgnoreCase).ToLowerInvariant();
         string? stripped = MovieNumberFallback.StripNumericStudioPrefix(normalizedCode);
         string? strippedCompact = stripped?.Replace("-", "", StringComparison.OrdinalIgnoreCase).ToLowerInvariant();
         if (lower.Contains(normalizedCode.ToLowerInvariant(), StringComparison.Ordinal)
             || (!string.IsNullOrWhiteSpace(compact) && lower.Contains(compact, StringComparison.Ordinal))
+            || (!string.IsNullOrWhiteSpace(dateSlug) && lower.Contains(dateSlug, StringComparison.Ordinal))
             || (!string.IsNullOrWhiteSpace(strippedCompact) && lower.Contains(strippedCompact, StringComparison.Ordinal)))
             return true;
 
         if (TryGetFc2Digits(normalizedCode, out string fc2Digits) && lower.Contains(fc2Digits, StringComparison.Ordinal))
             return true;
 
-        return Regex.IsMatch(lower, @"(?:jp-\d+\.|cap_e_\d+|/pics/sample/|sample[-_]?\d+|preview[-_]?\d+|_l\.(?:jpe?g|webp|png)$)", RegexOptions.IgnoreCase);
+        Match heyzoMatch = Regex.Match(normalizedCode, @"^HEYZO-0*(\d{3,5})$", RegexOptions.IgnoreCase);
+        if (heyzoMatch.Success && Regex.IsMatch(lower, $@"/contents/\d+/0*{Regex.Escape(heyzoMatch.Groups[1].Value)}/", RegexOptions.IgnoreCase))
+            return true;
+
+        return Regex.IsMatch(lower, @"(?:jp-\d+\.|cap_e_\d+|/pics/sample/|/gallery/|/images/l/|/dyn/dla/images/|/popu/|/screenshots?/|/stills?/|sample[-_]?\d+|preview[-_]?\d+|_l\.(?:jpe?g|webp|png)$)", RegexOptions.IgnoreCase);
     }
 
     private sealed class WebEnrichAccumulator
@@ -1946,12 +2202,14 @@ public sealed class Crawl4AiWebEnrichService(
         public string? Studio;
         public string? Publisher;
         public string? Series;
+        public decimal? Rating;
         public string? PosterUrl;
         public string? FanartUrl;
         public string? SourceUrl;
         public List<string> Actors { get; } = [];
         public List<string> Genres { get; } = [];
         public List<string> PreviewUrls { get; } = [];
+        public Dictionary<string, string> ImageReferers { get; } = new(StringComparer.OrdinalIgnoreCase);
 
         private readonly HashSet<string> seenActors = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> seenGenres = new(StringComparer.OrdinalIgnoreCase);
@@ -1992,7 +2250,8 @@ public sealed class Crawl4AiWebEnrichService(
             IReadOnlySet<string> requiredMissing,
             IReadOnlySet<string> allMissing,
             bool includeImages,
-            string normalizedCode)
+            string normalizedCode,
+            string providerName = "Crawl4AI")
         {
             string? finalTitle = allMissing.Contains("Title") && string.IsNullOrWhiteSpace(movie.Title) ? Title : null;
             string? finalDesc = allMissing.Contains("Description") && string.IsNullOrWhiteSpace(movie.Description) ? Description : null;
@@ -2000,8 +2259,9 @@ public sealed class Crawl4AiWebEnrichService(
             int? finalDuration = allMissing.Contains("Duration") && movie.DurationSeconds <= 0 ? DurationSeconds : null;
             string? finalDirector = allMissing.Contains("Director") ? Director : null;
             string? finalStudio = allMissing.Contains("Studio") ? Studio : null;
-            string? finalPublisher = allMissing.Contains("Studio") ? Publisher : null;
+            string? finalPublisher = (allMissing.Contains("Studio") || allMissing.Contains("Publisher")) ? Publisher : null;
             string? finalSeries = allMissing.Contains("Series") ? Series : null;
+            decimal? finalRating = allMissing.Contains("Rating") && Rating is > 0 ? Rating : null;
             IReadOnlyList<string> finalActors = allMissing.Contains("Actors") ? Actors : [];
             IReadOnlyList<string> finalGenres = allMissing.Contains("Genres") ? Genres : [];
 
@@ -2009,34 +2269,36 @@ public sealed class Crawl4AiWebEnrichService(
             if (includeImages)
             {
                 if (requiredMissing.Contains("Poster") && !string.IsNullOrWhiteSpace(PosterUrl))
-                    images.Add(new MetadataImage("Poster", PosterUrl, "Crawl4AI"));
+                    images.Add(new MetadataImage("Poster", PosterUrl, providerName));
                 if (requiredMissing.Contains("Fanart") && !string.IsNullOrWhiteSpace(FanartUrl))
-                    images.Add(new MetadataImage("Fanart", FanartUrl, "Crawl4AI"));
+                    images.Add(new MetadataImage("Fanart", FanartUrl, providerName));
                 if (requiredMissing.Contains("Preview"))
                 {
                     foreach (string previewUrl in PreviewUrls.Take(8))
-                        images.Add(new MetadataImage("Preview", previewUrl, "Crawl4AI"));
+                        images.Add(new MetadataImage("Preview", previewUrl, providerName));
                 }
             }
 
             var fieldSources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            if (!string.IsNullOrWhiteSpace(finalTitle)) fieldSources["Title"] = "Crawl4AI";
-            if (!string.IsNullOrWhiteSpace(finalDesc)) fieldSources["Description"] = "Crawl4AI";
-            if (!string.IsNullOrWhiteSpace(finalDate)) fieldSources["ReleaseDate"] = "Crawl4AI";
-            if (finalDuration is > 0) fieldSources["Duration"] = "Crawl4AI";
-            if (!string.IsNullOrWhiteSpace(finalDirector)) fieldSources["Director"] = "Crawl4AI";
-            if (!string.IsNullOrWhiteSpace(finalStudio) || !string.IsNullOrWhiteSpace(finalPublisher)) fieldSources["Studio"] = "Crawl4AI";
-            if (!string.IsNullOrWhiteSpace(finalSeries)) fieldSources["Series"] = "Crawl4AI";
-            if (finalActors.Count > 0) fieldSources["Actors"] = "Crawl4AI";
-            if (finalGenres.Count > 0) fieldSources["Genres"] = "Crawl4AI";
+            if (!string.IsNullOrWhiteSpace(finalTitle)) fieldSources["Title"] = providerName;
+            if (!string.IsNullOrWhiteSpace(finalDesc)) fieldSources["Description"] = providerName;
+            if (!string.IsNullOrWhiteSpace(finalDate)) fieldSources["ReleaseDate"] = providerName;
+            if (finalDuration is > 0) fieldSources["Duration"] = providerName;
+            if (!string.IsNullOrWhiteSpace(finalDirector)) fieldSources["Director"] = providerName;
+            if (!string.IsNullOrWhiteSpace(finalStudio) || !string.IsNullOrWhiteSpace(finalPublisher)) fieldSources["Studio"] = providerName;
+            if (!string.IsNullOrWhiteSpace(finalPublisher)) fieldSources["Publisher"] = providerName;
+            if (!string.IsNullOrWhiteSpace(finalSeries)) fieldSources["Series"] = providerName;
+            if (finalRating is > 0) fieldSources["Rating"] = providerName;
+            if (finalActors.Count > 0) fieldSources["Actors"] = providerName;
+            if (finalGenres.Count > 0) fieldSources["Genres"] = providerName;
             foreach (string t in images.Select(i => i.Type).Distinct(StringComparer.OrdinalIgnoreCase))
-                fieldSources[t] = "Crawl4AI";
+                fieldSources[t] = providerName;
 
             if (fieldSources.Count == 0)
                 return null;
 
             return new ProviderMetadata(
-                "Crawl4AI",
+                providerName,
                 normalizedCode,
                 normalizedCode,
                 finalTitle,
@@ -2051,6 +2313,7 @@ public sealed class Crawl4AiWebEnrichService(
                 finalGenres,
                 finalActors,
                 images,
+                Rating: finalRating,
                 FieldSources: fieldSources);
         }
     }
@@ -2107,11 +2370,16 @@ public sealed class Crawl4AiWebEnrichService(
             accumulator.Description = extracted.Description;
         if (allMissing.Contains("ReleaseDate") && string.IsNullOrWhiteSpace(movie.ReleaseDate) && string.IsNullOrWhiteSpace(accumulator.ReleaseDate) && !string.IsNullOrWhiteSpace(extracted.ReleaseDate))
             accumulator.ReleaseDate = extracted.ReleaseDate;
-        if (allMissing.Contains("Duration") && movie.DurationSeconds <= 0 && accumulator.DurationSeconds is null && extracted.RuntimeMinutes is > 0)
-            accumulator.DurationSeconds = extracted.RuntimeMinutes.Value * 60;
+        if (allMissing.Contains("Duration") && movie.DurationSeconds <= 0 && accumulator.DurationSeconds is null)
+        {
+            if (extracted.DurationSecondsOverride is > 0)
+                accumulator.DurationSeconds = extracted.DurationSecondsOverride.Value;
+            else if (extracted.RuntimeMinutes is > 0)
+                accumulator.DurationSeconds = extracted.RuntimeMinutes.Value * 60;
+        }
         if (allMissing.Contains("Director") && string.IsNullOrWhiteSpace(accumulator.Director) && !string.IsNullOrWhiteSpace(extracted.Director))
             accumulator.Director = extracted.Director;
-        if (allMissing.Contains("Studio"))
+        if (allMissing.Contains("Studio") || allMissing.Contains("Publisher"))
         {
             if (string.IsNullOrWhiteSpace(accumulator.Studio) && !string.IsNullOrWhiteSpace(extracted.Studio))
                 accumulator.Studio = extracted.Studio;
@@ -2120,6 +2388,8 @@ public sealed class Crawl4AiWebEnrichService(
         }
         if (allMissing.Contains("Series") && string.IsNullOrWhiteSpace(accumulator.Series) && !string.IsNullOrWhiteSpace(extracted.Series))
             accumulator.Series = extracted.Series;
+        if (allMissing.Contains("Rating") && accumulator.Rating is null && extracted.Rating is > 0)
+            accumulator.Rating = extracted.Rating;
         if (allMissing.Contains("Actors") && extracted.Actors.Count > 0)
             accumulator.MergeActors(extracted.Actors);
         if (allMissing.Contains("Genres") && extracted.Genres.Count > 0)
@@ -2128,11 +2398,21 @@ public sealed class Crawl4AiWebEnrichService(
         if (includeImages)
         {
             if (remainingRequired.Contains("Poster") && string.IsNullOrWhiteSpace(accumulator.PosterUrl) && !string.IsNullOrWhiteSpace(extracted.PosterUrl))
+            {
                 accumulator.PosterUrl = extracted.PosterUrl;
+                accumulator.ImageReferers.TryAdd(extracted.PosterUrl, sourceUrl);
+            }
             if (remainingRequired.Contains("Fanart") && string.IsNullOrWhiteSpace(accumulator.FanartUrl) && !string.IsNullOrWhiteSpace(extracted.FanartUrl))
+            {
                 accumulator.FanartUrl = extracted.FanartUrl;
+                accumulator.ImageReferers.TryAdd(extracted.FanartUrl, sourceUrl);
+            }
             if (remainingRequired.Contains("Preview") && validPreviews.Length > 0)
+            {
                 accumulator.MergePreviews(validPreviews);
+                foreach (string pUrl in validPreviews)
+                    accumulator.ImageReferers.TryAdd(pUrl, sourceUrl);
+            }
         }
 
         return requiredHits;
@@ -2166,7 +2446,9 @@ public sealed class Crawl4AiWebEnrichService(
                    CASE WHEN {MetadataHealthDefinition.ProviderTags("m")} THEN 1 ELSE 0 END,
                    CASE WHEN {MetadataHealthDefinition.ImageDatabase("m", "Poster")} THEN 1 ELSE 0 END,
                    CASE WHEN {MetadataHealthDefinition.ImageDatabase("m", "Fanart")} THEN 1 ELSE 0 END,
-                   CASE WHEN {MetadataHealthDefinition.ImageDatabase("m", "Preview")} THEN 1 ELSE 0 END
+                   CASE WHEN {MetadataHealthDefinition.ImageDatabase("m", "Preview")} THEN 1 ELSE 0 END,
+                   CASE WHEN COALESCE(m.ProviderRating,0)>0 THEN 1 ELSE 0 END,
+                   CASE WHEN EXISTS(SELECT 1 FROM MovieStudios hms JOIN Studios hs ON hs.Id=hms.StudioId AND trim(COALESCE(hs.Name,''))<>'' WHERE hms.MovieId=m.Id AND hms.RelationType='Publisher') THEN 1 ELSE 0 END
               FROM Tasks t
               JOIN Movies m ON m.Id = t.CurrentMovieId
              WHERE t.Id=$id
@@ -2195,6 +2477,8 @@ public sealed class Crawl4AiWebEnrichService(
         bool hasPoster = reader.GetInt64(15) > 0;
         bool hasFanart = reader.GetInt64(16) > 0;
         bool hasPreview = reader.GetInt64(17) > 0;
+        bool hasRating = reader.GetInt64(18) > 0;
+        bool hasPublisher = reader.GetInt64(19) > 0;
 
         var allMissing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (string.IsNullOrWhiteSpace(movie.Title)) allMissing.Add("Title");
@@ -2203,7 +2487,9 @@ public sealed class Crawl4AiWebEnrichService(
         if (!hasDuration) allMissing.Add("Duration");
         if (!hasDirector) allMissing.Add("Director");
         if (!hasStudio) allMissing.Add("Studio");
+        if (!hasPublisher) allMissing.Add("Publisher");
         if (!hasSeries) allMissing.Add("Series");
+        if (!hasRating) allMissing.Add("Rating");
         if (!hasActors) allMissing.Add("Actors");
         if (!hasGenres) allMissing.Add("Genres");
         if (!hasPoster) allMissing.Add("Poster");

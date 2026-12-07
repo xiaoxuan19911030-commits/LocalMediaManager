@@ -3485,7 +3485,7 @@ public static class ProductReader
                 $"SELECT 'A' AS Kind, e.Id, e.Name, {actorFav} AS IsFavorite FROM Actors e JOIN MovieActors r ON r.ActorId=e.Id WHERE r.MovieId=$id",
                 "SELECT 'T' AS Kind, e.Id, e.Name, 0 AS IsFavorite FROM Tags e JOIN MovieTags r ON r.TagId=e.Id WHERE r.MovieId=$id",
                 $"SELECT 'G' AS Kind, e.Id, e.Name, {genreFav} AS IsFavorite FROM Genres e JOIN MovieGenres r ON r.GenreId=e.Id WHERE r.MovieId=$id",
-                $"SELECT 'S' AS Kind, e.Id, e.Name, {studioFav} AS IsFavorite FROM Studios e JOIN MovieStudios r ON r.StudioId=e.Id WHERE r.MovieId=$id",
+                $"SELECT DISTINCT 'S' AS Kind, e.Id, e.Name, {studioFav} AS IsFavorite FROM Studios e JOIN MovieStudios r ON r.StudioId=e.Id WHERE r.MovieId=$id",
                 $"SELECT 'R' AS Kind, e.Id, e.Name, {seriesFav} AS IsFavorite FROM Series e JOIN MovieSeries r ON r.SeriesId=e.Id WHERE r.MovieId=$id",
             };
             if (hasDirectors)

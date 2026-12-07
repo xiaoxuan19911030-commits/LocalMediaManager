@@ -361,7 +361,7 @@ export default function SmartOrganizationPage() {
     setEnrichingMovieId(movieId)
     try {
       const result = await bridge.enqueueWebEnrich([movieId], false)
-      showToast({ message: result.message || `已将影片 #${movieId} 提交 Crawl4AI 联网补缺。`, severity: result.count > 0 ? 'success' : 'info' })
+      showToast({ message: result.message || `已将影片 #${movieId} 提交联网补缺。`, severity: result.count > 0 ? 'success' : 'info' })
     } catch (reason) {
       showWebEnrichError(reason)
     } finally {
@@ -376,7 +376,7 @@ export default function SmartOrganizationPage() {
       const result = await bridge.enqueueWebEnrich(selectedMeta, true)
       setSelectedMeta([])
       showToast({
-        message: result.message || `已将 ${result.count} 部影片加入 Crawl4AI 联网补缺队列。`,
+        message: result.message || `已将 ${result.count} 部影片加入联网补缺队列。`,
         severity: result.count > 0 ? 'success' : 'info',
       })
     } catch (reason) {

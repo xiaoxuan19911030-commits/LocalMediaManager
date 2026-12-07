@@ -235,9 +235,17 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
         }
         string? release = Text(metadata, "release") ?? Text(metadata, "release_date");
         string? director = Strings(metadata, "directors").FirstOrDefault() ?? Text(metadata, "director");
+        string? studio = FirstNonBlank(Text(metadata, "studio"), Text(metadata, "maker"), Text(metadata, "seller"),
+            Strings(metadata, "studios", "makers").FirstOrDefault());
+        string? publisher = FirstNonBlank(Text(metadata, "publisher"), Text(metadata, "label"),
+            Strings(metadata, "publishers", "labels").FirstOrDefault());
+        string? series = FirstNonBlank(Text(metadata, "series"), Strings(metadata, "series_list").FirstOrDefault());
         int? runtimeMinutes = Int(metadata, "runtime");
         int? durationSeconds = runtimeMinutes is > 0 ? runtimeMinutes * 60 : Int(metadata, "duration");
-        decimal? rating = PositiveDecimal(metadata, "score") ?? FirstDictionaryDecimal(metadata, "scores") ?? Decimal(metadata, "rating");
+        bool scoreIsTenPoint = Int(metadata, "score_max") is 10;
+        decimal? rating = MetadataRatingNormalizer.NormalizeToTenPoint(PositiveDecimal(metadata, "score"), fivePointScale: !scoreIsTenPoint)
+            ?? FirstDictionaryRating(metadata, "scores")
+            ?? MetadataRatingNormalizer.NormalizeToTenPoint(PositiveDecimal(metadata, "rating"), fivePointScale: false);
         string? sourceUrl = FirstDictionaryUrl(metadata, "source_urls", settings.Amane.BaseUrl) ?? Text(metadata, "url");
         string? plot = Text(metadata, "plot") ?? Text(metadata, "description") ?? Text(metadata, "summary") ?? Text(metadata, "outline");
         IReadOnlyList<ActorImageMetadata>? actorImages = settings.Amane.DownloadImages
@@ -245,7 +253,7 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
             : null;
         ProviderMetadata mapped = new(Name, queryNumber, returnedCode,
             Text(metadata, "title"), plot,
-            director, Text(metadata, "studio"), Text(metadata, "publisher"), Text(metadata, "series"),
+            director, studio, publisher, series,
             durationSeconds, release, sourceUrl, genres, actors, images,
             rating, Text(metadata, "original_title"), Text(metadata, "country"),
             ActorImages: actorImages is { Count: > 0 } ? actorImages : null,
@@ -396,7 +404,7 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
 
     private static int CountUsefulFields(JsonElement metadata)
     {
-        string[] scalar = ["title", "plot", "description", "summary", "outline", "director", "studio", "publisher", "series", "release", "release_date", "duration", "runtime", "url", "rating", "score", "original_title", "country", "poster_url", "thumb_url"];
+        string[] scalar = ["title", "plot", "description", "summary", "outline", "director", "studio", "maker", "seller", "publisher", "label", "series", "release", "release_date", "duration", "runtime", "url", "rating", "score", "original_title", "country", "poster_url", "thumb_url"];
         int count = scalar.Count(key => metadata.TryGetProperty(key, out JsonElement value) && value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)
             && (value.ValueKind != JsonValueKind.String || !string.IsNullOrWhiteSpace(value.GetString())));
         count += new[] { "actors", "directors", "genres", "tags", "poster_urls", "thumb_urls", "extrafanart", "preview_urls" }.Sum(key =>
@@ -459,13 +467,32 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
     private static decimal? PositiveDecimal(JsonElement source, string key) =>
         Decimal(source, key) is > 0m and var v ? v : null;
 
-    private static decimal? FirstDictionaryDecimal(JsonElement source, string key)
+    private static decimal? FirstDictionaryRating(JsonElement source, string key)
     {
         if (source.ValueKind != JsonValueKind.Object || !source.TryGetProperty(key, out JsonElement dict) || dict.ValueKind != JsonValueKind.Object)
             return null;
         foreach (JsonProperty item in dict.EnumerateObject()) {
-            if (item.Value.ValueKind == JsonValueKind.Number && item.Value.TryGetDecimal(out decimal d) && d > 0m)
-                return d;
+            decimal? raw = null;
+            bool explicitTenPoint = item.Name.Contains("javlibrary", StringComparison.OrdinalIgnoreCase)
+                || item.Name.Contains("imdb", StringComparison.OrdinalIgnoreCase)
+                || item.Name.Contains("tmdb", StringComparison.OrdinalIgnoreCase);
+            if (item.Value.ValueKind == JsonValueKind.Number && item.Value.TryGetDecimal(out decimal d) && d > 0m) {
+                raw = d;
+            } else if (item.Value.ValueKind == JsonValueKind.String
+                && decimal.TryParse(item.Value.GetString(), System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out decimal parsedStr)
+                && parsedStr > 0m) {
+                raw = parsedStr;
+            } else if (item.Value.ValueKind == JsonValueKind.Object) {
+                raw = PositiveDecimal(item.Value, "score") ?? PositiveDecimal(item.Value, "value") ?? PositiveDecimal(item.Value, "rating");
+                if (Int(item.Value, "max") is 10 || Int(item.Value, "scale") is 10)
+                    explicitTenPoint = true;
+            }
+            if (raw is > 0m) {
+                bool fivePoint = !explicitTenPoint;
+                decimal? normalized = MetadataRatingNormalizer.NormalizeToTenPoint(raw, fivePointScale: fivePoint);
+                if (normalized is > 0m)
+                    return normalized;
+            }
         }
         return null;
     }
@@ -489,6 +516,7 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
     {
         if (!source.TryGetProperty(key, out JsonElement values) || values.ValueKind != JsonValueKind.Array) return;
         foreach (JsonElement item in values.EnumerateArray()) {
+            if (item.ValueKind != JsonValueKind.String) continue;
             string? value = item.GetString(); if (string.IsNullOrWhiteSpace(value)) continue;
             if (value.StartsWith('/')) value = baseUrl.TrimEnd('/') + value;
             bool hasPrimary = images.Any(existing => existing.Type.Equals(type, StringComparison.OrdinalIgnoreCase));
@@ -507,6 +535,7 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
         int currentCount = images.Count(existing => existing.Type.Equals(type, StringComparison.OrdinalIgnoreCase));
         foreach (JsonElement item in values.EnumerateArray()) {
             if (currentCount >= maxCount) break;
+            if (item.ValueKind != JsonValueKind.String) continue;
             string? value = item.GetString(); if (string.IsNullOrWhiteSpace(value)) continue;
             if (value.StartsWith('/')) value = baseUrl.TrimEnd('/') + value;
             if (!images.Any(existing => existing.Type.Equals(type, StringComparison.OrdinalIgnoreCase)
@@ -516,6 +545,8 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
             }
         }
     }
+    private static string? FirstNonBlank(params string?[] candidates) =>
+        candidates.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Trim();
     private static List<string> Strings(JsonElement source, params string[] keys)
     {
         var result = new List<string>();

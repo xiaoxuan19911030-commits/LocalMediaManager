@@ -122,6 +122,8 @@ public static class ProviderCatalog
             ["Series"] = ["Amane", "MetaTube", "Javinizer", "JavBus"],
             ["Director"] = ["Amane", "Javinizer", "JavBus", "MetaTube"],
             ["Studio"] = ["Amane", "MetaTube", "Javinizer", "JavBus"],
+            ["Publisher"] = ["Amane", "MetaTube", "Javinizer", "JavBus"],
+            ["Rating"] = ["Amane", "MetaTube", "Javinizer"],
             ["ReleaseDate"] = ["Amane", "MetaTube", "Javinizer", "JavBus"],
             ["Duration"] = ["Amane", "MetaTube", "Javinizer", "JavBus"],
         };

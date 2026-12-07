@@ -401,6 +401,7 @@ builder.Services.AddSingleton(serviceProvider => new LocalSidecarImportService(
     serviceProvider.GetRequiredService<TaskLogService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<LocalSidecarImportService>());
 builder.Services.AddSingleton<Crawl4AiRateLimiter>();
+builder.Services.AddSingleton<FreeWebEnrichClient>();
 builder.Services.AddSingleton(serviceProvider => new Crawl4AiClient(
     serviceProvider.GetRequiredService<Crawl4AiRateLimiter>()));
 builder.Services.AddSingleton(serviceProvider => new Crawl4AiWebEnrichService(
@@ -413,7 +414,8 @@ builder.Services.AddSingleton(serviceProvider => new Crawl4AiWebEnrichService(
     serviceProvider.GetRequiredService<TaskLogService>(),
     serviceProvider.GetRequiredService<IMovieNumberExtractor>(),
     serviceProvider.GetRequiredService<MetadataHealthAnalysisService>(),
-    serviceProvider.GetRequiredService<DashboardSnapshotService>()));
+    serviceProvider.GetRequiredService<DashboardSnapshotService>(),
+    serviceProvider.GetRequiredService<FreeWebEnrichClient>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<Crawl4AiWebEnrichService>());
 builder.Services.AddSingleton(serviceProvider => new TaskCommandService(databasePath,
     serviceProvider.GetRequiredService<LibraryWorkflowService>(),
