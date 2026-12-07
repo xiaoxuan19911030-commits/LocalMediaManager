@@ -2190,7 +2190,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
                 {missingImages.length === 0 && (missingServices.length > 0 || missingContainers.length > 0 || fnosScraper.composeOutdated) && (
                   <>
                     检测到现有 NAS 同步配置或容器不完整
-                    {missingServices.length > 0 ? `（旧配置缺少服务：${missingServices.join('、')}）` : missingContainers.length > 0 ? `（未创建容器：${missingContainers.join('、')}）` : '（需要更新受信任网段配置）'}
+                    {missingServices.length > 0 ? `（旧配置缺少服务：${missingServices.join('、')}）` : missingContainers.length > 0 ? `（未创建容器：${missingContainers.join('、')}）` : '（需要更新受信任网段或代理绕过配置）'}
                     ，请点击下方「补齐并重新部署」创建并接入。
                   </>
                 )}
@@ -2243,6 +2243,31 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
             onChange={event => setFnosProxyUrl(event.target.value)}
             helperText="留空则直连；如 NAS 需要代理访问外网，请填局域网 HTTP 代理地址（不支持 socks5://），并确认代理工具已开「允许局域网连接」。"
           />
+          {(() => {
+            const manualNetworkProxy = network.proxyMode === 'Manual' ? network.proxyUrl.trim() : ''
+            const deployedProxy = (fnosScraper.configuredProxy || '').trim()
+            if (!fnosScraper.composeExists || !manualNetworkProxy || deployedProxy === manualNetworkProxy) {
+              return null
+            }
+            return (
+              <Alert
+                severity="warning"
+                action={(
+                  <Button
+                    size="small"
+                    color="inherit"
+                    disabled={fnosScraperBusy || fnosScraper.state === 'running' || fnosScraper.state === 'queued'}
+                    onClick={() => setFnosProxyUrl(manualNetworkProxy)}
+                    sx={{ whiteSpace: 'nowrap' }}
+                  >
+                    填入来源网络代理
+                  </Button>
+                )}
+              >
+                当前容器代理（{deployedProxy || '未配置/直连'}）与下方「来源网络」手动代理（{manualNetworkProxy}）不一致，可能导致同步容器无法联网；填入后请点击「应用配置并重新部署」。
+              </Alert>
+            )
+          })()}
           {(fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running') && (
             <Stack spacing={0.5}>
               <LinearProgress/>
@@ -2496,7 +2521,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
               ? '未配置密钥'
               : baseStatus
           return (
-        <PluginRow title="Javinizer-Go 同步服务" description="多站聚合数据源：DMM / R18dev / JavLibrary / MGStage 标题、演员、导演、剧情简介、高清封面与预览图。" status={javinizerStatusLabel} tone={javinizer.enabled ? statusTone(javinizerStatusLabel) : 'neutral'} enabled={javinizer.enabled} onEnabledChange={enabled => setJavinizer({ ...javinizer, enabled })} expanded={expandedPlugin === 'javinizer'} onToggle={() => setExpandedPlugin(expandedPlugin === 'javinizer' ? '' : 'javinizer')} onSave={onSave} actions={<Button size="small" variant="outlined" onClick={() => updateTestResult('Javinizer', bridge.testJavinizer(javinizer))}>测试同步</Button>}>
+        <PluginRow title="Javinizer-Go 同步服务" description="多站聚合：影片元数据、演员、封面与预览图补充。" status={javinizerStatusLabel} tone={javinizer.enabled ? statusTone(javinizerStatusLabel) : 'neutral'} enabled={javinizer.enabled} onEnabledChange={enabled => setJavinizer({ ...javinizer, enabled })} expanded={expandedPlugin === 'javinizer'} onToggle={() => setExpandedPlugin(expandedPlugin === 'javinizer' ? '' : 'javinizer')} onSave={onSave} actions={<Button size="small" variant="outlined" onClick={() => updateTestResult('Javinizer', bridge.testJavinizer(javinizer))}>测试同步</Button>}>
           <TextField size="small" fullWidth label="Javinizer 服务地址" placeholder="http://127.0.0.1:8765/" helperText="支持上方飞牛 NAS 一键部署自动接入，也可填写本机或局域网 self-hosted javinizer-go 容器地址（默认端口 8765）。" value={javinizer.baseUrl} onChange={event => setJavinizer({ ...javinizer, baseUrl: event.target.value })}/>
           <TextField
             size="small"
@@ -2536,7 +2561,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
         </PluginRow>
           )
         })()}
-        <PluginRow title="Crawl4AI 联网补缺" description="按需在「问题处理 → 联网补缺」触发，对自动同步未补全的影片执行开源搜索与结构化网页提取，仅填充缺失字段。" status={crawl4Ai.enabled ? (crawl4Ai.apiKey.trim() ? statusFor('Crawl4AI', true) : '未配置密钥') : '未启用'} tone={crawl4Ai.enabled ? (crawl4Ai.apiKey.trim() ? statusTone(statusFor('Crawl4AI', true)) : 'warning') : 'neutral'} enabled={crawl4Ai.enabled} onEnabledChange={enabled => setCrawl4Ai({ ...crawl4Ai, enabled })} expanded={expandedPlugin === 'crawl4ai'} onToggle={() => setExpandedPlugin(expandedPlugin === 'crawl4ai' ? '' : 'crawl4ai')} onSave={onSave} actions={<Tooltip title="测试连通性并查询剩余积分"><Button size="small" variant="outlined" onClick={() => updateTestResult('Crawl4AI', bridge.testCrawl4Ai(crawl4Ai))}>测试连接</Button></Tooltip>}>
+        <PluginRow title="Crawl4AI 联网补缺" description="按需联网搜索提取网页，仅补全缺失字段。" status={crawl4Ai.enabled ? (crawl4Ai.apiKey.trim() ? statusFor('Crawl4AI', true) : '未配置密钥') : '未启用'} tone={crawl4Ai.enabled ? (crawl4Ai.apiKey.trim() ? statusTone(statusFor('Crawl4AI', true)) : 'warning') : 'neutral'} enabled={crawl4Ai.enabled} onEnabledChange={enabled => setCrawl4Ai({ ...crawl4Ai, enabled })} expanded={expandedPlugin === 'crawl4ai'} onToggle={() => setExpandedPlugin(expandedPlugin === 'crawl4ai' ? '' : 'crawl4ai')} onSave={onSave} actions={<Tooltip title="测试连通性并查询剩余积分"><Button size="small" variant="outlined" onClick={() => updateTestResult('Crawl4AI', bridge.testCrawl4Ai(crawl4Ai))}>测试连接</Button></Tooltip>}>
           <Alert severity="info">
             每月 1000 免费积分，无需信用卡；套餐默认速率限制：10 次/分钟，每次最多 2 次（并发 2）。仅在手动点击「联网补缺」时按需消耗，自动同步与定时任务不会消耗额度。
           </Alert>

@@ -52,7 +52,8 @@ public static class ImageFileValidator
     public static void ResetCounters() { Interlocked.Exchange(ref validationCount, 0); Interlocked.Exchange(ref hashCount, 0); }
 
     public static async Task<ImageValidationResult> ValidateAsync(string path, string? declaredContentType = null,
-        CancellationToken cancellationToken = default, ImageValidationMemo? memo = null, string? precomputedSha256 = null)
+        CancellationToken cancellationToken = default, ImageValidationMemo? memo = null, string? precomputedSha256 = null,
+        bool allowCdnImageMimeMismatch = false)
     {
         if (memo is not null && memo.TryGet(path, declaredContentType, out ImageValidationResult cached)) {
             PerformanceDiagnosticsRuntime.Service?.Record("Image", "Validate", "IMAGE_VALIDATION_MEMO_HIT", 0, "Reused");
@@ -76,6 +77,11 @@ public static class ImageFileValidator
             return Store(new(false, "Unsupported", null, 0, 0, file.Length, null, "图片超过 64 MB 安全限制。"));
 
         string? normalizedDeclared = declaredContentType?.Split(';', 2)[0].Trim();
+        if (allowCdnImageMimeMismatch && normalizedDeclared is not null
+            && (normalizedDeclared.Equals("image/jpg", StringComparison.OrdinalIgnoreCase)
+                || normalizedDeclared.Equals("image/pjpeg", StringComparison.OrdinalIgnoreCase))) {
+            normalizedDeclared = "image/jpeg";
+        }
         if (!string.IsNullOrWhiteSpace(normalizedDeclared) && !AllowedDeclaredTypes.Contains(normalizedDeclared))
             return Store(new(false, "Unsupported", normalizedDeclared, 0, 0, file.Length, null,
                 $"服务器返回的 MIME 不是图片：{normalizedDeclared}"));
@@ -96,7 +102,8 @@ public static class ImageFileValidator
         if (detected is null)
             return Store(new(false, "Unsupported", normalizedDeclared, codec.Info.Width, codec.Info.Height, file.Length, null,
                 $"不支持的图片格式：{codec.EncodedFormat}"));
-        if (!string.IsNullOrWhiteSpace(normalizedDeclared) && !string.Equals(normalizedDeclared, detected, StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(normalizedDeclared) && !string.Equals(normalizedDeclared, detected, StringComparison.OrdinalIgnoreCase)
+            && !(allowCdnImageMimeMismatch && AllowedDeclaredTypes.Contains(normalizedDeclared)))
             return Store(new(false, "Corrupt", normalizedDeclared, codec.Info.Width, codec.Info.Height, file.Length, null,
                 $"MIME 与文件头不一致：{normalizedDeclared} / {detected}"));
 

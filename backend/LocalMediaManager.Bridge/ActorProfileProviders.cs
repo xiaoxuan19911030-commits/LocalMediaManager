@@ -859,11 +859,13 @@ public sealed class AmaneActorProfileProvider(IHttpClientFactory clients, Metada
         ? string.Join(',', outcomes.EnumerateArray().Select(row => $"{Text(row, "site") ?? "?"}:{Text(row, "outcome") ?? "?"}/{Text(row, "reason") ?? "?"}").Take(12))
         : "未返回来源结果";
     private static string? Text(JsonElement source, string key) => source.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-    private static int? Int(JsonElement source, string key) => source.TryGetProperty(key, out JsonElement value) && value.TryGetInt32(out int result) ? result : null;
+    private static int? Int(JsonElement source, string key) => source.ValueKind == JsonValueKind.Object
+        && source.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.Number
+        && value.TryGetInt32(out int result) ? result : null;
     private static IReadOnlyList<string> Strings(JsonElement source, string key) => source.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.Array
         ? value.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString()!).Where(item => !string.IsNullOrWhiteSpace(item)).ToArray() : [];
     private static string SourceUrl(JsonElement source) => source.TryGetProperty("source_urls", out JsonElement urls) && urls.ValueKind == JsonValueKind.Object
-        ? urls.EnumerateObject().Select(item => item.Value.GetString()).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? "amane://actor" : "amane://actor";
+        ? urls.EnumerateObject().Where(item => item.Value.ValueKind == JsonValueKind.String).Select(item => item.Value.GetString()).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? "amane://actor" : "amane://actor";
 }
 
 public sealed class MetaTubeActorProfileProvider(IHttpClientFactory clients, MetadataProviderSettingsService? settingsService = null) : IActorProfileProvider

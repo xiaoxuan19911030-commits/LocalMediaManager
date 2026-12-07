@@ -41,7 +41,7 @@ public sealed class JavinizerProvider : IMetadataProvider
         if (string.IsNullOrWhiteSpace(query))
             return [];
 
-        ProviderMetadata? parsed = await ScrapeMovieAsync(query, settings, force: false, cancellationToken).ConfigureAwait(false);
+        ProviderMetadata? parsed = await ScrapeMovieAsync(query, settings, force: settings.ForceRefresh, cancellationToken).ConfigureAwait(false);
         if (parsed is null || !ProviderMetadataEvidence.HasUsefulMetadata(parsed))
             return [];
 
@@ -81,7 +81,7 @@ public sealed class JavinizerProvider : IMetadataProvider
         if (scrapeCache.TryGetValue(key, out CachedScrape? cached) && cached.ExpiresAt > DateTimeOffset.UtcNow)
             return cached.Metadata;
 
-        ProviderMetadata? fresh = await ScrapeMovieAsync(normalized, settings, force: false, cancellationToken).ConfigureAwait(false);
+        ProviderMetadata? fresh = await ScrapeMovieAsync(normalized, settings, force: settings.ForceRefresh, cancellationToken).ConfigureAwait(false);
         if (fresh is not null)
             scrapeCache[key] = new(fresh, DateTimeOffset.UtcNow.AddMinutes(3));
         return fresh;
@@ -268,7 +268,7 @@ public sealed class JavinizerProvider : IMetadataProvider
 
     private HttpClient CreateConfiguredClient(int timeoutSeconds, Uri baseUri, string apiToken, ProviderNetworkSettingsDto? network)
     {
-        HttpClient client = createClient(timeoutSeconds, network);
+        HttpClient client = createClient(timeoutSeconds, ProviderHttpClients.ForEndpoint(baseUri.ToString(), network));
         if (client.BaseAddress is null)
             client.BaseAddress = new Uri(baseUri.AbsoluteUri.TrimEnd('/') + "/");
         if (!string.IsNullOrWhiteSpace(apiToken))

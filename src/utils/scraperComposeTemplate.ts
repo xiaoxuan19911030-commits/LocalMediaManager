@@ -38,7 +38,8 @@ export function buildScraperComposeYaml(options: ScraperComposeTemplateOptions =
         `      ALL_PROXY: "${proxy}"`,
         `      http_proxy: "${proxy}"`,
         `      https_proxy: "${proxy}"`,
-        `      NO_PROXY: "localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"`,
+        `      NO_PROXY: "localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,host.docker.internal"`,
+        `      no_proxy: "localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,host.docker.internal"`,
       ]
     : []
 

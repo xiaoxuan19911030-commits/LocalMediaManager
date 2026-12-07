@@ -187,13 +187,26 @@ public sealed class MetadataCompletionProviderClient(
             CurrentMoviePath = moviePath,
         };
         IReadOnlyList<MetadataSearchResult> results = await source.SearchAsync(code, scoped, cancellationToken);
-        foreach (MetadataSearchResult result in results.Take(3)) {
+        bool mergeSubProviders = provider.Equals("MetaTube", StringComparison.OrdinalIgnoreCase)
+            && scoped.RequestedFields is { Count: > 0 };
+        ProviderMetadata? merged = null;
+        var seenSubProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int limit = mergeSubProviders ? 4 : 3;
+        foreach (MetadataSearchResult result in results.Take(limit)) {
+            string subKey = string.IsNullOrWhiteSpace(result.Provider) ? provider : result.Provider;
+            if (mergeSubProviders && seenSubProviders.Contains(subKey)) continue;
             ProviderMetadata? metadata = await source.GetDetailAsync(result, scoped, cancellationToken);
             if (metadata is null) continue;
-            if (movieNumberExtractor.AreEquivalent(code, metadata.Code, metadata.ExternalId))
+            if (!movieNumberExtractor.AreEquivalent(code, metadata.Code, metadata.ExternalId))
+                continue;
+            if (!mergeSubProviders)
                 return metadata;
+            seenSubProviders.Add(subKey);
+            merged = merged is null ? metadata : CompositeMetadataProvider.Merge(merged, metadata);
+            if (MetadataProviderCapabilities.Satisfies(merged, scoped.RequestedFields))
+                return merged;
         }
-        return null;
+        return merged;
     }
 }
 
@@ -729,7 +742,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
                     continue;
                 }
                 ProviderFetchResult fetched = await FetchWithRetryAsync(taskId, item.MovieId, provider, item.Number,
-                    current.VideoPath, checkedContext, itemLogs, timer, token);
+                    current.VideoPath, checkedContext with { RequestedFields = providerFields.ToHashSet(StringComparer.OrdinalIgnoreCase) }, itemLogs, timer, token);
                 attempts += fetched.Attempts;
                 if (fetched.Metadata is null) {
                     errors.Add($"{provider}:{fetched.FailureCategory ?? "NoResult"}");
@@ -1357,27 +1370,8 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         primary.Concat(fallback).Where(value => !string.IsNullOrWhiteSpace(value))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
-    private static ImageDownloadOptions? JavBusImageOptions(string provider, JavBusSettingsDto settings)
-    {
-        if (!provider.Equals("JavBus", StringComparison.OrdinalIgnoreCase)
-            || !Uri.TryCreate(settings.BaseUrl, UriKind.Absolute, out Uri? uri)) return null;
-        return new(string.IsNullOrWhiteSpace(settings.Cookie) ? null : settings.Cookie,
-            uri.GetLeftPart(UriPartial.Authority) + "/", null,
-            CookieRestrictedHost: uri.Host);
-    }
-
-    private static ImageDownloadOptions? ImageOptions(string provider, MetadataProviderContext settings)
-    {
-        if (provider.Equals("Amane", StringComparison.OrdinalIgnoreCase)
-            && Uri.TryCreate(settings.Amane.BaseUrl, UriKind.Absolute, out Uri? uri))
-            return new(RestrictedHost: uri.Host, BearerToken: settings.Amane.ApiToken,
-                UseKnownSourceReferer: true, AmaneCacheBaseUrl: settings.Amane.BaseUrl);
-        if (provider.Equals("Javinizer", StringComparison.OrdinalIgnoreCase)
-            && Uri.TryCreate(settings.Javinizer.BaseUrl, UriKind.Absolute, out Uri? javUri))
-            return new(RestrictedHost: javUri.Host, BearerToken: settings.Javinizer.ApiToken,
-                UseKnownSourceReferer: true);
-        return JavBusImageOptions(provider, settings.JavBus);
-    }
+    private static ImageDownloadOptions? ImageOptions(string provider, MetadataProviderContext settings) =>
+        ImageDownloadService.OptionsForSource(settings, provider);
 
     private Task<MetadataProviderContext> ReadProviderContextAsync() => settingsService.ReadAllContextAsync();
 

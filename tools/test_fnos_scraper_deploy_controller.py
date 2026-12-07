@@ -288,6 +288,21 @@ class ScraperDeployExecutionTests(unittest.TestCase):
         self.assertEqual(status_json['state'], 'failed')
         self.assertIn('ghcr.io', status_json['error'])
 
+    def test_render_compose_includes_lowercase_no_proxy_and_flags_missing_no_proxy_outdated(self):
+        yaml_text = s.render_scraper_compose(18086, 8080, 8765)
+        self.assertEqual(yaml_text.count('no_proxy: localhost,127.0.0.1'), 3)
+
+        stack_dir = self.pkgvar / 'scraper'
+        stack_dir.mkdir(parents=True, exist_ok=True)
+        (stack_dir / 'docker-compose.yml').write_text(
+            'name: lmm-scraper\n\nservices:\n  amane:\n    ports:\n      - "18086:8000"\n  metatube:\n    ports:\n      - "8080:8080"\n  javinizer:\n    environment:\n      JAVINIZER_SETUP_TRUSTED_CIDRS: "127.0.0.0/8"\n    ports:\n      - "8765:8765"\n',
+            encoding='utf-8',
+        )
+        with patch.object(s, 'detect_host_lan_ip', return_value='192.168.1.88'):
+            services, has_latest_config = s.read_compose_info(stack_dir / 'docker-compose.yml')
+        self.assertEqual(services, {'amane', 'metatube', 'javinizer'})
+        self.assertFalse(has_latest_config)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

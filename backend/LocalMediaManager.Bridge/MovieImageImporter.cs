@@ -142,7 +142,9 @@ public sealed class MovieImageImporter(
         using HttpClient client = await ExternalImageHttpClient.CreateForDownloadAsync(clients, databasePath, network, cancellationToken);
         client.Timeout = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 10, 180));
         client.DefaultRequestHeaders.UserAgent.Clear();
-        client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LocalMediaManager", ProductVersion.Current));
+        client.DefaultRequestHeaders.UserAgent.ParseAdd(DirectScrapeBrowserProfiles.DefaultUserAgent);
+        client.DefaultRequestHeaders.Accept.Clear();
+        client.DefaultRequestHeaders.Accept.ParseAdd("image/webp,image/jpeg,image/png,image/gif,*/*;q=0.8");
         Uri? restrictedUri = Uri.TryCreate(restrictedOrigin, UriKind.Absolute, out Uri? parsedRestrictedUri) ? parsedRestrictedUri : null;
         bool isAmane = provider.Equals("Amane", StringComparison.OrdinalIgnoreCase);
 

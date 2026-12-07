@@ -127,6 +127,7 @@ def render_scraper_compose(amane_port=DEFAULT_AMANE_PORT, meta_tube_port=DEFAULT
         '      http_proxy: ${SCRAPER_PROXY:-}\n'
         '      https_proxy: ${SCRAPER_PROXY:-}\n'
         '      NO_PROXY: localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,host.docker.internal\n'
+        '      no_proxy: localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,host.docker.internal\n'
         '      TZ: Asia/Shanghai\n'
         '    extra_hosts:\n'
         '      - "host.docker.internal:host-gateway"\n'
@@ -147,6 +148,7 @@ def render_scraper_compose(amane_port=DEFAULT_AMANE_PORT, meta_tube_port=DEFAULT
         '      http_proxy: ${SCRAPER_PROXY:-}\n'
         '      https_proxy: ${SCRAPER_PROXY:-}\n'
         '      NO_PROXY: localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,host.docker.internal\n'
+        '      no_proxy: localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,host.docker.internal\n'
         '      TZ: Asia/Shanghai\n'
         '    extra_hosts:\n'
         '      - "host.docker.internal:host-gateway"\n'
@@ -171,6 +173,7 @@ def render_scraper_compose(amane_port=DEFAULT_AMANE_PORT, meta_tube_port=DEFAULT
         '      http_proxy: ${SCRAPER_PROXY:-}\n'
         '      https_proxy: ${SCRAPER_PROXY:-}\n'
         '      NO_PROXY: localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,host.docker.internal\n'
+        '      no_proxy: localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,host.docker.internal\n'
         '      TZ: Asia/Shanghai\n'
         '    extra_hosts:\n'
         '      - "host.docker.internal:host-gateway"\n'
@@ -273,7 +276,7 @@ def read_compose_info(compose_path):
             match = re.match(r'^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$', line)
             if match:
                 services.add(match.group(1).lower())
-    return services, ('JAVINIZER_SETUP_TRUSTED_CIDRS' in text)
+    return services, ('JAVINIZER_SETUP_TRUSTED_CIDRS' in text and 'no_proxy:' in text)
 
 
 def _sync_named_token_file(run_dir, handoff_name, token_path):

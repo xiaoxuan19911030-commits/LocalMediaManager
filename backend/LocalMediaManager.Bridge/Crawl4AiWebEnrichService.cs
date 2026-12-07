@@ -57,23 +57,45 @@ public sealed record Crawl4AiExtractedMovie(
     double? CostCredits,
     double? BalanceCredits);
 
+public sealed record Crawl4AiScrapedMedia(
+    string? PosterUrl,
+    string? FanartUrl,
+    IReadOnlyList<string> PreviewUrls,
+    double? CostCredits,
+    double? BalanceCredits);
+
 /// <summary>
 /// Enforces Crawl4AI Cloud plan limits: max concurrency 2 and max 10 requests per sliding minute.
 /// </summary>
 public sealed class Crawl4AiRateLimiter(
     int maxConcurrency = 2,
-    int maxRequestsPerWindow = 10,
+    int maxRequestsPerWindow = 8,
     TimeSpan? window = null,
     Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
-    Func<DateTimeOffset>? clock = null)
+    Func<DateTimeOffset>? clock = null,
+    TimeSpan? minSpacing = null)
 {
     private readonly SemaphoreSlim concurrency = new(Math.Max(1, maxConcurrency), Math.Max(1, maxConcurrency));
     private readonly int maxRequests = Math.Max(1, maxRequestsPerWindow);
     private readonly TimeSpan windowSpan = window ?? TimeSpan.FromSeconds(60);
+    private readonly TimeSpan requestSpacing = minSpacing ?? (delayAsync is null && clock is null ? TimeSpan.FromMilliseconds(1500) : TimeSpan.Zero);
     private readonly Func<TimeSpan, CancellationToken, Task> delay = delayAsync ?? ((d, ct) => Task.Delay(d, ct));
     private readonly Func<DateTimeOffset> utcNow = clock ?? (() => DateTimeOffset.UtcNow);
     private readonly Queue<DateTimeOffset> timestamps = new();
+    private DateTimeOffset lastRequestAt = DateTimeOffset.MinValue;
+    private DateTimeOffset cooldownUntil = DateTimeOffset.MinValue;
     private readonly object gate = new();
+
+    public void NotifyRateLimited(TimeSpan cooldown)
+    {
+        if (cooldown <= TimeSpan.Zero) return;
+        lock (gate)
+        {
+            DateTimeOffset until = utcNow() + cooldown;
+            if (until > cooldownUntil)
+                cooldownUntil = until;
+        }
+    }
 
     public async ValueTask<IDisposable> AcquireAsync(CancellationToken cancellationToken)
     {
@@ -90,13 +112,26 @@ public sealed class Crawl4AiRateLimiter(
                     while (timestamps.Count > 0 && now - timestamps.Peek() >= windowSpan)
                         timestamps.Dequeue();
 
-                    if (timestamps.Count < maxRequests)
+                    TimeSpan cooldownWait = cooldownUntil > now ? cooldownUntil - now : TimeSpan.Zero;
+                    TimeSpan spacingWait = requestSpacing > TimeSpan.Zero && lastRequestAt != DateTimeOffset.MinValue
+                        && now - lastRequestAt < requestSpacing
+                        ? requestSpacing - (now - lastRequestAt)
+                        : TimeSpan.Zero;
+                    TimeSpan windowWait = timestamps.Count < maxRequests
+                        ? TimeSpan.Zero
+                        : timestamps.Peek() + windowSpan - now;
+
+                    wait = cooldownWait;
+                    if (spacingWait > wait) wait = spacingWait;
+                    if (windowWait > wait) wait = windowWait;
+
+                    if (wait <= TimeSpan.Zero)
                     {
                         timestamps.Enqueue(now);
+                        lastRequestAt = now;
                         break;
                     }
 
-                    wait = timestamps.Peek() + windowSpan - now;
                     if (wait < TimeSpan.FromMilliseconds(25))
                         wait = TimeSpan.FromMilliseconds(25);
                 }
@@ -255,6 +290,10 @@ public sealed class Crawl4AiClient(
         {
             instructionBuilder.Append(" For actors, return standard Japanese actress/performer names (出演女優) only, never forum usernames or reviewer handles.");
         }
+        if (code.StartsWith("FC2-", StringComparison.OrdinalIgnoreCase))
+        {
+            instructionBuilder.Append(" For FC2/amateur titles (FC2-PPV-...), map 販売者 / 作者 / 卖家 / 投稿者 / Seller to studio, and always include full code in FC2-PPV-<digits> format.");
+        }
         var payload = new
         {
             url,
@@ -299,52 +338,281 @@ public sealed class Crawl4AiClient(
             JsonElement root = doc.RootElement;
             cost ??= NestedUsageCredits(root);
 
-            JsonElement dataEl = default;
-            if (TryGetPropertyInsensitive(root, "rows", out JsonElement rowsEl)
-                && rowsEl.ValueKind == JsonValueKind.Array
-                && rowsEl.GetArrayLength() > 0)
+            var dataObjects = new List<JsonElement>();
+            void CollectObjects(JsonElement container)
             {
-                JsonElement first = rowsEl[0];
-                if (first.ValueKind == JsonValueKind.Object)
-                    dataEl = TryGetPropertyInsensitive(first, "data", out JsonElement nested) && nested.ValueKind == JsonValueKind.Object
+                if (container.ValueKind == JsonValueKind.Object)
+                {
+                    JsonElement inner = TryGetPropertyInsensitive(container, "data", out JsonElement nested) && nested.ValueKind == JsonValueKind.Object
                         ? nested
-                        : first;
+                        : container;
+                    dataObjects.Add(inner);
+                }
+            }
+
+            if (TryGetPropertyInsensitive(root, "rows", out JsonElement rowsEl) && rowsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement item in rowsEl.EnumerateArray())
+                    CollectObjects(item);
             }
             else if (TryGetPropertyInsensitive(root, "data", out JsonElement directData))
             {
-                if (directData.ValueKind == JsonValueKind.Array && directData.GetArrayLength() > 0 && directData[0].ValueKind == JsonValueKind.Object)
-                    dataEl = directData[0];
-                else if (directData.ValueKind == JsonValueKind.Object)
-                    dataEl = directData;
+                if (directData.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement item in directData.EnumerateArray())
+                        CollectObjects(item);
+                }
+                else
+                {
+                    CollectObjects(directData);
+                }
             }
 
-            if (dataEl.ValueKind != JsonValueKind.Object)
+            if (dataObjects.Count == 0)
                 return null;
 
             Uri? pageUri = Uri.TryCreate(url, UriKind.Absolute, out Uri? u) ? u : null;
+            string? mCode = null, mTitle = null, mOrigTitle = null, mDesc = null, mDate = null, mDirector = null, mStudio = null, mPublisher = null, mSeries = null, mPoster = null, mFanart = null;
+            int? mRuntime = null;
+            var mActors = new List<string>();
+            var mGenres = new List<string>();
+            var mPreviews = new List<string>();
+            var seenActors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenGenres = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenPreviews = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (JsonElement dataEl in dataObjects)
+            {
+                string? rowCode = Str(dataEl, "code");
+                if (!string.IsNullOrWhiteSpace(rowCode) && dataObjects.Count > 1 && !Crawl4AiWebEnrichService.CodesEquivalent(code, rowCode))
+                    continue;
+                mCode ??= rowCode;
+                mTitle ??= Str(dataEl, "title");
+                mOrigTitle ??= Str(dataEl, "original_title");
+                mDesc ??= Str(dataEl, "description");
+                mDate ??= NormalizeReleaseDate(Str(dataEl, "release_date"));
+                mRuntime ??= IntOrNull(dataEl, "runtime_minutes") ?? IntOrNull(dataEl, "runtime");
+                mDirector ??= Str(dataEl, "director");
+                mStudio ??= Str(dataEl, "studio");
+                mPublisher ??= Str(dataEl, "publisher");
+                mSeries ??= Str(dataEl, "series");
+                mPoster ??= ResolveHttpUrl(pageUri, Str(dataEl, "poster_url"));
+                mFanart ??= ResolveHttpUrl(pageUri, Str(dataEl, "fanart_url"));
+                foreach (string actor in StringList(dataEl, "actors"))
+                    if (seenActors.Add(actor)) mActors.Add(actor);
+                foreach (string genre in StringList(dataEl, "genres"))
+                    if (seenGenres.Add(genre)) mGenres.Add(genre);
+                foreach (string preview in StringList(dataEl, "preview_urls"))
+                {
+                    string? resolved = ResolveHttpUrl(pageUri, preview);
+                    if (!string.IsNullOrWhiteSpace(resolved) && seenPreviews.Add(resolved))
+                        mPreviews.Add(resolved);
+                }
+            }
+
+            if (dataObjects.Count > 1
+                && mCode is null && mTitle is null && mOrigTitle is null && mDesc is null && mDate is null
+                && mRuntime is null && mDirector is null && mStudio is null && mPublisher is null && mSeries is null
+                && mPoster is null && mFanart is null && mActors.Count == 0 && mGenres.Count == 0 && mPreviews.Count == 0)
+            {
+                JsonElement firstObj = dataObjects[0];
+                mCode = Str(firstObj, "code");
+            }
+
             return new Crawl4AiExtractedMovie(
-                Str(dataEl, "code"),
-                Str(dataEl, "title"),
-                Str(dataEl, "original_title"),
-                Str(dataEl, "description"),
-                NormalizeReleaseDate(Str(dataEl, "release_date")),
-                IntOrNull(dataEl, "runtime_minutes") ?? IntOrNull(dataEl, "runtime"),
-                Str(dataEl, "director"),
-                Str(dataEl, "studio"),
-                Str(dataEl, "publisher"),
-                Str(dataEl, "series"),
-                StringList(dataEl, "actors"),
-                StringList(dataEl, "genres"),
-                ResolveHttpUrl(pageUri, Str(dataEl, "poster_url")),
-                ResolveHttpUrl(pageUri, Str(dataEl, "fanart_url")),
-                StringList(dataEl, "preview_urls")
-                    .Select(p => ResolveHttpUrl(pageUri, p))
-                    .Where(p => !string.IsNullOrWhiteSpace(p))
-                    .Cast<string>()
-                    .ToArray(),
+                mCode,
+                mTitle,
+                mOrigTitle,
+                mDesc,
+                mDate,
+                mRuntime,
+                mDirector,
+                mStudio,
+                mPublisher,
+                mSeries,
+                mActors,
+                mGenres,
+                mPoster,
+                mFanart,
+                mPreviews,
                 cost,
                 balance);
         }
+    }
+
+    public async Task<Crawl4AiScrapedMedia?> ScrapePageMediaAsync(
+        Crawl4AiSettingsDto settings,
+        ProviderNetworkSettingsDto? network,
+        string url,
+        string normalizedCode,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            (string body, HttpResponseMessage response) = await SendWithRateLimitAndRetryAsync(
+                settings,
+                network,
+                () => new HttpRequestMessage(HttpMethod.Post, "tools/scrape")
+                {
+                    Content = JsonContent.Create(new
+                    {
+                        url,
+                        format = "html",
+                        parse = new[] { "media", "links", "metadata" },
+                        country = "jp",
+                    }),
+                },
+                cancellationToken).ConfigureAwait(false);
+
+            using (response)
+            {
+                (double? cost, double? balance, _) = ParseUsageHeaders(response);
+                Uri? pageUri = Uri.TryCreate(url, UriKind.Absolute, out Uri? parsedUri) ? parsedUri : null;
+                Crawl4AiScrapedMedia parsed = ParseScrapedMedia(body, pageUri, normalizedCode);
+                return parsed with { CostCredits = cost ?? parsed.CostCredits, BalanceCredits = balance ?? parsed.BalanceCredits };
+            }
+        }
+        catch (Crawl4AiApiException ex) when (ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed)
+        {
+            return null;
+        }
+    }
+
+    private static readonly Regex HtmlSampleBoxHrefRegex = new(
+        @"<a\b(?=(?:[^>]*?\bclass\s*=\s*[""'][^""']*\bsample-box\b[^""']*[""']))(?=(?:[^>]*?\bhref\s*=\s*[""']([^""']+)[""']))[^>]*>",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex HtmlImageAnchorHrefRegex = new(
+        @"<a\b[^>]*?\bhref\s*=\s*[""']([^""']+\.(?:jpe?g|png|webp)(?:\?[^""']*)?)[""'][^>]*>",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex HtmlImgTagSrcRegex = new(
+        @"<img\b[^>]*?\b(?:data-src|data-original|data-lazy-src|src)\s*=\s*[""']([^""']+)[""'][^>]*>",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex HtmlBigImageRegex = new(
+        @"<a\b(?=(?:[^>]*?\bclass\s*=\s*[""'][^""']*\bbigImage\b[^""']*[""']))(?=(?:[^>]*?\bhref\s*=\s*[""']([^""']+)[""']))[^>]*>",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    internal static Crawl4AiScrapedMedia ParseScrapedMedia(string body, Uri? pageUri, string normalizedCode)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+            return new(null, null, [], null, null);
+
+        using JsonDocument? doc = TryParseDocument(body);
+        if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object)
+            return new(null, null, [], null, null);
+
+        JsonElement root = doc.RootElement;
+        double? cost = NestedUsageCredits(root);
+        JsonElement container = TryGetPropertyInsensitive(root, "data", out JsonElement dataEl) && dataEl.ValueKind == JsonValueKind.Object
+            ? dataEl
+            : root;
+
+        string? posterUrl = null;
+        string? fanartUrl = null;
+        if (TryGetPropertyInsensitive(container, "metadata", out JsonElement metaEl) && metaEl.ValueKind == JsonValueKind.Object)
+        {
+            string? ogImg = Str(metaEl, "og:image") ?? Str(metaEl, "og_image") ?? Str(metaEl, "twitter:image");
+            string? resolvedOg = ResolveHttpUrl(pageUri, ogImg);
+            if (!string.IsNullOrWhiteSpace(resolvedOg))
+            {
+                posterUrl ??= resolvedOg;
+                fanartUrl ??= resolvedOg;
+            }
+        }
+
+        var rawCandidates = new List<string>();
+        if (TryGetPropertyInsensitive(container, "media", out JsonElement mediaEl) && mediaEl.ValueKind == JsonValueKind.Object
+            && TryGetPropertyInsensitive(mediaEl, "images", out JsonElement imgsEl) && imgsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement img in imgsEl.EnumerateArray())
+            {
+                if (img.ValueKind == JsonValueKind.String)
+                {
+                    rawCandidates.Add(img.GetString() ?? "");
+                }
+                else if (img.ValueKind == JsonValueKind.Object)
+                {
+                    string? src = Str(img, "src") ?? Str(img, "url") ?? Str(img, "data_src");
+                    if (!string.IsNullOrWhiteSpace(src))
+                        rawCandidates.Add(src);
+                }
+            }
+        }
+
+        void CollectLinks(JsonElement arr)
+        {
+            if (arr.ValueKind != JsonValueKind.Array) return;
+            foreach (JsonElement item in arr.EnumerateArray())
+            {
+                string? href = item.ValueKind == JsonValueKind.String
+                    ? item.GetString()
+                    : item.ValueKind == JsonValueKind.Object ? (Str(item, "href") ?? Str(item, "url")) : null;
+                if (string.IsNullOrWhiteSpace(href)) continue;
+                string clean = href.Trim();
+                if (clean.Contains(".jpg", StringComparison.OrdinalIgnoreCase)
+                    || clean.Contains(".jpeg", StringComparison.OrdinalIgnoreCase)
+                    || clean.Contains(".png", StringComparison.OrdinalIgnoreCase)
+                    || clean.Contains(".webp", StringComparison.OrdinalIgnoreCase))
+                {
+                    rawCandidates.Add(clean);
+                }
+            }
+        }
+
+        if (TryGetPropertyInsensitive(container, "links", out JsonElement linksEl))
+        {
+            if (linksEl.ValueKind == JsonValueKind.Array)
+                CollectLinks(linksEl);
+            else if (linksEl.ValueKind == JsonValueKind.Object)
+            {
+                if (TryGetPropertyInsensitive(linksEl, "internal", out JsonElement intl)) CollectLinks(intl);
+                if (TryGetPropertyInsensitive(linksEl, "external", out JsonElement ext)) CollectLinks(ext);
+            }
+        }
+
+        string? html = Str(container, "html");
+        if (!string.IsNullOrWhiteSpace(html))
+        {
+            Match bigMatch = HtmlBigImageRegex.Match(html);
+            if (bigMatch.Success)
+            {
+                string? cover = ResolveHttpUrl(pageUri, WebUtility.HtmlDecode(bigMatch.Groups[1].Value));
+                if (!string.IsNullOrWhiteSpace(cover))
+                {
+                    posterUrl ??= cover;
+                    fanartUrl ??= cover;
+                }
+            }
+            foreach (Match m in HtmlSampleBoxHrefRegex.Matches(html))
+                rawCandidates.Add(WebUtility.HtmlDecode(m.Groups[1].Value));
+            foreach (Match m in HtmlImageAnchorHrefRegex.Matches(html))
+                rawCandidates.Add(WebUtility.HtmlDecode(m.Groups[1].Value));
+            foreach (Match m in HtmlImgTagSrcRegex.Matches(html))
+                rawCandidates.Add(WebUtility.HtmlDecode(m.Groups[1].Value));
+        }
+
+        var previews = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool hasLargeCap = rawCandidates.Any(c => c.Contains("cap_e_", StringComparison.OrdinalIgnoreCase));
+        foreach (string raw in rawCandidates)
+        {
+            string? resolved = ResolveHttpUrl(pageUri, raw);
+            if (string.IsNullOrWhiteSpace(resolved) || !seen.Add(resolved))
+                continue;
+            if (!Crawl4AiWebEnrichService.IsLikelyValidPreviewUrl(resolved, posterUrl, fanartUrl))
+                continue;
+            if (hasLargeCap && resolved.Contains("cap_t_", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!Crawl4AiWebEnrichService.IsRelevantGalleryPreviewUrl(resolved, normalizedCode))
+                continue;
+            previews.Add(resolved);
+            if (previews.Count >= 12)
+                break;
+        }
+
+        return new(posterUrl, fanartUrl, previews, cost, null);
     }
 
     private async Task<(string Body, HttpResponseMessage Response)> SendWithRateLimitAndRetryAsync(
@@ -357,7 +625,7 @@ public sealed class Crawl4AiClient(
         if (string.IsNullOrWhiteSpace(apiKey))
             throw new Crawl4AiApiException(Crawl4AiErrorKind.Auth, HttpStatusCode.Unauthorized, "Crawl4AI API 密钥未配置。");
 
-        for (int attempt = 0; attempt < 2; attempt++)
+        for (int attempt = 0; attempt < 4; attempt++)
         {
             HttpResponseMessage response;
             string body;
@@ -369,12 +637,19 @@ public sealed class Crawl4AiClient(
                 body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            if (response.StatusCode == HttpStatusCode.TooManyRequests && attempt == 0)
+            if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
-                TimeSpan retryAfter = ResolveRetryAfter(response);
+                TimeSpan floor = attempt switch { 0 => TimeSpan.FromSeconds(6), 1 => TimeSpan.FromSeconds(15), _ => TimeSpan.FromSeconds(30) };
+                TimeSpan retryAfter = ResolveRetryAfter(response, floor);
+                limiter.NotifyRateLimited(retryAfter);
                 response.Dispose();
-                await retryDelay(retryAfter, cancellationToken).ConfigureAwait(false);
-                continue;
+                if (attempt < 3)
+                {
+                    await retryDelay(retryAfter, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+                throw new Crawl4AiApiException(Crawl4AiErrorKind.RateLimited, HttpStatusCode.TooManyRequests,
+                    "Crawl4AI 请求触发限流（HTTP 429），已多次退避仍限流，请稍后重试。");
             }
 
             if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
@@ -391,13 +666,6 @@ public sealed class Crawl4AiClient(
                 string detail = ExtractQuotaReason(body);
                 throw new Crawl4AiApiException(Crawl4AiErrorKind.QuotaExceeded, HttpStatusCode.PaymentRequired,
                     $"Crawl4AI 积分余额不足或已达套餐消费上限（{detail}），已停止本批任务。");
-            }
-
-            if (response.StatusCode == HttpStatusCode.TooManyRequests)
-            {
-                response.Dispose();
-                throw new Crawl4AiApiException(Crawl4AiErrorKind.RateLimited, HttpStatusCode.TooManyRequests,
-                    "Crawl4AI 请求触发限流（HTTP 429），请稍后重试。");
             }
 
             if (!response.IsSuccessStatusCode)
@@ -423,17 +691,19 @@ public sealed class Crawl4AiClient(
         return client;
     }
 
-    private static TimeSpan ResolveRetryAfter(HttpResponseMessage response)
+    private static TimeSpan ResolveRetryAfter(HttpResponseMessage response, TimeSpan? minFloor = null)
     {
-        if (response.Headers.RetryAfter?.Delta is TimeSpan delta && delta > TimeSpan.Zero)
-            return delta > TimeSpan.FromSeconds(65) ? TimeSpan.FromSeconds(65) : delta;
-        if (response.Headers.RetryAfter?.Date is DateTimeOffset date)
+        TimeSpan floor = minFloor ?? TimeSpan.FromSeconds(12);
+        TimeSpan candidate = floor;
+        if (response.Headers.RetryAfter?.Delta is TimeSpan delta && delta > candidate)
+            candidate = delta;
+        else if (response.Headers.RetryAfter?.Date is DateTimeOffset date)
         {
             TimeSpan until = date - DateTimeOffset.UtcNow;
-            if (until > TimeSpan.Zero)
-                return until > TimeSpan.FromSeconds(65) ? TimeSpan.FromSeconds(65) : until;
+            if (until > candidate)
+                candidate = until;
         }
-        return TimeSpan.FromSeconds(12);
+        return candidate > TimeSpan.FromSeconds(65) ? TimeSpan.FromSeconds(65) : candidate;
     }
 
     private static string ExtractQuotaReason(string body)
@@ -939,6 +1209,21 @@ public sealed class Crawl4AiWebEnrichService(
             LogUsageIfAny(taskId, "搜索完成", search.CostCredits, search.BalanceCredits, search.AllowanceLeft);
 
             Crawl4AiSearchRow[] ranked = RankSearchRows(search.Rows, normalizedCode, requiredMissing);
+            if (ranked.Length == 0 && !searchQuery.Equals(normalizedCode, StringComparison.OrdinalIgnoreCase))
+            {
+                await logs.WriteAsync(taskId, "Info", $"精准搜索词未命中候选，自动回退纯番号搜索：{normalizedCode}。", ct).ConfigureAwait(false);
+                Crawl4AiSearchResult fallbackSearch = await client.SearchAsync(cfg, network, normalizedCode, ct).ConfigureAwait(false);
+                LogUsageIfAny(taskId, "回退搜索", fallbackSearch.CostCredits, fallbackSearch.BalanceCredits, fallbackSearch.AllowanceLeft);
+                ranked = RankSearchRows(fallbackSearch.Rows, normalizedCode, requiredMissing);
+            }
+            if (ranked.Length == 0 && TryGetFc2Digits(normalizedCode, out string fc2FallbackDigits))
+            {
+                string fc2FallbackQuery = $"FC2 {fc2FallbackDigits}";
+                await logs.WriteAsync(taskId, "Info", $"FC2 常规检索未命中，尝试紧凑搜索词：{fc2FallbackQuery}。", ct).ConfigureAwait(false);
+                Crawl4AiSearchResult fc2Search = await client.SearchAsync(cfg, network, fc2FallbackQuery, ct).ConfigureAwait(false);
+                LogUsageIfAny(taskId, "FC2 补充搜索", fc2Search.CostCredits, fc2Search.BalanceCredits, fc2Search.AllowanceLeft);
+                ranked = RankSearchRows(fc2Search.Rows, normalizedCode, requiredMissing);
+            }
             if (ranked.Length == 0)
             {
                 await CompleteWithoutWriteAsync(taskId, "NoResult", "未搜索到匹配页面", $"Crawl4AI 未检索到包含 {normalizedCode} 的公开网页结果。", ct).ConfigureAwait(false);
@@ -948,6 +1233,7 @@ public sealed class Crawl4AiWebEnrichService(
             var remainingRequired = new HashSet<string>(requiredMissing, StringComparer.OrdinalIgnoreCase);
             var totalRequiredHits = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var accumulator = new WebEnrichAccumulator();
+            bool usedSnippetActors = false;
 
             if (remainingRequired.Contains("Actors"))
             {
@@ -959,6 +1245,7 @@ public sealed class Crawl4AiWebEnrichService(
                         accumulator.SourceUrl ??= snippetSourceUrl;
                     totalRequiredHits.Add("Actors");
                     remainingRequired.Remove("Actors");
+                    usedSnippetActors = true;
                     await logs.WriteAsync(
                         taskId,
                         "Info",
@@ -968,15 +1255,97 @@ public sealed class Crawl4AiWebEnrichService(
             }
 
             const int maxExtractPages = 3;
+            int transientErrors = 0;
+            int successfulPages = 0;
+            Exception? lastTransientError = null;
             foreach (Crawl4AiSearchRow candidate in ranked.Take(maxExtractPages))
             {
                 if (remainingRequired.Count == 0)
                     break;
 
                 ct.ThrowIfCancellationRequested();
+                bool imageOnlyMode = remainingRequired.All(f => f is "Preview" or "Poster" or "Fanart");
+                if (imageOnlyMode && cfg.DownloadImages)
+                {
+                    try
+                    {
+                        Crawl4AiScrapedMedia? scrapedMedia = await client.ScrapePageMediaAsync(cfg, network, candidate.Url, normalizedCode, ct).ConfigureAwait(false);
+                        if (scrapedMedia is not null)
+                        {
+                            successfulPages++;
+                            LogUsageIfAny(taskId, "页面媒体抓取", scrapedMedia.CostCredits, scrapedMedia.BalanceCredits, null);
+                            var mediaAsExtracted = new Crawl4AiExtractedMovie(
+                                normalizedCode, null, null, null, null, null, null, null, null, null,
+                                [], [], scrapedMedia.PosterUrl, scrapedMedia.FanartUrl, scrapedMedia.PreviewUrls,
+                                scrapedMedia.CostCredits, scrapedMedia.BalanceCredits);
+                            List<string> mediaHits = MergeExtractedPage(
+                                movie,
+                                remainingRequired,
+                                allMissing,
+                                includeImages: cfg.DownloadImages,
+                                mediaAsExtracted,
+                                candidate.Url,
+                                accumulator);
+                            if (mediaHits.Count > 0)
+                            {
+                                foreach (string hit in mediaHits)
+                                {
+                                    totalRequiredHits.Add(hit);
+                                    remainingRequired.Remove(hit);
+                                }
+                                await logs.WriteAsync(
+                                    taskId,
+                                    "Info",
+                                    $"通过轻量网页媒体抓取命中缺失图片：{FormatFieldLabels(mediaHits)}（{candidate.Url}）。",
+                                    ct).ConfigureAwait(false);
+                                if (remainingRequired.Count == 0)
+                                    continue;
+                            }
+                        }
+                    }
+                    catch (Crawl4AiApiException apiErr) when (apiErr.Kind == Crawl4AiErrorKind.InvalidResponse)
+                    {
+                        transientErrors++;
+                        lastTransientError = apiErr;
+                        await logs.WriteAsync(taskId, "Warning", $"候选页媒体抓取异常（{apiErr.Message}），免费跳过并继续尝试下一页：{candidate.Url}", ct).ConfigureAwait(false);
+                        continue;
+                    }
+                    catch (Exception webErr) when (webErr is HttpRequestException || (webErr is OperationCanceledException && !ct.IsCancellationRequested))
+                    {
+                        transientErrors++;
+                        lastTransientError = webErr;
+                        await logs.WriteAsync(taskId, "Warning", $"候选页媒体抓取超时或网络异常，继续尝试下一页：{candidate.Url}", ct).ConfigureAwait(false);
+                        continue;
+                    }
+                }
+
                 await logs.WriteAsync(taskId, "Info", $"尝试从公开网页提取资料：{candidate.Url}", ct).ConfigureAwait(false);
-                Crawl4AiExtractedMovie? extracted = await client.ExtractAsync(cfg, network, candidate.Url, normalizedCode, remainingRequired, ct).ConfigureAwait(false);
-                if (extracted is null) continue;
+                Crawl4AiExtractedMovie? extracted;
+                try
+                {
+                    extracted = await client.ExtractAsync(cfg, network, candidate.Url, normalizedCode, remainingRequired, ct).ConfigureAwait(false);
+                }
+                catch (Crawl4AiApiException apiErr) when (apiErr.Kind == Crawl4AiErrorKind.InvalidResponse)
+                {
+                    transientErrors++;
+                    lastTransientError = apiErr;
+                    await logs.WriteAsync(taskId, "Warning", $"候选页提取失败（{apiErr.Message}），免费跳过并继续尝试下一页：{candidate.Url}", ct).ConfigureAwait(false);
+                    continue;
+                }
+                catch (Exception webErr) when (webErr is HttpRequestException || (webErr is OperationCanceledException && !ct.IsCancellationRequested))
+                {
+                    transientErrors++;
+                    lastTransientError = webErr;
+                    await logs.WriteAsync(taskId, "Warning", $"候选页提取网络异常或超时，继续尝试下一页：{candidate.Url}", ct).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (extracted is null)
+                {
+                    await logs.WriteAsync(taskId, "Info", $"候选页未返回结构化内容，继续尝试下一页：{candidate.Url}", ct).ConfigureAwait(false);
+                    continue;
+                }
+                successfulPages++;
                 LogUsageIfAny(taskId, "页面提取", extracted.CostCredits, extracted.BalanceCredits, null);
 
                 if (!string.IsNullOrWhiteSpace(extracted.Code) && !CodesMatch(normalizedCode, extracted.Code))
@@ -1018,6 +1387,8 @@ public sealed class Crawl4AiWebEnrichService(
 
             if (totalRequiredHits.Count == 0)
             {
+                if (transientErrors > 0 && successfulPages == 0 && lastTransientError is not null)
+                    throw lastTransientError;
                 await CompleteWithoutWriteAsync(
                     taskId,
                     "NoResult",
@@ -1049,7 +1420,7 @@ public sealed class Crawl4AiWebEnrichService(
                         cfg.TimeoutSeconds,
                         overwriteExisting: false,
                         ct,
-                        options: new ImageDownloadOptions(UseKnownSourceReferer: true),
+                        options: ImageDownloadService.OptionsForSource(await settingsService.ReadAllContextAsync(ct).ConfigureAwait(false), "Crawl4AI"),
                         network: network).ConfigureAwait(false);
                     savedImages.AddRange(downloaded);
                     createdPaths.AddRange(downloaded.Where(i => i.Created).Select(i => i.Path));
@@ -1082,7 +1453,7 @@ public sealed class Crawl4AiWebEnrichService(
                 ? await MediaMutationGuard.EnterAsync(databasePath, movie.Id, createdPaths, ct).ConfigureAwait(false)
                 : null;
 
-            string summary = await metadataWrite.ApplyAsync(
+            string resultJson = await metadataWrite.ApplyAsync(
                 taskId,
                 movie,
                 filtered,
@@ -1090,13 +1461,15 @@ public sealed class Crawl4AiWebEnrichService(
                 overwrite: false,
                 ct,
                 markScraped: false).ConfigureAwait(false);
+            bool usedSnippetOnly = usedSnippetActors && successfulPages == 0 && totalRequiredHits.SetEquals(["Actors"]);
+            string humanSummary = FormatCompletedSummary(filtered, savedImages, usedSnippetOnly);
 
             LibraryCacheVersion.BumpMetadata(databasePath);
             SmartOrganizationReader.Invalidate(databasePath);
             healthService?.Invalidate();
             dashboards?.Invalidate();
 
-            await logs.WriteAsync(taskId, "Info", $"Crawl4AI 联网补缺完成：{summary}", ct).ConfigureAwait(false);
+            await logs.WriteAsync(taskId, "Info", $"Crawl4AI 联网补缺完成：{humanSummary}", ct).ConfigureAwait(false);
             await SqliteBusyRetry.ExecuteAsync(async token2 =>
             {
                 await using var conn = await OpenWriteAsync().ConfigureAwait(false);
@@ -1104,10 +1477,11 @@ public sealed class Crawl4AiWebEnrichService(
                 cmd.CommandText = """
                     UPDATE Tasks
                        SET Status='Completed', Stage='Completed', Progress=100, CompletedItems=1,
-                           ResultSummary=$summary, CompletedAt=$at, UpdatedAt=$at
+                           ResultSummary=$summary, ResultJson=$resultJson, CompletedAt=$at, UpdatedAt=$at
                      WHERE Id=$id AND Status<>'Cancelled'
                     """;
-                cmd.Parameters.AddWithValue("$summary", summary);
+                cmd.Parameters.AddWithValue("$summary", humanSummary);
+                cmd.Parameters.AddWithValue("$resultJson", resultJson);
                 cmd.Parameters.AddWithValue("$at", Now());
                 cmd.Parameters.AddWithValue("$id", taskId);
                 await cmd.ExecuteNonQueryAsync(token2).ConfigureAwait(false);
@@ -1176,6 +1550,19 @@ public sealed class Crawl4AiWebEnrichService(
         "dmm.co.jp", "mgstage.com", "javbus.com", "r18.dev",
     ];
 
+    private static readonly string[] StreamingTubeHosts =
+    [
+        "njav.tv", "njav.com", "javhay.net", "javhay.com", "tnaflix.com", "javhdnow.net",
+        "missav.", "jable.tv", "supjav.com", "thisav.com", "netflav.com", "javgg.net",
+        "hpjav.tv", "xvideos.com", "pornhub.com", "spankbang.com", "xhamster.com",
+        "eporner.com", "javtiful.com", "javdoe.", "123av.com", "7mmtv.",
+    ];
+
+    private static readonly string[] Fc2DedicatedHosts =
+    [
+        "fc2ppvdb.com", "adult.contents.fc2.com", "fc2club", "ppvcontents.blog.fc2.com",
+    ];
+
     private static readonly string[] InvalidPreviewUrlTokens =
     [
         ".svg", ".ico", ".gif", "favicon", "/logo", "logo.", "banner", "avatar", "gravatar",
@@ -1183,6 +1570,35 @@ public sealed class Crawl4AiWebEnrichService(
         "loading", "placeholder", "noimage", "no-image", "wp-includes", "1x1", "pixel.",
         "badge", "qrcode", "qr_", "share-", "button",
     ];
+
+    internal static string FormatCompletedSummary(
+        ProviderMetadata metadata,
+        IReadOnlyList<SavedImage> savedImages,
+        bool usedSnippetOnly = false)
+    {
+        var items = new List<string>();
+        if (!string.IsNullOrWhiteSpace(metadata.Title)) items.Add(FieldLabel("Title"));
+        if (metadata.Actors.Count > 0) items.Add($"{FieldLabel("Actors")}（{metadata.Actors.Count} 位）");
+        if (!string.IsNullOrWhiteSpace(metadata.Studio) || !string.IsNullOrWhiteSpace(metadata.Publisher)) items.Add(FieldLabel("Studio"));
+        if (!string.IsNullOrWhiteSpace(metadata.Director)) items.Add(FieldLabel("Director"));
+        if (!string.IsNullOrWhiteSpace(metadata.Series)) items.Add(FieldLabel("Series"));
+        if (!string.IsNullOrWhiteSpace(metadata.ReleaseDate)) items.Add(FieldLabel("ReleaseDate"));
+        if (metadata.DurationSeconds is > 0) items.Add(FieldLabel("Duration"));
+        if (metadata.Genres.Count > 0) items.Add($"{FieldLabel("Genres")}（{metadata.Genres.Count} 项）");
+        if (!string.IsNullOrWhiteSpace(metadata.Description)) items.Add(FieldLabel("Description"));
+
+        int posterCount = savedImages.Count(i => i.Type.Equals("Poster", StringComparison.OrdinalIgnoreCase));
+        int fanartCount = savedImages.Count(i => i.Type.Equals("Fanart", StringComparison.OrdinalIgnoreCase));
+        int previewCount = savedImages.Count(i => i.Type.Equals("Preview", StringComparison.OrdinalIgnoreCase));
+        if (posterCount > 0) items.Add(FieldLabel("Poster"));
+        if (fanartCount > 0) items.Add(FieldLabel("Fanart"));
+        if (previewCount > 0) items.Add($"{FieldLabel("Preview")}（{previewCount} 张）");
+
+        if (items.Count == 0)
+            return "联网补缺已完成";
+        string prefix = usedSnippetOnly ? "已从百科摘要补充：" : "已补充：";
+        return $"{prefix}{string.Join("、", items)}";
+    }
 
     internal static string FieldLabel(string field) => field switch
     {
@@ -1219,12 +1635,24 @@ public sealed class Crawl4AiWebEnrichService(
         if (requiredMissing.Count == 1 && requiredMissing.Contains("Actors"))
             return $"{normalizedCode} 女優 出演";
         if (requiredMissing.Contains("Preview") && requiredMissing.All(f => f is "Preview" or "Fanart" or "Poster"))
-            return $"{normalizedCode} サンプル画像 剧照";
+            return $"{normalizedCode} サンプル画像";
         if (requiredMissing.Count > 0 && requiredMissing.All(f => f is "Poster" or "Fanart"))
-            return $"{normalizedCode} 封面 ジャケット";
+            return $"{normalizedCode} ジャケット";
         if (requiredMissing.Count <= 2 && requiredMissing.Contains("Actors") && !requiredMissing.Contains("Preview"))
             return $"{normalizedCode} 女優";
         return normalizedCode;
+    }
+
+    private static bool TryGetFc2Digits(string normalizedCode, out string digits)
+    {
+        Match m = Fc2CodeSuffixPattern.Match(normalizedCode ?? "");
+        if (m.Success)
+        {
+            digits = m.Groups[1].Value;
+            return true;
+        }
+        digits = "";
+        return false;
     }
 
     private bool CodesMatch(string expected, string actual) =>
@@ -1233,24 +1661,41 @@ public sealed class Crawl4AiWebEnrichService(
 
     internal static bool CodesEquivalent(string expected, string actual)
     {
+        string rawActual = (actual ?? "").Trim();
         string a = JavBusCode.Normalize(expected);
-        string b = JavBusCode.Normalize(actual);
+        string b = JavBusCode.Normalize(rawActual);
         if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b))
             return false;
         if (a.Equals(b, StringComparison.OrdinalIgnoreCase))
             return true;
 
         Match fc2A = Fc2CodeSuffixPattern.Match(a);
-        Match fc2B = Fc2CodeSuffixPattern.Match(b);
-        if (fc2A.Success && fc2B.Success)
-            return fc2A.Groups[1].Value.Equals(fc2B.Groups[1].Value, StringComparison.OrdinalIgnoreCase);
+        if (fc2A.Success)
+        {
+            Match fc2B = Fc2CodeSuffixPattern.Match(b);
+            if (fc2B.Success)
+                return fc2A.Groups[1].Value.Equals(fc2B.Groups[1].Value, StringComparison.OrdinalIgnoreCase);
+            if (Regex.IsMatch(rawActual, @"^\d{4,10}$")
+                && rawActual.TrimStart('0').Equals(fc2A.Groups[1].Value, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
 
         Match stdA = StandardCodeSuffixPattern.Match(a);
         Match stdB = StandardCodeSuffixPattern.Match(b);
         if (stdA.Success && stdB.Success)
         {
-            return stdA.Groups[1].Value.Equals(stdB.Groups[1].Value, StringComparison.OrdinalIgnoreCase)
-                && stdA.Groups[2].Value.Equals(stdB.Groups[2].Value, StringComparison.OrdinalIgnoreCase);
+            string leftSeries = stdA.Groups[1].Value;
+            string rightSeries = stdB.Groups[1].Value;
+            if (leftSeries.Equals(rightSeries, StringComparison.OrdinalIgnoreCase)
+                && stdA.Groups[2].Value.Equals(stdB.Groups[2].Value, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            string? strippedLeft = MovieNumberFallback.StripNumericStudioPrefix(a);
+            string? strippedRight = MovieNumberFallback.StripNumericStudioPrefix(b);
+            if (strippedLeft is not null && strippedRight is null && strippedLeft.Equals(b, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (strippedRight is not null && strippedLeft is null && strippedRight.Equals(a, StringComparison.OrdinalIgnoreCase))
+                return true;
         }
 
         return false;
@@ -1260,8 +1705,25 @@ public sealed class Crawl4AiWebEnrichService(
     {
         if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(codeToken))
             return false;
+        if (TryGetFc2Digits(codeToken, out string fc2Digits))
+        {
+            string fc2Pattern = $@"(?<![A-Z0-9])FC2(?:[\s_-]*PPV)?[\s_-]*0*{Regex.Escape(fc2Digits)}(?:-?(?:UC|CH|LE|RE|[ZRCU]))?(?![0-9])";
+            if (Regex.IsMatch(text, fc2Pattern, RegexOptions.IgnoreCase))
+                return true;
+        }
         string pattern = $@"(?<![A-Z0-9]){Regex.Escape(codeToken)}(?:-?(?:UC|CH|LE|RE|[ZRCU]))?(?![A-Z0-9])";
         return Regex.IsMatch(text, pattern, RegexOptions.IgnoreCase);
+    }
+
+    private static bool ContainsCodeTokenForRow(string text, string host, string url, string normalizedCode)
+    {
+        if (ContainsCodeToken(text, normalizedCode))
+            return true;
+        if (TryGetFc2Digits(normalizedCode, out string fc2Digits)
+            && Fc2DedicatedHosts.Any(h => host.Contains(h, StringComparison.OrdinalIgnoreCase))
+            && Regex.IsMatch(url, $@"(?<![0-9])0*{Regex.Escape(fc2Digits)}(?![0-9])", RegexOptions.IgnoreCase))
+            return true;
+        return false;
     }
 
     internal static Crawl4AiSearchRow[] RankSearchRows(IReadOnlyList<Crawl4AiSearchRow> rows, string normalizedCode) =>
@@ -1273,8 +1735,10 @@ public sealed class Crawl4AiWebEnrichService(
         IReadOnlySet<string> requiredMissing)
     {
         string compact = normalizedCode.Replace("-", "", StringComparison.OrdinalIgnoreCase);
+        string? stripped = MovieNumberFallback.StripNumericStudioPrefix(normalizedCode);
         bool wantsActors = requiredMissing.Contains("Actors");
         bool wantsPreview = requiredMissing.Contains("Preview");
+        bool previewWithoutActors = wantsPreview && !wantsActors;
         var seenUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         var scored = new List<(Crawl4AiSearchRow Row, int Score)>();
@@ -1284,33 +1748,57 @@ public sealed class Crawl4AiWebEnrichService(
             if (!seenUrls.Add(canonicalUrl))
                 continue;
 
+            string urlLower = row.Url.ToLowerInvariant();
+            string host = Uri.TryCreate(row.Url, UriKind.Absolute, out Uri? uri) ? uri.Host.ToLowerInvariant() : "";
             string haystack = $"{row.Url} {row.Title} {row.Snippet}";
             int baseScore = 0;
-            if (ContainsCodeToken(haystack, normalizedCode)) baseScore += 10;
+            if (ContainsCodeTokenForRow(haystack, host, row.Url, normalizedCode)) baseScore += 10;
             else if (!string.IsNullOrWhiteSpace(compact) && ContainsCodeToken(haystack, compact)) baseScore += 6;
+            else if (!string.IsNullOrWhiteSpace(stripped) && ContainsCodeToken(haystack, stripped)) baseScore += 4;
+
             if (row.Url.Contains(normalizedCode, StringComparison.OrdinalIgnoreCase)) baseScore += 5;
             else if (!string.IsNullOrWhiteSpace(compact) && row.Url.Contains(compact, StringComparison.OrdinalIgnoreCase)) baseScore += 3;
+            else if (!string.IsNullOrWhiteSpace(stripped) && ContainsCodeToken(row.Url, stripped)) baseScore += 2;
+            else if (TryGetFc2Digits(normalizedCode, out string fc2Digits)
+                     && Fc2DedicatedHosts.Any(h => host.Contains(h, StringComparison.OrdinalIgnoreCase))
+                     && row.Url.Contains(fc2Digits, StringComparison.OrdinalIgnoreCase))
+                baseScore += 5;
 
             if (baseScore <= 0)
                 continue;
 
             int domainAdjust = 0;
-            string urlLower = row.Url.ToLowerInvariant();
-            string host = Uri.TryCreate(row.Url, UriKind.Absolute, out Uri? uri) ? uri.Host.ToLowerInvariant() : "";
             bool isForum = urlLower.Contains("publictopic")
                 || urlLower.Contains("/forum/")
                 || urlLower.Contains("/bbs/")
                 || urlLower.Contains("viewtopic")
                 || host.Contains("reddit.com");
+            bool isTube = StreamingTubeHosts.Any(h => host.Contains(h, StringComparison.OrdinalIgnoreCase));
 
-            if (!isForum && (host.Contains("avdbs.com") || host.Contains("seesaawiki.jp") || host.Contains("av-wiki.net") || host.Contains("minnano-av.com")))
-                domainAdjust += wantsActors ? 14 : 5;
-            else if (!isForum && (host.Contains("sougouwiki.com") || host.Contains("avbase.net") || host.Contains("fc2ppvdb.com") || host.Contains("jav321.com")))
-                domainAdjust += wantsActors ? 12 : 5;
+            if (isTube)
+            {
+                domainAdjust -= wantsPreview ? 14 : 9;
+            }
+            else if (!isForum && (host.Contains("avdbs.com") || host.Contains("seesaawiki.jp") || host.Contains("av-wiki.net") || host.Contains("minnano-av.com")))
+            {
+                domainAdjust += wantsActors ? 14 : (previewWithoutActors ? -6 : 5);
+            }
+            else if (!isForum && host.Contains("sougouwiki.com"))
+            {
+                domainAdjust += wantsActors ? 12 : (previewWithoutActors ? -6 : 5);
+            }
+            else if (!isForum && (host.Contains("avbase.net") || host.Contains("fc2ppvdb.com") || host.Contains("jav321.com")))
+            {
+                domainAdjust += wantsActors ? 12 : (previewWithoutActors ? 4 : 5);
+            }
             else if (isForum)
+            {
                 domainAdjust += wantsActors ? 1 : (wantsPreview ? -4 : 0);
+            }
             else if (StandardScraperHosts.Any(h => host.Contains(h)) || host.Contains("javlibrary.com"))
-                domainAdjust -= 6;
+            {
+                domainAdjust += previewWithoutActors ? 0 : -6;
+            }
 
             bool isSingleImagePage = urlLower.Contains("/cap_")
                 || urlLower.Contains("/attachment/")
@@ -1323,6 +1811,20 @@ public sealed class Crawl4AiWebEnrichService(
                 || urlLower.EndsWith(".gif");
             if (isSingleImagePage)
                 domainAdjust -= wantsPreview ? 10 : 8;
+
+            if (previewWithoutActors && !isSingleImagePage && !isTube)
+            {
+                string titleAndSnippet = $"{row.Title} {row.Snippet}";
+                if (titleAndSnippet.Contains("サンプル画像", StringComparison.OrdinalIgnoreCase)
+                    || titleAndSnippet.Contains("劇照", StringComparison.OrdinalIgnoreCase)
+                    || titleAndSnippet.Contains("剧照", StringComparison.OrdinalIgnoreCase)
+                    || titleAndSnippet.Contains("gallery", StringComparison.OrdinalIgnoreCase)
+                    || titleAndSnippet.Contains("screenshot", StringComparison.OrdinalIgnoreCase)
+                    || titleAndSnippet.Contains("sample", StringComparison.OrdinalIgnoreCase))
+                {
+                    domainAdjust += 4;
+                }
+            }
 
             scored.Add((row, baseScore + domainAdjust));
         }
@@ -1347,7 +1849,7 @@ public sealed class Crawl4AiWebEnrichService(
                 continue;
 
             string combined = $"{row.Title}\n{row.Snippet}";
-            if (!ContainsCodeToken(combined, normalizedCode))
+            if (!ContainsCodeTokenForRow(combined, host, row.Url, normalizedCode))
                 continue;
 
             var names = new List<string>();
@@ -1410,6 +1912,28 @@ public sealed class Crawl4AiWebEnrichService(
                 return false;
         }
         return true;
+    }
+
+    internal static bool IsRelevantGalleryPreviewUrl(string url, string normalizedCode)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return false;
+        string lower = url.ToLowerInvariant();
+        if (lower.EndsWith("ps.jpg", StringComparison.Ordinal) || lower.EndsWith("pt.jpg", StringComparison.Ordinal))
+            return false;
+
+        string compact = normalizedCode.Replace("-", "", StringComparison.OrdinalIgnoreCase).ToLowerInvariant();
+        string? stripped = MovieNumberFallback.StripNumericStudioPrefix(normalizedCode);
+        string? strippedCompact = stripped?.Replace("-", "", StringComparison.OrdinalIgnoreCase).ToLowerInvariant();
+        if (lower.Contains(normalizedCode.ToLowerInvariant(), StringComparison.Ordinal)
+            || (!string.IsNullOrWhiteSpace(compact) && lower.Contains(compact, StringComparison.Ordinal))
+            || (!string.IsNullOrWhiteSpace(strippedCompact) && lower.Contains(strippedCompact, StringComparison.Ordinal)))
+            return true;
+
+        if (TryGetFc2Digits(normalizedCode, out string fc2Digits) && lower.Contains(fc2Digits, StringComparison.Ordinal))
+            return true;
+
+        return Regex.IsMatch(lower, @"(?:jp-\d+\.|cap_e_\d+|/pics/sample/|sample[-_]?\d+|preview[-_]?\d+|_l\.(?:jpe?g|webp|png)$)", RegexOptions.IgnoreCase);
     }
 
     private sealed class WebEnrichAccumulator

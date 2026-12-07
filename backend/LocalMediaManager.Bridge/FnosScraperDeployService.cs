@@ -214,6 +214,7 @@ public sealed partial class FnosScraperDeployService
         "stop" => "已提交停止 NAS 同步容器任务…",
         "restart" => "已提交重启 NAS 同步容器任务…",
         "remove" => "已提交移除 NAS 同步容器任务（数据目录会保留）…",
+        "refresh" => "正在排队刷新 NAS 同步服务状态…",
         _ => "正在排队执行 NAS 同步服务操作…",
     };
 

@@ -652,17 +652,42 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
         : provider.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? "JavBus"
         : "MetaTube";
 
+    private static readonly string[] DefaultDeepTrackedFields = [
+        "Title", "OriginalTitle", "Description", "ReleaseDate", "Duration",
+        "Director", "Studio", "Series", "Actors", "Genres",
+        "Poster", "Fanart", "Preview",
+    ];
+
     private async Task<ProviderMetadata?> CompositeAsync(string code, MetadataProviderContext settings, CancellationToken cancellationToken)
     {
         ProviderMetadata? merged = null;
         int providerFailures = 0;
+        bool deep = settings.DeepRetry;
+        bool previewRequired = settings.EnabledHealthFields?.Contains("preview", StringComparer.OrdinalIgnoreCase) == true;
+        var initialTracked = new HashSet<string>(
+            settings.RequestedFields is { Count: > 0 }
+                ? settings.RequestedFields
+                : settings.MissingFieldsHint is { Count: > 0 }
+                    ? settings.MissingFieldsHint
+                    : DefaultDeepTrackedFields,
+            StringComparer.OrdinalIgnoreCase);
+        var remaining = new HashSet<string>(initialTracked, StringComparer.OrdinalIgnoreCase);
+        var providerContributions = new List<string>();
+
         foreach (IProviderSdk source in Ordered(settings)) {
             string sourceName = source.Descriptor.Name;
-            if (!MetadataProviderCapabilities.SupportsAny(sourceName, settings.RequestedFields)) {
+            IReadOnlySet<string>? activeTargets = deep ? remaining : settings.RequestedFields;
+            if (deep && remaining.Count == 0) {
+                await LogAsync(settings, "元数据路由", "深度补齐目标字段已全部满足，停止调用后续数据源", cancellationToken);
+                break;
+            }
+            if (!MetadataProviderCapabilities.SupportsAny(sourceName, activeTargets)) {
                 await LogAsync(settings, sourceName, "跳过：该 Provider 不负责本次目标字段", cancellationToken);
                 continue;
             }
-            await LogAsync(settings, sourceName, "开始", cancellationToken);
+            await LogAsync(settings, sourceName,
+                deep && remaining.Count > 0 ? $"开始（当前待补：{string.Join("、", remaining.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))}）" : "开始",
+                cancellationToken);
             IReadOnlyList<MetadataSearchResult> results;
             try {
                 results = await SearchSourceAsync(source, code, settings, cancellationToken);
@@ -675,7 +700,12 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
                 continue;
             }
             bool accepted = false;
-            foreach (MetadataSearchResult result in results.Take(2)) {
+            int maxCandidates = deep ? 6 : 2;
+            var matchedSubProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (MetadataSearchResult result in results.Take(maxCandidates)) {
+                string subProviderKey = string.IsNullOrWhiteSpace(result.Provider) ? sourceName : result.Provider;
+                if (deep && matchedSubProviders.Contains(subProviderKey))
+                    continue;
                 try {
                     ProviderMetadata? candidate = await GetDetailSourceAsync(source, result, settings, cancellationToken);
                     if (candidate is null) {
@@ -687,15 +717,28 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
                         await LogAsync(settings, sourceName, $"番号不匹配：期望 {code}，实际 {candidate.Code}", cancellationToken);
                         continue;
                     }
+                    if (deep)
+                        matchedSubProviders.Add(subProviderKey);
                     string returned = Describe(candidate);
                     ProviderMetadata next = merged is null ? candidate : Merge(merged, candidate);
                     string added = merged is null ? Describe(candidate) : DescribeAdded(merged, next);
                     merged = next;
                     accepted = true;
+                    string[] newlySatisfied = remaining
+                        .Where(field => MetadataProviderCapabilities.Satisfies(merged, new HashSet<string>([field], StringComparer.OrdinalIgnoreCase)))
+                        .ToArray();
+                    if (newlySatisfied.Length > 0) {
+                        remaining.ExceptWith(newlySatisfied);
+                        string subLabel = string.Equals(subProviderKey, sourceName, StringComparison.OrdinalIgnoreCase)
+                            ? sourceName
+                            : $"{sourceName}/{subProviderKey}";
+                        providerContributions.Add($"{subLabel}:+{string.Join('/', newlySatisfied)}");
+                    }
                     await (settings.ProviderSuccess?.Invoke(sourceName, cancellationToken) ?? Task.CompletedTask);
                     await LogAsync(settings, sourceName, $"返回：{returned}", cancellationToken);
                     await LogAsync(settings, sourceName, $"补全：{added}", cancellationToken);
-                    break;
+                    if (!deep || remaining.Count == 0 || !MetadataProviderCapabilities.SupportsAny(sourceName, remaining))
+                        break;
                 }
                 catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
                     providerFailures++;
@@ -704,31 +747,41 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
                 }
             }
             await LogAsync(settings, sourceName, accepted ? "结束：已参与合并" : "结束：无可合并结果", cancellationToken);
-            if (merged is not null && MetadataProviderCapabilities.Satisfies(merged, settings.RequestedFields)) {
+            if (!deep && merged is not null && MetadataProviderCapabilities.Satisfies(merged, settings.RequestedFields)) {
                 await LogAsync(settings, "元数据路由", "目标字段已满足，停止调用后续数据源", cancellationToken);
                 break;
             }
+            if (deep && merged is not null && remaining.Count == 0) {
+                await LogAsync(settings, "元数据路由", "目标字段已全部补齐，停止调用后续数据源", cancellationToken);
+                break;
+            }
             if (merged is not null
-                && !settings.DeepRetry
+                && !deep
                 && (settings.RequestedFields is null || settings.RequestedFields.Count == 0)
                 && sourceName.Equals("Amane", StringComparison.OrdinalIgnoreCase)
-                && HasSufficientAmaneCoreMetadata(merged)) {
+                && HasSufficientAmaneCoreMetadata(merged, previewRequired)) {
                 await LogAsync(settings, "元数据路由", "Amane 已补齐核心资料与封面，跳过后续次级数据源重复同步", cancellationToken);
                 break;
             }
             if (merged is not null
-                && !settings.DeepRetry
+                && !deep
                 && (settings.RequestedFields is null || settings.RequestedFields.Count == 0)
                 && sourceName.Equals("MetaTube", StringComparison.OrdinalIgnoreCase)
-                && !NeedsJavBusSupplement(merged)) {
+                && !NeedsJavBusSupplement(merged, previewRequired)) {
                 await LogAsync(settings, "元数据路由", "MetaTube 已覆盖 JavBus 可补字段，停止调用 JavBus", cancellationToken);
                 break;
             }
         }
         if (merged is null && providerFailures > 0)
             throw new HttpRequestException("部分已启用 Provider 查询或详情失败，尚不能认定全部来源均无结果；详见任务日志。");
-        if (merged is not null)
+        if (merged is not null) {
             await LogAsync(settings, "元数据合并", $"最终字段：{Describe(merged)}", cancellationToken);
+            if (deep) {
+                string contribText = providerContributions.Count > 0 ? string.Join("，", providerContributions) : "无新增缺失字段";
+                string remainText = remaining.Count == 0 ? "无" : string.Join("、", remaining.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
+                await LogAsync(settings, "深度同步汇总", $"已查完所有启用来源；来源贡献：{contribText}；仍缺字段：{remainText}", cancellationToken);
+            }
+        }
         return merged;
     }
 
@@ -744,19 +797,19 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
         }
     }
 
-    private static bool HasSufficientAmaneCoreMetadata(ProviderMetadata metadata) =>
+    private static bool HasSufficientAmaneCoreMetadata(ProviderMetadata metadata, bool previewRequired = false) =>
         !string.IsNullOrWhiteSpace(metadata.Title)
         && !string.IsNullOrWhiteSpace(metadata.ReleaseDate)
         && HasImageType(metadata.Images, "Poster")
         && HasImageType(metadata.Images, "Fanart")
+        && (!previewRequired || HasImageType(metadata.Images, "Preview"))
         && metadata.Actors.Count > 0
         && metadata.Genres.Count > 0
         && (!string.IsNullOrWhiteSpace(metadata.Studio) || !string.IsNullOrWhiteSpace(metadata.Publisher));
 
-    // Only hit JavBus during standard sync when core metadata or Poster/Fanart is missing;
-    // optional fields (Director/Publisher/Preview) are often absent on every site
-    // and belong to targeted MetadataCompletion rather than hammering JavBus on 70% of titles.
-    private static bool NeedsJavBusSupplement(ProviderMetadata metadata) =>
+    // Only hit JavBus during standard sync when core metadata or Poster/Fanart is missing
+    // (or Preview when preview check is enabled); otherwise avoid unnecessary traffic.
+    private static bool NeedsJavBusSupplement(ProviderMetadata metadata, bool previewRequired = false) =>
         string.IsNullOrWhiteSpace(metadata.Title)
         || string.IsNullOrWhiteSpace(metadata.Studio)
         || string.IsNullOrWhiteSpace(metadata.Series)
@@ -764,9 +817,10 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
         || metadata.Actors.Count == 0
         || metadata.Genres.Count == 0
         || !HasImageType(metadata.Images, "Poster")
-        || !HasImageType(metadata.Images, "Fanart");
+        || !HasImageType(metadata.Images, "Fanart")
+        || (previewRequired && !HasImageType(metadata.Images, "Preview"));
 
-    private static ProviderMetadata Merge(ProviderMetadata primary, ProviderMetadata fallback) => primary with {
+    internal static ProviderMetadata Merge(ProviderMetadata primary, ProviderMetadata fallback) => primary with {
         Title = FirstText(primary.Title, fallback.Title),
         OriginalTitle = FirstText(primary.OriginalTitle, fallback.OriginalTitle),
         Description = FirstText(primary.Description, fallback.Description),

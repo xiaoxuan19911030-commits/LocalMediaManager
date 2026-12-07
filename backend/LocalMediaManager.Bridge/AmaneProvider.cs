@@ -263,7 +263,8 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
         var result = new List<ActorImageMetadata>();
         foreach (JsonProperty entry in actorIds.EnumerateObject().Take(8)) {
             string actorName = entry.Name?.Trim() ?? "";
-            if (string.IsNullOrWhiteSpace(actorName) || !entry.Value.TryGetInt64(out long amaneActorId) || amaneActorId <= 0)
+            if (string.IsNullOrWhiteSpace(actorName) || entry.Value.ValueKind != JsonValueKind.Number
+                || !entry.Value.TryGetInt64(out long amaneActorId) || amaneActorId <= 0)
                 continue;
             try {
                 using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -520,11 +521,15 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
         var result = new List<string>();
         foreach (string key in keys)
             if (source.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.Array)
-                result.AddRange(value.EnumerateArray().Select(item => item.GetString()).Where(item => !string.IsNullOrWhiteSpace(item))!);
+                result.AddRange(value.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString()).Where(item => !string.IsNullOrWhiteSpace(item))!);
         return result.Distinct(StringComparer.OrdinalIgnoreCase).ToList()!;
     }
     private static string? Text(JsonElement source, string key) => source.ValueKind == JsonValueKind.Object
         && source.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-    private static int? Int(JsonElement source, string key) => source.TryGetProperty(key, out JsonElement value) && value.TryGetInt32(out int result) ? result : null;
-    private static decimal? Decimal(JsonElement source, string key) => source.TryGetProperty(key, out JsonElement value) && value.TryGetDecimal(out decimal result) ? result : null;
+    private static int? Int(JsonElement source, string key) => source.ValueKind == JsonValueKind.Object
+        && source.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.Number
+        && value.TryGetInt32(out int result) ? result : null;
+    private static decimal? Decimal(JsonElement source, string key) => source.ValueKind == JsonValueKind.Object
+        && source.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.Number
+        && value.TryGetDecimal(out decimal result) ? result : null;
 }

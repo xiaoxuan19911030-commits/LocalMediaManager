@@ -150,6 +150,32 @@ const taskLogReplacements: ReadonlyArray<readonly [RegExp, string]> = [
   [/Path=/g, '文件路径='],
 ]
 
+function formatTaskResultSummary(summary?: string | null): string {
+  const raw = (summary ?? '').trim()
+  if (!raw || !raw.startsWith('{') || !raw.endsWith('}')) return raw
+  try {
+    const parsed = JSON.parse(raw) as {
+      Provider?: string
+      AddedFields?: unknown[]
+      Actors?: number
+      Genres?: number
+      ImagesDownloaded?: number
+    }
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.Provider !== 'string') return raw
+    const parts: string[] = []
+    if (Array.isArray(parsed.AddedFields) && parsed.AddedFields.length > 0) {
+      parts.push(parsed.AddedFields.map(item => String(item)).filter(Boolean).join('、'))
+    } else {
+      if (typeof parsed.Actors === 'number' && parsed.Actors > 0) parts.push(`演员 ${parsed.Actors} 位`)
+      if (typeof parsed.Genres === 'number' && parsed.Genres > 0) parts.push(`标签 ${parsed.Genres} 项`)
+      if (typeof parsed.ImagesDownloaded === 'number' && parsed.ImagesDownloaded > 0) parts.push(`图片 ${parsed.ImagesDownloaded} 张`)
+    }
+    return parts.length > 0 ? `已补充：${parts.join('、')}` : '联网补缺已完成'
+  } catch {
+    return raw
+  }
+}
+
 function formatTaskLogMessage(message: string) {
   const numberMatch = movieNumberLogRegex.exec(message)
   if (numberMatch) {
@@ -581,11 +607,11 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovi
         <LinearProgress variant="determinate" value={progress} sx={{ flex: 1, height: 4, borderRadius: 99 }}/>
         <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0, fontSize: '0.68rem' }}>{progressLabel}</Typography>
       </Box>
-      {task.resultSummary && !task.errorMessage && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.6 }}>{task.resultSummary}</Typography>}
+      {task.resultSummary && !task.errorMessage && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.6 }}>{formatTaskResultSummary(task.resultSummary)}</Typography>}
       {(task.errorMessage || task.failureLabel) && <Alert severity={failedTask ? 'error' : 'warning'} action={(failedTask || completedWithErrors) ? <Button color="inherit" size="small" onClick={onLogs} sx={{ whiteSpace: 'nowrap' }}>查看日志</Button> : undefined} sx={{ mt: 0.75 }}>{task.failureLabel ? <><Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.76rem' }}>{task.failureLabel}</Typography>{task.failureAdvice && <Typography variant="caption" component="div" color="text.secondary">{task.failureAdvice}</Typography>}{task.errorMessage && <Typography variant="caption" component="div" color="text.secondary" sx={{ mt: 0.25, overflowWrap: 'anywhere' }}>{task.errorMessage}</Typography>}</> : task.errorMessage}</Alert>}
     </Card>
   }
-  const inlineResultSummary = task.resultSummary && !task.errorMessage ? task.resultSummary : ''
+  const inlineResultSummary = task.resultSummary && !task.errorMessage ? formatTaskResultSummary(task.resultSummary) : ''
   const hasDiagnosticBanner = Boolean(task.errorMessage || task.failureLabel)
   const diagnosticSummaryText = task.failureLabel
     ? (task.errorMessage ? `${task.failureLabel}：${task.errorMessage}` : task.failureLabel)

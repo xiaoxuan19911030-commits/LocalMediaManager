@@ -46,7 +46,11 @@ public sealed record ImageDownloadFailure(
     string Url,
     bool RefererApplied,
     Exception Error,
-    int RetryCount = 0);
+    int RetryCount = 0,
+    string? DeclaredContentType = null,
+    long? ContentLength = null,
+    int? StatusCode = null,
+    string? DiagnosticReason = null);
 public sealed record ImageDownloadBatchResult(IReadOnlyList<SavedImage> Images, IReadOnlyList<ImageDownloadFailure> Failures);
 public sealed record PreparedFiles(IReadOnlyList<SavedImage> Images, string? NfoPath, IReadOnlyList<string> CreatedPaths);
 
@@ -57,7 +61,8 @@ internal static class CoverFallbackPolicy
 }
 public sealed record ImageDownloadOptions(string? Cookie = null, string? Referer = null, string? RestrictedHost = null,
     string? UniqueSuffix = null, string? BearerToken = null, string? CookieRestrictedHost = null,
-    bool UseKnownSourceReferer = false, string? AmaneCacheBaseUrl = null);
+    bool UseKnownSourceReferer = false, string? AmaneCacheBaseUrl = null,
+    IReadOnlyList<string>? KnownMirrorHosts = null);
 
 internal sealed record TaskLogEntry(long Sequence, long TaskId, string Level, string Message, long SubmittedTicks);
 
@@ -204,8 +209,9 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
         int imageTimeoutSeconds = Math.Clamp(timeoutSeconds, 5, MaximumImageRequestSeconds);
         client.Timeout = TimeSpan.FromSeconds(imageTimeoutSeconds);
         client.DefaultRequestHeaders.UserAgent.Clear();
-        client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LocalMediaManager", ProductVersion.Current));
-        client.DefaultRequestHeaders.Accept.ParseAdd("image/avif,image/webp,image/apng,image/*,*/*;q=0.8");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd(DirectScrapeBrowserProfiles.DefaultUserAgent);
+        client.DefaultRequestHeaders.Accept.Clear();
+        client.DefaultRequestHeaders.Accept.ParseAdd("image/webp,image/jpeg,image/png,image/gif,*/*;q=0.8");
         var entries = new List<(MetadataImage Image, int? Index)>(images.Count);
         int previewIndex = 0;
         foreach (MetadataImage entryImage in images) {
@@ -230,6 +236,15 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                     return;
                 ImageDownloadOptions? imageOptions = optionsForImage?.Invoke(image) ?? options;
                 int retryCount = 0;
+                int? lastHttpStatus = null;
+                string? lastDeclaredType = null;
+                long? lastContentLength = null;
+                string? lastDiagnosticReason = null;
+                Uri? parsedImageUri = Uri.TryCreate(image.Url, UriKind.Absolute, out Uri? initialUri) ? initialUri : null;
+                Uri? initialReferer = RefererFor(parsedImageUri, imageOptions);
+                bool usedCrossSiteReferer = initialReferer is not null
+                    && parsedImageUri is not null
+                    && !BaseHost(initialReferer.Host).Equals(BaseHost(parsedImageUri.Host), StringComparison.OrdinalIgnoreCase);
                 try {
                     MediaStorageResourcePath targetPath = pathResolver.ResolveForMovie(storageSettings, movie, normalizedType, ".jpg", index, imageOptions?.UniqueSuffix);
                     string targetDirectory = Path.GetDirectoryName(targetPath.FullPath)!;
@@ -246,93 +261,116 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                         throw new InvalidDataException($"已有图片损坏但受到保护，未覆盖：{existing}");
                     }
 
-                    string temporary = Path.Combine(temporaryRoot, Guid.NewGuid().ToString("N") + ".part");
-                    using var imageDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    imageDeadline.CancelAfter(TimeSpan.FromSeconds(imageTimeoutSeconds));
-                    CancellationToken imageToken = imageDeadline.Token;
-                    using IDisposable requestLifetime = ImagePipelineValidationDiagnostics.TrackRequest();
-                    (HttpResponseMessage response, string requestUrl) = await SendImageWithAmaneCacheFallbackAsync(
-                        client, image, imageOptions, imageToken, () => retryCount++, () => retryCount);
-                    requestUrl = ImagePipelineValidationDiagnostics.RequestUrl(requestUrl);
-                    using (response)
-                    {
-                    using IDisposable responseLifetime = ImagePipelineValidationDiagnostics.TrackResponse();
-                    response.EnsureSuccessStatusCode();
-                    string? declaredType = response.Content.Headers.ContentType?.MediaType;
-                    if (response.Content.Headers.ContentLength is > MaximumDownloadBytes)
-                        throw new InvalidDataException("远程图片超过 64 MB 安全限制。");
-                    ImagePipelineValidationDiagnostics.Downloaded();
-                    ImagePipelineValidationMode validationMode = ImagePipelineValidationDiagnostics.Mode;
-                    if (ImagePipelineValidationDiagnostics.IsEnabled && validationMode is not ImagePipelineValidationMode.Full and not ImagePipelineValidationMode.FullWithoutFileWrite and not ImagePipelineValidationMode.FullEarlyResponseDispose) {
-                        using IDisposable streamLifetime = ImagePipelineValidationDiagnostics.TrackStream();
-                        await using Stream diagnosticSource = await response.Content.ReadAsStreamAsync(imageToken);
-                        if (validationMode == ImagePipelineValidationMode.DownloadAndDrainOnly) {
-                            await ImagePipelineValidationDiagnostics.DrainAsync(diagnosticSource, imageToken);
-                        } else {
-                            byte[] bytes = await ImagePipelineValidationDiagnostics.BufferAsync(diagnosticSource, imageToken);
-                            if (validationMode == ImagePipelineValidationMode.DownloadAndProbeOnly)
-                                ImagePipelineValidationDiagnostics.Probe(bytes);
-                            else if (validationMode == ImagePipelineValidationMode.DownloadAndDecodeOnly) {
-                                ImagePipelineValidationDiagnostics.Probe(bytes);
-                                ImagePipelineValidationDiagnostics.Decode(bytes);
-                            } else if (validationMode == ImagePipelineValidationMode.DownloadDecodeAndHash) {
-                                ImagePipelineValidationDiagnostics.Probe(bytes);
-                                ImagePipelineValidationDiagnostics.Decode(bytes);
-                                ImagePipelineValidationDiagnostics.Hash(bytes);
+                    for (int refererAttempt = 0; refererAttempt < 2; refererAttempt++) {
+                        ImageDownloadOptions? attemptOptions = refererAttempt == 0 ? imageOptions : new ImageDownloadOptions();
+                        string temporary = Path.Combine(temporaryRoot, Guid.NewGuid().ToString("N") + ".part");
+                        try {
+                            using var imageDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                            imageDeadline.CancelAfter(TimeSpan.FromSeconds(imageTimeoutSeconds));
+                            CancellationToken imageToken = imageDeadline.Token;
+                            using IDisposable requestLifetime = ImagePipelineValidationDiagnostics.TrackRequest();
+                            (HttpResponseMessage response, string requestUrl) = await SendImageWithAmaneCacheFallbackAsync(
+                                client, image, attemptOptions, imageToken, () => retryCount++, () => retryCount);
+                            requestUrl = ImagePipelineValidationDiagnostics.RequestUrl(requestUrl);
+                            using (response) {
+                                using IDisposable responseLifetime = ImagePipelineValidationDiagnostics.TrackResponse();
+                                lastHttpStatus = (int)response.StatusCode;
+                                lastDeclaredType = response.Content.Headers.ContentType?.MediaType;
+                                lastContentLength = response.Content.Headers.ContentLength;
+                                response.EnsureSuccessStatusCode();
+                                string? declaredType = lastDeclaredType;
+                                if (lastContentLength is > MaximumDownloadBytes)
+                                    throw new InvalidDataException("远程图片超过 64 MB 安全限制。");
+                                ImagePipelineValidationDiagnostics.Downloaded();
+                                ImagePipelineValidationMode validationMode = ImagePipelineValidationDiagnostics.Mode;
+                                if (ImagePipelineValidationDiagnostics.IsEnabled && validationMode is not ImagePipelineValidationMode.Full and not ImagePipelineValidationMode.FullWithoutFileWrite and not ImagePipelineValidationMode.FullEarlyResponseDispose) {
+                                    using IDisposable streamLifetime = ImagePipelineValidationDiagnostics.TrackStream();
+                                    await using Stream diagnosticSource = await response.Content.ReadAsStreamAsync(imageToken);
+                                    if (validationMode == ImagePipelineValidationMode.DownloadAndDrainOnly) {
+                                        await ImagePipelineValidationDiagnostics.DrainAsync(diagnosticSource, imageToken);
+                                    } else {
+                                        byte[] bytes = await ImagePipelineValidationDiagnostics.BufferAsync(diagnosticSource, imageToken);
+                                        if (validationMode == ImagePipelineValidationMode.DownloadAndProbeOnly)
+                                            ImagePipelineValidationDiagnostics.Probe(bytes);
+                                        else if (validationMode == ImagePipelineValidationMode.DownloadAndDecodeOnly) {
+                                            ImagePipelineValidationDiagnostics.Probe(bytes);
+                                            ImagePipelineValidationDiagnostics.Decode(bytes);
+                                        } else if (validationMode == ImagePipelineValidationMode.DownloadDecodeAndHash) {
+                                            ImagePipelineValidationDiagnostics.Probe(bytes);
+                                            ImagePipelineValidationDiagnostics.Decode(bytes);
+                                            ImagePipelineValidationDiagnostics.Hash(bytes);
+                                        }
+                                    }
+                                    return;
+                                }
+                                string downloadedSha256;
+                                using (IDisposable streamLifetime = ImagePipelineValidationDiagnostics.TrackStream())
+                                await using (Stream source = await response.Content.ReadAsStreamAsync(imageToken))
+                                await using (FileStream destination = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                                    downloadedSha256 = await CopyWithLimitAsync(source, destination, imageToken);
+                                if (ImagePipelineValidationDiagnostics.IsEnabled && validationMode == ImagePipelineValidationMode.FullEarlyResponseDispose) {
+                                    response.Dispose();
+                                    responseLifetime.Dispose();
+                                }
+                                ImageValidationResult validation = await ValidateAsync(temporary, declaredType, imageToken, downloadedSha256);
+                                if (!validation.Valid) {
+                                    lastDiagnosticReason = validation.Error;
+                                    throw new InvalidDataException(validation.Error ?? "图片校验失败。");
+                                }
+                                if (ImagePipelineValidationDiagnostics.IsEnabled) {
+                                    ImagePipelineValidationDiagnostics.Probed();
+                                    ImagePipelineValidationDiagnostics.Hashed();
+                                }
+                                if (ImagePipelineValidationDiagnostics.IsEnabled && validationMode == ImagePipelineValidationMode.FullWithoutFileWrite) {
+                                    File.Delete(temporary);
+                                    return;
+                                }
+                                string target = pathResolver.ResolveForMovie(storageSettings, movie, normalizedType, Extension(validation.ContentType), index, attemptOptions?.UniqueSuffix ?? imageOptions?.UniqueSuffix).FullPath;
+                                pathResolver.EnsureDirectoryForWrite(target);
+                                if (existing is not null && !string.Equals(existing, target, StringComparison.OrdinalIgnoreCase) && File.Exists(existing))
+                                    File.Delete(existing);
+                                if (File.Exists(target)) {
+                                    if (overwriteExisting) {
+                                        File.Move(temporary, target, true);
+                                        ImagePipelineValidationDiagnostics.Written();
+                                        saved.Add(new(normalizedType, target, SourceUrlForStorage(image.Url), validation.FileSize, true, validation.Width,
+                                            validation.Height, validation.ContentType, validation.Sha256, "Provider", false, image.Provider));
+                                        return;
+                                    }
+                                    File.Delete(temporary);
+                                    ImageValidationResult concurrent = await ValidateAsync(target, null, cancellationToken);
+                                    if (!concurrent.Valid) throw new InvalidDataException($"目标图片冲突且无效，未覆盖：{target}");
+                                    saved.Add(new(normalizedType, target, SourceUrlForStorage(image.Url), concurrent.FileSize, false, concurrent.Width,
+                                        concurrent.Height, concurrent.ContentType, concurrent.Sha256, "Legacy", false, image.Provider));
+                                    return;
+                                }
+                                File.Move(temporary, target, false);
+                                ImagePipelineValidationDiagnostics.Written();
+                                saved.Add(new(normalizedType, target, SourceUrlForStorage(image.Url), validation.FileSize, true, validation.Width,
+                                    validation.Height, validation.ContentType, validation.Sha256, "Provider", false, image.Provider));
+                                return;
                             }
+                        } catch (Exception attemptError) when (
+                            refererAttempt == 0
+                            && usedCrossSiteReferer
+                            && !cancellationToken.IsCancellationRequested
+                            && (attemptError is InvalidDataException || (attemptError is HttpRequestException hre && hre.StatusCode == System.Net.HttpStatusCode.Forbidden))) {
+                            try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+                            retryCount++;
+                        } catch {
+                            try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+                            throw;
                         }
-                        return;
-                    }
-                    string downloadedSha256;
-                    using (IDisposable streamLifetime = ImagePipelineValidationDiagnostics.TrackStream())
-                    await using (Stream source = await response.Content.ReadAsStreamAsync(imageToken))
-                    await using (FileStream destination = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                        downloadedSha256 = await CopyWithLimitAsync(source, destination, imageToken);
-                    if (ImagePipelineValidationDiagnostics.IsEnabled && validationMode == ImagePipelineValidationMode.FullEarlyResponseDispose) {
-                        response.Dispose();
-                        responseLifetime.Dispose();
-                    }
-                    ImageValidationResult validation = await ValidateAsync(temporary, declaredType, imageToken, downloadedSha256);
-                    if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "图片校验失败。");
-                    if (ImagePipelineValidationDiagnostics.IsEnabled) {
-                        ImagePipelineValidationDiagnostics.Probed();
-                        ImagePipelineValidationDiagnostics.Hashed();
-                    }
-                    if (ImagePipelineValidationDiagnostics.IsEnabled && validationMode == ImagePipelineValidationMode.FullWithoutFileWrite) {
-                        File.Delete(temporary);
-                        return;
-                    }
-                    string target = pathResolver.ResolveForMovie(storageSettings, movie, normalizedType, Extension(validation.ContentType), index, imageOptions?.UniqueSuffix).FullPath;
-                    pathResolver.EnsureDirectoryForWrite(target);
-                    if (existing is not null && !string.Equals(existing, target, StringComparison.OrdinalIgnoreCase) && File.Exists(existing))
-                        File.Delete(existing);
-                    if (File.Exists(target)) {
-                        if (overwriteExisting) {
-                            File.Move(temporary, target, true);
-                            ImagePipelineValidationDiagnostics.Written();
-                            saved.Add(new(normalizedType, target, SourceUrlForStorage(image.Url), validation.FileSize, true, validation.Width,
-                                validation.Height, validation.ContentType, validation.Sha256, "Provider", false, image.Provider));
-                            return;
-                        }
-                        File.Delete(temporary);
-                        ImageValidationResult concurrent = await ValidateAsync(target, null, cancellationToken);
-                        if (!concurrent.Valid) throw new InvalidDataException($"目标图片冲突且无效，未覆盖：{target}");
-                        saved.Add(new(normalizedType, target, SourceUrlForStorage(image.Url), concurrent.FileSize, false, concurrent.Width,
-                            concurrent.Height, concurrent.ContentType, concurrent.Sha256, "Legacy", false, image.Provider));
-                        return;
-                    }
-                    File.Move(temporary, target, false);
-                    ImagePipelineValidationDiagnostics.Written();
-                    saved.Add(new(normalizedType, target, SourceUrlForStorage(image.Url), validation.FileSize, true, validation.Width,
-                        validation.Height, validation.ContentType, validation.Sha256, "Provider", false, image.Provider));
                     }
                 } catch (OperationCanceledException error) when (continueOnError && !cancellationToken.IsCancellationRequested) {
                     failures.Add(new(normalizedType, image.Provider ?? "Unknown", image.Url,
-                        RefererFor(Uri.TryCreate(image.Url, UriKind.Absolute, out Uri? failedUri) ? failedUri : null, imageOptions) is not null,
-                        new TimeoutException($"图片下载超时（单次上限 {MaximumImageRequestSeconds} 秒）。", error), retryCount));
+                        initialReferer is not null,
+                        new TimeoutException($"图片下载超时（单次上限 {MaximumImageRequestSeconds} 秒）。", error), retryCount,
+                        lastDeclaredType, lastContentLength, lastHttpStatus, "Timeout"));
                 } catch (Exception error) when (continueOnError && error is not OperationCanceledException) {
                     failures.Add(new(normalizedType, image.Provider ?? "Unknown", image.Url,
-                        RefererFor(Uri.TryCreate(image.Url, UriKind.Absolute, out Uri? failedUri) ? failedUri : null, imageOptions) is not null, error, retryCount));
+                        initialReferer is not null, error, retryCount,
+                        lastDeclaredType, lastContentLength, lastHttpStatus, lastDiagnosticReason ?? SafeFailureReason(error)));
                 } finally {
                     int finished = Interlocked.Increment(ref completed);
                     if (progress is not null) {
@@ -350,7 +388,8 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
     private async Task<ImageValidationResult> ValidateAsync(string path, string? declaredType, CancellationToken token, string? precomputedSha256 = null)
     {
         using IDisposable slot = await (gates?.ImageCpu ?? new ResourceGate(1)).EnterAsync(token);
-        return await ImageFileValidator.ValidateAsync(path, declaredType, token, precomputedSha256: precomputedSha256);
+        return await ImageFileValidator.ValidateAsync(path, declaredType, token, precomputedSha256: precomputedSha256,
+            allowCdnImageMimeMismatch: declaredType is not null);
     }
 
     private static async Task<(HttpResponseMessage Response, string Url)> SendImageWithAmaneCacheFallbackAsync(
@@ -429,10 +468,60 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
             _ => false,
         };
 
+    internal static ImageDownloadOptions OptionsForSource(MetadataProviderContext settings, string source)
+    {
+        IReadOnlyList<string> javBusHosts = CollectJavBusHosts(settings.JavBus);
+        if (source.Equals("Amane", StringComparison.OrdinalIgnoreCase)
+            && Uri.TryCreate(settings.Amane.BaseUrl, UriKind.Absolute, out Uri? amaneUri))
+            return new(RestrictedHost: amaneUri.Host, BearerToken: settings.Amane.ApiToken,
+                UseKnownSourceReferer: true, AmaneCacheBaseUrl: settings.Amane.BaseUrl, KnownMirrorHosts: javBusHosts);
+        if (source.Equals("Javinizer", StringComparison.OrdinalIgnoreCase)
+            && Uri.TryCreate(settings.Javinizer.BaseUrl, UriKind.Absolute, out Uri? javUri))
+            return new(RestrictedHost: javUri.Host, BearerToken: settings.Javinizer.ApiToken,
+                UseKnownSourceReferer: true, KnownMirrorHosts: javBusHosts);
+        if (source.Equals("JavBus", StringComparison.OrdinalIgnoreCase)
+            && Uri.TryCreate(settings.JavBus.BaseUrl, UriKind.Absolute, out Uri? busUri))
+            return new(string.IsNullOrWhiteSpace(settings.JavBus.Cookie) ? null : settings.JavBus.Cookie,
+                busUri.GetLeftPart(UriPartial.Authority) + "/", null,
+                CookieRestrictedHost: busUri.Host, UseKnownSourceReferer: true, KnownMirrorHosts: javBusHosts);
+        return new(UseKnownSourceReferer: true, KnownMirrorHosts: javBusHosts);
+    }
+
+    private static IReadOnlyList<string> CollectJavBusHosts(JavBusSettingsDto javBus)
+    {
+        var hosts = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddUrl(string? raw)
+        {
+            if (Uri.TryCreate(raw?.Trim(), UriKind.Absolute, out Uri? uri)
+                && uri.Scheme is "http" or "https"
+                && seen.Add(uri.Host))
+                hosts.Add(uri.Host);
+        }
+        AddUrl(javBus.BaseUrl);
+        if (javBus.MirrorUrls is not null) {
+            foreach (string mirror in javBus.MirrorUrls) AddUrl(mirror);
+        }
+        return hosts;
+    }
+
+    private static string BaseHost(string? host)
+    {
+        string trimmed = (host ?? string.Empty).Trim().TrimEnd('.');
+        return trimmed.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? trimmed[4..] : trimmed;
+    }
+
     private static void ApplyOptions(HttpRequestMessage request, ImageDownloadOptions? options) {
+        request.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", "image");
+        request.Headers.TryAddWithoutValidation("Sec-Fetch-Mode", "no-cors");
         if (options is null) return;
         string? credentialHost = options.CookieRestrictedHost ?? options.RestrictedHost;
-        if (AppliesTo(request.RequestUri, options.RestrictedHost) && AppliesTo(request.RequestUri, credentialHost)) {
+        bool credentialMatch = AppliesTo(request.RequestUri, options.RestrictedHost)
+            && (AppliesTo(request.RequestUri, credentialHost)
+                || (string.IsNullOrWhiteSpace(options.RestrictedHost)
+                    && options.KnownMirrorHosts is { Count: > 0 }
+                    && options.KnownMirrorHosts.Any(mirror => AppliesTo(request.RequestUri, mirror))));
+        if (credentialMatch) {
             if (!string.IsNullOrWhiteSpace(options.Cookie)) request.Headers.TryAddWithoutValidation("Cookie", options.Cookie);
             if (!string.IsNullOrWhiteSpace(options.BearerToken)) request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", options.BearerToken);
         }
@@ -440,6 +529,23 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
     }
     internal static Uri? RefererFor(Uri? imageUri, ImageDownloadOptions? options) {
         if (imageUri is null || options is null) return null;
+        if (imageUri.Scheme is "http" or "https" && options.KnownMirrorHosts is { Count: > 0 }) {
+            Uri? configuredUri = !string.IsNullOrWhiteSpace(options.Referer)
+                && Uri.TryCreate(options.Referer, UriKind.Absolute, out Uri? parsedRef)
+                ? parsedRef
+                : null;
+            if (configuredUri is null || !AppliesTo(imageUri, configuredUri.Host)) {
+                string? matchedMirror = options.KnownMirrorHosts.FirstOrDefault(mirror => AppliesTo(imageUri, mirror));
+                if (!string.IsNullOrWhiteSpace(matchedMirror)) {
+                    string scheme = matchedMirror.Equals(imageUri.Host, StringComparison.OrdinalIgnoreCase)
+                        ? imageUri.Scheme
+                        : Uri.UriSchemeHttps;
+                    return new Uri($"{scheme}://{matchedMirror}/");
+                }
+            }
+        }
+        if (imageUri.Scheme == Uri.UriSchemeHttps && AppliesTo(imageUri, "mgstage.com"))
+            return new Uri("https://www.mgstage.com/");
         if (!string.IsNullOrWhiteSpace(options.Referer) && AppliesTo(imageUri, options.RestrictedHost)
             && Uri.TryCreate(options.Referer, UriKind.Absolute, out Uri? configured)) return configured;
         if (!options.UseKnownSourceReferer || imageUri.Scheme != Uri.UriSchemeHttps) return null;
@@ -510,13 +616,33 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
     internal static string FormatFailureEvidence(ImageDownloadFailure failure)
     {
         string host = Uri.TryCreate(failure.Url, UriKind.Absolute, out Uri? uri) ? uri.Host : "invalid-url";
-        string status = failure.Error is HttpRequestException http && http.StatusCode is not null
-            ? ((int)http.StatusCode.Value).ToString(System.Globalization.CultureInfo.InvariantCulture)
+        string status = failure.StatusCode is { } explicitCode
+            ? explicitCode.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : failure.Error is HttpRequestException http && http.StatusCode is not null
+                ? ((int)http.StatusCode.Value).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : "Unavailable";
+        string contentType = string.IsNullOrWhiteSpace(failure.DeclaredContentType) ? "Unavailable" : failure.DeclaredContentType;
+        string contentLength = failure.ContentLength is { } len && len >= 0
+            ? len.ToString(System.Globalization.CultureInfo.InvariantCulture)
             : "Unavailable";
+        string detail = SanitizeDiagnosticReason(failure.DiagnosticReason);
+        string detailPart = string.IsNullOrEmpty(detail) ? "" : $"; Detail={detail}";
         return $"[Image Resource] Type={failure.Type}; Provider={failure.Provider}; Host={host}; HTTP={status}; "
-            + $"ContentType=Unavailable; ContentLength=Unavailable; Referer={(failure.RefererApplied ? "Applied" : "NotApplied")}; "
-            + $"UserAgent=LocalMediaManager/{ProductVersion.Current}; Retry={failure.RetryCount}; Result=Failed; "
-            + $"Error={failure.Error.GetType().Name}; Network={(failure.Error is HttpRequestException network ? network.HttpRequestError.ToString() : "Unavailable")}";
+            + $"ContentType={contentType}; ContentLength={contentLength}; Referer={(failure.RefererApplied ? "Applied" : "NotApplied")}; "
+            + $"UserAgent=Browser/Chrome134; Retry={failure.RetryCount}; Result=Failed; "
+            + $"Error={failure.Error.GetType().Name}; Network={(failure.Error is HttpRequestException network ? network.HttpRequestError.ToString() : "Unavailable")}{detailPart}";
+    }
+
+    private static string SanitizeDiagnosticReason(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        string clean = raw.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        if (clean.Contains("http://", StringComparison.OrdinalIgnoreCase)
+            || clean.Contains("https://", StringComparison.OrdinalIgnoreCase)
+            || clean.Contains('?')
+            || clean.Contains('='))
+            return string.Empty;
+        return clean.Length > 80 ? clean[..80] : clean;
     }
 }
 
@@ -1447,11 +1573,16 @@ public sealed partial class MetadataSyncExecutor(
                 await logs.EnqueueDetachedAsync(taskId, "Info", $"影片番号识别：原始文件名：{extraction.OriginalFileName}；匹配规则：{extraction.MatchedRule ?? "无"}；识别结果：{extraction.DetectedNumber ?? "无"}；标准番号：{extraction.NormalizedNumber ?? "无"}；置信度：{extraction.Confidence:0.00}；分集：{extraction.PartIndex?.ToString() ?? "无"}", cancellationToken);
             await StageAsync(taskId, "Preparing", 8, deepRetry ? $"深度准备影片 {movie.Code}" : $"准备影片 {movie.Code}", cancellationToken);
 
+            (HashSet<string>? enabledHealthSet, HashSet<string>? missingFieldsHint) =
+                await ReadEnabledHealthAndMissingFieldsAsync(movie, targets, overwrite, cancellationToken);
+
             var diagnosticHints = new ConcurrentQueue<string>();
             settings = settings with {
                 PreferredSource = taskPayload.Source,
                 CurrentMoviePath = movie.PrimaryFile,
                 RequestedFields = targets,
+                EnabledHealthFields = enabledHealthSet,
+                MissingFieldsHint = missingFieldsHint,
                 ForceRefresh = overwrite || deepRetry,
                 DeepRetry = deepRetry,
                 RecordDiagnosticHint = hint => { if (!string.IsNullOrWhiteSpace(hint)) diagnosticHints.Enqueue(hint); },
@@ -1471,6 +1602,7 @@ public sealed partial class MetadataSyncExecutor(
                     || configuredSettings.PreferredSource.Equals(name, StringComparison.OrdinalIgnoreCase);
                 if (selected("Amane") && configuredSettings.Amane.Enabled && !settings.Amane.Enabled) skippedSources.Add("Amane");
                 if (selected("MetaTube") && configuredSettings.MetaTube.Enabled && !settings.MetaTube.Enabled) skippedSources.Add("MetaTube");
+                if (selected("Javinizer") && configuredSettings.Javinizer.Enabled && !settings.Javinizer.Enabled) skippedSources.Add("Javinizer");
                 if (selected("JavBus") && configuredSettings.JavBus.Enabled && !settings.JavBus.Enabled) skippedSources.Add("JavBus");
                 if (skippedSources.Count > 0)
                     await logs.EnqueueDetachedAsync(taskId, "Warning", $"已配置来源 {string.Join("、", skippedSources)} 未通过当前健康或路径检查，本次不会把剩余来源查空认定为全部来源无结果。", cancellationToken);
@@ -1553,19 +1685,17 @@ public sealed partial class MetadataSyncExecutor(
                     await logs.EnqueueDetachedAsync(taskId, "Info", $"【两段式深度同步】第一阶段常规查找未完成（{error.Message}），准备升级至全站深度检索。", cancellationToken);
                 }
 
-                IReadOnlyList<string>? enabledHealthFields = null;
-                if (targets is null || targets.Count == 0) {
-                    try {
-                        await using SqliteConnection healthConn = await OpenReadOnlyAsync(cancellationToken);
-                        enabledHealthFields = await MetadataHealthRules.ReadEnabledFieldsAsync(healthConn, cancellationToken);
-                    } catch {
-                        // Fallback to default core deep-check rules if settings lookup fails.
-                    }
-                }
+                IReadOnlyList<string>? enabledHealthFields = enabledHealthSet?.ToArray();
                 if (Stage1SatisfiesDeepTargets(stage1Metadata, movie, targets, overwrite, enabledHealthFields)) {
                     metadata = stage1Metadata;
                     await logs.EnqueueDetachedAsync(taskId, "Info", "【两段式深度同步】常规缓存/基础路由已补齐目标字段，跳过全站深度扩展。", cancellationToken);
                 } else {
+                    HashSet<string>? stage2MissingHint = missingFieldsHint is not null
+                        ? new HashSet<string>(missingFieldsHint, StringComparer.OrdinalIgnoreCase)
+                        : null;
+                    if (stage2MissingHint is not null && !overwrite && stage1Metadata is not null) {
+                        stage2MissingHint.RemoveWhere(field => MetadataProviderCapabilities.Satisfies(stage1Metadata, new HashSet<string>([field], StringComparer.OrdinalIgnoreCase)));
+                    }
                     await logs.EnqueueDetachedAsync(taskId, "Info",
                         stage1Metadata is null
                             ? "【两段式深度同步】第一阶段未命中有效元数据，升级至全站深度检索（开启全站路由 + fc2club 限速）。"
@@ -1577,7 +1707,11 @@ public sealed partial class MetadataSyncExecutor(
                             (msg, ct) => logs.EnqueueDetachedAsync(taskId, "Info", $"【Amane 深度模式】{msg}", ct), cancellationToken)
                         : null;
                     try {
-                        ProviderMetadata stage2Metadata = await ResolveCandidateMetadataAsync(settings with { ForceRefresh = true, DeepRetry = true });
+                        ProviderMetadata stage2Metadata = await ResolveCandidateMetadataAsync(settings with {
+                            ForceRefresh = true,
+                            DeepRetry = true,
+                            MissingFieldsHint = stage2MissingHint,
+                        });
                         metadata = stage1Metadata is not null ? MergeStageMetadata(stage2Metadata, stage1Metadata) : stage2Metadata;
                     } catch (Exception error) when (stage1Metadata is not null && (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)) {
                         metadata = stage1Metadata;
@@ -2023,25 +2157,68 @@ public sealed partial class MetadataSyncExecutor(
         OriginalTitle = targets.Contains("Title") ? value.OriginalTitle : null,
         ActorImages = targets.Contains("Actors") ? value.ActorImages : [],
     };
-    private static ImageDownloadOptions? JavBusImageOptions(JavBusSettingsDto settings) {
-        if (!Uri.TryCreate(settings.BaseUrl, UriKind.Absolute, out Uri? uri)) return null;
-        return new(string.IsNullOrWhiteSpace(settings.Cookie) ? null : settings.Cookie,
-            uri.GetLeftPart(UriPartial.Authority) + "/", null,
-            CookieRestrictedHost: uri.Host);
+    private async Task<(HashSet<string>? EnabledHealthFields, HashSet<string>? MissingFieldsHint)> ReadEnabledHealthAndMissingFieldsAsync(
+        SyncMovie movie, HashSet<string>? targets, bool overwrite, CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(databasePath) || !File.Exists(databasePath))
+            return (null, null);
+        try {
+            await using SqliteConnection conn = await OpenReadOnlyAsync(token);
+            IReadOnlyList<string> enabledKeys = await MetadataHealthRules.ReadEnabledFieldsAsync(conn, token);
+            var enabledSet = new HashSet<string>(enabledKeys, StringComparer.OrdinalIgnoreCase);
+            if (overwrite || targets is { Count: > 0 })
+                return (enabledSet, null);
+
+            bool hasDirectors = await ScalarLongAsync(conn,
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='MovieDirectors'") > 0;
+            await using SqliteCommand cmd = conn.CreateCommand();
+            cmd.CommandText = $"""
+                SELECT CASE WHEN {MetadataHealthDefinition.Duration("m")} THEN 1 ELSE 0 END,
+                       CASE WHEN {MetadataHealthDefinition.Directors("m", hasDirectors)} THEN 1 ELSE 0 END,
+                       CASE WHEN {MetadataHealthDefinition.Studios("m")} THEN 1 ELSE 0 END,
+                       CASE WHEN {MetadataHealthDefinition.Series("m")} THEN 1 ELSE 0 END,
+                       CASE WHEN {MetadataHealthDefinition.Actors("m")} THEN 1 ELSE 0 END,
+                       CASE WHEN {MetadataHealthDefinition.ProviderTags("m")} THEN 1 ELSE 0 END,
+                       CASE WHEN {MetadataHealthDefinition.ImageDatabase("m", "Poster")} THEN 1 ELSE 0 END,
+                       CASE WHEN {MetadataHealthDefinition.ImageDatabase("m", "Fanart")} THEN 1 ELSE 0 END,
+                       CASE WHEN {MetadataHealthDefinition.ImageDatabase("m", "Preview")} THEN 1 ELSE 0 END
+                  FROM Movies m WHERE m.Id=$id
+                """;
+            cmd.Parameters.AddWithValue("$id", movie.Id);
+            await using SqliteDataReader reader = await cmd.ExecuteReaderAsync(token);
+            if (!await reader.ReadAsync(token))
+                return (enabledSet, null);
+
+            var missing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void AddIfEnabledMissing(string field, string key, bool isMissing)
+            {
+                if (isMissing && enabledSet.Contains(key)) missing.Add(field);
+            }
+
+            bool titleMissing = string.IsNullOrWhiteSpace(movie.Title)
+                || string.Equals(movie.Title.Trim(), movie.Code.Trim(), StringComparison.OrdinalIgnoreCase);
+            AddIfEnabledMissing("Title", "title", titleMissing);
+            AddIfEnabledMissing("Description", "description", string.IsNullOrWhiteSpace(movie.Description));
+            AddIfEnabledMissing("ReleaseDate", "releaseDate", string.IsNullOrWhiteSpace(movie.ReleaseDate));
+            AddIfEnabledMissing("Duration", "duration", reader.GetInt64(0) <= 0);
+            AddIfEnabledMissing("Director", "director", reader.GetInt64(1) <= 0);
+            AddIfEnabledMissing("Studio", "studio", reader.GetInt64(2) <= 0);
+            AddIfEnabledMissing("Series", "series", reader.GetInt64(3) <= 0);
+            AddIfEnabledMissing("Actors", "actors", reader.GetInt64(4) <= 0);
+            AddIfEnabledMissing("Genres", "officialTags", reader.GetInt64(5) <= 0);
+            AddIfEnabledMissing("Poster", "poster", reader.GetInt64(6) <= 0);
+            AddIfEnabledMissing("Fanart", "fanart", reader.GetInt64(7) <= 0);
+            AddIfEnabledMissing("Preview", "preview", reader.GetInt64(8) <= 0);
+            return (enabledSet, missing.Count > 0 ? missing : null);
+        } catch {
+            return (null, null);
+        }
     }
+
     private static string ImageSourceName(MetadataImage image, string fallback) =>
         (string.IsNullOrWhiteSpace(image.Provider) ? fallback : image.Provider).Split('/')[0];
-    private static ImageDownloadOptions? ImageOptionsForSource(MetadataProviderContext settings, string source) {
-        if (source.Equals("Amane", StringComparison.OrdinalIgnoreCase)
-            && Uri.TryCreate(settings.Amane.BaseUrl, UriKind.Absolute, out Uri? amaneUri))
-            return new(RestrictedHost: amaneUri.Host, BearerToken: settings.Amane.ApiToken,
-                UseKnownSourceReferer: true, AmaneCacheBaseUrl: settings.Amane.BaseUrl);
-        if (source.Equals("Javinizer", StringComparison.OrdinalIgnoreCase)
-            && Uri.TryCreate(settings.Javinizer.BaseUrl, UriKind.Absolute, out Uri? javUri))
-            return new(RestrictedHost: javUri.Host, BearerToken: settings.Javinizer.ApiToken,
-                UseKnownSourceReferer: true);
-        return source.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? JavBusImageOptions(settings.JavBus) : null;
-    }
+    private static ImageDownloadOptions? ImageOptionsForSource(MetadataProviderContext settings, string source) =>
+        ImageDownloadService.OptionsForSource(settings, source);
     private static string? NormalizeSyncCode(string value) {
         string? standard = MovieCodeNormalizer.Normalize(value);
         if (!string.IsNullOrWhiteSpace(standard)) return standard;

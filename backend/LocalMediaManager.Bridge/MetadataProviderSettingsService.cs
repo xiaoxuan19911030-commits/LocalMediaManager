@@ -60,6 +60,8 @@ public sealed record MetadataProviderContext(MetaTubeSettingsDto MetaTube, JavBu
     public Crawl4AiSettingsDto Crawl4Ai { get; init; } = SettingsDefaults.Crawl4Ai;
     public string? CurrentMoviePath { get; init; }
     public IReadOnlySet<string>? RequestedFields { get; init; }
+    public IReadOnlySet<string>? EnabledHealthFields { get; init; }
+    public IReadOnlySet<string>? MissingFieldsHint { get; init; }
     public bool ForceRefresh { get; init; }
     public Func<string, string, CancellationToken, Task>? ProviderLog { get; init; }
     public Func<string, string, CancellationToken, Task>? ProviderDebugLog { get; init; }

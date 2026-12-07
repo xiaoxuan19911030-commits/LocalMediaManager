@@ -73,6 +73,7 @@ internal static class DirectScrapeBrowserProfiles
     private static readonly ConcurrentDictionary<string, int> OriginProfileIndex = new(StringComparer.OrdinalIgnoreCase);
 
     internal static int Count => Profiles.Length;
+    internal static string DefaultUserAgent => Profiles[0].UserAgent;
 
     public static DirectScrapeBrowserProfile ForOrigin(string? host)
     {

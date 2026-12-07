@@ -81,7 +81,7 @@ public sealed class AmaneApiClient
             throw new InvalidOperationException("Amane 演员搜索响应缺少 items 列表。");
         var actors = new List<AmaneActorCandidate>();
         foreach (JsonElement item in items.EnumerateArray()) {
-            if (!item.TryGetProperty("id", out JsonElement id) || !id.TryGetInt64(out long actorId) || actorId <= 0
+            if (!TryReadPositiveInt64(item, "id", out long actorId)
                 || Text(item, "name") is not string actorName || string.IsNullOrWhiteSpace(actorName)) continue;
             IReadOnlyList<string> aliases = Strings(item, "aliases");
             actors.Add(new(actorId, actorName, aliases));
@@ -93,7 +93,7 @@ public sealed class AmaneApiClient
     {
         RequireId(actorId);
         JsonElement actor = await SendAsync(HttpMethod.Get, $"api/actors/{actorId}", null, cancellationToken);
-        if (!actor.TryGetProperty("id", out JsonElement returnedId) || !returnedId.TryGetInt64(out long actualId)
+        if (!TryReadInt64(actor, "id", out long actualId)
             || actualId != actorId || string.IsNullOrWhiteSpace(Text(actor, "name")))
             throw new InvalidOperationException("Amane 演员详情 ID 或名称无效，已拒绝关联。");
         return actor;
@@ -106,7 +106,8 @@ public sealed class AmaneApiClient
             submissions = new[] { new { type = "actor_scrape", actor_id = actorId, use_cache = new[] { "metadata", "trans" } } },
         }, cancellationToken);
         if (!response.TryGetProperty("task_ids", out JsonElement ids) || ids.ValueKind != JsonValueKind.Array
-            || ids.GetArrayLength() != 1 || !ids[0].TryGetInt64(out long taskId) || taskId <= 0)
+            || ids.GetArrayLength() != 1 || ids[0].ValueKind != JsonValueKind.Number
+            || !ids[0].TryGetInt64(out long taskId) || taskId <= 0)
             throw new InvalidOperationException("Amane 未为演员同步返回唯一有效的 Task ID。");
         // Persist the returned ID in the caller before another network request.
         // If a follow-up GET fails, the caller can still resume this exact task.
@@ -126,10 +127,10 @@ public sealed class AmaneApiClient
         RequireId(taskId);
         RequireId(actorId);
         JsonElement response = await SendAsync(HttpMethod.Get, $"api/tasks/{taskId}", null, cancellationToken);
-        if (!response.TryGetProperty("id", out JsonElement id) || !id.TryGetInt64(out long actualTaskId) || actualTaskId != taskId
+        if (!TryReadInt64(response, "id", out long actualTaskId) || actualTaskId != taskId
             || Text(response, "type") != "actor_scrape"
-            || !response.TryGetProperty("payload", out JsonElement payload)
-            || !payload.TryGetProperty("actor_id", out JsonElement payloadActor) || !payloadActor.TryGetInt64(out long actualActorId)
+            || !response.TryGetProperty("payload", out JsonElement payload) || payload.ValueKind != JsonValueKind.Object
+            || !TryReadInt64(payload, "actor_id", out long actualActorId)
             || actualActorId != actorId)
             throw new InvalidOperationException("Amane 演员任务与请求的演员不匹配，已拒绝关联。");
         string? status = Text(response, "status");
@@ -198,7 +199,7 @@ public sealed class AmaneApiClient
         var result = new List<AmaneBatchSubmission>(normalized.Length);
         for (int index = 0; index < normalized.Length; index++)
         {
-            if (!ids[index].TryGetInt64(out long taskId) || taskId <= 0)
+            if (ids[index].ValueKind != JsonValueKind.Number || !ids[index].TryGetInt64(out long taskId) || taskId <= 0)
                 throw new InvalidOperationException("Amane 批量提交返回了无效的 Task ID。");
             result.Add(new(taskId, normalized[index].Number));
         }
@@ -230,14 +231,13 @@ public sealed class AmaneApiClient
         }
         if (task.Status != "done") throw new InvalidOperationException("Amane 返回未知任务状态。");
         if (task.Result is not JsonElement completed || Text(completed, "type") != "scrape"
-            || !completed.TryGetProperty("metadata_id", out JsonElement id) || !id.TryGetInt64(out long metadataId)
-            || metadataId <= 0)
+            || !TryReadPositiveInt64(completed, "metadata_id", out long metadataId))
             throw new InvalidOperationException("Amane 任务结束但没有有效元数据 ID，不能视为同步成功。");
         Stopwatch detailTimer = Stopwatch.StartNew();
         JsonElement detail = await SendAsync(HttpMethod.Get, $"api/metadata/{metadataId}", null, cancellationToken);
         detailTimer.Stop();
-        if (!detail.TryGetProperty("metadata", out JsonElement metadata)
-            || !metadata.TryGetProperty("id", out JsonElement returnedId) || !returnedId.TryGetInt64(out long actualId)
+        if (!detail.TryGetProperty("metadata", out JsonElement metadata) || metadata.ValueKind != JsonValueKind.Object
+            || !TryReadInt64(metadata, "id", out long actualId)
             || actualId != metadataId || Text(metadata, "number") is not string actualNumber
             || !IsCompatibleResultNumber(actualNumber, task.Number))
             throw new InvalidOperationException("Amane 元数据 ID 或番号不匹配，已拒绝关联。");
@@ -379,7 +379,7 @@ public sealed class AmaneApiClient
 
     private AmaneTask ParseTask(JsonElement response, string expectedNumber)
     {
-        if (!response.TryGetProperty("id", out JsonElement id) || !id.TryGetInt64(out long taskId) || taskId <= 0
+        if (!TryReadPositiveInt64(response, "id", out long taskId)
             || Text(response, "type") != "scrape" || !response.TryGetProperty("payload", out JsonElement payload)
             || Text(payload, "number") is not string number || NormalizeNumber(number) != expectedNumber)
             throw new InvalidOperationException("Amane 返回的同步任务与提交番号不匹配。");
@@ -390,6 +390,18 @@ public sealed class AmaneApiClient
             response.TryGetProperty("result", out JsonElement result) && result.ValueKind == JsonValueKind.Object ? result.Clone() : null,
             Text(response, "created_at"), Text(response, "started_at"), Text(response, "finished_at"));
     }
+
+    private static bool TryReadInt64(JsonElement obj, string propertyName, out long value)
+    {
+        value = 0;
+        return obj.ValueKind == JsonValueKind.Object
+            && obj.TryGetProperty(propertyName, out JsonElement element)
+            && element.ValueKind == JsonValueKind.Number
+            && element.TryGetInt64(out value);
+    }
+
+    private static bool TryReadPositiveInt64(JsonElement obj, string propertyName, out long value) =>
+        TryReadInt64(obj, propertyName, out value) && value > 0;
 
     public Task<JsonElement> GetConfigAsync(CancellationToken cancellationToken) =>
         SendAsync(HttpMethod.Get, "api/config", null, cancellationToken);
