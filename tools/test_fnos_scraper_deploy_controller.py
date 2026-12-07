@@ -64,6 +64,8 @@ class ScraperDeployValidationTests(unittest.TestCase):
         self.assertIn('./amane-data:/data', yaml_text)
         self.assertIn('./metatube-data:/config', yaml_text)
         self.assertIn('./javinizer-data:/javinizer', yaml_text)
+        self.assertIn('JAVINIZER_SETUP_TRUSTED_CIDRS:', yaml_text)
+        self.assertIn('192.168.0.0/16', yaml_text)
         self.assertNotIn('flaresolverr', yaml_text.lower())
         self.assertNotIn('localmediamanager-server', yaml_text)
         self.assertEqual(s.render_scraper_env('http://192.168.1.50:7890'), 'SCRAPER_PROXY=http://192.168.1.50:7890\n')
@@ -105,9 +107,25 @@ class ScraperDeployExecutionTests(unittest.TestCase):
                 token_file.parent.mkdir(parents=True, exist_ok=True)
                 token_file.write_text('secret-amane-token-xyz\n', encoding='utf-8')
                 return subprocess.CompletedProcess(args, 0, stdout='Started\n', stderr='')
+            if args[:1] == ['image'] and len(args) >= 3 and args[1] == 'inspect':
+                return subprocess.CompletedProcess(args, 0, stdout='[]\n', stderr='')
             if args[:1] == ['inspect']:
                 return subprocess.CompletedProcess(args, 0, stdout='true|running\n', stderr='')
             return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+
+        http_calls = []
+
+        def fake_http(method, url, payload=None, headers=None, timeout=6.0):
+            http_calls.append((method, url, payload, headers))
+            if url.endswith('/api/v1/auth/status'):
+                return 200, None, {'initialized': False, 'authenticated': False}
+            if url.endswith('/api/v1/auth/setup'):
+                return 200, None, {'initialized': True, 'authenticated': True, 'session_id': 'sess-jav-1', 'username': 'admin'}
+            if url.endswith('/api/v1/tokens') and method == 'POST':
+                return 201, None, {'token': 'jvz_auto_token_987654', 'id': 'tok-1', 'name': 'lmm-auto'}
+            if '/api/v1/movies' in url:
+                return 200, None, {'movies': []}
+            return 404, None, {}
 
         req_path = self.pkgvar / 'run' / 'scraper-deploy-request.json'
         req_path.write_text(json.dumps({
@@ -120,6 +138,7 @@ class ScraperDeployExecutionTests(unittest.TestCase):
         }), encoding='utf-8')
 
         with (patch.object(s, 'run_docker', side_effect=fake_docker),
+              patch.object(s, '_http_json_request', side_effect=fake_http),
               patch.object(s, 'wait_http_ready', return_value=True),
               patch.object(s, 'detect_host_lan_ip', return_value='192.168.1.88')):
             rc = s.process_request(str(self.pkgvar))
@@ -130,15 +149,23 @@ class ScraperDeployExecutionTests(unittest.TestCase):
         self.assertIn('"18087:8000"', compose_text)
         self.assertIn('"8081:8080"', compose_text)
         self.assertIn('"8766:8765"', compose_text)
+        self.assertIn('JAVINIZER_SETUP_TRUSTED_CIDRS', compose_text)
         self.assertNotIn('flaresolverr', compose_text.lower())
         env_text = (self.pkgvar / 'scraper' / '.env').read_text(encoding='utf-8')
         self.assertEqual(env_text, 'SCRAPER_PROXY=http://192.168.1.50:7890\n')
 
         token_handoff = (self.pkgvar / 'run' / 'scraper-amane-token').read_text(encoding='utf-8').strip()
         self.assertEqual(token_handoff, 'secret-amane-token-xyz')
+        jav_token_handoff = (self.pkgvar / 'run' / 'scraper-javinizer-token').read_text(encoding='utf-8').strip()
+        self.assertEqual(jav_token_handoff, 'jvz_auto_token_987654')
+
+        creds_text = (self.pkgvar / 'scraper' / 'javinizer-data' / 'lmm-admin-credentials.txt').read_text(encoding='utf-8')
+        self.assertIn('username=admin', creds_text)
 
         status_text = (self.pkgvar / 'run' / 'scraper-deploy-status.json').read_text(encoding='utf-8')
         self.assertNotIn('secret-amane-token-xyz', status_text)
+        self.assertNotIn('jvz_auto_token_987654', status_text)
+        self.assertNotIn('Lmm9!', status_text)
         status_json = json.loads(status_text)
         self.assertEqual(status_json['state'], 'succeeded')
         self.assertEqual(status_json['projectName'], 'lmm-scraper')
@@ -146,9 +173,94 @@ class ScraperDeployExecutionTests(unittest.TestCase):
         self.assertTrue(status_json['amaneRunning'])
         self.assertTrue(status_json['metaTubeRunning'])
         self.assertTrue(status_json['javinizerRunning'])
+        self.assertTrue(status_json['amaneImageExists'])
+        self.assertTrue(status_json['metaTubeImageExists'])
+        self.assertTrue(status_json['javinizerImageExists'])
+        self.assertEqual(status_json['missingImages'], [])
+        self.assertEqual(status_json['missingServices'], [])
+        self.assertFalse(status_json['composeOutdated'])
         self.assertEqual(status_json['javinizerPort'], 8766)
         self.assertTrue(status_json['amaneTokenReady'])
+        self.assertTrue(status_json['javinizerTokenReady'])
         self.assertTrue(any(args[:3] == ['compose', '-p', 'lmm-scraper'] and 'up' in args for args, _ in commands))
+
+    def test_legacy_compose_reports_missing_javinizer_and_start_upgrades_compose(self):
+        stack_dir = self.pkgvar / 'scraper'
+        stack_dir.mkdir(parents=True, exist_ok=True)
+        (stack_dir / 'docker-compose.yml').write_text(
+            'name: lmm-scraper\n\nservices:\n  amane:\n    ports:\n      - "18090:8000"\n  metatube:\n    ports:\n      - "8090:8080"\n',
+            encoding='utf-8',
+        )
+
+        def legacy_docker(args, cwd=None, timeout=30):
+            if args[:1] == ['--version']:
+                return subprocess.CompletedProcess(args, 0, stdout='Docker version 27.0.0\n', stderr='')
+            if args[:1] == ['info']:
+                return subprocess.CompletedProcess(args, 0, stdout='27.0.0\n', stderr='')
+            if args[:2] == ['compose', 'version']:
+                return subprocess.CompletedProcess(args, 0, stdout='Docker Compose version v2.29.0\n', stderr='')
+            if args[:2] == ['image', 'inspect']:
+                if args[2] == s.JAVINIZER_IMAGE:
+                    return subprocess.CompletedProcess(args, 1, stdout='', stderr='No such image')
+                return subprocess.CompletedProcess(args, 0, stdout='[]\n', stderr='')
+            if args[:1] == ['inspect']:
+                if args[-1] == s.JAVINIZER_CONTAINER:
+                    return subprocess.CompletedProcess(args, 1, stdout='', stderr='No such container')
+                return subprocess.CompletedProcess(args, 0, stdout='true|running\n', stderr='')
+            if args[:1] == ['compose'] and 'up' in args:
+                return subprocess.CompletedProcess(args, 0, stdout='Started\n', stderr='')
+            return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+
+        with (patch.object(s, 'run_docker', side_effect=legacy_docker),
+              patch.object(s, 'detect_host_lan_ip', return_value='192.168.1.88')):
+            st = s.inspect_state(str(self.pkgvar))
+
+        self.assertTrue(st['composeOutdated'])
+        self.assertEqual(st['missingServices'], ['Javinizer'])
+        self.assertEqual(st['missingImages'], ['Javinizer'])
+        self.assertIn('Javinizer', st['message'])
+
+        (self.pkgvar / 'run' / 'scraper-deploy-request.json').write_text(json.dumps({
+            'action': 'start',
+            'requestId': 'start-upgrade',
+        }), encoding='utf-8')
+        with (patch.object(s, 'run_docker', side_effect=legacy_docker),
+              patch.object(s, 'wait_http_ready', return_value=True),
+              patch.object(s, '_http_json_request', return_value=(200, None, {'initialized': False})),
+              patch.object(s, 'detect_host_lan_ip', return_value='192.168.1.88')):
+            rc = s.process_request(str(self.pkgvar))
+
+        self.assertEqual(rc, 0)
+        upgraded_compose = (stack_dir / 'docker-compose.yml').read_text(encoding='utf-8')
+        self.assertIn('"18090:8000"', upgraded_compose)
+        self.assertIn('"8090:8080"', upgraded_compose)
+        self.assertIn('"8765:8765"', upgraded_compose)
+        self.assertIn('container_name: lmm-javinizer', upgraded_compose)
+        self.assertIn('JAVINIZER_SETUP_TRUSTED_CIDRS', upgraded_compose)
+
+    def test_ensure_javinizer_token_falls_back_to_cli_exec_with_db_owner(self):
+        jav_dir = self.pkgvar / 'scraper' / 'javinizer-data'
+        jav_dir.mkdir(parents=True, exist_ok=True)
+        (jav_dir / 'javinizer.db').write_bytes(b'')
+        exec_calls = []
+
+        def cli_docker(args, cwd=None, timeout=30):
+            exec_calls.append(list(args))
+            return subprocess.CompletedProcess(
+                args,
+                0,
+                stdout=json.dumps({'token': 'jvz_cli_token_654321'}),
+                stderr='',
+            )
+
+        with (patch.object(s, 'run_docker', side_effect=cli_docker),
+              patch.object(s, '_http_json_request', return_value=(200, None, {'initialized': True, 'authenticated': False}))):
+            initialized, token_ok = s.ensure_javinizer_auth_and_token(str(self.pkgvar / 'run'), str(self.pkgvar / 'scraper'), 8765)
+
+        self.assertTrue(initialized)
+        self.assertTrue(token_ok)
+        self.assertEqual((self.pkgvar / 'run' / 'scraper-javinizer-token').read_text(encoding='utf-8').strip(), 'jvz_cli_token_654321')
+        self.assertTrue(any(call[:2] == ['exec', '-u'] and 'token' in call and 'create' in call for call in exec_calls))
 
     def test_deploy_failure_writes_failed_status_without_affecting_exit_safety(self):
         def failing_docker(args, cwd=None, timeout=30):

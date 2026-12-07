@@ -1243,6 +1243,8 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
   const [fnosProxyUrl, setFnosProxyUrl] = useState('')
   const fnosInitializedRef = useRef(false)
   const fnosAppliedRequestRef = useRef('')
+  const crawl4AiRef = useRef(crawl4Ai)
+  crawl4AiRef.current = crawl4Ai
   const [scraperVersions, setScraperVersions] = useState<ScraperVersionsOverview>()
   const [amaneWebOpening, setAmaneWebOpening] = useState(false)
   const [showAmaneToken, setShowAmaneToken] = useState(false)
@@ -1397,17 +1399,44 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
     .then(value => { setFfmpegSettings(value); setFfmpegSettingsOpen(false); setNotice('FFmpeg 插件设置已保存'); void refreshFfmpeg() })
     .catch((reason: Error) => setNotice(reason.message))
   const refreshAmane = () => bridge.amaneStatus().then(setAmaneStatus).catch((reason: Error) => setAmaneStatus({ success: false, provider: 'Amane', message: reason.message, elapsedMilliseconds: 0 }))
+  const toDiagnosticItem = useCallback((name: string, result: { success: boolean; provider: string; message: string; elapsedMilliseconds: number }) => ({
+    provider: result.provider,
+    reachable: result.success,
+    scope: name === 'JavBus' ? 'title / director / series / tags / cover' : name === 'Crawl4AI' ? 'web search / structured enrich / credits' : 'movie data / actors / tags / images',
+    recommendation: result.success ? '当前无需处理' : '请检查配置、代理和服务状态',
+    message: result.message,
+    testedAt: new Date().toISOString(),
+    elapsedMilliseconds: result.elapsedMilliseconds,
+    status: (result.success ? 'Available' : 'Unavailable') as 'Available' | 'Unavailable',
+    lastSuccessfulAt: result.success ? new Date().toISOString() : undefined,
+  }), [])
   const refreshDiagnostics = useCallback(() => {
     setDiagnosticsBusy(true)
     setDiagnosticsError('')
-    bridge.providerDiagnostics()
-      .then(results => {
-        setDiagnostics(results)
+    const currentCrawl4Ai = crawl4AiRef.current
+    const shouldTestCrawl4Ai = Boolean(currentCrawl4Ai.enabled && currentCrawl4Ai.apiKey.trim())
+    const crawl4AiTask = shouldTestCrawl4Ai
+      ? bridge.testCrawl4Ai(currentCrawl4Ai)
+          .then(result => toDiagnosticItem('Crawl4AI', result))
+          .catch((reason: Error) => toDiagnosticItem('Crawl4AI', {
+            success: false,
+            provider: 'Crawl4AI',
+            message: reason.message || '连接 Crawl4AI 失败。',
+            elapsedMilliseconds: 0,
+          }))
+      : Promise.resolve(undefined)
+
+    Promise.all([bridge.providerDiagnostics(), crawl4AiTask])
+      .then(([results, crawl4AiItem]) => {
+        const merged = crawl4AiItem
+          ? [...results.filter(item => item.provider !== 'Crawl4AI'), crawl4AiItem]
+          : results
+        setDiagnostics(merged)
         setNotice('网络来源检测已刷新；同步任务只会调用当前可达的来源。')
       })
       .catch((reason: Error) => setDiagnosticsError(reason.message))
       .finally(() => setDiagnosticsBusy(false))
-  }, [setNotice])
+  }, [setNotice, toDiagnosticItem])
   const refreshDockerScrapers = useCallback(() => {
     if (!capabilities.canManageLocalDockerScrapers) return
     setDockerBusy(true)
@@ -1497,16 +1526,27 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
       ? { ...metaTube, enabled: true, baseUrl: metaTubeUrl }
       : metaTube
     const nextJavinizer: JavinizerSettings = status.javinizerRunning && javinizerUrl
-      ? { ...javinizer, enabled: true, baseUrl: javinizerUrl }
+      ? {
+          ...javinizer,
+          enabled: true,
+          baseUrl: javinizerUrl,
+          ...(status.javinizerTokenReady && status.javinizerToken
+            ? { apiToken: status.javinizerToken, apiTokenUpdateRequested: true }
+            : {}),
+        }
       : javinizer
     const saved = await onApplyScraperPreset(nextAmane, nextMetaTube, nextJavinizer)
     if (saved) {
       void refreshAmane()
       refreshDiagnostics()
       refreshScraperVersions(true)
-      setNotice(status.amaneTokenReady
-        ? 'NAS 同步服务地址与 Amane Token 已自动回填并保存。'
-        : 'NAS 同步服务地址已回填保存（Amane Token 就绪后可再点「同步地址与 Token」）。')
+      const amaneReady = Boolean(status.amaneTokenReady && status.amaneToken)
+      const javReady = Boolean(!status.javinizerRunning || (status.javinizerTokenReady && status.javinizerToken))
+      setNotice(amaneReady && javReady
+        ? 'NAS 同步服务地址与 Amane / Javinizer API Token 已自动回填并保存。'
+        : amaneReady
+          ? 'NAS 同步服务地址与 Amane Token 已回填保存（Javinizer Token 就绪后可再点「同步地址与 Token」）。'
+          : 'NAS 同步服务地址已回填保存（Token 就绪后可再点「同步地址与 Token」）。')
     }
   }, [amane, javinizer, metaTube, onApplyScraperPreset, refreshDiagnostics, resolveFnosEffectiveHost, setNotice])
   const handleFnosStatusUpdate = useCallback((status: FnosScraperDeployStatus) => {
@@ -1527,7 +1567,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
     if (
       status.state === 'succeeded'
       && status.requestId
-      && (status.action === 'deploy' || status.action === 'pull')
+      && (status.action === 'deploy' || status.action === 'pull' || status.action === 'start')
       && (status.amaneRunning || status.metaTubeRunning || status.javinizerRunning)
       && fnosAppliedRequestRef.current !== status.requestId
     ) {
@@ -1760,28 +1800,29 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
     if (!result) return '未检测'
     if (result.reachable) return '已连接'
     const text = result.message.toLowerCase()
-    if (text.includes('timeout')) return '连接超时'
+    if (text.includes('timeout') || text.includes('超时')) return '连接超时'
+    if (text.includes('未完成首次初始化') || text.includes('not initialized')) return '未初始化'
+    if (text.includes('402') || text.includes('余额不足')) return '额度不足'
+    if (text.includes('429') || text.includes('限流')) return '请求限流'
     if (provider === 'JavBus' && (text.includes('cloudflare') || text.includes('driver-verify') || text.includes('verification'))) {
       return javBus.cookie ? 'Cookie可能已失效 / 需要重新验证' : '需要验证 / 未配置 Cookie'
     }
-    if (text.includes('auth') || text.includes('401') || text.includes('403')) return '认证失败'
+    if (text.includes('auth') || text.includes('401') || text.includes('403') || text.includes('密钥无效') || text.includes('认证失败')) return '认证失败'
     if (text.includes('json') || text.includes('format')) return '返回异常'
     return '不可用'
   }
-  const statusTone = (status: string) => status === '已连接' ? 'success' : status === '检测中' ? 'info' : status === '未检测' || status === '未配置' ? 'neutral' : 'error'
+  const statusTone = (status: string) => (status === '已连接' || status === '已连接并认证')
+    ? 'success'
+    : status === '检测中'
+      ? 'info'
+      : status === '未初始化' || status === '额度不足' || status === '请求限流' || status === '未配置密钥'
+        ? 'warning'
+        : status === '未检测' || status === '未配置'
+          ? 'neutral'
+          : 'error'
   const updateTestResult = (name: string, work: Promise<{ success: boolean; provider: string; message: string; elapsedMilliseconds: number }>) => {
     work.then(result => {
-      setDiagnostics(current => [...current.filter(item => item.provider !== result.provider), {
-        provider: result.provider,
-        reachable: result.success,
-        scope: name === 'JavBus' ? 'title / director / series / tags / cover' : 'movie data / actors / tags / images',
-        recommendation: result.success ? '当前无需处理' : '请检查配置、代理和服务状态',
-        message: result.message,
-        testedAt: new Date().toISOString(),
-        elapsedMilliseconds: result.elapsedMilliseconds,
-        status: result.success ? 'Available' : 'Unavailable',
-        lastSuccessfulAt: result.success ? new Date().toISOString() : undefined,
-      }])
+      setDiagnostics(current => [...current.filter(item => item.provider !== result.provider), toDiagnosticItem(name, result)])
       setNotice(result.message)
     }).catch((reason: Error) => setDiagnosticsError(reason.message))
   }
@@ -2098,9 +2139,69 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
               label={`Javinizer：${fnosScraper.javinizerRunning ? '运行中' : fnosScraper.javinizerStatus || '未创建'}`}
             />
             {fnosScraper.amaneTokenReady && <Chip size="small" color="success" variant="outlined" label="Amane Token 已就绪"/>}
+            {fnosScraper.javinizerTokenReady && <Chip size="small" color="success" variant="outlined" label="Javinizer Token 已就绪"/>}
             {fnosScraper.hostLanIp && <Chip size="small" variant="outlined" label={`NAS IP：${fnosScraper.hostLanIp}`}/>}
             {scraperUpdateSummary && <Chip size="small" color="warning" label={`有新版可更新：${scraperUpdateSummary}`}/>}
           </Stack>
+          {(() => {
+            const missingImages = fnosScraper.dockerAvailable
+              ? (fnosScraper.missingImages && fnosScraper.missingImages.length > 0
+                  ? fnosScraper.missingImages
+                  : [
+                      ...(fnosScraper.amaneImageExists === false ? ['Amane'] : []),
+                      ...(fnosScraper.metaTubeImageExists === false ? ['MetaTube'] : []),
+                      ...(fnosScraper.javinizerImageExists === false ? ['Javinizer'] : []),
+                    ])
+              : []
+            const missingContainers = fnosScraper.dockerAvailable && fnosScraper.composeExists
+              ? [
+                  ...(!fnosScraper.amaneExists ? ['Amane'] : []),
+                  ...(!fnosScraper.metaTubeExists ? ['MetaTube'] : []),
+                  ...(!fnosScraper.javinizerExists ? ['Javinizer'] : []),
+                ]
+              : []
+            const missingServices = fnosScraper.missingServices ?? []
+            const javinizerNeedsToken = Boolean(fnosScraper.javinizerRunning && !fnosScraper.javinizerTokenReady)
+            const hasGap = fnosScraper.dockerAvailable && (
+              missingImages.length > 0
+              || (fnosScraper.composeExists && (
+                missingContainers.length > 0
+                || missingServices.length > 0
+                || Boolean(fnosScraper.composeOutdated)
+                || javinizerNeedsToken
+              ))
+            )
+            if (!hasGap) return null
+            const imageRefs: Record<string, string> = {
+              Amane: 'ghcr.io/sqzw-x/amane:latest',
+              MetaTube: 'ghcr.io/metatube-community/metatube-server:latest',
+              Javinizer: 'ghcr.io/javinizer/javinizer-go:latest',
+            }
+            const missingImageDetail = missingImages
+              .map(name => imageRefs[name] ? `${name}（${imageRefs[name]}）` : name)
+              .join('、')
+            return (
+              <Alert severity="warning">
+                {missingImages.length > 0 && (
+                  <>
+                    NAS Docker 尚未找到以下同步镜像：{missingImageDetail}。若 NAS Docker 可直接联网，请点击下方「{fnosScraper.composeExists ? '补齐并重新部署' : '一键部署并接入 NAS 同步服务'}」或「更新镜像」自动拉取；若连接 ghcr.io 受限，请先在飞牛 Docker「本地镜像」导入上述镜像后再部署。
+                  </>
+                )}
+                {missingImages.length === 0 && (missingServices.length > 0 || missingContainers.length > 0 || fnosScraper.composeOutdated) && (
+                  <>
+                    检测到现有 NAS 同步配置或容器不完整
+                    {missingServices.length > 0 ? `（旧配置缺少服务：${missingServices.join('、')}）` : missingContainers.length > 0 ? `（未创建容器：${missingContainers.join('、')}）` : '（需要更新受信任网段配置）'}
+                    ，请点击下方「补齐并重新部署」创建并接入。
+                  </>
+                )}
+                {missingImages.length === 0 && missingServices.length === 0 && missingContainers.length === 0 && !fnosScraper.composeOutdated && javinizerNeedsToken && (
+                  <>
+                    Javinizer 容器已运行但尚未自动生成 API Token，请点击下方「补齐并重新部署」自动完成初始化与 Token 回填。
+                  </>
+                )}
+              </Alert>
+            )
+          })()}
           {!fnosScraper.composeExists && (fnosScraper.amaneExists || fnosScraper.metaTubeExists || fnosScraper.javinizerExists) && (
             <Alert severity="info">
               检测到宿主机已存在同名容器（lmm-amane / lmm-metatube / lmm-javinizer）；如需改由此处一键托管，请先在飞牛 Docker 移除旧容器。
@@ -2168,9 +2269,13 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
               || (Boolean(fnosScraper.javinizerPort) && fnosScraper.javinizerPort! >= 1024 && fnosPortJavinizer !== fnosScraper.javinizerPort)
               || fnosProxyUrl.trim() !== (fnosScraper.configuredProxy || '').trim()
             )
+            const missingImagesCount = fnosScraper.missingImages?.length ?? 0
+            const missingContainers = fnosDeployed && fnosScraper.dockerAvailable && (!fnosScraper.amaneExists || !fnosScraper.metaTubeExists || !fnosScraper.javinizerExists)
+            const javinizerNeedsToken = Boolean(fnosScraper.javinizerRunning && !fnosScraper.javinizerTokenReady)
+            const fnosNeedsRepair = fnosDeployed && (Boolean(fnosScraper.composeOutdated) || missingImagesCount > 0 || missingContainers || javinizerNeedsToken)
             return (
               <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                {(!fnosDeployed || fnosConfigDirty) && (
+                {(!fnosDeployed || fnosConfigDirty || fnosNeedsRepair) && (
                   <Button
                     size="small"
                     variant="contained"
@@ -2179,7 +2284,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
                   >
                     {fnosScraper.state === 'queued' || fnosScraper.state === 'running'
                       ? '部署执行中…'
-                      : (fnosDeployed ? '应用配置并重新部署' : '一键部署并接入 NAS 同步服务')}
+                      : (fnosDeployed ? (fnosConfigDirty ? '应用配置并重新部署' : '补齐并重新部署') : '一键部署并接入 NAS 同步服务')}
                   </Button>
                 )}
                 {fnosDeployed && (
@@ -2187,7 +2292,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
                     {!fnosAllRunning && (
                       <Button
                         size="small"
-                        variant={fnosConfigDirty ? 'outlined' : 'contained'}
+                        variant={fnosConfigDirty || fnosNeedsRepair ? 'outlined' : 'contained'}
                         disabled={fnosActionRunning}
                         onClick={() => void triggerFnosScraperAction('start')}
                       >
@@ -2383,15 +2488,23 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
             <Button size="small" variant="text" onClick={() => openExternalLink('https://github.com/metatube-community/metatube-sdk-go')}>打开 MetaTube 项目页</Button>
           </Stack>
         </PluginRow>
-        <PluginRow title="Javinizer-Go 同步服务" description="多站聚合数据源：DMM / R18dev / JavLibrary / MGStage 标题、演员、导演、剧情简介、高清封面与预览图。" status={javinizer.enabled ? statusFor('Javinizer', Boolean(javinizer.baseUrl.trim())) : '未启用'} tone={javinizer.enabled ? statusTone(statusFor('Javinizer', Boolean(javinizer.baseUrl.trim()))) : 'neutral'} enabled={javinizer.enabled} onEnabledChange={enabled => setJavinizer({ ...javinizer, enabled })} expanded={expandedPlugin === 'javinizer'} onToggle={() => setExpandedPlugin(expandedPlugin === 'javinizer' ? '' : 'javinizer')} onSave={onSave} actions={<Button size="small" variant="outlined" onClick={() => updateTestResult('Javinizer', bridge.testJavinizer(javinizer))}>测试同步</Button>}>
+        {(() => {
+          const baseStatus = javinizer.enabled ? statusFor('Javinizer', Boolean(javinizer.baseUrl.trim())) : '未启用'
+          const javinizerStatusLabel = baseStatus === '已连接' && javinizer.apiToken.trim()
+            ? '已连接并认证'
+            : baseStatus === '认证失败' && !javinizer.apiToken.trim()
+              ? '未配置密钥'
+              : baseStatus
+          return (
+        <PluginRow title="Javinizer-Go 同步服务" description="多站聚合数据源：DMM / R18dev / JavLibrary / MGStage 标题、演员、导演、剧情简介、高清封面与预览图。" status={javinizerStatusLabel} tone={javinizer.enabled ? statusTone(javinizerStatusLabel) : 'neutral'} enabled={javinizer.enabled} onEnabledChange={enabled => setJavinizer({ ...javinizer, enabled })} expanded={expandedPlugin === 'javinizer'} onToggle={() => setExpandedPlugin(expandedPlugin === 'javinizer' ? '' : 'javinizer')} onSave={onSave} actions={<Button size="small" variant="outlined" onClick={() => updateTestResult('Javinizer', bridge.testJavinizer(javinizer))}>测试同步</Button>}>
           <TextField size="small" fullWidth label="Javinizer 服务地址" placeholder="http://127.0.0.1:8765/" helperText="支持上方飞牛 NAS 一键部署自动接入，也可填写本机或局域网 self-hosted javinizer-go 容器地址（默认端口 8765）。" value={javinizer.baseUrl} onChange={event => setJavinizer({ ...javinizer, baseUrl: event.target.value })}/>
           <TextField
             size="small"
             fullWidth
-            label="API Token（可选，仅在开启鉴权时填写）"
+            label="API Token"
             type={showJavinizerToken ? 'text' : 'password'}
             autoComplete="new-password"
-            helperText="如 javinizer-go 未设置访问令牌可留空；修改或清空后保存会替换或清除已保存的值。"
+            helperText="一键部署会自动初始化并填入；如为手动部署，可在容器终端执行 javinizer token create 获取。修改或清空后保存会替换或清除已保存的值。"
             value={javinizer.apiToken}
             onChange={event => setJavinizer({ ...javinizer, apiToken: event.target.value, apiTokenUpdateRequested: true })}
             slotProps={{
@@ -2421,7 +2534,9 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
             <Button size="small" variant="text" onClick={() => openExternalLink('https://github.com/javinizer/javinizer-go')}>打开 Javinizer-Go 项目页</Button>
           </Stack>
         </PluginRow>
-        <PluginRow title="Crawl4AI 联网补缺" description="按需在「问题处理 → 联网补缺」触发，对自动同步未补全的影片执行开源搜索与结构化网页提取，仅填充缺失字段。" status={crawl4Ai.enabled ? (crawl4Ai.apiKey.trim() ? statusFor('Crawl4AI', true) : '未配置密钥') : '未启用'} tone={crawl4Ai.enabled ? (crawl4Ai.apiKey.trim() ? statusTone(statusFor('Crawl4AI', true)) : 'warning') : 'neutral'} enabled={crawl4Ai.enabled} onEnabledChange={enabled => setCrawl4Ai({ ...crawl4Ai, enabled })} expanded={expandedPlugin === 'crawl4ai'} onToggle={() => setExpandedPlugin(expandedPlugin === 'crawl4ai' ? '' : 'crawl4ai')} onSave={onSave} actions={<Button size="small" variant="outlined" onClick={() => updateTestResult('Crawl4AI', bridge.testCrawl4Ai(crawl4Ai))}>测试连接 / 查余额</Button>}>
+          )
+        })()}
+        <PluginRow title="Crawl4AI 联网补缺" description="按需在「问题处理 → 联网补缺」触发，对自动同步未补全的影片执行开源搜索与结构化网页提取，仅填充缺失字段。" status={crawl4Ai.enabled ? (crawl4Ai.apiKey.trim() ? statusFor('Crawl4AI', true) : '未配置密钥') : '未启用'} tone={crawl4Ai.enabled ? (crawl4Ai.apiKey.trim() ? statusTone(statusFor('Crawl4AI', true)) : 'warning') : 'neutral'} enabled={crawl4Ai.enabled} onEnabledChange={enabled => setCrawl4Ai({ ...crawl4Ai, enabled })} expanded={expandedPlugin === 'crawl4ai'} onToggle={() => setExpandedPlugin(expandedPlugin === 'crawl4ai' ? '' : 'crawl4ai')} onSave={onSave} actions={<Tooltip title="测试连通性并查询剩余积分"><Button size="small" variant="outlined" onClick={() => updateTestResult('Crawl4AI', bridge.testCrawl4Ai(crawl4Ai))}>测试连接</Button></Tooltip>}>
           <Alert severity="info">
             每月 1000 免费积分，无需信用卡；套餐默认速率限制：10 次/分钟，每次最多 2 次（并发 2）。仅在手动点击「联网补缺」时按需消耗，自动同步与定时任务不会消耗额度。
           </Alert>
@@ -2457,11 +2572,12 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
               清除已保存密钥
             </Button>
           )}
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '180px minmax(0, 1fr)' }, gap: 1.5, alignItems: 'center' }}>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '260px minmax(0, 1fr)' }, gap: 1.5, alignItems: 'start' }}>
             <TextField
               size="small"
               type="number"
               label="单批最大影片数"
+              helperText="单次批量提交上限（1–50，默认 20），防止误全选耗光 API 额度；批量会自动跳过已查过无新增影片。"
               value={crawl4Ai.maxBatchSize}
               slotProps={{ htmlInput: { min: 1, max: 50 } }}
               onChange={event => {

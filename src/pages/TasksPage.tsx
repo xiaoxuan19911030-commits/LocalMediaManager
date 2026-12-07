@@ -86,7 +86,7 @@ const statusOptions = [
   { value: 'preview', label: '待确认预演' },
   { value: 'completed', label: '已完成' },
   { value: 'warning', label: '部分完成' },
-  { value: 'attention', label: '需要处理' },
+  { value: 'attention', label: '需要处理（失败/未命中）' },
   { value: 'failed', label: '已失败' },
   { value: 'cancelled', label: '已取消' },
 ] as const
@@ -243,7 +243,7 @@ export default function TasksPage() {
   const matchingCount = (states: string[]) => counts.filter(item => states.includes(item.status) && (!selectedTypes || selectedTypes.split(',').includes(item.type))).filter(item => matchesStatus({ status: item.status } as TaskItem, statusFilter)).reduce((sum, item) => sum + item.count, 0)
   const active = countStatus(activeStates)
   const completed = countStatus(['Completed'])
-  const warning = countStatus(['CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Blocked'])
+  const warning = countStatus(['CompletedWithErrors', 'CompletedWithWarnings'])
   const failed = countStatus(['Failed'])
   const activeCount = matchingCount(activeStates), terminalCount = countStatus(terminalStates)
   const pendingCount = countStatus(['Pending', 'Retrying', 'Paused', 'PreviewReady'])
@@ -430,6 +430,8 @@ export default function TasksPage() {
     <StatCard dense label="部分完成" value={warning} icon={<ErrorRoundedIcon/>} tone="warning.main"/>
     <StatCard dense label="失败" value={failed} icon={<ErrorRoundedIcon/>} tone="error.main"/>
   </Box>
+  const activeFilterCount = (statusFilter !== 'all' ? 1 : 0) + (typeFilter !== 'all' ? 1 : 0)
+  const resetFilters = () => { setPage(0); setStatusFilter('all'); setTypeFilter('all') }
   const filters = isMobile ? (
     <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr) auto', gap: 0.75, alignItems: 'center', width: '100%' }}>
       <TextField select size="small" label="状态" value={statusFilter} onChange={event => { setPage(0); setStatusFilter(event.target.value as StatusFilter) }} sx={{ minWidth: 0, '& .MuiInputBase-root': { height: 34 } }}>
@@ -448,6 +450,11 @@ export default function TasksPage() {
       >
         批量操作
       </Button>
+      {activeFilterCount > 0 && (
+        <Button size="small" variant="text" color="inherit" onClick={resetFilters} sx={{ gridColumn: '1 / -1', justifySelf: 'start', color: 'text.secondary', minHeight: 28, px: 0.5 }}>
+          清除筛选
+        </Button>
+      )}
       <Menu anchorEl={mobileBulkAnchor} open={Boolean(mobileBulkAnchor)} onClose={() => setMobileBulkAnchor(null)}>
         {queuedCount === 0 && pausedCount > 0 ? (
           <MenuItem disabled={busy !== undefined} onClick={() => { setMobileBulkAnchor(null); void resumeQueued() }}>
@@ -486,12 +493,17 @@ export default function TasksPage() {
     </Box>
   ) : (
     <Stack direction="row" spacing={1.25} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', width: '100%' }}>
-      <TextField select size="small" label="状态" value={statusFilter} onChange={event => { setPage(0); setStatusFilter(event.target.value as StatusFilter) }} sx={{ width: 180 }}>
+      <TextField select size="small" label="状态" value={statusFilter} onChange={event => { setPage(0); setStatusFilter(event.target.value as StatusFilter) }} sx={{ width: 220 }}>
         {statusOptions.map(option => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
       </TextField>
       <TextField select size="small" label="类型" value={typeFilter} onChange={event => { setPage(0); setTypeFilter(event.target.value) }} sx={{ width: 180 }}>
         {typeOptions.map(option => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
       </TextField>
+      {activeFilterCount > 0 && (
+        <Button size="small" variant="text" color="inherit" onClick={resetFilters} sx={{ minHeight: 40, whiteSpace: 'nowrap', color: 'text.secondary' }}>
+          清除筛选
+        </Button>
+      )}
       <Box sx={{ flex: 1, minWidth: 16 }}/>
       {queuedCount === 0 && pausedCount > 0 ? (
         <Button variant="outlined" color="primary" startIcon={<PlayArrowRoundedIcon/>} disabled={busy !== undefined} onClick={() => void resumeQueued()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>继续已暂停任务 ({pausedCount})</Button>
@@ -505,7 +517,7 @@ export default function TasksPage() {
     </Stack>
   )
 
-  return <WorkspacePage title="任务中心" description="统一查看扫描、同步、截图和文件操作等长任务。" stats={stats} filters={filters} activeFilterCount={(statusFilter !== 'all' ? 1 : 0) + (typeFilter !== 'all' ? 1 : 0)} onClearFilters={() => { setPage(0); setStatusFilter('all'); setTypeFilter('all') }} loading={!tasks && !error} error={error} primaryActions={[{ key: 'automation-schedules', label: '定时计划', icon: <ScheduleRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/settings?section=automation') }, refreshAction(() => void load(false))]}>
+  return <WorkspacePage title="任务中心" description="统一查看扫描、同步、截图和文件操作等长任务。" stats={stats} filters={filters} loading={!tasks && !error} error={error} primaryActions={[{ key: 'automation-schedules', label: '定时计划', icon: <ScheduleRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/settings?section=automation') }, refreshAction(() => void load(false))]}>
     {tasks && (visible.length === 0 ? <EmptyState title="暂无任务" description="当前筛选条件下没有任务。"/> : <Stack spacing={1}>{visible.map(task => <TaskCard key={task.id} task={task} busy={busy} onMutate={mutate} onCancel={() => setCancelTarget(task)} onDelete={() => setDeleteTarget(task)} onLogs={() => void openLogs(task)} onOpenMovie={(movieId) => navigate(`/movies/${movieId}`)}/>)}</Stack>)}
     {tasks && <Stack direction="row" spacing={2} sx={{ mt: 2, alignItems: 'center' }}><Button disabled={page === 0} onClick={() => { setPage(page - 1); scrollMainTo(0, 'smooth') }}>上一页</Button><Typography variant="body2">第 {page + 1} 页 · 共 {total} 项</Typography><Button disabled={(page + 1) * 50 >= total} onClick={() => { setPage(page + 1); scrollMainTo(0, 'smooth') }}>下一页</Button></Stack>}
     <Dialog open={Boolean(cancelTarget)} onClose={busy ? undefined : () => setCancelTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>清除执行中的任务</DialogTitle><DialogContent dividers><Alert severity="warning">将快速停止“{cancelTarget?.name}”。已经完成并提交的单项不会回滚，未处理项目将停止；历史记录会保留。</Alert></DialogContent><DialogActions><Button onClick={() => setCancelTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancel()} disabled={busy !== undefined}>清除任务</Button></DialogActions></Dialog>
@@ -642,7 +654,7 @@ function matchesStatus(task: TaskItem, filter: StatusFilter) {
   if (filter === 'active') return activeStates.includes(task.status)
   if (filter === 'preview') return task.status === 'PreviewReady'
   if (filter === 'completed') return task.status === 'Completed'
-  if (filter === 'warning') return ['CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Blocked'].includes(task.status)
+  if (filter === 'warning') return ['CompletedWithErrors', 'CompletedWithWarnings'].includes(task.status)
   if (filter === 'attention') return ['Failed', 'Blocked', 'NoResult'].includes(task.status)
   if (filter === 'failed') return task.status === 'Failed'
   return task.status === 'Cancelled'

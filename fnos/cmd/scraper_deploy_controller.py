@@ -12,6 +12,7 @@ import os
 import pathlib
 import pwd
 import re
+import secrets
 import socket
 import stat
 import subprocess
@@ -33,6 +34,7 @@ JAVINIZER_IMAGE = 'ghcr.io/javinizer/javinizer-go:latest'
 DEFAULT_AMANE_PORT = 18086
 DEFAULT_METATUBE_PORT = 8080
 DEFAULT_JAVINIZER_PORT = 8765
+DEFAULT_JAVINIZER_TRUSTED_CIDRS = '127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16'
 ALLOWED_ACTIONS = {'deploy', 'start', 'stop', 'restart', 'pull', 'remove', 'status'}
 REQUEST_ID_RE = re.compile(r'^[0-9A-Za-z_-]{1,64}$')
 PROXY_FORBIDDEN_CHARS_RE = re.compile(r'[\s"\'`$|&;<>\\\x00-\x1f\x7f]')
@@ -162,6 +164,7 @@ def render_scraper_compose(amane_port=DEFAULT_AMANE_PORT, meta_tube_port=DEFAULT
         '      JAVINIZER_DB: /javinizer/javinizer.db\n'
         '      JAVINIZER_LOG_DIR: /javinizer/logs\n'
         '      JAVINIZER_TEMP_DIR: /javinizer/temp\n'
+        f'      JAVINIZER_SETUP_TRUSTED_CIDRS: "{DEFAULT_JAVINIZER_TRUSTED_CIDRS}"\n'
         '      HTTP_PROXY: ${SCRAPER_PROXY:-}\n'
         '      HTTPS_PROXY: ${SCRAPER_PROXY:-}\n'
         '      ALL_PROXY: ${SCRAPER_PROXY:-}\n'
@@ -249,8 +252,32 @@ def _atomic_write(path, content, mode=0o644):
             pass
 
 
-def _sync_token_file(run_dir, token_path):
-    handoff_path = os.path.join(run_dir, 'scraper-amane-token')
+def read_compose_info(compose_path):
+    try:
+        text = pathlib.Path(compose_path).read_text(encoding='utf-8')
+    except (FileNotFoundError, OSError):
+        return set(), False
+    services = set()
+    in_services = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        if line == 'services:':
+            in_services = True
+            continue
+        if in_services:
+            if not line.startswith(' '):
+                in_services = False
+                continue
+            match = re.match(r'^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$', line)
+            if match:
+                services.add(match.group(1).lower())
+    return services, ('JAVINIZER_SETUP_TRUSTED_CIDRS' in text)
+
+
+def _sync_named_token_file(run_dir, handoff_name, token_path):
+    handoff_path = os.path.join(run_dir, handoff_name)
     try:
         raw = pathlib.Path(token_path).read_text(encoding='utf-8').strip()
     except (FileNotFoundError, OSError):
@@ -265,6 +292,10 @@ def _sync_token_file(run_dir, token_path):
     except OSError:
         pass
     return False
+
+
+def _sync_token_file(run_dir, token_path):
+    return _sync_named_token_file(run_dir, 'scraper-amane-token', token_path)
 
 
 def _usable_ipv4(candidate):
@@ -352,9 +383,11 @@ def format_docker_failure(prefix, result):
     cleaned = safe_text(raw)
     lower = cleaned.lower()
     if 'is already in use by container' in lower or 'conflict. the container name' in lower:
-        return f'{prefix}：宿主机已存在同名容器（lmm-amane 或 lmm-metatube），请先在飞牛 Docker 删除旧的手动同名容器后再试。'
+        return f'{prefix}：宿主机已存在同名容器（lmm-amane、lmm-metatube 或 lmm-javinizer），请先在飞牛 Docker 删除旧的手动同名容器后再试。'
     if 'address already in use' in lower or 'port is already allocated' in lower:
-        return f'{prefix}：目标端口已被其他容器或服务占用，请更换 Amane/MetaTube 端口后重试。'
+        return f'{prefix}：目标端口已被其他容器或服务占用，请更换 Amane、MetaTube 或 Javinizer 端口后重试。'
+    if 'no such image' in lower or 'manifest unknown' in lower or 'pull access denied' in lower or 'repository does not exist' in lower:
+        return f'{prefix}：缺少刮削服务 Docker 镜像（如 ghcr.io/javinizer/javinizer-go:latest），请点击「更新镜像」在线拉取，或在飞牛 Docker「本地镜像」导入后重试。'
     if 'timeout' in lower or 'i/o timeout' in lower or 'tls' in lower or 'connection refused' in lower:
         return f'{prefix}：连接 ghcr.io 拉取镜像超时，请检查 NAS 网络或在飞牛 Docker「本地镜像」导入刮削镜像后重试。'
     clipped = cleaned[:320]
@@ -378,6 +411,216 @@ def wait_http_ready(url, deadline):
             pass
         time.sleep(0.5)
     return False
+
+
+def inspect_image_exists(image_name):
+    try:
+        res = run_docker(['image', 'inspect', image_name], timeout=8)
+        return res.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _http_json_request(method, url, payload=None, headers=None, timeout=6.0):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    body = None if payload is None else json.dumps(payload).encode('utf-8')
+    req_headers = {'Accept': 'application/json'}
+    if body is not None:
+        req_headers['Content-Type'] = 'application/json'
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            raw = resp.read().decode('utf-8', errors='replace')
+            parsed = json.loads(raw) if raw.strip() else {}
+            return resp.status, resp.headers, parsed if isinstance(parsed, dict) else {}
+    except urllib.error.HTTPError as err:
+        raw = ''
+        try:
+            raw = err.read().decode('utf-8', errors='replace')
+        except Exception:
+            pass
+        try:
+            parsed = json.loads(raw) if raw.strip() else {}
+        except Exception:
+            parsed = {}
+        return err.code, err.headers, parsed if isinstance(parsed, dict) else {}
+
+
+def _extract_session_id(headers, body_dict):
+    sid = str(body_dict.get('session_id') or body_dict.get('sessionId') or '').strip()
+    if sid:
+        return sid
+    if headers is not None:
+        for cookie_hdr in headers.get_all('Set-Cookie') or []:
+            match = re.search(r'javinizer_session=([^;\s]+)', cookie_hdr)
+            if match:
+                return match.group(1).strip()
+    return ''
+
+
+def _verify_javinizer_token(jav_port, candidate):
+    tok = (candidate or '').strip()
+    if not tok or any(ch.isspace() for ch in tok):
+        return False
+    try:
+        status, _, _ = _http_json_request(
+            'GET',
+            f'http://127.0.0.1:{int(jav_port)}/api/v1/movies?limit=1',
+            headers={'Authorization': f'Bearer {tok}'},
+            timeout=5.0,
+        )
+        return 200 <= status < 300
+    except Exception:
+        return False
+
+
+def _create_token_via_session(jav_port, session_id):
+    if not session_id:
+        return ''
+    try:
+        status, _, data = _http_json_request(
+            'POST',
+            f'http://127.0.0.1:{int(jav_port)}/api/v1/tokens',
+            payload={'name': 'lmm-auto'},
+            headers={
+                'Origin': f'http://127.0.0.1:{int(jav_port)}',
+                'X-Session-ID': session_id,
+                'Cookie': f'javinizer_session={session_id}',
+            },
+            timeout=8.0,
+        )
+        if 200 <= status < 300:
+            tok = str(data.get('token') or '').strip()
+            if len(tok) >= 12 and not any(ch.isspace() for ch in tok):
+                return tok
+    except Exception:
+        pass
+    return ''
+
+
+def _create_token_via_cli(db_path):
+    args = ['exec']
+    try:
+        if db_path and os.path.exists(db_path):
+            st = os.stat(db_path)
+            args.extend(['-u', f'{st.st_uid}:{st.st_gid}'])
+    except OSError:
+        pass
+    args.extend([JAVINIZER_CONTAINER, 'javinizer', 'token', 'create', '--name', 'lmm-auto', '--json'])
+    try:
+        res = run_docker(args, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+    if res.returncode != 0:
+        return ''
+    raw = (res.stdout or '').strip()
+    if not raw:
+        return ''
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            tok = str(parsed.get('token') or '').strip()
+            if len(tok) >= 12 and not any(ch.isspace() for ch in tok):
+                return tok
+    except Exception:
+        pass
+    return ''
+
+
+def _read_saved_creds(creds_path):
+    try:
+        lines = pathlib.Path(creds_path).read_text(encoding='utf-8').splitlines()
+    except (FileNotFoundError, OSError):
+        return '', ''
+    username = ''
+    password = ''
+    for line in lines:
+        if line.startswith('username='):
+            username = line.split('=', 1)[1].strip()
+        elif line.startswith('password='):
+            password = line.split('=', 1)[1].strip()
+    return username, password
+
+
+def ensure_javinizer_auth_and_token(run_dir, stack_dir, jav_port):
+    jav_dir = os.path.join(stack_dir, 'javinizer-data')
+    token_path = os.path.join(jav_dir, 'lmm-api-token')
+    creds_path = os.path.join(jav_dir, 'lmm-admin-credentials.txt')
+    db_path = os.path.join(jav_dir, 'javinizer.db')
+    cred_json_path = os.path.join(jav_dir, 'auth.credentials.json')
+
+    existing_token_ok = _sync_named_token_file(run_dir, 'scraper-javinizer-token', token_path)
+    initialized = os.path.isfile(cred_json_path)
+
+    base = f'http://127.0.0.1:{int(jav_port)}'
+    session_id = ''
+    try:
+        status, _, auth_data = _http_json_request('GET', f'{base}/api/v1/auth/status', timeout=5.0)
+        if status == 200 and 'initialized' in auth_data:
+            initialized = bool(auth_data.get('initialized'))
+        elif status == 0 or status >= 500:
+            return initialized or existing_token_ok, existing_token_ok
+    except Exception:
+        return initialized or existing_token_ok, existing_token_ok
+
+    if not initialized:
+        password = f'Lmm9!{secrets.token_urlsafe(18)}'
+        try:
+            setup_status, setup_headers, setup_data = _http_json_request(
+                'POST',
+                f'{base}/api/v1/auth/setup',
+                payload={'username': 'admin', 'password': password},
+                headers={'Origin': base},
+                timeout=8.0,
+            )
+            if setup_status == 200:
+                _atomic_write(creds_path, f'username=admin\npassword={password}\n', mode=0o600)
+                initialized = True
+                session_id = _extract_session_id(setup_headers, setup_data)
+            elif setup_status == 409:
+                initialized = True
+        except Exception:
+            pass
+
+    if not initialized:
+        return False, existing_token_ok
+
+    if existing_token_ok:
+        try:
+            saved_tok = pathlib.Path(token_path).read_text(encoding='utf-8').strip()
+            if _verify_javinizer_token(jav_port, saved_tok):
+                return True, True
+        except (FileNotFoundError, OSError):
+            pass
+
+    if not session_id and os.path.isfile(creds_path):
+        username, password = _read_saved_creds(creds_path)
+        if username and password:
+            try:
+                login_status, login_headers, login_data = _http_json_request(
+                    'POST',
+                    f'{base}/api/v1/auth/login',
+                    payload={'username': username, 'password': password},
+                    headers={'Origin': base},
+                    timeout=8.0,
+                )
+                if login_status == 200:
+                    session_id = _extract_session_id(login_headers, login_data)
+            except Exception:
+                pass
+
+    created_tok = _create_token_via_session(jav_port, session_id)
+    if not created_tok:
+        created_tok = _create_token_via_cli(db_path)
+
+    if created_tok:
+        _atomic_write(token_path, created_tok + '\n', mode=0o600)
+        _sync_named_token_file(run_dir, 'scraper-javinizer-token', token_path)
+        return True, True
+
+    return True, _sync_named_token_file(run_dir, 'scraper-javinizer-token', token_path)
 
 
 def inspect_container(name):
@@ -418,18 +661,71 @@ def inspect_state(pkgvar, state='idle', stage='idle', message='', error='', acti
     amane_exists, amane_running, amane_status = inspect_container(AMANE_CONTAINER) if docker_available else (False, False, '未知')
     meta_exists, meta_running, meta_status = inspect_container(METATUBE_CONTAINER) if docker_available else (False, False, '未知')
     jav_exists, jav_running, jav_status = inspect_container(JAVINIZER_CONTAINER) if docker_available else (False, False, '未知')
+    amane_img_exists = inspect_image_exists(AMANE_IMAGE) if docker_available else False
+    meta_img_exists = inspect_image_exists(METATUBE_IMAGE) if docker_available else False
+    jav_img_exists = inspect_image_exists(JAVINIZER_IMAGE) if docker_available else False
+    compose_exists = os.path.isfile(compose_path)
+    compose_services, has_trusted_cidrs = read_compose_info(compose_path) if compose_exists else (set(), False)
     amane_port, meta_port, jav_port = read_ports_from_compose(compose_path)
     token_ready = _sync_token_file(run_dir, token_path)
+    jav_token_path = os.path.join(stack_dir, 'javinizer-data', 'lmm-api-token')
+    jav_cred_path = os.path.join(stack_dir, 'javinizer-data', 'auth.credentials.json')
+    jav_token_ready = _sync_named_token_file(run_dir, 'scraper-javinizer-token', jav_token_path)
+    jav_initialized = os.path.isfile(jav_cred_path) or jav_token_ready
     lan_ip = detect_host_lan_ip()
+
+    missing_images = []
+    if docker_available:
+        if not amane_img_exists:
+            missing_images.append('Amane')
+        if not meta_img_exists:
+            missing_images.append('MetaTube')
+        if not jav_img_exists:
+            missing_images.append('Javinizer')
+
+    missing_services = []
+    if compose_exists:
+        if 'amane' not in compose_services:
+            missing_services.append('Amane')
+        if 'metatube' not in compose_services:
+            missing_services.append('MetaTube')
+        if 'javinizer' not in compose_services:
+            missing_services.append('Javinizer')
+    compose_outdated = compose_exists and (bool(missing_services) or not has_trusted_cidrs)
+
+    missing_containers = []
+    if docker_available:
+        if not amane_exists:
+            missing_containers.append('Amane')
+        if not meta_exists:
+            missing_containers.append('MetaTube')
+        if not jav_exists:
+            missing_containers.append('Javinizer')
 
     if not message:
         if not docker_available:
             message = '无法访问 NAS Docker 引擎，请确认飞牛 Docker 服务正在运行。'
         elif amane_running and meta_running and jav_running:
-            message = 'Amane、MetaTube 与 Javinizer 容器均在运行中。' if token_ready else '容器已运行，等待 Amane 生成 Token。'
+            if token_ready and jav_token_ready:
+                message = 'Amane、MetaTube 与 Javinizer 容器均在运行中，Token 已就绪。'
+            elif not token_ready and not jav_token_ready:
+                message = '容器已运行，等待 Amane 与 Javinizer 初始化 Token。'
+            elif not token_ready:
+                message = '容器已运行，等待 Amane 生成 Token。'
+            else:
+                message = '容器已运行，Javinizer 尚未自动生成 API Token，可点击「补齐并重新部署」自动配置。'
+        elif compose_exists and (missing_images or missing_services or missing_containers):
+            gaps = []
+            if missing_images:
+                gaps.append(f'缺少镜像：{"、".join(missing_images)}')
+            if missing_services:
+                gaps.append(f'旧配置缺少服务：{"、".join(missing_services)}')
+            elif missing_containers:
+                gaps.append(f'未创建容器：{"、".join(missing_containers)}')
+            message = f'检测到{"；".join(gaps)}，请点击「补齐并重新部署」或「更新镜像」。'
         elif amane_running or meta_running or jav_running:
             message = '部分 NAS 同步服务容器正在运行。'
-        elif os.path.isfile(compose_path):
+        elif compose_exists:
             message = '已生成独立同步项目 lmm-scraper，可点击一键启动或重新部署。'
         else:
             message = '可直接点击「一键部署并接入 NAS 同步服务」自动安装 Amane、MetaTube 与 Javinizer-Go。'
@@ -438,7 +734,7 @@ def inspect_state(pkgvar, state='idle', stage='idle', message='', error='', acti
         'supported': True,
         'projectName': SCRAPER_PROJECT,
         'stackDir': stack_dir,
-        'composeExists': os.path.isfile(compose_path),
+        'composeExists': compose_exists,
         'dockerAvailable': docker_available,
         'dockerVersion': docker_version,
         'state': state,
@@ -459,6 +755,14 @@ def inspect_state(pkgvar, state='idle', stage='idle', message='', error='', acti
         'javinizerExists': jav_exists,
         'javinizerRunning': jav_running,
         'javinizerStatus': jav_status,
+        'amaneImageExists': amane_img_exists,
+        'metaTubeImageExists': meta_img_exists,
+        'javinizerImageExists': jav_img_exists,
+        'composeOutdated': compose_outdated,
+        'missingImages': missing_images,
+        'missingServices': missing_services,
+        'javinizerInitialized': jav_initialized,
+        'javinizerTokenReady': jav_token_ready,
         'configuredProxy': read_configured_proxy(env_path),
         'message': message,
         'error': safe_text(error),
@@ -592,13 +896,20 @@ def process_request(pkgvar):
             meta_ready = wait_http_ready(f'http://127.0.0.1:{req["metaTubePort"]}/', min(time.monotonic() + 8.0, ready_deadline))
             jav_ready = wait_http_ready(f'http://127.0.0.1:{req["javinizerPort"]}/health', min(time.monotonic() + 8.0, ready_deadline))
 
+            jav_token_ok = False
+            if jav_ready or inspect_container(JAVINIZER_CONTAINER)[1]:
+                report_progress('initializing-javinizer', '正在自动初始化 Javinizer 并生成 API Token…')
+                _, jav_token_ok = ensure_javinizer_auth_and_token(run_dir, stack_dir, req['javinizerPort'])
+
             token_ok = _sync_token_file(run_dir, token_path)
             done_msg = (
-                '已在 NAS 独立部署并启动 Amane、MetaTube 与 Javinizer，接口均已就绪，将自动回填保存。'
-                if token_ok and amane_ready and meta_ready and jav_ready
-                else '容器已启动并读取到 Token，服务仍在最后预热（若首次测通失败，稍候几秒再试即可）。'
-                if token_ok
-                else '容器已启动，Amane 正在初始化 Token，请数秒后点击「刷新状态」。'
+                '已在 NAS 独立部署并启动 Amane、MetaTube 与 Javinizer，Token 与接口均已就绪，将自动回填保存。'
+                if token_ok and jav_token_ok and amane_ready and meta_ready and jav_ready
+                else '容器已启动并读取到 Amane/Javinizer 令牌，服务仍在最后预热（若首次测通失败，稍候几秒再试即可）。'
+                if token_ok and jav_token_ok
+                else '容器已启动（Amane 或 Javinizer Token 仍在初始化中，可数秒后点「刷新状态」或「同步地址与 Token」）。'
+                if (token_ok or jav_token_ok)
+                else '容器已启动，正在初始化 API Token，请数秒后点击「刷新状态」。'
             )
             final_st = inspect_state(
                 pkgvar,
@@ -615,15 +926,25 @@ def process_request(pkgvar):
             raise ScraperError('尚未部署独立同步项目 lmm-scraper，请先点击「一键部署并接入 NAS 同步服务」。')
 
         if action == 'start':
+            services_present, has_cidrs = read_compose_info(compose_path)
+            ap, mp, jp = read_ports_from_compose(compose_path)
+            if not {'amane', 'metatube', 'javinizer'}.issubset(services_present) or not has_cidrs:
+                report_progress('writing-config', '检测到旧版同步配置，正在补齐 Javinizer 服务配置…')
+                os.makedirs(os.path.join(stack_dir, 'amane-data'), mode=0o755, exist_ok=True)
+                os.makedirs(os.path.join(stack_dir, 'metatube-data'), mode=0o755, exist_ok=True)
+                os.makedirs(os.path.join(stack_dir, 'javinizer-data'), mode=0o755, exist_ok=True)
+                _atomic_write(compose_path, render_scraper_compose(ap, mp, jp), mode=0o644)
             report_progress('starting-containers', '正在启动 NAS 同步容器…')
-            res = run_docker([*compose_args, 'up', '-d'], cwd=stack_dir, timeout=180)
+            res = run_docker([*compose_args, 'up', '-d'], cwd=stack_dir, timeout=600)
             if res.returncode != 0:
                 raise ScraperError(format_docker_failure('启动同步容器失败', res))
-            ready_deadline = time.monotonic() + 15.0
-            ap, mp, jp = read_ports_from_compose(compose_path)
+            ready_deadline = time.monotonic() + 20.0
             wait_http_ready(f'http://127.0.0.1:{ap}/api/health', ready_deadline)
             wait_http_ready(f'http://127.0.0.1:{mp}/', min(time.monotonic() + 5.0, ready_deadline))
-            wait_http_ready(f'http://127.0.0.1:{jp}/health', min(time.monotonic() + 5.0, ready_deadline))
+            jav_started_ready = wait_http_ready(f'http://127.0.0.1:{jp}/health', min(time.monotonic() + 8.0, ready_deadline))
+            if jav_started_ready or inspect_container(JAVINIZER_CONTAINER)[1]:
+                report_progress('initializing-javinizer', '正在自动检查并生成 Javinizer API Token…')
+                ensure_javinizer_auth_and_token(run_dir, stack_dir, jp)
             msg = '已启动 Amane、MetaTube 与 Javinizer 容器。'
         elif action == 'stop':
             report_progress('stopping-containers', '正在停止 NAS 同步容器…')

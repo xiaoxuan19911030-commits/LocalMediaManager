@@ -18,6 +18,7 @@ test('buildScraperComposeYaml generates valid compose template with optional pro
   assert.match(plain, /image:\s+ghcr\.io\/metatube-community\/metatube-server:latest/)
   assert.match(plain, /image:\s+ghcr\.io\/javinizer\/javinizer-go:latest/)
   assert.match(plain, /container_name:\s+lmm-javinizer/)
+  assert.match(plain, /JAVINIZER_SETUP_TRUSTED_CIDRS:\s+"127\.0\.0\.0\/8,10\.0\.0\.0\/8,172\.16\.0\.0\/12,192\.168\.0\.0\/16"/)
   assert.match(plain, /"18086:8000"/)
   assert.match(plain, /"8080:8080"/)
   assert.match(plain, /"8765:8765"/)

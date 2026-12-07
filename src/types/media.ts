@@ -643,7 +643,7 @@ export interface MaintenanceReport {
 }
 export type SmartOrganizationCategoryKey = 'duplicates' | 'missing-media' | 'metadata' | 'images' | 'tasks'
 export interface SmartOrganizationCategory { key: SmartOrganizationCategoryKey; label: string; count: number }
-export interface SmartOrganizationIssue { category: SmartOrganizationCategoryKey; severity: 'error' | 'warning'; title: string; detail: string; movieId?: number; taskId?: number; movieCode?: string | null; movieTitle?: string | null; missingFields?: string[] | null; hasSource?: boolean | null }
+export interface SmartOrganizationIssue { category: SmartOrganizationCategoryKey; severity: 'error' | 'warning'; title: string; detail: string; movieId?: number; taskId?: number; movieCode?: string | null; movieTitle?: string | null; missingFields?: string[] | null; hasSource?: boolean | null; webEnrichStatus?: string | null; webEnrichAttemptedAt?: string | null }
 export interface SmartImageRepairBreakdown { missingPoster: number; missingFanart: number; noNumber: number; withNumber: number; missingLocalCover?: number }
 export interface SmartDuplicateBreakdown { ruleGroups: number; multiFileGroups: number; visualGroups: number }
 export interface SmartOrganizationReport {

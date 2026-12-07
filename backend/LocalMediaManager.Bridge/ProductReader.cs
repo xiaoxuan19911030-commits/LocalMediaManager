@@ -1335,7 +1335,7 @@ public static class ProductReader
     private static bool MatchesTaskStatus(string value, string? filter) => filter switch {
         "active" => value is "Pending" or "Preparing" or "FetchingMetadata" or "DownloadingImages" or "WritingMetadata" or "WritingNfo" or "Retrying" or "Running" or "Paused",
         "preview" => value == "PreviewReady",
-        "completed" => value == "Completed", "warning" => value is "CompletedWithErrors" or "CompletedWithWarnings" or "NoResult" or "Blocked",
+        "completed" => value == "Completed", "warning" => value is "CompletedWithErrors" or "CompletedWithWarnings",
         "attention" => value is "Failed" or "Blocked" or "NoResult", "failed" => value == "Failed", "cancelled" => value == "Cancelled", _ => true,
     };
     private const string VisibleTaskHistory = "NOT EXISTS (SELECT 1 FROM TaskHistoryDismissals h WHERE h.TaskId=Tasks.Id)";
@@ -1353,7 +1353,7 @@ public static class ProductReader
         string filter = $"""
             (CASE $status WHEN 'active' THEN {normalized} IN ('Pending','Preparing','FetchingMetadata','DownloadingImages','WritingMetadata','WritingNfo','Retrying','Running','Paused')
             WHEN 'preview' THEN {normalized}='PreviewReady'
-            WHEN 'completed' THEN {normalized}='Completed' WHEN 'warning' THEN {normalized} IN ('CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked')
+            WHEN 'completed' THEN {normalized}='Completed' WHEN 'warning' THEN {normalized} IN ('CompletedWithErrors','CompletedWithWarnings')
             WHEN 'attention' THEN {normalized} IN ('Failed','Blocked','NoResult') WHEN 'failed' THEN {normalized}='Failed' WHEN 'cancelled' THEN {normalized}='Cancelled' ELSE 1 END)
             AND (json_array_length($types)=0 OR TaskType IN (SELECT value FROM json_each($types)))
             """;

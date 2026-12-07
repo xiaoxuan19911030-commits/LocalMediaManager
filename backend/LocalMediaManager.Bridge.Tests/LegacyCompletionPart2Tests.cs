@@ -88,12 +88,14 @@ public sealed class LegacyCompletionPart2Tests : IAsyncLifetime
         var service = new TaskCommandService(Database, null!, null!, null!, null!, null!, null!, CreateActorProfileCompleteTaskService());
 
         Assert.Equal(4, (await ProductReader.ReadTasksPageAsync(Database, 50, 0, "preview")).Total);
-        Assert.Equal(1, (await ProductReader.ReadTasksPageAsync(Database, 50, 0, "warning")).Total);
+        Assert.Equal(0, (await ProductReader.ReadTasksPageAsync(Database, 50, 0, "warning")).Total);
+        Assert.Equal(1, (await ProductReader.ReadTasksPageAsync(Database, 50, 0, "attention")).Total);
         TaskCleanupResult result = await service.CleanupAsync("preview");
 
         Assert.Equal(2, result.Count);
         Assert.Equal(2, (await ProductReader.ReadTasksPageAsync(Database, 50, 0, "preview")).Total);
-        Assert.Equal(1, (await ProductReader.ReadTasksPageAsync(Database, 50, 0, "warning")).Total);
+        Assert.Equal(0, (await ProductReader.ReadTasksPageAsync(Database, 50, 0, "warning")).Total);
+        Assert.Equal(1, (await ProductReader.ReadTasksPageAsync(Database, 50, 0, "attention")).Total);
         Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id IN (30,31)"));
         Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM TaskLogs WHERE TaskId IN (30,31)"));
         Assert.Equal(4, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id IN (32,33,34,35)"));

@@ -534,7 +534,7 @@ export const bridge = {
   executeSidecarImport: (confirmationToken: string) => request<import('@/types/media').SidecarImportLaunchResult>('/api/metadata/sidecar-import/execute', { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
   sidecarImportStatus: (taskId: number, signal?: AbortSignal) => request<import('@/types/media').SidecarImportTaskStatus>(`/api/metadata/sidecar-import/${taskId}`, undefined, true, bridgeRequestTimeoutMs, signal),
   cancelSidecarImport: (taskId: number) => request<TaskMutationResult>(`/api/metadata/sidecar-import/${taskId}/cancel`, { method: 'POST' }),
-  enqueueWebEnrich: (movieIds: number[]) => request<{ count: number; taskIds: number[]; message: string }>('/api/metadata/web-enrich', { method: 'POST', body: JSON.stringify({ movieIds }) }),
+  enqueueWebEnrich: (movieIds: number[], skipAttempted = false) => request<{ count: number; taskIds: number[]; message: string; skippedAttempted?: number }>('/api/metadata/web-enrich', { method: 'POST', body: JSON.stringify({ movieIds, skipAttempted }) }),
   syncMovie: (id: number, source?: 'Amane' | 'MetaTube' | 'Javinizer' | 'JavBus', deepRetry = false) => {
     const query = new URLSearchParams()
     if (source) query.set('source', source)

@@ -115,9 +115,20 @@ public sealed class JavinizerProvider : IMetadataProvider
             sw.Stop();
             if (apiResponse.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             {
-                return new(false, "Javinizer",
-                    $"Javinizer 接口认证失败（HTTP {(int)apiResponse.StatusCode}），请核对 API Token。",
-                    sw.ElapsedMilliseconds);
+                string authHint = string.IsNullOrWhiteSpace(config.ApiToken)
+                    ? $"Javinizer 需要 API Token 认证（HTTP {(int)apiResponse.StatusCode}），请在上方点击「补齐并重新部署」或「同步地址与 Token」自动填入，或手动填写。"
+                    : $"Javinizer 接口认证失败（HTTP {(int)apiResponse.StatusCode}），请核对 API Token。";
+                return new(false, "Javinizer", authHint, sw.ElapsedMilliseconds);
+            }
+            if (apiResponse.StatusCode == HttpStatusCode.ServiceUnavailable)
+            {
+                string errBody = await apiResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                if (errBody.Contains("not initialized", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new(false, "Javinizer",
+                        "Javinizer 尚未完成首次初始化（HTTP 503），请在上方点击「补齐并重新部署」自动完成初始化与 Token 配置。",
+                        sw.ElapsedMilliseconds);
+                }
             }
             if (!apiResponse.IsSuccessStatusCode)
             {

@@ -43,7 +43,16 @@ public sealed record FnosScraperDeployStatusDto(
     string JavinizerUrl = "",
     bool JavinizerExists = false,
     bool JavinizerRunning = false,
-    string JavinizerStatus = "");
+    string JavinizerStatus = "",
+    bool AmaneImageExists = false,
+    bool MetaTubeImageExists = false,
+    bool JavinizerImageExists = false,
+    bool ComposeOutdated = false,
+    IReadOnlyList<string>? MissingImages = null,
+    IReadOnlyList<string>? MissingServices = null,
+    bool JavinizerInitialized = false,
+    bool JavinizerTokenReady = false,
+    string JavinizerToken = "");
 
 /// <summary>
 /// Mediates optional, user-initiated deployment of the standalone `lmm-scraper`
@@ -82,6 +91,7 @@ public sealed partial class FnosScraperDeployService
     private string StatusFilePath => Path.Combine(runDirectory, "scraper-deploy-status.json");
     private string RequestFilePath => Path.Combine(runDirectory, "scraper-deploy-request.json");
     private string TokenFilePath => Path.Combine(runDirectory, "scraper-amane-token");
+    private string JavinizerTokenFilePath => Path.Combine(runDirectory, "scraper-javinizer-token");
 
     public async Task<FnosScraperDeployStatusDto> GetStatusAsync(bool requestRefresh, CancellationToken token)
     {
@@ -107,6 +117,7 @@ public sealed partial class FnosScraperDeployService
         PersistedStatus? current = await ReadPersistedStatusAsync(token);
         ScraperRequestPayload? pending = await ReadPendingRequestAsync(token);
         string amaneToken = await ReadAmaneTokenAsync(token);
+        string javinizerToken = await ReadTokenFileAsync(JavinizerTokenFilePath, token);
         if (pending is not null
             && !string.Equals(current?.RequestId, pending.RequestId, StringComparison.Ordinal))
         {
@@ -146,7 +157,16 @@ public sealed partial class FnosScraperDeployService
                 JavinizerUrl: BuildServiceUrl(hostIp, javinizerPort),
                 JavinizerExists: current?.JavinizerExists ?? false,
                 JavinizerRunning: current?.JavinizerRunning ?? false,
-                JavinizerStatus: current?.JavinizerStatus ?? "排队中");
+                JavinizerStatus: current?.JavinizerStatus ?? "排队中",
+                AmaneImageExists: current?.AmaneImageExists ?? false,
+                MetaTubeImageExists: current?.MetaTubeImageExists ?? false,
+                JavinizerImageExists: current?.JavinizerImageExists ?? false,
+                ComposeOutdated: current?.ComposeOutdated ?? false,
+                MissingImages: current?.MissingImages,
+                MissingServices: current?.MissingServices,
+                JavinizerInitialized: current?.JavinizerInitialized ?? false,
+                JavinizerTokenReady: !string.IsNullOrWhiteSpace(javinizerToken),
+                JavinizerToken: javinizerToken);
         }
 
         if (current is null)
@@ -178,10 +198,12 @@ public sealed partial class FnosScraperDeployService
                 ConfiguredProxy: "",
                 Message: "正在同步 NAS Docker 与同步服务状态，请稍候数秒…",
                 Error: "",
-                UpdatedAt: 0);
+                UpdatedAt: 0,
+                JavinizerTokenReady: !string.IsNullOrWhiteSpace(javinizerToken),
+                JavinizerToken: javinizerToken);
         }
 
-        return ToDto(current, amaneToken);
+        return ToDto(current, amaneToken, javinizerToken);
     }
 
     private static string DescribeQueuedAction(string action) => action switch
@@ -242,6 +264,7 @@ public sealed partial class FnosScraperDeployService
             javinizerPort), token);
 
         string amaneToken = await ReadAmaneTokenAsync(token);
+        string javinizerToken = await ReadTokenFileAsync(JavinizerTokenFilePath, token);
         string hostIp = previous?.HostLanIp ?? "";
         string queuedMsg = action switch
         {
@@ -286,7 +309,16 @@ public sealed partial class FnosScraperDeployService
             JavinizerUrl: BuildServiceUrl(hostIp, javinizerPort),
             JavinizerExists: previous?.JavinizerExists ?? false,
             JavinizerRunning: previous?.JavinizerRunning ?? false,
-            JavinizerStatus: previous?.JavinizerStatus ?? "排队中");
+            JavinizerStatus: previous?.JavinizerStatus ?? "排队中",
+            AmaneImageExists: previous?.AmaneImageExists ?? false,
+            MetaTubeImageExists: previous?.MetaTubeImageExists ?? false,
+            JavinizerImageExists: previous?.JavinizerImageExists ?? false,
+            ComposeOutdated: previous?.ComposeOutdated ?? false,
+            MissingImages: previous?.MissingImages,
+            MissingServices: previous?.MissingServices,
+            JavinizerInitialized: previous?.JavinizerInitialized ?? false,
+            JavinizerTokenReady: !string.IsNullOrWhiteSpace(javinizerToken),
+            JavinizerToken: javinizerToken);
     }
 
     internal static int ValidatePort(int? value, int fallback, string label)
@@ -313,13 +345,14 @@ public sealed partial class FnosScraperDeployService
     private static string BuildServiceUrl(string? hostIp, int port) =>
         string.IsNullOrWhiteSpace(hostIp) ? "" : $"http://{hostIp.Trim()}:{port}/";
 
-    private FnosScraperDeployStatusDto ToDto(PersistedStatus persisted, string amaneToken)
+    private FnosScraperDeployStatusDto ToDto(PersistedStatus persisted, string amaneToken, string javinizerToken)
     {
         int amanePort = persisted.AmanePort is >= 1024 and <= 65535 ? persisted.AmanePort : DefaultAmanePort;
         int metaTubePort = persisted.MetaTubePort is >= 1024 and <= 65535 ? persisted.MetaTubePort : DefaultMetaTubePort;
         int javinizerPort = persisted.JavinizerPort is >= 1024 and <= 65535 ? persisted.JavinizerPort : DefaultJavinizerPort;
         string hostIp = persisted.HostLanIp ?? "";
         bool hasToken = !string.IsNullOrWhiteSpace(amaneToken);
+        bool hasJavinizerToken = !string.IsNullOrWhiteSpace(javinizerToken);
         return new FnosScraperDeployStatusDto(
             Supported: true,
             ProjectName: string.IsNullOrWhiteSpace(persisted.ProjectName) ? DefaultProjectName : persisted.ProjectName,
@@ -352,7 +385,16 @@ public sealed partial class FnosScraperDeployService
             JavinizerUrl: BuildServiceUrl(hostIp, javinizerPort),
             JavinizerExists: persisted.JavinizerExists,
             JavinizerRunning: persisted.JavinizerRunning,
-            JavinizerStatus: persisted.JavinizerStatus ?? "未创建");
+            JavinizerStatus: persisted.JavinizerStatus ?? "未创建",
+            AmaneImageExists: persisted.AmaneImageExists,
+            MetaTubeImageExists: persisted.MetaTubeImageExists,
+            JavinizerImageExists: persisted.JavinizerImageExists,
+            ComposeOutdated: persisted.ComposeOutdated,
+            MissingImages: persisted.MissingImages,
+            MissingServices: persisted.MissingServices,
+            JavinizerInitialized: persisted.JavinizerInitialized,
+            JavinizerTokenReady: (persisted.JavinizerTokenReady && hasJavinizerToken) || hasJavinizerToken,
+            JavinizerToken: javinizerToken);
     }
 
     private static FnosScraperDeployStatusDto UnsupportedStatus() =>
@@ -399,13 +441,16 @@ public sealed partial class FnosScraperDeployService
         catch (JsonException) { return null; }
     }
 
-    private async Task<string> ReadAmaneTokenAsync(CancellationToken token)
+    private Task<string> ReadAmaneTokenAsync(CancellationToken token) =>
+        ReadTokenFileAsync(TokenFilePath, token);
+
+    private static async Task<string> ReadTokenFileAsync(string path, CancellationToken token)
     {
-        if (!File.Exists(TokenFilePath))
+        if (!File.Exists(path))
             return "";
         try
         {
-            return (await File.ReadAllTextAsync(TokenFilePath, token)).Trim();
+            return (await File.ReadAllTextAsync(path, token)).Trim();
         }
         catch (IOException) { return ""; }
         catch (UnauthorizedAccessException) { return ""; }
@@ -456,7 +501,15 @@ public sealed partial class FnosScraperDeployService
         [property: JsonPropertyName("javinizerPort")] int JavinizerPort = DefaultJavinizerPort,
         [property: JsonPropertyName("javinizerExists")] bool JavinizerExists = false,
         [property: JsonPropertyName("javinizerRunning")] bool JavinizerRunning = false,
-        [property: JsonPropertyName("javinizerStatus")] string? JavinizerStatus = null);
+        [property: JsonPropertyName("javinizerStatus")] string? JavinizerStatus = null,
+        [property: JsonPropertyName("amaneImageExists")] bool AmaneImageExists = false,
+        [property: JsonPropertyName("metaTubeImageExists")] bool MetaTubeImageExists = false,
+        [property: JsonPropertyName("javinizerImageExists")] bool JavinizerImageExists = false,
+        [property: JsonPropertyName("composeOutdated")] bool ComposeOutdated = false,
+        [property: JsonPropertyName("missingImages")] IReadOnlyList<string>? MissingImages = null,
+        [property: JsonPropertyName("missingServices")] IReadOnlyList<string>? MissingServices = null,
+        [property: JsonPropertyName("javinizerInitialized")] bool JavinizerInitialized = false,
+        [property: JsonPropertyName("javinizerTokenReady")] bool JavinizerTokenReady = false);
 
     [GeneratedRegex("[\\s\"'`$|&;<>\\\\\\x00-\\x1f\\x7f]")]
     private static partial Regex ForbiddenProxyCharPattern();

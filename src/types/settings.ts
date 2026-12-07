@@ -413,6 +413,15 @@ export interface FnosScraperDeployStatus {
   javinizerExists?: boolean
   javinizerRunning?: boolean
   javinizerStatus?: string
+  amaneImageExists?: boolean
+  metaTubeImageExists?: boolean
+  javinizerImageExists?: boolean
+  composeOutdated?: boolean
+  missingImages?: string[]
+  missingServices?: string[]
+  javinizerInitialized?: boolean
+  javinizerTokenReady?: boolean
+  javinizerToken?: string
 }
 
 export interface AmaneWebSessionResult {

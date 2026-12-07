@@ -5,7 +5,8 @@ namespace LocalMediaManager.Bridge;
 
 public sealed record SmartOrganizationCategoryDto(string Key, string Label, long Count);
 public sealed record SmartOrganizationIssueDto(string Category, string Severity, string Title, string Detail, long? MovieId, long? TaskId,
-    string? MovieCode = null, string? MovieTitle = null, IReadOnlyList<string>? MissingFields = null, bool? HasSource = null);
+    string? MovieCode = null, string? MovieTitle = null, IReadOnlyList<string>? MissingFields = null, bool? HasSource = null,
+    string? WebEnrichStatus = null, string? WebEnrichAttemptedAt = null);
 public sealed record SmartImageRepairBreakdownDto(long MissingPoster, long MissingFanart, long NoNumber, long WithNumber, long MissingLocalCover = 0);
 public sealed record SmartDuplicateBreakdownDto(long RuleGroups, long MultiFileGroups, long VisualGroups = 0);
 public sealed record SmartOrganizationReportDto(IReadOnlyList<SmartOrganizationCategoryDto> Categories, IReadOnlyList<SmartOrganizationIssueDto> Issues,
@@ -107,6 +108,7 @@ public static class SmartOrganizationReader
         List<(long MovieId, string NfoPath)> nfoRows;
         IReadOnlyList<string> enabledFields;
         HashSet<long> ignoredMovieIds;
+        Dictionary<long, (string Status, string? AttemptedAt)> webEnrichAttempts;
         bool hasNfo;
         bool hasDirectors;
         bool hasFolderColumn;
@@ -118,6 +120,7 @@ public static class SmartOrganizationReader
             hasFolderColumn = await ColumnExistsAsync(connection, "Libraries", "IsFolder");
             enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(connection);
             ignoredMovieIds = await MetadataHealthRules.ReadIgnoredMovieIdsAsync(connection);
+            webEnrichAttempts = await ReadLatestWebEnrichAttemptsAsync(connection);
             movieRows = await ReadMoviesForAnalysisAsync(connection, hasNfo, hasDirectors, hasFolderColumn);
             imageRows = await ReadActiveMovieImagesAsync(connection);
             nfoRows = await ReadStandardMovieNfosAsync(connection, hasNfo, hasFolderColumn);
@@ -196,16 +199,19 @@ public static class SmartOrganizationReader
                     };
                     if (!ok) missing.Add(MetadataHealthRules.LabelFor(key));
                 }
+                webEnrichAttempts.TryGetValue(id, out var webEnrichAttempt);
                 if (ignoredMovieIds.Contains(id)) {
                     string missingDesc = missing.Count > 0 ? $"当前缺项：{string.Join("、", missing)}。" : "当前启用规则已完整。";
                     ignoredMetadataIssues.Add(new("metadata", "warning", "已忽略",
                         $"番号：{displayCode}；{missingDesc}已手动忽略，不计入首页缺少信息。", id, null,
-                        movieCodeValue, movieTitleValue, missing.ToArray(), hasSource));
+                        movieCodeValue, movieTitleValue, missing.ToArray(), hasSource,
+                        webEnrichAttempt.Status, webEnrichAttempt.AttemptedAt));
                 } else if (missing.Count > 0) {
                     string detail = $"番号：{displayCode}；缺少：{string.Join("、", missing)}。"
                         + (hasSource ? "已有同步或 NFO 记录。" : "尚无成功的同步或 NFO 导入记录。");
                     Add(groups, movieIndex, new("metadata", "warning", hasSource ? "缺少核心资料" : "未同步", detail, id, null,
-                        movieCodeValue, movieTitleValue, missing.ToArray(), hasSource));
+                        movieCodeValue, movieTitleValue, missing.ToArray(), hasSource,
+                        webEnrichAttempt.Status, webEnrichAttempt.AttemptedAt));
                 }
             }
             if (isLocalOrFolder) {
@@ -455,6 +461,35 @@ public static class SmartOrganizationReader
                 || imageType.Equals("Thumbnail", StringComparison.OrdinalIgnoreCase)) hasFanart.Add(movieId);
         }
         return activeIds.Where(id => !hasPoster.Contains(id) || !hasFanart.Contains(id)).ToArray();
+    }
+
+    private static async Task<Dictionary<long, (string Status, string? AttemptedAt)>> ReadLatestWebEnrichAttemptsAsync(SqliteConnection connection)
+    {
+        var result = new Dictionary<long, (string Status, string? AttemptedAt)>();
+        if (!await TableExistsAsync(connection, "Tasks"))
+            return result;
+
+        var seenLatest = new HashSet<long>();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT CurrentMovieId, Status, COALESCE(CompletedAt, UpdatedAt)
+            FROM Tasks
+            WHERE TaskType='WebEnrich' AND CurrentMovieId IS NOT NULL
+              AND Status IN ('NoResult','Completed','Failed')
+            ORDER BY Id DESC
+            """;
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync()) {
+            long movieId = reader.GetInt64(0);
+            if (!seenLatest.Add(movieId))
+                continue;
+            string status = reader.IsDBNull(1) ? "" : reader.GetString(1);
+            if (status is not ("NoResult" or "Completed"))
+                continue;
+            string? attemptedAt = reader.IsDBNull(2) ? null : reader.GetString(2);
+            result[movieId] = (status, string.IsNullOrWhiteSpace(attemptedAt) ? null : attemptedAt);
+        }
+        return result;
     }
 
     private static Task AddTasksAsync(SqliteConnection connection, IDictionary<string, List<SmartOrganizationIssueDto>> groups, Dictionary<(string Category, long MovieId), int> movieIndex) =>

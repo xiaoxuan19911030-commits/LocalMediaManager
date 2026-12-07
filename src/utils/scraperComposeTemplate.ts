@@ -84,6 +84,7 @@ export function buildScraperComposeYaml(options: ScraperComposeTemplateOptions =
     '      JAVINIZER_DB: /javinizer/javinizer.db',
     '      JAVINIZER_LOG_DIR: /javinizer/logs',
     '      JAVINIZER_TEMP_DIR: /javinizer/temp',
+    '      JAVINIZER_SETUP_TRUSTED_CIDRS: "127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"',
     ...proxyLines,
     '    volumes:',
     `      - ${dataDir}/javinizer-data:/javinizer`,

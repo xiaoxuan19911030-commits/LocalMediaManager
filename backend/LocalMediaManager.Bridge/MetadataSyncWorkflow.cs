@@ -2394,7 +2394,7 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
             "all-tasks" or "all" => TerminalStatuses.Concat(pendingStatuses).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
             "completed" => ["Completed"], "failed" => ["Failed"],
             "cancelled" or "canceled" => ["Cancelled"],
-            "warning" => ["CompletedWithErrors", "CompletedWithWarnings", "NoResult", "Blocked"],
+            "warning" => ["CompletedWithErrors", "CompletedWithWarnings"],
             "attention" => ["Failed", "Blocked", "NoResult"],
             _ => throw new ArgumentException("不支持此任务清理筛选。"),
         };

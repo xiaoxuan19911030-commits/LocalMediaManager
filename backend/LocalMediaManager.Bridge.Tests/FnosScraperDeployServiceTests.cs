@@ -65,12 +65,25 @@ public sealed class FnosScraperDeployServiceTests : IDisposable
             metaTubeExists = true,
             metaTubeRunning = true,
             metaTubeStatus = "running",
+            javinizerPort = 8765,
+            javinizerExists = false,
+            javinizerRunning = false,
+            javinizerStatus = "未创建",
+            amaneImageExists = true,
+            metaTubeImageExists = true,
+            javinizerImageExists = false,
+            composeOutdated = true,
+            missingImages = new[] { "Javinizer" },
+            missingServices = new[] { "Javinizer" },
+            javinizerInitialized = true,
+            javinizerTokenReady = true,
             configuredProxy = "",
             message = "running",
             error = "",
             updatedAt = 123456,
         }));
         await File.WriteAllTextAsync(Path.Combine(runDir, "scraper-amane-token"), "token-abc-123\n");
+        await File.WriteAllTextAsync(Path.Combine(runDir, "scraper-javinizer-token"), "jvz-tok-456\n");
 
         var service = new FnosScraperDeployService("/vol1/1000/@appdata/localmediamanager/data", runDir);
         FnosScraperDeployStatusDto dto = await service.GetStatusAsync(false, CancellationToken.None);
@@ -79,8 +92,16 @@ public sealed class FnosScraperDeployServiceTests : IDisposable
         Assert.Equal("succeeded", dto.State);
         Assert.Equal("http://192.168.1.88:18086/", dto.AmaneUrl);
         Assert.Equal("http://192.168.1.88:8080/", dto.MetaTubeUrl);
+        Assert.Equal("http://192.168.1.88:8765/", dto.JavinizerUrl);
         Assert.True(dto.AmaneTokenReady);
         Assert.Equal("token-abc-123", dto.AmaneToken);
+        Assert.True(dto.JavinizerTokenReady);
+        Assert.Equal("jvz-tok-456", dto.JavinizerToken);
+        Assert.True(dto.JavinizerInitialized);
+        Assert.True(dto.ComposeOutdated);
+        Assert.False(dto.JavinizerImageExists);
+        Assert.Equal(["Javinizer"], dto.MissingImages);
+        Assert.Equal(["Javinizer"], dto.MissingServices);
     }
 
     [Fact]

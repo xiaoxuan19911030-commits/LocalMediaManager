@@ -30,7 +30,7 @@ const embeddedFallback = <Box sx={{ display: 'grid', placeItems: 'center', minHe
 
 type OrganizationViewCategoryKey = SmartOrganizationCategoryKey | 'orphans'
 type OrganizationViewCategory = { key: OrganizationViewCategoryKey; label: string; count: number }
-type MetadataSubFilter = 'all' | 'unscraped' | 'partial' | 'ignored'
+type MetadataSubFilter = 'all' | 'unscraped' | 'partial' | 'un-web-enriched' | 'ignored'
 type ImageSubFilter = 'all' | 'standard' | 'local-shot' | 'no-number'
 
 const repairTerminal = new Set(['Completed', 'CompletedWithErrors', 'CompletedWithWarnings', 'Failed', 'Blocked', 'NoResult', 'Cancelled', 'Skipped'])
@@ -360,8 +360,8 @@ export default function SmartOrganizationPage() {
   const webEnrichSingleMovie = async (movieId: number) => {
     setEnrichingMovieId(movieId)
     try {
-      const result = await bridge.enqueueWebEnrich([movieId])
-      showToast({ message: result.message || `已将影片 #${movieId} 提交 Crawl4AI 联网补缺。`, severity: 'success' })
+      const result = await bridge.enqueueWebEnrich([movieId], false)
+      showToast({ message: result.message || `已将影片 #${movieId} 提交 Crawl4AI 联网补缺。`, severity: result.count > 0 ? 'success' : 'info' })
     } catch (reason) {
       showWebEnrichError(reason)
     } finally {
@@ -373,9 +373,12 @@ export default function SmartOrganizationPage() {
     if (selectedMeta.length === 0) return
     setBatchEnriching(true)
     try {
-      const result = await bridge.enqueueWebEnrich(selectedMeta)
+      const result = await bridge.enqueueWebEnrich(selectedMeta, true)
       setSelectedMeta([])
-      showToast({ message: result.message || `已将 ${result.count} 部影片加入 Crawl4AI 联网补缺队列。`, severity: 'success' })
+      showToast({
+        message: result.message || `已将 ${result.count} 部影片加入 Crawl4AI 联网补缺队列。`,
+        severity: result.count > 0 ? 'success' : 'info',
+      })
     } catch (reason) {
       showWebEnrichError(reason)
     } finally {
@@ -461,6 +464,7 @@ export default function SmartOrganizationPage() {
   const ignoredMetaIssues = data?.ignoredMetadataIssues ?? []
   const metadataUnscrapedCount = useMemo(() => rawIssues.filter(item => item.category === 'metadata' && item.title === '未同步').length, [rawIssues])
   const metadataPartialCount = useMemo(() => rawIssues.filter(item => item.category === 'metadata' && item.title !== '未同步').length, [rawIssues])
+  const metadataUnWebEnrichedCount = useMemo(() => rawIssues.filter(item => item.category === 'metadata' && !item.webEnrichStatus).length, [rawIssues])
   const imageStandardCount = useMemo(() => rawIssues.filter(isStandardRepairableImageIssue).length, [rawIssues])
   const localMissingShotIds = useMemo(() => rawIssues.filter(item => isLocalScreenshotIssue(item) && item.movieId).map(item => item.movieId!), [rawIssues])
   const imageNoNumberCount = useMemo(() => rawIssues.filter(isNoNumberImageIssue).length, [rawIssues])
@@ -473,6 +477,7 @@ export default function SmartOrganizationPage() {
       if (category === 'metadata') {
         if (metadataSubFilter === 'unscraped' && item.title !== '未同步') return false
         if (metadataSubFilter === 'partial' && item.title === '未同步') return false
+        if (metadataSubFilter === 'un-web-enriched' && Boolean(item.webEnrichStatus)) return false
       } else if (category === 'images') {
         if (imageSubFilter === 'standard' && !isStandardRepairableImageIssue(item)) return false
         if (imageSubFilter === 'local-shot' && !isLocalScreenshotIssue(item)) return false
@@ -568,6 +573,7 @@ export default function SmartOrganizationPage() {
                         <Chip clickable size="small" color={metadataSubFilter === 'all' ? 'primary' : 'default'} variant={metadataSubFilter === 'all' ? 'filled' : 'outlined'} label={`全部 (${metadataUnscrapedCount + metadataPartialCount})`} onClick={() => switchMetadataSubFilter('all')}/>
                         <Chip clickable size="small" color={metadataSubFilter === 'unscraped' ? 'primary' : 'default'} variant={metadataSubFilter === 'unscraped' ? 'filled' : 'outlined'} label={`未同步 (${metadataUnscrapedCount})`} onClick={() => switchMetadataSubFilter('unscraped')}/>
                         <Chip clickable size="small" color={metadataSubFilter === 'partial' ? 'primary' : 'default'} variant={metadataSubFilter === 'partial' ? 'filled' : 'outlined'} label={`缺核心资料 (${metadataPartialCount})`} onClick={() => switchMetadataSubFilter('partial')}/>
+                        <Chip clickable size="small" color={metadataSubFilter === 'un-web-enriched' ? 'primary' : 'default'} variant={metadataSubFilter === 'un-web-enriched' ? 'filled' : 'outlined'} label={`未联网查过 (${metadataUnWebEnrichedCount})`} onClick={() => switchMetadataSubFilter('un-web-enriched')}/>
                         <Chip
                           clickable
                           size="small"
@@ -1067,6 +1073,23 @@ function IssueTable({
                   <TableCell>
                     <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
                       <Chip size="small" color={isIgnoredMetadataView ? 'default' : item.severity === 'error' ? 'error' : 'warning'} variant={isIgnoredMetadataView ? 'outlined' : 'filled'} label={item.title}/>
+                      {item.category === 'metadata' && item.webEnrichStatus && (
+                        <Tooltip
+                          title={
+                            (item.webEnrichStatus === 'NoResult'
+                              ? '最近一次 Crawl4AI 联网补缺未找到可写入的缺失字段，批量提交时会自动跳过；仍可点单行「联网补缺」重试。'
+                              : '最近一次 Crawl4AI 联网补缺已执行，批量提交时会自动跳过。')
+                            + (item.webEnrichAttemptedAt ? `（${new Date(item.webEnrichAttemptedAt).toLocaleString()}）` : '')
+                          }
+                        >
+                          <Chip
+                            size="small"
+                            variant="outlined"
+                            color={item.webEnrichStatus === 'NoResult' ? 'default' : 'info'}
+                            label={item.webEnrichStatus === 'NoResult' ? '已查无新增' : '已联网补缺'}
+                          />
+                        </Tooltip>
+                      )}
                       {repairState && <Chip size="small" variant="outlined" label={repairLabel(repairState.status)}/>}
                     </Stack>
                   </TableCell>

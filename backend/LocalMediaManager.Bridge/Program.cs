@@ -1658,7 +1658,7 @@ app.MapPost("/api/metadata/sidecar-import/{taskId:long}/cancel", async (long tas
     Results.Ok(await sidecar.CancelAsync(taskId)));
 app.MapPost("/api/metadata/web-enrich", async (WebEnrichRequest request, Crawl4AiWebEnrichService enrich, CancellationToken token) =>
     File.Exists(databasePath)
-        ? Results.Ok(await enrich.EnqueueAsync(request.MovieIds ?? [], token))
+        ? Results.Ok(await enrich.EnqueueAsync(request.MovieIds ?? [], token, request.SkipAttempted == true))
         : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 app.MapPost("/api/organizer/duplicates/preview-delete", async (DuplicateDeletePlanCommand command, DuplicateOrganizerWorkflowService organizer, CancellationToken token) =>
     Results.Ok(await organizer.PreviewAsync(command, token)));
