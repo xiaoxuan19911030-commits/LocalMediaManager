@@ -168,7 +168,8 @@ public sealed class JavinizerProvider : IMetadataProvider
         if (!Uri.TryCreate(config.BaseUrl, UriKind.Absolute, out Uri? baseUri) || baseUri.Scheme is not ("http" or "https"))
             throw new ArgumentException("Javinizer 服务地址必须是有效的 HTTP 或 HTTPS URL。");
 
-        using HttpClient client = CreateConfiguredClient(config.TimeoutSeconds, baseUri, config.ApiToken, settings.Network);
+        int effectiveTimeout = Math.Clamp(config.TimeoutSeconds, 8, settings.DeepRetry ? 30 : 25);
+        using HttpClient client = CreateConfiguredClient(effectiveTimeout, baseUri, config.ApiToken, settings.Network);
         using HttpResponseMessage response = await client.PostAsJsonAsync(
             "api/v1/scrape",
             new { id = code, force },

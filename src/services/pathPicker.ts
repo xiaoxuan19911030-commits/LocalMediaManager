@@ -27,9 +27,32 @@ export interface FolderPickerOptions {
 }
 
 let fnosSdk: TrimApp | undefined
-const HOST_BRIDGE_TIMEOUT_MS = 8_000
+let warmupStarted = false
+const HOST_BRIDGE_READY_TIMEOUT_MS = 10_000
 const FNOS_REMOUNT_POLL_INTERVAL_MS = 2_500
 const FNOS_REMOUNT_WAIT_TIMEOUT_MS = 45_000
+
+export const FNOS_AUTH_FALLBACK_HINT = '可直接前往飞牛 NAS 应用中心 → 本地媒体管理器 → 文件夹权限勾选授权（10～20 秒自动生效）。'
+
+function isLikelyFnosHostEnvironment(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    if (window.self !== window.top) return true
+  } catch {
+    return true
+  }
+  const win = window as unknown as { flutter_inappwebview?: unknown }
+  if (win.flutter_inappwebview !== undefined) return true
+  return /trim|fnos|flutter/i.test(navigator.userAgent || '')
+}
+
+export function warmupFnosHostBridge(): void {
+  if (warmupStarted || clientCapabilities().isDesktop || !isLikelyFnosHostEnvironment()) return
+  warmupStarted = true
+  void sdk()
+    .then(trim => trim.ready())
+    .catch(() => { fnosSdk = undefined })
+}
 
 async function sdk() {
   if (!fnosSdk) {
@@ -39,13 +62,21 @@ async function sdk() {
   return fnosSdk
 }
 
-async function withHostBridgeTimeout<T>(operation: Promise<T>, label: string): Promise<T> {
+async function withHostBridgeTimeout<T>(
+  operation: Promise<T>,
+  label: string,
+  timeoutMs = HOST_BRIDGE_READY_TIMEOUT_MS,
+  fallbackHint?: string,
+): Promise<T> {
   let timer: number | undefined
   try {
     return await Promise.race([
       operation,
       new Promise<T>((_, reject) => {
-        timer = window.setTimeout(() => reject(new Error(`${label}超时，页面仍可正常使用，请稍后重试。`)), HOST_BRIDGE_TIMEOUT_MS)
+        timer = window.setTimeout(() => {
+          const base = `${label}超时，页面仍可正常使用，请稍后重试。`
+          reject(new Error(fallbackHint ? `${base}${fallbackHint}` : base))
+        }, timeoutMs)
       }),
     ])
   } finally {
@@ -94,15 +125,20 @@ export async function authorizeAndSelectFnosFolder(options: { title?: string; on
   }
 
   const trim = await sdk()
-  await withHostBridgeTimeout(trim.ready(), 'fnOS 目录服务连接')
+  try {
+    await withHostBridgeTimeout(trim.ready(), 'fnOS 目录服务连接', HOST_BRIDGE_READY_TIMEOUT_MS, FNOS_AUTH_FALLBACK_HINT)
+  } catch (reason) {
+    fnosSdk = undefined
+    throw reason
+  }
   if (trim.isStandaloneWeb)
     throw new Error('请从 fnOS 桌面打开本应用后授权 NAS 媒体目录；普通浏览器访问时请先在 fnOS 应用中心授权或改用标准 Docker 挂载。')
 
-  const result = await withHostBridgeTimeout(trim.pickSharedFile({
+  const result = await trim.pickSharedFile({
     title: options.title ?? '授权媒体目录（推荐选择顶层媒体根文件夹）',
     okText: '授权并挂载',
     sidebarGroup: ['myFiles', 'otherShare', 'favorites'],
-  }), 'fnOS 目录选择')
+  })
   if (!result) return null
   if (result.code !== 0) throw new Error(result.msg || 'fnOS 未完成目录授权。')
   const selectedHostPath = result.data?.at(-1)

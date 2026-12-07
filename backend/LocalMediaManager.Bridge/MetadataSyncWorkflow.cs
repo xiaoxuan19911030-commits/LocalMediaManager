@@ -136,7 +136,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
 {
     private const long MaximumDownloadBytes = 64L * 1024 * 1024;
     private const int MaximumTransientRetries = 2;
-    private const int MaximumImageRequestSeconds = 30;
+    private const int MaximumImageRequestSeconds = 15;
 
     public async Task<IReadOnlyList<SavedImage>> DownloadAsync(MediaStoragePathResolver pathResolver, MediaStorageMovie movie,
         IReadOnlyList<MetadataImage> images, int timeoutSeconds, bool overwriteExisting, CancellationToken cancellationToken,
@@ -220,8 +220,10 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
             if (entryType == "Preview") entryIndex = ++previewIndex;
             entries.Add((entryImage, entryIndex));
         }
-        int imageParallelism = ImagePipelineValidationDiagnostics.IsEnabled ? 1 : Math.Min(4, Math.Max(1, images.Count));
+        int imageParallelism = ImagePipelineValidationDiagnostics.IsEnabled ? 1 : Math.Min(6, Math.Max(1, images.Count));
         int completed = 0;
+        const int previewHostTimeoutLimit = 3;
+        var hostTimeouts = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         MediaStorageSettingsDto storageSettings = await pathResolver.GetSettingsAsync(cancellationToken);
         HashSet<string> protectedTypes = await MovieManualEditLocks.ReadProtectedMovieImageTypesAsync(pathResolver.DatabasePath, movie.Id, cancellationToken);
         string temporaryRoot = Path.Combine(storageSettings.RootPath, ".lmm-temp", Guid.NewGuid().ToString("N"));
@@ -245,6 +247,22 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                 bool usedCrossSiteReferer = initialReferer is not null
                     && parsedImageUri is not null
                     && !BaseHost(initialReferer.Host).Equals(BaseHost(parsedImageUri.Host), StringComparison.OrdinalIgnoreCase);
+                if (continueOnError
+                    && normalizedType == "Preview"
+                    && parsedImageUri is not null
+                    && hostTimeouts.TryGetValue(parsedImageUri.Host, out int hostTimeoutCount)
+                    && hostTimeoutCount >= previewHostTimeoutLimit) {
+                    failures.Add(new(normalizedType, image.Provider ?? "Unknown", image.Url, false,
+                        new TimeoutException($"同源图床 {parsedImageUri.Host} 连续超时已达 {previewHostTimeoutLimit} 次，跳过剩余剧照下载。"),
+                        0, null, null, null, "HostTimeoutCircuitOpen"));
+                    int skippedFinished = Interlocked.Increment(ref completed);
+                    if (progress is not null) {
+                        try { await progress(skippedFinished, images.Count); }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                        catch { }
+                    }
+                    return;
+                }
                 try {
                     MediaStorageResourcePath targetPath = pathResolver.ResolveForMovie(storageSettings, movie, normalizedType, ".jpg", index, imageOptions?.UniqueSuffix);
                     string targetDirectory = Path.GetDirectoryName(targetPath.FullPath)!;
@@ -363,11 +381,15 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                         }
                     }
                 } catch (OperationCanceledException error) when (continueOnError && !cancellationToken.IsCancellationRequested) {
+                    if (parsedImageUri is not null)
+                        hostTimeouts.AddOrUpdate(parsedImageUri.Host, 1, static (_, c) => c + 1);
                     failures.Add(new(normalizedType, image.Provider ?? "Unknown", image.Url,
                         initialReferer is not null,
                         new TimeoutException($"图片下载超时（单次上限 {MaximumImageRequestSeconds} 秒）。", error), retryCount,
                         lastDeclaredType, lastContentLength, lastHttpStatus, "Timeout"));
                 } catch (Exception error) when (continueOnError && error is not OperationCanceledException) {
+                    if (error is TimeoutException && parsedImageUri is not null)
+                        hostTimeouts.AddOrUpdate(parsedImageUri.Host, 1, static (_, c) => c + 1);
                     failures.Add(new(normalizedType, image.Provider ?? "Unknown", image.Url,
                         initialReferer is not null, error, retryCount,
                         lastDeclaredType, lastContentLength, lastHttpStatus, lastDiagnosticReason ?? SafeFailureReason(error)));
@@ -462,11 +484,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
     };
 
     private static bool IsTransientNetworkFailure(Exception error, CancellationToken cancellationToken) =>
-        !cancellationToken.IsCancellationRequested && error switch {
-            HttpRequestException http => http.StatusCode is null,
-            TaskCanceledException => true,
-            _ => false,
-        };
+        !cancellationToken.IsCancellationRequested && error is HttpRequestException { StatusCode: null };
 
     internal static ImageDownloadOptions OptionsForSource(MetadataProviderContext settings, string source)
     {
@@ -825,6 +843,7 @@ public sealed class MetadataWriteService(string databasePath)
         }
         using (WriterDiagnostics.BeginStage("MW_IMAGES", taskId.ToString(), "Images"))
         {
+        bool coverImageChanged = false;
         foreach (SavedImage image in files.Images) {
             bool isProvider = !string.Equals(image.Ownership, "User", StringComparison.OrdinalIgnoreCase);
             if (isProvider) {
@@ -852,6 +871,15 @@ public sealed class MetadataWriteService(string databasePath)
                 ("$primary", image.Type == "Poster" && lockedPrimaryPoster == 0 ? 1 : 0), ("$provider", image.SourceProvider ?? metadata.Provider),
                 ("$ownership", image.Ownership), ("$derived", image.IsDerived ? 1 : 0),
                 ("$content", image.ContentType), ("$at", Now()));
+            if ((image.Created || overwrite)
+                && image.Type is "Poster" or "Fanart" or "Thumbnail" or "GeneratedCard") {
+                coverImageChanged = true;
+            }
+        }
+        if (coverImageChanged && await TableExistsAsync(connection, transaction, "MovieCoverCropSettings")) {
+            await ExecuteAsync(connection, transaction,
+                "DELETE FROM MovieCoverCropSettings WHERE MovieId=$movie AND CoverCropMode='AutoFace'",
+                ("$movie", movie.Id));
         }
         }
         string applied = JsonSerializer.Serialize(new { metadata.Provider, metadata.ExternalId, metadata.Code, metadata.Title, metadata.OriginalTitle, metadata.Rating,
@@ -1048,7 +1076,7 @@ public sealed partial class MetadataSyncExecutor(
                     await TaskQueueWakeup.WaitAsync(TaskQueueWakeup.MetadataSync, wakeVersion, TimeSpan.FromSeconds(3), stoppingToken);
                     continue;
                 }
-                Task finished = await Task.WhenAny(running.Append(Task.Delay(750, stoppingToken)));
+                Task finished = await Task.WhenAny(running.Append(Task.Delay(250, stoppingToken)));
                 if (finished.IsFaulted) await finished;
             } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception error) { Console.Error.WriteLine($"Metadata sync runner: {error}"); await Task.Delay(1000, stoppingToken); }
@@ -1700,20 +1728,13 @@ public sealed partial class MetadataSyncExecutor(
                 }
 
                 IReadOnlyList<string>? enabledHealthFields = enabledHealthSet?.ToArray();
-                bool stage1HasRemainingCatalogGaps = !overwrite
-                    && targets is null
-                    && stage1Metadata is not null
-                    && allMissingCatalogFields is { Count: > 0 }
-                    && allMissingCatalogFields.Any(field =>
-                        !MetadataProviderCapabilities.Satisfies(stage1Metadata, new HashSet<string>([field], StringComparer.OrdinalIgnoreCase)));
-                if (Stage1SatisfiesDeepTargets(stage1Metadata, movie, targets, overwrite, enabledHealthFields)
-                    && !stage1HasRemainingCatalogGaps) {
+                if (Stage1SatisfiesDeepTargets(stage1Metadata, movie, targets, overwrite, enabledHealthFields)) {
                     metadata = stage1Metadata;
                     await logs.EnqueueDetachedAsync(taskId, "Info", "【两段式深度同步】常规缓存/基础路由已补齐目标字段，跳过全站深度扩展。", cancellationToken);
                 } else {
-                    HashSet<string>? stage2BaseHints = allMissingCatalogFields is { Count: > 0 }
-                        ? allMissingCatalogFields
-                        : missingFieldsHint;
+                    HashSet<string>? stage2BaseHints = missingFieldsHint is { Count: > 0 }
+                        ? missingFieldsHint
+                        : allMissingCatalogFields;
                     HashSet<string>? stage2MissingHint = stage2BaseHints is not null
                         ? new HashSet<string>(stage2BaseHints, StringComparer.OrdinalIgnoreCase)
                         : null;

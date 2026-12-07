@@ -28,7 +28,7 @@ import { bridge, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/se
 import { isWebClient } from '@/services/clientPlatform'
 import { playMovie } from '@/services/desktopPlayback'
 import { prefetchMovieImageTickets } from '@/services/imageResources'
-import { authorizeAndSelectFnosFolder } from '@/services/pathPicker'
+import { authorizeAndSelectFnosFolder, FNOS_AUTH_FALLBACK_HINT } from '@/services/pathPicker'
 import { showToast } from '@/services/toast'
 import type { OrphanResourceSummary, DashboardPending, DashboardSummary, MediaItem, SmartOrganizationReport } from '@/types/media'
 import type { RuntimeStorageInfo } from '@/types/settings'
@@ -525,7 +525,14 @@ export default function HomePage() {
               <Typography variant="caption" color="primary.main">{fnosAuthProgress || '正在自动同步挂载…'}</Typography>
             </Stack>
           )}
-          {fnosAuthError && <Alert severity="warning">{fnosAuthError}</Alert>}
+          {fnosAuthError && (
+            <Alert severity="warning">
+              <Typography variant="body2">{fnosAuthError}</Typography>
+              {!fnosAuthError.includes('应用中心') && (
+                <Typography variant="caption" sx={{ display: 'block', mt: 0.5 }}>{FNOS_AUTH_FALLBACK_HINT}</Typography>
+              )}
+            </Alert>
+          )}
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
             {needFnosQuickAuth && (
               <Button size="small" variant="contained" disabled={authorizingFnos} startIcon={<FolderRoundedIcon/>} onClick={() => void handleFnosQuickAuthorize()}>
@@ -735,10 +742,20 @@ export default function HomePage() {
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', sm: 'repeat(3,minmax(0,1fr))' }, gap: 1.25 }}>
           <Box onClick={() => navigate('/smart-organization?category=duplicates')} sx={{ cursor: 'pointer' }}><StatCard label="重复影片" value={organizationCount('duplicates')} icon={<ContentCopyRoundedIcon/>} tone="warning.main"/></Box>
           <Box onClick={() => navigate('/tasks?status=attention')} sx={{ cursor: 'pointer' }}><StatCard label="失败任务" value={organizationCount('tasks')} icon={<SyncRoundedIcon/>} tone="error.main"/></Box>
-          <Box onClick={() => navigate('/smart-organization?category=orphans')} sx={{ cursor: 'pointer' }}><StatCard label={`孤立资源${orphans?.stale && orphans.status !== 'Never' ? ' · 需更新' : ''}`} value={!orphans || orphans.status === 'Never' ? '待扫描' : (orphans.confirmed + orphans.possible + orphans.unknown)} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
+          <Box onClick={() => navigate('/smart-organization?category=orphans')} sx={{ cursor: 'pointer' }}>
+            {orphans?.stale && orphans.status !== 'Never' ? (
+              <Tooltip title="孤立资源扫描结果已过期，点击进入重新扫描">
+                <Box>
+                  <StatCard label="孤立 · 待更新" value={orphans.confirmed + orphans.possible + orphans.unknown} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/>
+                </Box>
+              </Tooltip>
+            ) : (
+              <StatCard label="孤立资源" value={!orphans || orphans.status === 'Never' ? '待扫描' : (orphans.confirmed + orphans.possible + orphans.unknown)} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/>
+            )}
+          </Box>
         </Box>
       </SurfaceSection></Box>
-      <Box sx={{ gridArea: 'data', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection title="数据问题处理" description="与数据问题处理页保持一致，点击卡片可直接查看对应问题。">
+      <Box sx={{ gridArea: 'data', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection title="数据问题处理" description="资料不完整按标准库统计，图片异常与缺失文件按全库统计；点击卡片查看详情。">
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', sm: 'repeat(3,minmax(0,1fr))' }, gap: 1.25 }}>
           <Box onClick={() => navigate('/smart-organization?category=missing-media')} sx={{ cursor: 'pointer' }}><StatCard label="缺失文件" value={organizationCount('missing-media')} icon={<FolderOffRoundedIcon/>} tone="warning.main"/></Box>
           <Box onClick={() => navigate('/smart-organization?category=metadata')} sx={{ cursor: 'pointer' }}><StatCard label="资料不完整" value={organizationCount('metadata')} icon={<DescriptionRoundedIcon/>} tone="warning.main"/></Box>

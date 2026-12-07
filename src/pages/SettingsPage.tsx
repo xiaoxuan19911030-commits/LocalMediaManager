@@ -63,13 +63,14 @@ function SettingSwitch(props: SwitchProps) {
   return <Switch {...props} sx={props.sx || settingsSwitchSx}/>
 }
 import { buildInfo } from '@/buildInfo'
-import { defaultMovieWallDisplay, normalizeMovieWallDisplay } from '@/components/workspace/movieWallDisplay'
+import { defaultMovieWallDisplay, normalizeMovieWallDisplay, writeCachedMovieWallDisplay } from '@/components/workspace/movieWallDisplay'
 import { bridge, currentClientRuntime, type ClientRuntimeSettings } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { buildCustomPlayerHref, loadWebDesktopPlayerConfig, saveWebDesktopPlayerConfig, type WebDesktopPlayerKind } from '@/services/externalPlayerLinks'
 import { clientCapabilities, clientPlatform, SERVER_MEDIA_STORAGE_ROOT } from '@/services/clientPlatform'
 import { flushPerformanceEvents, performanceDiagnosticsEnabled, savePerformanceDiagnosticsPreference, startBrowserPerformanceObservers } from '@/services/performanceDiagnostics'
-import { authorizeAndSelectFnosFolder, describeFolder, selectFile, selectFolder } from '@/services/pathPicker'
+import { authorizeAndSelectFnosFolder, describeFolder, FNOS_AUTH_FALLBACK_HINT, selectFile, selectFolder } from '@/services/pathPicker'
+import { classifyNoticeSeverity, type NoticeSeverity } from '@/services/noticeSeverity'
 import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import { closeDesktopApp, destroyDesktopWindow, hideDesktopWindow, onDesktopCloseRequested } from '@/services/desktopWindow'
 import { confirmExitIfTasksRunning, runAutoBackupIfDue } from '@/services/desktopShutdown'
@@ -103,8 +104,8 @@ const categories = [
 
 type Category = (typeof categories)[number][0]
 
-const mobileCategoryMeta: Record<Category, { subtitle: string; icon: ReactNode; color: string }> = {
-  general: { subtitle: '浅色深色、影片墙、语言与托盘', icon: <TuneRoundedIcon fontSize="small"/>, color: '#5856D6' },
+const getMobileCategoryMeta = (isDesktop: boolean): Record<Category, { subtitle: string; icon: ReactNode; color: string }> => ({
+  general: { subtitle: isDesktop ? '浅色深色、影片墙、语言与托盘' : '浅色深色、影片墙与语言', icon: <TuneRoundedIcon fontSize="small"/>, color: '#5856D6' },
   dataServer: { subtitle: '服务器连接方式与局域网模式', icon: <DnsRoundedIcon fontSize="small"/>, color: '#0EA5E9' },
   playback: { subtitle: '播放窗口、快进快退与进度', icon: <PlayCircleOutlineRoundedIcon fontSize="small"/>, color: '#0A84FF' },
   plugins: { subtitle: 'Amane / MetaTube / Javinizer / Crawl4AI / JavBus / FFmpeg', icon: <ExtensionRoundedIcon fontSize="small"/>, color: '#8B5CF6' },
@@ -112,10 +113,10 @@ const mobileCategoryMeta: Record<Category, { subtitle: string; icon: ReactNode; 
   rename: { subtitle: '有番号/无番号命名模板与词表', icon: <DriveFileRenameOutlineRoundedIcon fontSize="small"/>, color: '#10B981' },
   automation: { subtitle: '定时扫描、清理与运行记录', icon: <ScheduleRoundedIcon fontSize="small"/>, color: '#06B6D4' },
   data: { subtitle: '自动备份、定时备份与恢复', icon: <BackupRoundedIcon fontSize="small"/>, color: '#22C55E' },
-  shortcuts: { subtitle: '桌面快捷键与全局热键', icon: <KeyboardRoundedIcon fontSize="small"/>, color: '#EC4899' },
+  shortcuts: { subtitle: isDesktop ? '桌面快捷键与全局热键' : '网页播放与浏览快捷键', icon: <KeyboardRoundedIcon fontSize="small"/>, color: '#EC4899' },
   diagnostics: { subtitle: '源连通性、性能诊断与测试', icon: <MonitorHeartRoundedIcon fontSize="small"/>, color: '#EF4444' },
   about: { subtitle: '版本信息、数据库状态与更新', icon: <InfoOutlinedIcon fontSize="small"/>, color: '#6366F1' },
-}
+})
 
 const mobileCategoryGroups: ReadonlyArray<{ title: string; keys: ReadonlyArray<Category> }> = [
   { title: '观影与显示', keys: ['general', 'playback'] },
@@ -133,12 +134,17 @@ const hasTextualChange = (before: unknown, after: unknown): boolean => {
   if (!before || !after || typeof before !== 'object' || typeof after !== 'object') return false
   const beforeRecord = before as Record<string, unknown>
   const afterRecord = after as Record<string, unknown>
-  return Object.keys(beforeRecord).some(key => {
+  const keys = new Set([...Object.keys(beforeRecord), ...Object.keys(afterRecord)])
+  for (const key of keys) {
     const left = beforeRecord[key]
     const right = afterRecord[key]
-    if (typeof left === 'string' || typeof left === 'number') return left !== right
-    return hasTextualChange(left, right)
-  })
+    if (typeof left === 'string' || typeof left === 'number' || typeof right === 'string' || typeof right === 'number') {
+      if (left !== right) return true
+    } else if (hasTextualChange(left, right)) {
+      return true
+    }
+  }
+  return false
 }
 function SettingRow({ label, description, helpTip, helpHeading, control }: { label: string; description?: string; helpTip?: string; helpHeading?: string; control: ReactNode }) {
   return <Box sx={{
@@ -262,7 +268,7 @@ function AutomationSection() {
     if (!msg || msg === '保存中…' || msg === '正在触发执行…') return
     showToast({
       message: msg,
-      severity: msg.startsWith('保存失败') || msg.startsWith('触发失败') ? 'error' : 'info',
+      severity: classifyNoticeSeverity(msg, 'info'),
     })
   }, [])
   const load = useCallback(async () => { const nextPlans = await bridge.automationPlans(); setPlans(nextPlans.filter(plan => plan.planKey !== 'database_backup')) }, [])
@@ -536,11 +542,11 @@ export default function SettingsPage() {
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | undefined>(() => getCachedUpdateCheckResult())
   const [backupPath, setBackupPath] = useState('')
   const [backupValidation, setBackupValidation] = useState<BackupValidation>()
-  const setNotice = useCallback((msg: string) => {
+  const setNotice = useCallback((msg: string, severity?: NoticeSeverity) => {
     if (!msg) return
     showToast({
       message: msg,
-      severity: msg.includes('失败') || msg.includes('错误') || msg.includes('无效') || msg.includes('无法') ? 'warning' : 'success',
+      severity: severity ?? classifyNoticeSeverity(msg, 'success'),
     })
   }, [])
   const [error, setError] = useState('')
@@ -798,6 +804,7 @@ export default function SettingsPage() {
         ? { ...result.settings, playback: { ...result.settings.playback, ...nextPlaybackOverride } }
         : result.settings
       setOriginal(clone(nextSettings))
+      writeCachedMovieWallDisplay(normalizeMovieWallDisplay(nextSettings.movieWallDisplay))
       window.dispatchEvent(new CustomEvent('lmm:playback-settings-updated', { detail: nextSettings.playback }))
       window.dispatchEvent(new CustomEvent('lmm:movie-wall-display-updated', { detail: nextSettings.movieWallDisplay }))
       window.dispatchEvent(new CustomEvent('lmm:settings-updated', { detail: nextSettings }))
@@ -824,13 +831,13 @@ export default function SettingsPage() {
 
   useEffect(() => {
     const settingsChanged = Boolean(draft && original && originalJson !== draftJson)
-    if (!autoSaveReadyRef.current || !settingsChanged || busy || saveState === 'error') return
+    if (!autoSaveReadyRef.current || !settingsChanged || busy || saveState === 'error' || leavePromptOpen || createMediaRootOpen) return
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current)
     const needsInputDebounce = hasTextualChange(original, draft)
     const delay = needsInputDebounce ? 500 : 0
     autoSaveTimerRef.current = setTimeout(() => { void saveAll() }, delay)
     return () => { if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current) }
-  }, [draft, draftJson, original, originalJson, busy, saveState])
+  }, [draft, draftJson, original, originalJson, busy, saveState, leavePromptOpen, createMediaRootOpen])
 
   const run = async (work: () => Promise<unknown>, message: string) => {
     setBusy(true); setError('')
@@ -921,7 +928,7 @@ export default function SettingsPage() {
     : saveState === 'error'
       ? <StatusBadge tone="error" label="保存失败"/>
       : saveState === 'idle' && hasUnsavedChanges
-        ? <StatusBadge tone="warning" label="未保存"/>
+        ? <StatusBadge tone="warning" label="待自动保存…"/>
         : <StatusBadge tone="success" label="已保存"/>
 
   const activeCategorySection = <>
@@ -976,6 +983,8 @@ export default function SettingsPage() {
     </Dialog>
   </>
 
+  const mobileCategoryMeta = getMobileCategoryMeta(clientCapabilities().isDesktop)
+
   if (isMobile) {
     return <Box sx={{ minWidth: 0, bgcolor: 'background.paper' }}>
       {error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}
@@ -1027,8 +1036,8 @@ export default function SettingsPage() {
             <Typography variant="subtitle1" noWrap sx={{ fontWeight: 750, flex: 1, textAlign: 'center', minWidth: 0 }}>{currentTitle}</Typography>
             <Box sx={{ flexShrink: 0 }}>{saveStatusBadge}</Box>
           </Paper>
-          {activeCategorySection}
-          <Paper elevation={2} sx={{ position: 'sticky', bottom: 0, zIndex: 2, px: 1.25, py: 0.75, borderTop: 1, borderColor: 'divider', bgcolor: 'background.paper', borderRadius: 2 }}>
+          <Box sx={{ pb: 2 }}>{activeCategorySection}</Box>
+          <Paper elevation={2} sx={{ position: 'sticky', bottom: 0, zIndex: 2, mt: 1, px: 1.25, py: 0.75, borderTop: 1, borderColor: 'divider', bgcolor: 'background.paper', borderRadius: 2 }}>
             <Stack direction="row" spacing={1} sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
               <Button size="small" variant="text" onClick={() => setRestoreDefaultsOpen(true)}>恢复默认</Button>
               {(hasUnsavedChanges || saveState === 'error' || busy) && (
@@ -1055,13 +1064,13 @@ export default function SettingsPage() {
           <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between' }}>
             <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'baseline', flexWrap: 'wrap', minWidth: 0, flex: '1 1 auto' }}>
               <Typography variant="h5" sx={{ fontWeight: 900 }}>{currentTitle}</Typography>
-              <Typography variant="caption" color="text.secondary">{category === 'automation' ? '· 自动执行开关即时保存，周期请在配置窗口中修改' : '· 修改会自动保存'}</Typography>
+              <Typography variant="caption" color="text.secondary">{category === 'automation' ? '· 自动执行开关即时保存，周期请在配置窗口中修改' : '· 开关即时保存，输入项停顿后自动保存；也可点底部「保存设置」立即保存'}</Typography>
             </Stack>
             {saveStatusBadge}
           </Stack>
         </Box>
-        {activeCategorySection}
-    <Paper elevation={4} sx={{ position: 'sticky', bottom: 0, zIndex: 2, px: { xs: 1.5, md: 2 }, py: 1.25, borderTop: 1, borderColor: 'divider', bgcolor: 'background.paper', width: '100%', maxWidth: '100%', boxSizing: 'border-box', borderRadius: 2 }}>
+        <Box sx={{ pb: 2.5 }}>{activeCategorySection}</Box>
+    <Paper elevation={4} sx={{ position: 'sticky', bottom: 0, zIndex: 2, mt: 1, px: { xs: 1.5, md: 2 }, py: 1.25, borderTop: 1, borderColor: 'divider', bgcolor: 'background.paper', width: '100%', maxWidth: '100%', boxSizing: 'border-box', borderRadius: 2 }}>
       <Stack direction="row" spacing={1.5} sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
         <Button variant="text" onClick={() => setRestoreDefaultsOpen(true)}>恢复默认</Button>
         {(hasUnsavedChanges || saveState === 'error' || busy) && (
@@ -1194,7 +1203,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
   setProviderNetwork: (value: ProviderNetworkSettings) => void
   javBus: JavBusSettings
   setJavBus: (value: JavBusSettings) => void
-  setNotice: (value: string) => void
+  setNotice: (value: string, severity?: NoticeSeverity) => void
   onSave: () => Promise<boolean>
   onSaveAmane: (nextAmane: AmaneSettings) => Promise<boolean>
   onApplyScraperPreset: (nextAmane: AmaneSettings, nextMetaTube: MetaTubeSettings, nextJavinizer?: JavinizerSettings) => Promise<boolean>
@@ -2975,7 +2984,7 @@ function ImagesSection({ cachePreview, setCachePreview, onClean, onThumbs }: { c
     </Stack>
   </SurfaceSection>
 }
-function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorage, defaults, runtimeStorage, setMediaStorage, setNotice }: { metaTube: MetaTubeSettings; setMetaTube: (value: MetaTubeSettings) => void; scan: ScanSettings; setScan: (value: ScanSettings) => void; mediaStorage: MediaStorageSettings; defaults: MediaStorageSettings; runtimeStorage?: RuntimeStorageInfo; setMediaStorage: (v: MediaStorageSettings) => void; setNotice: (v: string) => void }) {
+function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorage, defaults, runtimeStorage, setMediaStorage, setNotice }: { metaTube: MetaTubeSettings; setMetaTube: (value: MetaTubeSettings) => void; scan: ScanSettings; setScan: (value: ScanSettings) => void; mediaStorage: MediaStorageSettings; defaults: MediaStorageSettings; runtimeStorage?: RuntimeStorageInfo; setMediaStorage: (v: MediaStorageSettings) => void; setNotice: (v: string, severity?: NoticeSeverity) => void }) {
   const [visibleRootPath, setVisibleRootPath] = useState('')
   const [authorizedRoots, setAuthorizedRoots] = useState<MediaDirectoryListing>()
   const [authorizedRootsLoading, setAuthorizedRootsLoading] = useState(false)
@@ -3023,6 +3032,7 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
   const [pickerOpen, setPickerOpen] = useState(false)
   const [authorizingFnos, setAuthorizingFnos] = useState(false)
   const [authProgress, setAuthProgress] = useState('')
+  const [authError, setAuthError] = useState('')
   const [confirmMoveSubtitlesOpen, setConfirmMoveSubtitlesOpen] = useState(false)
   const subtitleAutoManageEnabled = Boolean(mediaStorage.subtitleAutoManageEnabled)
   const subtitleAutoManageMode = mediaStorage.subtitleAutoManageMode === 'move' ? 'move' : 'copy'
@@ -3038,6 +3048,7 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
   const handleAuthorizeFnosFolder = async () => {
     if (authorizingFnos) return
     setAuthorizingFnos(true)
+    setAuthError('')
     setAuthProgress('正在打开 fnOS 目录授权窗口…')
     try {
       const selected = await authorizeAndSelectFnosFolder({
@@ -3054,7 +3065,9 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
       setNotice(`已授权并同步挂载目录：${selected.displayName}`)
     } catch (reason) {
       setAuthProgress('')
-      setNotice((reason as Error).message)
+      const msg = reason instanceof Error ? reason.message : String(reason)
+      setAuthError(msg)
+      setNotice(msg, 'warning')
     } finally {
       setAuthorizingFnos(false)
     }
@@ -3079,7 +3092,7 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
       action={
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
           {!authorizedRootsLoading && (
-            <Button size="small" variant="text" startIcon={<RefreshRoundedIcon/>} onClick={() => void reloadAuthorizedRoots()}>重新检测</Button>
+            <Button size="small" variant="text" startIcon={<RefreshRoundedIcon/>} onClick={() => { setAuthError(''); void reloadAuthorizedRoots() }}>重新检测</Button>
           )}
           {runtimeStorage?.fnosManaged && capabilities.isWeb && (
             <Button size="small" variant="outlined" disabled={authorizingFnos} onClick={() => void handleAuthorizeFnosFolder()}>
@@ -3102,6 +3115,14 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
             <LinearProgress/>
             <Typography variant="caption" color="primary.main">{authProgress || '正在自动同步挂载到容器…'}</Typography>
           </Stack>
+        )}
+        {authError && (
+          <Alert severity="warning" onClose={() => setAuthError('')}>
+            <Typography variant="body2">{authError}</Typography>
+            {!authError.includes('应用中心') && (
+              <Typography variant="caption" sx={{ display: 'block', mt: 0.5 }}>{FNOS_AUTH_FALLBACK_HINT}</Typography>
+            )}
+          </Alert>
         )}
       </Stack>
     </SurfaceSection>}
@@ -3484,7 +3505,7 @@ function DataSection({ overview, dataBackup, setDataBackup, backupPath, setBacku
   setBackupPath: (v: string) => void
   validation?: BackupValidation
   setValidation: (v?: BackupValidation) => void
-  setNotice: (v: string) => void
+  setNotice: (v: string, severity?: NoticeSeverity) => void
   onBackup: () => void
   onRestore: () => void
 }) {
@@ -3610,7 +3631,7 @@ function PerformanceDiagnosticsSection() {
     if (!msg) return
     showToast({
       message: msg,
-      severity: msg.includes('失败') || msg.includes('错误') ? 'warning' : 'info',
+      severity: classifyNoticeSeverity(msg, 'info'),
     })
   }, [])
   const refresh = useCallback(() => bridge.performanceDiagnosticsStatus().then(setStatus).catch(reason => setMessage((reason as Error).message)), [setMessage])

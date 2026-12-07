@@ -858,7 +858,7 @@ public sealed class Crawl4AiWebEnrichService(
     DashboardSnapshotService? dashboards = null,
     FreeWebEnrichClient? freeClient = null) : BackgroundService
 {
-    private const int WorkerConcurrency = 2;
+    private const int WorkerConcurrency = 4;
     private readonly SemaphoreSlim wakeup = new(0, int.MaxValue);
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
 
@@ -1318,66 +1318,74 @@ public sealed class Crawl4AiWebEnrichService(
                         }
                     }
 
-                    const int maxFreeValidPages = 8;
-                    const int maxFreeTotalAttempts = 15;
+                    const int maxFreeValidPages = 5;
+                    const int maxFreeTotalAttempts = 8;
                     int freeValidInspected = 0;
-                    int freeTotalAttempts = 0;
-                    foreach (Crawl4AiSearchRow candidate in publicSearch.Rows)
+                    foreach (Crawl4AiSearchRow[] batch in publicSearch.Rows.Take(maxFreeTotalAttempts).Chunk(3))
                     {
-                        if (remainingRequired.Count == 0 || freeValidInspected >= maxFreeValidPages || freeTotalAttempts >= maxFreeTotalAttempts)
+                        if (remainingRequired.Count == 0 || freeValidInspected >= maxFreeValidPages)
                             break;
 
                         ct.ThrowIfCancellationRequested();
-                        freeTotalAttempts++;
-                        FreeHtmlPageOutcome outcome = await freeClient.FetchAndParseHtmlPageAsync(candidate.Url, normalizedCode, network, ct).ConfigureAwait(false);
-                        if (outcome.Status is FreeHtmlPageStatus.BlockedOrChallenge)
-                        {
-                            await logs.WriteAsync(taskId, "Info", $"【第 2 层】跳过受限或人机验证页（{outcome.Reason}）：{candidate.Url}", ct).ConfigureAwait(false);
-                            if (!IsStreamingTubeHost(candidate.Url) && jsFallbackCandidates.Count < 4)
-                                jsFallbackCandidates.Add(candidate);
-                            continue;
-                        }
-                        if (outcome.Status is FreeHtmlPageStatus.TransientError or FreeHtmlPageStatus.NotFound)
-                        {
-                            await logs.WriteAsync(taskId, "Info", $"【第 2 层】跳过不可达页（{outcome.Reason}）：{candidate.Url}", ct).ConfigureAwait(false);
-                            continue;
-                        }
-                        if (outcome.Status == FreeHtmlPageStatus.WrongCode || outcome.Data is null)
-                        {
-                            continue;
-                        }
+                        FreeHtmlPageOutcome[] outcomes = await Task.WhenAll(
+                            batch.Select(candidate => freeClient.FetchAndParseHtmlPageAsync(candidate.Url, normalizedCode, network, ct))).ConfigureAwait(false);
 
-                        freeValidInspected++;
-                        successfulPages++;
-                        if (outcome.LooksJsRendered)
+                        for (int i = 0; i < batch.Length; i++)
                         {
-                            if (!IsStreamingTubeHost(candidate.Url) && jsFallbackCandidates.Count < 4)
-                                jsFallbackCandidates.Add(candidate);
-                            continue;
-                        }
+                            if (remainingRequired.Count == 0 || freeValidInspected >= maxFreeValidPages)
+                                break;
 
-                        List<string> pageHits = MergeExtractedPage(
-                            movie,
-                            remainingRequired,
-                            allMissing,
-                            includeImages: cfg.DownloadImages,
-                            outcome.Data,
-                            candidate.Url,
-                            accumulator);
-                        if (pageHits.Count == 0)
-                        {
-                            inspectedCleanUrls.Add(candidate.Url.Trim().TrimEnd('/'));
-                            continue;
-                        }
+                            Crawl4AiSearchRow candidate = batch[i];
+                            FreeHtmlPageOutcome outcome = outcomes[i];
+                            if (outcome.Status is FreeHtmlPageStatus.BlockedOrChallenge)
+                            {
+                                await logs.WriteAsync(taskId, "Info", $"【第 2 层】跳过受限或人机验证页（{outcome.Reason}）：{candidate.Url}", ct).ConfigureAwait(false);
+                                if (!IsStreamingTubeHost(candidate.Url) && jsFallbackCandidates.Count < 4)
+                                    jsFallbackCandidates.Add(candidate);
+                                continue;
+                            }
+                            if (outcome.Status is FreeHtmlPageStatus.TransientError or FreeHtmlPageStatus.NotFound)
+                            {
+                                await logs.WriteAsync(taskId, "Info", $"【第 2 层】跳过不可达页（{outcome.Reason}）：{candidate.Url}", ct).ConfigureAwait(false);
+                                continue;
+                            }
+                            if (outcome.Status == FreeHtmlPageStatus.WrongCode || outcome.Data is null)
+                            {
+                                continue;
+                            }
 
-                        foreach (string hit in pageHits)
-                        {
-                            totalRequiredHits.Add(hit);
-                            remainingRequired.Remove(hit);
+                            freeValidInspected++;
+                            successfulPages++;
+                            if (outcome.LooksJsRendered)
+                            {
+                                if (!IsStreamingTubeHost(candidate.Url) && jsFallbackCandidates.Count < 4)
+                                    jsFallbackCandidates.Add(candidate);
+                                continue;
+                            }
+
+                            List<string> pageHits = MergeExtractedPage(
+                                movie,
+                                remainingRequired,
+                                allMissing,
+                                includeImages: cfg.DownloadImages,
+                                outcome.Data,
+                                candidate.Url,
+                                accumulator);
+                            if (pageHits.Count == 0)
+                            {
+                                inspectedCleanUrls.Add(candidate.Url.Trim().TrimEnd('/'));
+                                continue;
+                            }
+
+                            foreach (string hit in pageHits)
+                            {
+                                totalRequiredHits.Add(hit);
+                                remainingRequired.Remove(hit);
+                            }
+                            await logs.WriteAsync(taskId, "Info",
+                                $"【第 2 层 · 免费静态抓取】命中缺失字段：{FormatFieldLabels(pageHits)}（{candidate.Url}）。",
+                                ct).ConfigureAwait(false);
                         }
-                        await logs.WriteAsync(taskId, "Info",
-                            $"【第 2 层 · 免费静态抓取】命中缺失字段：{FormatFieldLabels(pageHits)}（{candidate.Url}）。",
-                            ct).ConfigureAwait(false);
                     }
                 }
                 else

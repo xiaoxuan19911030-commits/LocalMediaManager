@@ -48,3 +48,22 @@ export function normalizeMovieWallDisplay(value?: Partial<MovieWallDisplaySettin
   const coverCropMode = value?.coverCropMode === 'Left' || value?.coverCropMode === 'Center' || value?.coverCropMode === 'Right' ? value.coverCropMode : 'AutoFace'
   return { posterOrientation, posterSize, wallImageSource, detailImageSource, defaultViewMode, coverCropMode }
 }
+
+const MOVIE_WALL_DISPLAY_CACHE_KEY = 'lmm.movieWallDisplay.v1'
+
+export function readCachedMovieWallDisplay(): MovieWallDisplaySettings | undefined {
+  try {
+    const raw = window.localStorage.getItem(MOVIE_WALL_DISPLAY_CACHE_KEY)
+    return raw ? normalizeMovieWallDisplay(JSON.parse(raw)) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function writeCachedMovieWallDisplay(value: MovieWallDisplaySettings) {
+  try {
+    window.localStorage.setItem(MOVIE_WALL_DISPLAY_CACHE_KEY, JSON.stringify(value))
+  } catch {
+    // ignore storage quota errors
+  }
+}

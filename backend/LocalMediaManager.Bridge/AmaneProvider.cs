@@ -11,9 +11,9 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
     // Successful isolated samples completed in 2.0–23.7 s historically and 8.2–32.5 s
     // in the latest network run. Keep enough room for the observed slow success while
     // preventing a failed upstream/source from occupying the single sync worker for minutes.
-    internal const int MaximumSyncWaitSeconds = 35;
-    internal const int DeepRetryMaxSyncWaitSeconds = 150;
-    private readonly SemaphoreSlim deepRetryGate = new(4, 4);
+    internal const int MaximumSyncWaitSeconds = 28;
+    internal const int DeepRetryMaxSyncWaitSeconds = 65;
+    private readonly SemaphoreSlim deepRetryGate = new(6, 6);
 
     public string Name => "Amane";
 

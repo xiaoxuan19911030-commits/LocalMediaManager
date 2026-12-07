@@ -27,22 +27,25 @@ public sealed class AdaptiveMetadataConcurrency
     public AdaptiveMetadataConcurrency(TimeSpan? stableWindow = null)
     {
         this.stableWindow = stableWindow ?? TimeSpan.FromSeconds(20);
-        lanes[MetadataConcurrencyLane.AmanePolling] = new(4, 20);
+        lanes[MetadataConcurrencyLane.AmanePolling] = new(6, 20);
         lanes[MetadataConcurrencyLane.LocalMetadataParse] = new(4, 20);
         lanes[MetadataConcurrencyLane.ImageDownload] = new(12, 25);
         lanes[MetadataConcurrencyLane.MetaTubeSupplement] = new(6, 12);
         lanes[MetadataConcurrencyLane.JavBusSupplement] = new(2, 4);
-        lanes[MetadataConcurrencyLane.JavinizerSupplement] = new(2, 6);
+        lanes[MetadataConcurrencyLane.JavinizerSupplement] = new(4, 8);
     }
 
     public int Capacity(MetadataConcurrencyLane lane) => lanes[lane].Gate.Capacity;
 
     /// <summary>
-    /// True only when a lane has accumulated repeated pressure failures within
-    /// the hysteresis window (avoiding whole-pipeline collapse from one isolated
-    /// timeout or 404 still while still backing off on sustained transport issues).
+    /// True only when a core pipeline lane has accumulated repeated pressure failures within
+    /// the hysteresis window (secondary supplement providers back off independently
+    /// without collapsing overall sync concurrency to 1).
     /// </summary>
-    public bool HasRecentPressure => lanes.Values.Any(state => state.HasSustainedPressure(stableWindow));
+    public bool HasRecentPressure =>
+        lanes[MetadataConcurrencyLane.AmanePolling].HasSustainedPressure(stableWindow)
+        || lanes[MetadataConcurrencyLane.ImageDownload].HasSustainedPressure(stableWindow)
+        || lanes[MetadataConcurrencyLane.LocalMetadataParse].HasSustainedPressure(stableWindow);
 
     public async ValueTask<IDisposable> EnterAsync(MetadataConcurrencyLane lane, CancellationToken token)
     {
@@ -131,7 +134,7 @@ public sealed class AdaptiveMetadataConcurrency
         {
             long failure = Volatile.Read(ref lastFailureTicks);
             if (failure == 0 || Stopwatch.GetElapsedTime(failure) >= window) return false;
-            return Volatile.Read(ref pressureCountInWindow) >= 3;
+            return Volatile.Read(ref pressureCountInWindow) >= 5;
         }
     }
 

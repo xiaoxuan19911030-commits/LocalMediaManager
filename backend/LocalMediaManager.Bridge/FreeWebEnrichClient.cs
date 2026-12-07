@@ -36,13 +36,13 @@ public sealed class FreeWebEnrichClient(
     Func<TimeSpan, CancellationToken, Task>? delayAsync = null)
 {
     private const int MaxResponseBytes = 2 * 1024 * 1024;
-    private const int RequestTimeoutSeconds = 12;
+    private const int RequestTimeoutSeconds = 8;
 
     private readonly Func<int, ProviderNetworkSettingsDto?, HttpClient> createClient =
         clientFactory ?? ((timeoutSeconds, network) => ProviderHttpClients.Create(timeoutSeconds, network));
     private readonly Func<TimeSpan, CancellationToken, Task> delay =
         delayAsync ?? ((d, ct) => Task.Delay(d, ct));
-    private readonly TimeSpan searchSpacing = delayAsync is null ? TimeSpan.FromMilliseconds(1200) : TimeSpan.Zero;
+    private readonly TimeSpan searchSpacing = delayAsync is null ? TimeSpan.FromMilliseconds(600) : TimeSpan.Zero;
     private readonly SemaphoreSlim searchGate = new(1, 1);
     private DateTimeOffset lastSearchAt = DateTimeOffset.MinValue;
 
@@ -207,8 +207,9 @@ public sealed class FreeWebEnrichClient(
             }
         }
 
-        async Task QueryEnginesAsync(string query)
+        async Task<bool> QueryEnginesAsync(string query)
         {
+            bool anyEngineReachable = false;
             foreach ((string engineName, string endpoint, Func<string, IReadOnlyList<Crawl4AiSearchRow>> parser) in new[]
             {
                 ("DuckDuckGo", $"https://html.duckduckgo.com/html/?q={Uri.EscapeDataString(query)}&kl=jp-jp&kp=-2", (Func<string, IReadOnlyList<Crawl4AiSearchRow>>)ParseDuckDuckGoHtml),
@@ -231,8 +232,9 @@ public sealed class FreeWebEnrichClient(
                     if ((int)status >= 400)
                         continue;
 
+                    anyEngineReachable = true;
                     Collect(parser(html));
-                    if (Crawl4AiWebEnrichService.RankSearchRows(allRows, normalizedCode, requiredMissing).Length >= 8)
+                    if (Crawl4AiWebEnrichService.RankSearchRows(allRows, normalizedCode, requiredMissing).Length >= 6)
                         break;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -244,9 +246,12 @@ public sealed class FreeWebEnrichClient(
                     // Skip unreachable public engine and continue to the next engine.
                 }
             }
+            return anyEngineReachable;
         }
 
-        await QueryEnginesAsync(primaryQuery).ConfigureAwait(false);
+        bool firstRoundReachable = await QueryEnginesAsync(primaryQuery).ConfigureAwait(false);
+        if (!firstRoundReachable && allRows.Count == 0)
+            return new([], null, null, null);
         if (Crawl4AiWebEnrichService.RankSearchRows(allRows, normalizedCode, requiredMissing).Length < 3
             && !primaryQuery.Equals(normalizedCode, StringComparison.OrdinalIgnoreCase))
         {

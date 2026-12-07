@@ -378,7 +378,7 @@ export function FloatingCinemaPlayer({
           video.muted = playbackSettingsRef.current.defaultMuted
         }
         if (!pausedRef.current) {
-          void video.play().catch(() => undefined)
+          void video.play().catch(() => { setPaused(true) })
         }
       },
       onFatalError: (message) => {
@@ -569,7 +569,8 @@ export function FloatingCinemaPlayer({
   const bumpIdle = useCallback(() => {
     setControlsIdle(false)
     if (idleTimerRef.current !== undefined) window.clearTimeout(idleTimerRef.current)
-    if (!paused && !scrubbing && !speedMenuOpen && !subtitleMenuOpen && !externalMenuOpen && !playerError && !controlsEngagedRef.current) {
+    const videoPaused = videoRef.current?.paused ?? false
+    if (!paused && !videoPaused && !scrubbing && !speedMenuOpen && !subtitleMenuOpen && !externalMenuOpen && !playerError && !controlsEngagedRef.current) {
       idleTimerRef.current = window.setTimeout(() => setControlsIdle(true), 2300)
     }
   }, [paused, scrubbing, speedMenuOpen, subtitleMenuOpen, externalMenuOpen, playerError])
@@ -1094,6 +1095,7 @@ export function FloatingCinemaPlayer({
         onPlaying={() => {
           clearLoadingDebounce()
           setPaused(false)
+          bumpIdle()
         }}
         onWaiting={() => {
           scheduleLoadingIndicator(350)
@@ -1108,7 +1110,7 @@ export function FloatingCinemaPlayer({
         onCanPlay={(event) => {
           clearLoadingDebounce()
           if (isCompatOrTranscode && !paused && event.currentTarget.paused) {
-            void event.currentTarget.play().catch(() => undefined)
+            void event.currentTarget.play().catch(() => { setPaused(true) })
           }
         }}
         onPause={() => {
@@ -1216,7 +1218,11 @@ export function FloatingCinemaPlayer({
           }
           onPlayerError(formatVideoError(video))
         }}
-        onEnded={onEnded}
+        onEnded={() => {
+          setPaused(true)
+          setControlsIdle(false)
+          onEnded()
+        }}
         style={{
           width: '100%',
           height: '100%',
@@ -1999,7 +2005,7 @@ export function FloatingCinemaPlayer({
                 }}
               >
                 <SubtitlesRoundedIcon sx={{ fontSize: 16 }} />
-                {!compactBar && <span>{activeSubtitleIndex >= 0 ? '字幕 · 开' : '字幕'}</span>}
+                {!compactBar && <span>{activeSubtitleIndex >= 0 ? '字幕 · 开' : subtitleTracks.length > 0 ? `字幕 (${subtitleTracks.length})` : '字幕'}</span>}
               </ButtonBase>
 
               {subtitleMenuOpen && (
@@ -2229,6 +2235,28 @@ export function FloatingCinemaPlayer({
           </Box>
         </Box>
       </Box>
+
+      {!showOverlay && (
+        <Box
+          data-player-ui="true"
+          sx={{
+            position: 'absolute',
+            right: 12,
+            bottom: 10,
+            zIndex: 3,
+            px: 1,
+            py: 0.25,
+            borderRadius: 999,
+            bgcolor: 'rgba(10,14,22,0.42)',
+            color: 'rgba(255,255,255,0.68)',
+            fontSize: 10.5,
+            pointerEvents: 'none',
+            backdropFilter: 'blur(4px)',
+          }}
+        >
+          {`${isCompatOrTranscode ? '防抖流' : isAutoLossless ? '原画无损' : '原画'} · ${activeSubtitleIndex >= 0 ? '字幕开' : subtitleTracks.length > 0 ? `外挂字幕 ${subtitleTracks.length}` : '无字幕'} · 移入显示控制栏`}
+        </Box>
+      )}
 
       {/* Free-resize strips (right edge, bottom edge, bottom-right corner) */}
       {!isFullscreen && (

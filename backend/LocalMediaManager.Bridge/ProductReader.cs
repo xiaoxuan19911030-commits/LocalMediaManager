@@ -3870,7 +3870,7 @@ public static class ProductReader
             ? ""
             : $" ORDER BY {orderPrefix}{orderBy} LIMIT $limit OFFSET $offset";
         string coverCropJoin = hasCoverCropSettings ? " LEFT JOIN MovieCoverCropSettings cc ON cc.MovieId=m.Id" : "";
-        string coverCropColumns = hasCoverCropSettings ? "cc.CoverCropMode,cc.CoverFocusX,cc.CoverFocusY" : "NULL,NULL,NULL";
+        string coverCropColumns = hasCoverCropSettings ? "cc.CoverCropMode,cc.CoverFocusX,cc.CoverFocusY,cc.CoverVersion" : "NULL,NULL,NULL,NULL";
         string mediaCountsJoin = splitPageQuery
             ? """
                LEFT JOIN (
@@ -3925,7 +3925,7 @@ public static class ProductReader
             bool hasRow = firstRowReturned;
             while (hasRow) {
                 long mapStarted = measurePhases ? Stopwatch.GetTimestamp() : 0;
-                items.Add(Card(reader, bridgeUrl, cardImageSource, 9 + 17, globalCoverCropMode, coverRevisionColumn: 9 + 17 + 5, enabledFields: enabledFields, ignoredMovieIds: ignoredMovieIds));
+                items.Add(Card(reader, bridgeUrl, cardImageSource, 9 + 17, globalCoverCropMode, coverRevisionColumn: 9 + 17 + 6, enabledFields: enabledFields, ignoredMovieIds: ignoredMovieIds));
                 if (measurePhases) cardMappingElapsedMs += Stopwatch.GetElapsedTime(mapStarted).TotalMilliseconds;
                 if (measurePhases) sqlStarted = Stopwatch.GetTimestamp();
                 hasRow = await reader.ReadAsync(token);
@@ -3971,9 +3971,12 @@ public static class ProductReader
             } else if (globalCoverCropMode is "Left" or "Center" or "Right") {
                 crop = new(globalCoverCropMode, globalCoverCropMode == "Left" ? 0 : globalCoverCropMode == "Right" ? 1 : .5, .5, false);
             } else if (rowMode is not null) {
-                double x = reader.IsDBNull(modeIndex + 1) ? .5 : reader.GetDouble(modeIndex + 1);
-                double y = reader.IsDBNull(modeIndex + 2) ? .5 : reader.GetDouble(modeIndex + 2);
-                crop = new(rowMode, x, y, false);
+                string? rowVersion = reader.IsDBNull(modeIndex + 3) ? null : reader.GetString(modeIndex + 3);
+                if (!string.Equals(rowMode, "AutoFace", StringComparison.Ordinal) || CoverCropService.IsCurrentAutoFaceVersion(rowVersion)) {
+                    double x = reader.IsDBNull(modeIndex + 1) ? .5 : reader.GetDouble(modeIndex + 1);
+                    double y = reader.IsDBNull(modeIndex + 2) ? .5 : reader.GetDouble(modeIndex + 2);
+                    crop = new(rowMode, x, y, false);
+                }
             }
             return card with { FileCount = reader.GetInt64(aggregateStart), SegmentCount = reader.GetInt64(aggregateStart + 1), CoverCrop = crop };
         }

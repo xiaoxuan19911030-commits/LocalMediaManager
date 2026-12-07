@@ -22,6 +22,7 @@ import { confirmExitIfTasksRunning, runAutoBackupIfDue } from '@/services/deskto
 import { preloadRoute } from '@/app/router'
 import { copyTextToClipboard } from '@/utils/clipboard'
 import { ensureVisiblePathMappings } from '@/services/visiblePath'
+import { warmupFnosHostBridge } from '@/services/pathPicker'
 import { GlobalToastHost } from '@/services/toast'
 
 const defaultPlaybackSettings: PlaybackSettings = { playerPath: '', useSystemDefault: true, rememberPosition: true, rememberSize: true, defaultMode: 'floating', seekForwardSeconds: 30, seekBackwardSeconds: 5, rememberProgress: true, playbackRate: 1, autoPlayNext: false, rememberVolume: true, defaultMuted: false, volume: 1, windowX: 0, windowY: 0, windowWidth: 960, windowHeight: 540 }
@@ -93,12 +94,17 @@ export default function AppShell(){
     document.addEventListener('visibilitychange',onVisibility)
     void check()
     void ensureVisiblePathMappings()
+    warmupFnosHostBridge()
     return()=>{active=false;document.removeEventListener('visibilitychange',onVisibility);if(timer!==undefined)window.clearTimeout(timer)}
   },[])
   useEffect(()=>{
-    if(bridgeOnline===false){setActiveTaskCount(0);return}
+    if(bridgeOnline!==true){
+      if(bridgeOnline===false)setActiveTaskCount(0)
+      return
+    }
     let active=true
     let timer:number|undefined
+    let debounceTimer:number|undefined
     let controller:AbortController|undefined
     const isHidden=()=>document.visibilityState==='hidden'
     const isTaskMutationPath=(path:string)=>['/tasks','/sync','/scan','/generate','/organizer','/delete','/backfill','/orphan-resources','/metadata-completion','/metadata-repair','/sidecar-import','/duplicates'].some(fragment=>path.includes(fragment))
@@ -125,11 +131,16 @@ export default function AppShell(){
       }
     }
     const scheduleImmediate=()=>{
-      if(timer!==undefined){window.clearTimeout(timer);timer=undefined}
-      void check()
+      if(debounceTimer!==undefined)window.clearTimeout(debounceTimer)
+      debounceTimer=window.setTimeout(()=>{
+        debounceTimer=undefined
+        if(timer!==undefined){window.clearTimeout(timer);timer=undefined}
+        void check()
+      },120)
     }
     const onVisibility=()=>{
       if(document.visibilityState==='hidden'){
+        if(debounceTimer!==undefined){window.clearTimeout(debounceTimer);debounceTimer=undefined}
         if(timer!==undefined){window.clearTimeout(timer);timer=undefined}
         controller?.abort()
         return
@@ -148,6 +159,7 @@ export default function AppShell(){
       controller?.abort()
       document.removeEventListener('visibilitychange',onVisibility)
       window.removeEventListener(LMM_DATA_CHANGED_EVENT,onDataChanged)
+      if(debounceTimer!==undefined)window.clearTimeout(debounceTimer)
       if(timer!==undefined)window.clearTimeout(timer)
     }
   },[bridgeOnline])

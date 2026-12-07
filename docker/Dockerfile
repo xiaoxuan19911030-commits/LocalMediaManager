@@ -12,7 +12,6 @@ COPY backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj backend/Lo
 RUN dotnet restore backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj --disable-parallel
 COPY backend/LocalMediaManager.Bridge/ backend/LocalMediaManager.Bridge/
 RUN dotnet publish backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj -c Release -r linux-x64 --self-contained false -p:DebugType=None -p:DebugSymbols=false -p:PublishReadyToRun=true -o /out \
-    && rm -rf /out/AppResources/AI/Models \
     && rm -f /out/*.pdb /out/*.lib
 COPY backend/LocalMediaManager.Migration/LocalMediaManager.Migration.csproj backend/LocalMediaManager.Migration/
 COPY backend/LocalMediaManager.Migration/ backend/LocalMediaManager.Migration/

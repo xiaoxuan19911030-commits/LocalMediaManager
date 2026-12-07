@@ -178,12 +178,16 @@ function OverviewTab({ query, onOpenIssue, onOpenDuplicates }: { query: string; 
   if (error) return <Alert severity="error">{error}</Alert>
   if (!overview || !maintenance) return <Box sx={{ minHeight: 280, display: 'grid', placeItems: 'center' }}><Typography color="text.secondary">正在加载数据中心...</Typography></Box>
 
-  const total = Math.max(1, overview.totalMovies)
-  const metadataRate = clampPercent(Math.round((overview.completeMovies / total) * 100))
+  const standardTotal = overview.totalMovies
+  const allTotal = Math.max(maintenance.stats.totalMovies, standardTotal)
+  const hasMixedScope = allTotal !== standardTotal
+  const standardDenom = Math.max(1, standardTotal)
+  const allDenom = Math.max(1, allTotal)
+  const metadataRate = clampPercent(Math.round((overview.completeMovies / standardDenom) * 100))
   const imageMissing = maintenance.stats.missingImages
-  const imageRate = clampPercent(Math.round(((overview.totalMovies - imageMissing) / total) * 100))
-  const duplicateRate = clampPercent(Math.round((maintenance.stats.duplicateMovies / total) * 100))
-  const problemRate = clampPercent(Math.round((maintenance.stats.problemMovies / total) * 100))
+  const imageRate = clampPercent(Math.round((Math.max(0, allTotal - imageMissing) / allDenom) * 100))
+  const duplicateRate = clampPercent(Math.round((maintenance.stats.duplicateMovies / allDenom) * 100))
+  const problemRate = clampPercent(Math.round((maintenance.stats.problemMovies / allDenom) * 100))
   const healthScore = clampPercent(Math.round(metadataRate * .35 + imageRate * .35 + (100 - duplicateRate) * .15 + (100 - problemRate) * .15))
   const healthTone = healthScore >= 90 ? 'success' : healthScore >= 70 ? 'warning' : 'error'
   const healthLabel = healthScore >= 90 ? '优秀' : healthScore >= 70 ? '需要关注' : '需要维护'
@@ -192,16 +196,21 @@ function OverviewTab({ query, onOpenIssue, onOpenDuplicates }: { query: string; 
   const recommendations = recommendedActions(overview, maintenance, onOpenIssue, onOpenDuplicates).filter((item) => matchesQuery(`${item.label} ${item.description}`, query))
 
   return <Stack spacing={1.5}>
-    <SurfaceSection title="媒体库健康度" description="根据元数据完整率、图片完整率、重复影片和异常影片综合估算。"
+    <SurfaceSection title="媒体库健康度" description={hasMixedScope ? `全库 ${allTotal} 部 / 标准库 ${standardTotal} 部（元数据完整率按标准库计算，异常/重复/图片按全库计算）。` : '根据元数据完整率、图片完整率、重复影片和异常影片综合估算。'}
       action={<Button size="small" variant="outlined" onClick={() => onOpenIssue('all')}>查看问题</Button>}>
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(260px,.8fr) minmax(0,1.2fr)' }, gap: 1.5, alignItems: 'center' }}>
         <Box sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
           <Typography variant="h3" sx={{ fontWeight: 950, lineHeight: 1 }}>{healthScore}%</Typography>
           <Typography sx={{ mt: .5, fontWeight: 850, color: `${healthTone}.main` }}>{healthLabel}</Typography>
           <HealthMeter label="综合健康度" value={healthScore} detail={`${metadataRate}% 元数据 / ${imageRate}% 图片`} tone={healthTone}/>
+          {hasMixedScope && (
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
+              双口径：标准库 {standardTotal} 部 / 全库 {allTotal} 部
+            </Typography>
+          )}
         </Box>
         <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 1 }}>
-          <ClickableStat label="影片总数" value={overview.totalMovies} icon={<TaskAltRoundedIcon/>}/>
+          <ClickableStat label={hasMixedScope ? `全库影片（标准库 ${standardTotal}）` : '影片总数'} value={allTotal} icon={<TaskAltRoundedIcon/>}/>
           <ClickableStat label="异常影片" value={maintenance.stats.problemMovies} icon={<WarningAmberRoundedIcon/>} tone="warning.main" onClick={() => onOpenIssue('all')}/>
           <ClickableStat label="重复影片" value={maintenance.stats.duplicateMovies} icon={<ContentCopyRoundedIcon/>} tone="warning.main" onClick={onOpenDuplicates}/>
           <ClickableStat label="图片完整率" value={`${imageRate}%`} icon={<BrokenImageRoundedIcon/>} tone={imageRate >= 90 ? 'success.main' : 'warning.main'} onClick={() => onOpenIssue('missing-cover')}/>
@@ -230,18 +239,18 @@ function OverviewTab({ query, onOpenIssue, onOpenDuplicates }: { query: string; 
       </Stack> : <EmptyState title="暂无匹配建议" description="当前搜索条件下没有需要优先处理的维护项。"/>}
     </SurfaceSection>
 
-    <SurfaceSection title="资源统计" description="点击缺失项进入问题页并自动带入筛选。">
+    <SurfaceSection title="资源统计" description={`标准库口径（分母 ${standardTotal} 部）；点击缺失项进入问题页并自动带入筛选。`}>
       <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 1 }}>
         {filteredResources.map((item) => {
-          const normal = Math.max(0, overview.totalMovies - item.missing)
-          const percent = clampPercent(Math.round((normal / total) * 100))
+          const normal = Math.max(0, standardTotal - item.missing)
+          const percent = clampPercent(Math.round((normal / standardDenom) * 100))
           return <Card key={item.type} variant="outlined" onClick={() => onOpenIssue(item.type)} sx={{ cursor: 'pointer', borderRadius: 2, '&:hover': { borderColor: item.missing ? 'warning.main' : 'success.main', bgcolor: 'action.hover' } }}>
             <CardContent sx={{ p: 1.25, '&:last-child': { pb: 1.25 } }}>
               <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: .85 }}>
                 <Box sx={{ color: item.missing ? 'warning.main' : 'success.main', display: 'grid' }}>{item.icon}</Box>
                 <Typography sx={{ fontWeight: 850 }}>{item.label}</Typography>
               </Stack>
-              <HealthMeter label={`${normal} / ${overview.totalMovies}`} value={percent} detail={`缺失 ${item.missing}`} tone={item.missing ? 'warning' : 'success'}/>
+              <HealthMeter label={`${normal} / ${standardTotal}`} value={percent} detail={`缺失 ${item.missing}`} tone={item.missing ? 'warning' : 'success'}/>
             </CardContent>
           </Card>
         })}

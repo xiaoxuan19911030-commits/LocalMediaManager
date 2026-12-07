@@ -14,7 +14,7 @@ import { UnifiedSearchField } from '@/components/UnifiedSearchField'
 import { FloatingPagination } from '@/components/workspace/FloatingPagination'
 import { MovieResultContainer, useMovieActions } from '@/components/workspace/MovieResults'
 import { ViewModeToggle, WorkspacePage, refreshAction, type WorkspaceAction, type WorkspaceViewMode } from '@/components/workspace/Workspace'
-import { defaultMovieWallDisplay, normalizeMovieWallDisplay, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
+import { defaultMovieWallDisplay, normalizeMovieWallDisplay, readCachedMovieWallDisplay, writeCachedMovieWallDisplay, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 import { bridge, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
 import { cancelPendingCoverCrops, createCoverCropScope } from '@/services/coverCropBatch'
@@ -27,19 +27,6 @@ import { playMovieFile } from '@/services/desktopPlayback'
 import { isMetadataHealthFilter, metadataHealthFilters } from '@/features/metadataHealth'
 import { formatBytes } from '@/utils/format'
 import { getMainScrollContainer, getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
-
-const MOVIE_WALL_DISPLAY_CACHE_KEY = 'lmm.movieWallDisplay.v1'
-function readCachedMovieWallDisplay(): MovieWallDisplaySettings | undefined {
-  try {
-    const raw = window.localStorage.getItem(MOVIE_WALL_DISPLAY_CACHE_KEY)
-    return raw ? normalizeMovieWallDisplay(JSON.parse(raw)) : undefined
-  } catch {
-    return undefined
-  }
-}
-function writeCachedMovieWallDisplay(value: MovieWallDisplaySettings) {
-  try { window.localStorage.setItem(MOVIE_WALL_DISPLAY_CACHE_KEY, JSON.stringify(value)) } catch { /* ignore */ }
-}
 
 const controlSx = {
   height: 36,
@@ -1052,7 +1039,7 @@ export function MovieWall({
 
   const wallContent = <>
     {isMobile && batchBar?.(context, { inline: false })}
-    <Box sx={{ position: 'relative', pb: total > effectivePageSize ? { xs: 9, md: 10 } : 0 }}>
+    <Box sx={{ position: 'relative', pb: total > effectivePageSize ? { xs: 'calc(112px + env(safe-area-inset-bottom))', md: 12 } : { xs: 3, md: 0 } }}>
     <LinearProgress
       aria-label="加载页面中"
       sx={{

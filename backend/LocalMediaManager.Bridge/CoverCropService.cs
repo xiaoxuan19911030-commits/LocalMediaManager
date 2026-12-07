@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Collections.Concurrent;
 using Microsoft.Data.Sqlite;
+using SkiaSharp;
 
 namespace LocalMediaManager.Bridge;
 
@@ -9,6 +10,10 @@ public sealed record CoverCropUpdateCommand(string Mode);
 
 public sealed class CoverCropService(string databasePath, IFaceDetectionService faces, int maxParallelism = 1, TimeSpan? faceDetectionTimeout = null)
 {
+    internal const string AlgorithmVersion = "v2";
+
+    internal static bool IsCurrentAutoFaceVersion(string? version) =>
+        !string.IsNullOrEmpty(version) && version.EndsWith($":{AlgorithmVersion}", StringComparison.Ordinal);
     private readonly ConcurrentDictionary<long, Lazy<Task<CoverCropDto>>> flights = new();
     private readonly int boundedParallelism = Math.Clamp(maxParallelism, 1, 8);
     private readonly TimeSpan boundedFaceDetectionTimeout = faceDetectionTimeout ?? TimeSpan.FromSeconds(3);
@@ -34,7 +39,7 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
         PerformanceDiagnosticsRuntime.Service?.Record("Image", "CoverCrop", "COVERCROP_RESOLVE", 0, "Started",
             null, new Dictionary<string, object?> { ["movieId"] = movieId });
         (string? mode, double? focusX, double? focusY, string? version) state;
-        string? path;
+        (string? Path, string? ImageType) coverInfo;
         await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token)) {
             using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_DB_LOOKUP", null, new Dictionary<string, object?> { ["movieId"] = movieId }))
                 state = await ReadAsync(connection, movieId, token);
@@ -42,16 +47,16 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
             string effectiveMode = state.mode is "Left" or "Center" or "Right" ? state.mode : globalMode;
             if (effectiveMode is "Left" or "Center" or "Right") return Manual(effectiveMode, isPerMovieOverride: state.mode is "Left" or "Center" or "Right");
             using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_SOURCE_RESOLVE", null, new Dictionary<string, object?> { ["movieId"] = movieId }))
-                path = await CoverPathAsync(connection, movieId, token);
+                coverInfo = await CoverPathAsync(connection, movieId, token);
         }
         FileInfo file;
         string? resolvedPath;
         using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_FILE_CHECK", null, new Dictionary<string, object?> { ["movieId"] = movieId })) {
-            resolvedPath = MediaStoragePathCompatibility.ResolveExistingPath(path);
+            resolvedPath = MediaStoragePathCompatibility.ResolveExistingPath(coverInfo.Path);
             if (string.IsNullOrWhiteSpace(resolvedPath)) return Fallback(movieId, "MissingSource");
             file = new(resolvedPath);
         }
-        string nextVersion = $"{file.Length}:{file.LastWriteTimeUtc.Ticks}:{AiModelRegistry.YuNetFaceDetector.Version}";
+        string nextVersion = $"{file.Length}:{file.LastWriteTimeUtc.Ticks}:{AiModelRegistry.YuNetFaceDetector.Version}:{AlgorithmVersion}";
         using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_CACHE_LOOKUP", null, new Dictionary<string, object?> { ["movieId"] = movieId }))
             if (state.version == nextVersion && state.focusX is >= 0 and <= 1) return new("AutoFace", state.focusX.Value, state.focusY ?? .5, false);
         FaceDetectionResult detection;
@@ -70,8 +75,15 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
             return Fallback(movieId, "ExpectedDetectionFailure", error);
         }
         if (!detection.ModelAvailable) return Fallback(movieId, "ModelUnavailable");
-        FaceRectangle? face = detection.LargestFace;
-        double x = face is null ? .5 : Math.Clamp(face.CenterX, .2, .8);
+        int imageWidth = 0;
+        int imageHeight = 0;
+        using (SKCodec? codec = SKCodec.Create(resolvedPath)) {
+            if (codec is not null) {
+                imageWidth = codec.Info.Width;
+                imageHeight = codec.Info.Height;
+            }
+        }
+        double x = ComputeObjectPositionX(detection.Faces, imageWidth, imageHeight, coverInfo.ImageType);
         using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_DB_SAVE", null, new Dictionary<string, object?> { ["movieId"] = movieId })) {
             await using SqliteConnection writeConnection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
             await StoreAsync(writeConnection, movieId, "AutoFace", x, .5, nextVersion, token);
@@ -162,7 +174,7 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
                 continue;
             }
             FileInfo file = new(resolvedPath);
-            string nextVersion = $"{file.Length}:{file.LastWriteTimeUtc.Ticks}:{AiModelRegistry.YuNetFaceDetector.Version}";
+            string nextVersion = $"{file.Length}:{file.LastWriteTimeUtc.Ticks}:{AiModelRegistry.YuNetFaceDetector.Version}:{AlgorithmVersion}";
             if (state.Version == nextVersion && state.X is >= 0 and <= 1) {
                 result[movieId] = new("AutoFace", state.X.Value, state.Y ?? .5, false);
                 continue;
@@ -180,6 +192,51 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
             await Task.WhenAll(work);
         }
         return new Dictionary<long, CoverCropDto>(result);
+    }
+
+    /// <summary>Maps detected face coordinates to CSS object-position X [0, 1] for object-fit: cover cards.</summary>
+    internal static double ComputeObjectPositionX(
+        IReadOnlyList<FaceRectangle> faces,
+        int imageWidth,
+        int imageHeight,
+        string? imageType = null,
+        double targetCardAspect = 2.0 / 3.0)
+    {
+        if (imageWidth <= 0 || imageHeight <= 0) {
+            FaceRectangle? fallbackFace = faces.OrderByDescending(f => f.Area).FirstOrDefault();
+            return fallbackFace is null ? .5 : Math.Round(Math.Clamp(fallbackFace.CenterX, 0.0, 1.0), 4);
+        }
+
+        double aspect = (double)imageWidth / imageHeight;
+        if (aspect <= targetCardAspect + 0.02)
+            return .5;
+
+        double visibleFrac = targetCardAspect / aspect;
+        double overflow = 1.0 - visibleFrac;
+        if (overflow <= 1e-6)
+            return .5;
+
+        bool isDoubleSidedJacket = aspect >= 1.42 && aspect <= 1.58
+            && !string.Equals(imageType, "Screenshot", StringComparison.OrdinalIgnoreCase);
+        if (isDoubleSidedJacket) {
+            FaceRectangle? rightFace = faces
+                .Where(f => f.CenterX >= 0.52)
+                .OrderByDescending(f => f.Area)
+                .FirstOrDefault();
+            if (rightFace is null)
+                return 1.0;
+
+            double rawX = (rightFace.CenterX - visibleFrac / 2.0) / overflow;
+            double minFrontX = Math.Clamp(0.50 / overflow, 0.0, 1.0);
+            return Math.Round(Math.Clamp(rawX, minFrontX, 1.0), 4);
+        }
+
+        FaceRectangle? face = faces.OrderByDescending(f => f.Area).FirstOrDefault();
+        if (face is null)
+            return .5;
+
+        double mapped = (face.CenterX - visibleFrac / 2.0) / overflow;
+        return Math.Round(Math.Clamp(mapped, 0.0, 1.0), 4);
     }
 
     private static CoverCropDto Manual(string mode, bool isPerMovieOverride = true) => new(mode, mode == "Left" ? 0 : mode == "Right" ? 1 : .5, .5, isPerMovieOverride);
@@ -219,11 +276,11 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
         object? raw = await command.ExecuteScalarAsync(token);
         try { return NormalizeMode(raw is null ? null : JsonSerializer.Deserialize<string>(Convert.ToString(raw)!), "AutoFace"); } catch { return "AutoFace"; }
     }
-    private static async Task<string?> CoverPathAsync(SqliteConnection c, long id, CancellationToken token)
+    private static async Task<(string? Path, string? ImageType)> CoverPathAsync(SqliteConnection c, long id, CancellationToken token)
     {
         await using SqliteCommand command = c.CreateCommand();
         command.CommandText = """
-            SELECT FilePath FROM Images
+            SELECT FilePath, ImageType FROM Images
              WHERE MovieId=$id AND FilePath IS NOT NULL
                AND (IsDerived=0 OR (ImageType='GeneratedCard' AND SourceProvider IN ('ManualDisplay','ManualCrop')) OR ImageType='Screenshot')
              ORDER BY
@@ -238,7 +295,9 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
              LIMIT 1
             """;
         command.Parameters.AddWithValue("$id", id);
-        return Convert.ToString(await command.ExecuteScalarAsync(token));
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
+        if (!await reader.ReadAsync(token)) return (null, null);
+        return (reader.IsDBNull(0) ? null : reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1));
     }
     private static async Task StoreAsync(SqliteConnection c, long id, string mode, double? x, double? y, string? version, CancellationToken token) => await ExecuteAsync(c, "INSERT INTO MovieCoverCropSettings(MovieId,CoverCropMode,CoverFocusX,CoverFocusY,CoverVersion,UpdatedAt) VALUES($id,$mode,$x,$y,$version,$at) ON CONFLICT(MovieId) DO UPDATE SET CoverCropMode=excluded.CoverCropMode,CoverFocusX=excluded.CoverFocusX,CoverFocusY=excluded.CoverFocusY,CoverVersion=excluded.CoverVersion,UpdatedAt=excluded.UpdatedAt", token, ("$id", id), ("$mode", mode), ("$x", (object?)x ?? DBNull.Value), ("$y", (object?)y ?? DBNull.Value), ("$version", (object?)version ?? DBNull.Value), ("$at", DateTimeOffset.UtcNow.ToString("O")));
     private static async Task<long> ScalarAsync(SqliteConnection c, string sql, CancellationToken token, params (string, object)[] values) { await using SqliteCommand command = c.CreateCommand(); command.CommandText = sql; foreach ((string key, object value) in values) command.Parameters.AddWithValue(key, value); return Convert.ToInt64(await command.ExecuteScalarAsync(token)); }

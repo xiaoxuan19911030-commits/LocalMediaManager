@@ -446,8 +446,8 @@ export default function TasksPage() {
   const mainButtonIsCancel = statusFilter === 'active'
   const mainButtonDisabled = busy !== undefined || (mainButtonIsCancel ? activeCount === 0 : statusFilter === 'preview' ? previewCount === 0 : terminalCount === 0)
   const mainButton = mainButtonIsCancel
-    ? <Button variant="outlined" color="error" startIcon={<CancelRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => setBulkAction('cancel')} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除执行中的任务</Button>
-    : <Button variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => { setCleanupTarget(statusFilter === 'preview' ? 'preview' : 'terminal'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>{statusFilter === 'preview' ? '丢弃预演' : '清除终态任务'}</Button>
+    ? <Tooltip title="清除执行中的任务"><span><Button size="small" variant="outlined" color="error" startIcon={<CancelRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => setBulkAction('cancel')} sx={{ minHeight: 36, px: 1.25, whiteSpace: 'nowrap' }}>清除执行中</Button></span></Tooltip>
+    : <Tooltip title={statusFilter === 'preview' ? '丢弃预演' : '清除终态任务'}><span><Button size="small" variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => { setCleanupTarget(statusFilter === 'preview' ? 'preview' : 'terminal'); setBulkAction('cleanup') }} sx={{ minHeight: 36, px: 1.25, whiteSpace: 'nowrap' }}>{statusFilter === 'preview' ? '丢弃预演' : '清除终态'}</Button></span></Tooltip>
 
   const stats = tasks && <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(5, minmax(0, 1fr))', sm: 'repeat(5, minmax(0, 1fr))', md: 'repeat(auto-fit,minmax(180px,1fr))' }, gap: { xs: 0.5, sm: 1.5 } }}>
     <StatCard dense label="任务总数" value={counts.reduce((sum, item) => sum + item.count, 0)} icon={<HourglassTopRoundedIcon/>}/>
@@ -518,28 +518,28 @@ export default function TasksPage() {
       </Menu>
     </Box>
   ) : (
-    <Stack direction="row" spacing={1.25} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', width: '100%' }}>
-      <TextField select size="small" label="状态" value={statusFilter} onChange={event => { setPage(0); setStatusFilter(event.target.value as StatusFilter) }} sx={{ width: 220 }}>
+    <Stack direction="row" spacing={0.85} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', width: '100%' }}>
+      <TextField select size="small" label="状态" value={statusFilter} onChange={event => { setPage(0); setStatusFilter(event.target.value as StatusFilter) }} sx={{ width: 160 }}>
         {statusOptions.map(option => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
       </TextField>
-      <TextField select size="small" label="类型" value={typeFilter} onChange={event => { setPage(0); setTypeFilter(event.target.value) }} sx={{ width: 180 }}>
+      <TextField select size="small" label="类型" value={typeFilter} onChange={event => { setPage(0); setTypeFilter(event.target.value) }} sx={{ width: 140 }}>
         {typeOptions.map(option => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
       </TextField>
       {activeFilterCount > 0 && (
-        <Button size="small" variant="text" color="inherit" onClick={resetFilters} sx={{ minHeight: 40, whiteSpace: 'nowrap', color: 'text.secondary' }}>
+        <Button size="small" variant="text" color="inherit" onClick={resetFilters} sx={{ minHeight: 36, whiteSpace: 'nowrap', color: 'text.secondary' }}>
           清除筛选
         </Button>
       )}
-      <Box sx={{ flex: 1, minWidth: 16 }}/>
+      <Box sx={{ flex: 1, minWidth: 8 }}/>
       {queuedCount === 0 && pausedCount > 0 ? (
-        <Button variant="outlined" color="primary" startIcon={<PlayArrowRoundedIcon/>} disabled={busy !== undefined} onClick={() => void resumeQueued()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>继续已暂停任务 ({pausedCount})</Button>
+        <Tooltip title={`继续已暂停任务 (${pausedCount})`}><span><Button size="small" variant="outlined" color="primary" startIcon={<PlayArrowRoundedIcon/>} disabled={busy !== undefined} onClick={() => void resumeQueued()} sx={{ minHeight: 36, px: 1.25, whiteSpace: 'nowrap' }}>继续暂停 ({pausedCount})</Button></span></Tooltip>
       ) : (
-        <Button variant="outlined" color="warning" startIcon={<PauseRoundedIcon/>} disabled={busy !== undefined || queuedCount === 0} onClick={() => void pauseQueued()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>{queuedCount > 0 ? `暂停排队任务 (${queuedCount})` : '暂停排队任务'}</Button>
+        <Tooltip title={queuedCount > 0 ? `暂停排队任务 (${queuedCount})` : '暂停排队任务'}><span><Button size="small" variant="outlined" color="warning" startIcon={<PauseRoundedIcon/>} disabled={busy !== undefined || queuedCount === 0} onClick={() => void pauseQueued()} sx={{ minHeight: 36, px: 1.25, whiteSpace: 'nowrap' }}>{queuedCount > 0 ? `暂停排队 (${queuedCount})` : '暂停排队'}</Button></span></Tooltip>
       )}
-      <Button variant="outlined" color="info" startIcon={<ReplayRoundedIcon/>} disabled={busy !== undefined || retryableCount === 0} onClick={() => void retryFailed()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>重试失败任务</Button>
-      <Button variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || pendingCount === 0} onClick={() => { setCleanupTarget('pending'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除未开始任务</Button>
+      <Tooltip title="重试失败任务"><span><Button size="small" variant="outlined" color="info" startIcon={<ReplayRoundedIcon/>} disabled={busy !== undefined || retryableCount === 0} onClick={() => void retryFailed()} sx={{ minHeight: 36, px: 1.25, whiteSpace: 'nowrap' }}>重试失败</Button></span></Tooltip>
+      <Tooltip title="清除未开始任务"><span><Button size="small" variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || pendingCount === 0} onClick={() => { setCleanupTarget('pending'); setBulkAction('cleanup') }} sx={{ minHeight: 36, px: 1.25, whiteSpace: 'nowrap' }}>清除未开始</Button></span></Tooltip>
       {mainButton}
-      <Button variant="contained" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || !counts.length} onClick={() => { setCleanupTarget('all-tasks'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除所有任务</Button>
+      <Tooltip title="清除所有任务"><span><Button size="small" variant="contained" color="error" aria-label="清除所有任务" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || !counts.length} onClick={() => { setCleanupTarget('all-tasks'); setBulkAction('cleanup') }} sx={{ minHeight: 36, px: 1.25, whiteSpace: 'nowrap' }}>清除全部</Button></span></Tooltip>
     </Stack>
   )
 

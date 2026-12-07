@@ -335,7 +335,9 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
 
     private HttpClient CreateClient(MetaTubeSettingsDto settings, ProviderNetworkSettingsDto network, bool deepRetry = false)
     {
-        int effectiveTimeout = deepRetry ? Math.Max(settings.TimeoutSeconds, 60) : settings.TimeoutSeconds;
+        int effectiveTimeout = deepRetry
+            ? Math.Clamp(settings.TimeoutSeconds, 10, 30)
+            : Math.Clamp(settings.TimeoutSeconds, 8, 25);
         ProviderNetworkSettingsDto effectiveNetwork = ProviderHttpClients.ForEndpoint(settings.BaseUrl, network);
         HttpClient client = network.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
             ? clients.CreateClient("MetaTube")
@@ -351,26 +353,49 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
         bool notFoundAsEmpty = false)
     {
         Exception? lastError = null;
-        for (int attempt = 0; attempt < 3; attempt++) {
+        const int maxAttempts = 2;
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
             try {
                 using HttpResponseMessage response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
                 if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
                     return JsonDocument.Parse(notFoundAsEmpty ? "{\"data\":[]}" : "{\"data\":null}");
                 if (!response.IsSuccessStatusCode)
-                    throw new HttpRequestException($"MetaTube 请求失败：HTTP {(int)response.StatusCode} {response.ReasonPhrase}");
+                    throw new HttpRequestException(
+                        $"MetaTube 请求失败：HTTP {(int)response.StatusCode} {response.ReasonPhrase}",
+                        null,
+                        response.StatusCode);
                 await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken);
                 try { return await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken); }
                 catch (JsonException error) { throw new InvalidDataException("MetaTube 返回了无法解析的 JSON。", error); }
+            } catch (Exception error) when (IsRetryableMetaTubeFailure(error, cancellationToken)) {
+                lastError = error;
+                if (attempt < maxAttempts - 1) await Task.Delay(350, cancellationToken);
             } catch (Exception error) when (error is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested) {
                 lastError = error;
-                if (attempt < 2) await Task.Delay(attempt == 0 ? 500 : 1700, cancellationToken);
+                break;
             }
         }
+        if (lastError is HttpRequestException { StatusCode: not null } httpError)
+            throw new ProviderNetworkException("MetaTube", uri, httpError.Message, httpError);
         using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        probeCts.CancelAfter(TimeSpan.FromSeconds(5));
-        string trace = await ProviderNetworkDiagnostics.ProbeAsync("MetaTube", uri, 5,
+        probeCts.CancelAfter(TimeSpan.FromSeconds(2));
+        string trace = await ProviderNetworkDiagnostics.ProbeAsync("MetaTube", uri, 2,
             ProviderNetworkDiagnostics.JsonHeaders, probeCts.Token);
-        throw new ProviderNetworkException("MetaTube", uri, $"MetaTube 连续请求 3 次均失败。最后错误：{lastError?.Message ?? "未知错误"}。{trace}", lastError);
+        throw new ProviderNetworkException("MetaTube", uri, $"MetaTube 请求失败：{lastError?.Message ?? "未知错误"}。{trace}", lastError);
+    }
+
+    private static bool IsRetryableMetaTubeFailure(Exception error, CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested) return false;
+        if (error is TaskCanceledException) return false;
+        if (error is HttpRequestException http) {
+            return http.StatusCode is null
+                or HttpStatusCode.BadGateway
+                or HttpStatusCode.ServiceUnavailable
+                or HttpStatusCode.GatewayTimeout
+                or (HttpStatusCode)429;
+        }
+        return false;
     }
 
     private static bool HasUsefulMetadata(ProviderMetadata value) => ProviderMetadataEvidence.HasUsefulMetadata(value);
@@ -714,6 +739,8 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
         ProviderMetadata? merged = null;
         int providerFailures = 0;
         bool deep = settings.DeepRetry;
+        Stopwatch compositeWatch = Stopwatch.StartNew();
+        TimeSpan deepSoftDeadline = TimeSpan.FromSeconds(75);
         bool previewRequired = settings.EnabledHealthFields?.Contains("preview", StringComparer.OrdinalIgnoreCase) == true;
         var initialTracked = new HashSet<string>(
             settings.RequestedFields is { Count: > 0 }
@@ -730,6 +757,10 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
             IReadOnlySet<string>? activeTargets = deep ? remaining : settings.RequestedFields;
             if (deep && remaining.Count == 0) {
                 await LogAsync(settings, "元数据路由", "深度补齐目标字段已全部满足，停止调用后续数据源", cancellationToken);
+                break;
+            }
+            if (deep && merged is not null && compositeWatch.Elapsed >= deepSoftDeadline) {
+                await LogAsync(settings, "元数据路由", $"深度同步已耗时 {compositeWatch.Elapsed.TotalSeconds:0.0}s，保留已汇总字段提前结束后续来源查询", cancellationToken);
                 break;
             }
             if (!MetadataProviderCapabilities.SupportsAny(sourceName, activeTargets)) {
@@ -751,14 +782,43 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
                 continue;
             }
             bool accepted = false;
-            int maxCandidates = deep ? 6 : 2;
-            var matchedSubProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (MetadataSearchResult result in results.Take(maxCandidates)) {
+            int maxCandidates = deep ? 4 : 2;
+            var distinctCandidates = new List<MetadataSearchResult>(maxCandidates);
+            var seenSubProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (MetadataSearchResult result in results) {
                 string subProviderKey = string.IsNullOrWhiteSpace(result.Provider) ? sourceName : result.Provider;
-                if (deep && matchedSubProviders.Contains(subProviderKey))
+                if (deep && !seenSubProviders.Add(subProviderKey))
                     continue;
-                try {
-                    ProviderMetadata? candidate = await GetDetailSourceAsync(source, result, settings, cancellationToken);
+                distinctCandidates.Add(result);
+                if (distinctCandidates.Count >= maxCandidates)
+                    break;
+            }
+
+            if (deep && distinctCandidates.Count > 1) {
+                var fetched = new (ProviderMetadata? Candidate, Exception? Error)[distinctCandidates.Count];
+                using var candidateGate = new SemaphoreSlim(3, 3);
+                await Task.WhenAll(distinctCandidates.Select(async (cand, idx) => {
+                    await candidateGate.WaitAsync(cancellationToken);
+                    try {
+                        fetched[idx] = (await GetDetailSourceAsync(source, cand, settings, cancellationToken), null);
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
+                        fetched[idx] = (null, error);
+                    }
+                    finally {
+                        candidateGate.Release();
+                    }
+                }));
+
+                for (int i = 0; i < distinctCandidates.Count; i++) {
+                    string subProviderKey = string.IsNullOrWhiteSpace(distinctCandidates[i].Provider) ? sourceName : distinctCandidates[i].Provider;
+                    if (fetched[i].Error is { } detailError) {
+                        providerFailures++;
+                        await (settings.ProviderFailure?.Invoke(sourceName, detailError, cancellationToken) ?? Task.CompletedTask);
+                        await LogAsync(settings, sourceName, $"详情失败：{detailError.Message}", cancellationToken);
+                        continue;
+                    }
+                    ProviderMetadata? candidate = fetched[i].Candidate;
                     if (candidate is null) {
                         await LogAsync(settings, sourceName, "详情为空，继续下一候选", cancellationToken);
                         continue;
@@ -768,8 +828,6 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
                         await LogAsync(settings, sourceName, $"番号不匹配：期望 {code}，实际 {candidate.Code}", cancellationToken);
                         continue;
                     }
-                    if (deep)
-                        matchedSubProviders.Add(subProviderKey);
                     string returned = Describe(candidate);
                     ProviderMetadata next = merged is null ? candidate : Merge(merged, candidate);
                     string added = merged is null ? Describe(candidate) : DescribeAdded(merged, next);
@@ -788,13 +846,49 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
                     await (settings.ProviderSuccess?.Invoke(sourceName, cancellationToken) ?? Task.CompletedTask);
                     await LogAsync(settings, sourceName, $"返回：{returned}", cancellationToken);
                     await LogAsync(settings, sourceName, $"补全：{added}", cancellationToken);
-                    if (!deep || remaining.Count == 0 || !MetadataProviderCapabilities.SupportsAny(sourceName, remaining))
+                    if (remaining.Count == 0 || !MetadataProviderCapabilities.SupportsAny(sourceName, remaining))
                         break;
                 }
-                catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
-                    providerFailures++;
-                    await (settings.ProviderFailure?.Invoke(sourceName, error, cancellationToken) ?? Task.CompletedTask);
-                    await LogAsync(settings, sourceName, $"详情失败：{error.Message}", cancellationToken);
+            } else {
+                foreach (MetadataSearchResult result in distinctCandidates) {
+                    string subProviderKey = string.IsNullOrWhiteSpace(result.Provider) ? sourceName : result.Provider;
+                    try {
+                        ProviderMetadata? candidate = await GetDetailSourceAsync(source, result, settings, cancellationToken);
+                        if (candidate is null) {
+                            await LogAsync(settings, sourceName, "详情为空，继续下一候选", cancellationToken);
+                            continue;
+                        }
+                        if (!(movieNumberExtractor?.AreEquivalent(code, candidate.Code, candidate.ExternalId)
+                            ?? JavBusCode.Normalize(candidate.Code).Equals(JavBusCode.Normalize(code), StringComparison.OrdinalIgnoreCase))) {
+                            await LogAsync(settings, sourceName, $"番号不匹配：期望 {code}，实际 {candidate.Code}", cancellationToken);
+                            continue;
+                        }
+                        string returned = Describe(candidate);
+                        ProviderMetadata next = merged is null ? candidate : Merge(merged, candidate);
+                        string added = merged is null ? Describe(candidate) : DescribeAdded(merged, next);
+                        merged = next;
+                        accepted = true;
+                        string[] newlySatisfied = remaining
+                            .Where(field => MetadataProviderCapabilities.Satisfies(merged, new HashSet<string>([field], StringComparer.OrdinalIgnoreCase)))
+                            .ToArray();
+                        if (newlySatisfied.Length > 0) {
+                            remaining.ExceptWith(newlySatisfied);
+                            string subLabel = string.Equals(subProviderKey, sourceName, StringComparison.OrdinalIgnoreCase)
+                                ? sourceName
+                                : $"{sourceName}/{subProviderKey}";
+                            providerContributions.Add($"{subLabel}:+{string.Join('/', newlySatisfied)}");
+                        }
+                        await (settings.ProviderSuccess?.Invoke(sourceName, cancellationToken) ?? Task.CompletedTask);
+                        await LogAsync(settings, sourceName, $"返回：{returned}", cancellationToken);
+                        await LogAsync(settings, sourceName, $"补全：{added}", cancellationToken);
+                        if (!deep || remaining.Count == 0 || !MetadataProviderCapabilities.SupportsAny(sourceName, remaining))
+                            break;
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
+                        providerFailures++;
+                        await (settings.ProviderFailure?.Invoke(sourceName, error, cancellationToken) ?? Task.CompletedTask);
+                        await LogAsync(settings, sourceName, $"详情失败：{error.Message}", cancellationToken);
+                    }
                 }
             }
             await LogAsync(settings, sourceName, accepted ? "结束：已参与合并" : "结束：无可合并结果", cancellationToken);
@@ -876,9 +970,12 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
     private static bool NeedsJavBusSupplement(ProviderMetadata metadata, bool previewRequired = false,
         IReadOnlySet<string>? enabledHealthFields = null)
     {
+        bool seriesRequired = enabledHealthFields is null
+            || enabledHealthFields.Count == 0
+            || enabledHealthFields.Contains("series");
         if (string.IsNullOrWhiteSpace(metadata.Title)
-            || string.IsNullOrWhiteSpace(metadata.Studio)
-            || string.IsNullOrWhiteSpace(metadata.Series)
+            || (string.IsNullOrWhiteSpace(metadata.Studio) && string.IsNullOrWhiteSpace(metadata.Publisher))
+            || (seriesRequired && string.IsNullOrWhiteSpace(metadata.Series))
             || string.IsNullOrWhiteSpace(metadata.ReleaseDate)
             || metadata.Actors.Count == 0
             || metadata.Genres.Count == 0
@@ -1122,7 +1219,7 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
 
         if (sawDefinitiveNotFound && notFoundMirrors.Count > 0) {
             IReadOnlyList<string> searchPaths = BuildSearchPaths(normalized, slugs);
-            foreach (JavBusSettingsDto mirror in notFoundMirrors) {
+            foreach (JavBusSettingsDto mirror in notFoundMirrors.Take(1)) {
                 foreach (string searchPath in searchPaths) {
                     try {
                         Uri searchUri = new(new Uri(mirror.BaseUrl), searchPath);
@@ -1323,7 +1420,9 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
 
     private HttpClient CreateClient(JavBusSettingsDto settings, ProviderNetworkSettingsDto network, bool deepRetry = false)
     {
-        int effectiveTimeout = deepRetry ? Math.Max(settings.TimeoutSeconds, 45) : settings.TimeoutSeconds;
+        int effectiveTimeout = deepRetry
+            ? Math.Clamp(settings.TimeoutSeconds, 10, 22)
+            : Math.Clamp(settings.TimeoutSeconds, 8, 18);
         ProviderNetworkSettingsDto effectiveNetwork = EffectiveNetwork(network);
         HttpClient client = effectiveNetwork.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
             ? clients.CreateClient("JavBus")
@@ -1416,12 +1515,22 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
                         Volatile.Write(ref lastNetworkRequestEndTicks, Stopwatch.GetTimestamp());
                     }
                     lastError = error;
-                    if (attempt < attempts - 1) await Task.Delay(attempt == 0 ? 500 : 1500, cancellationToken);
+                    if (error is not TaskCanceledException && attempt < attempts - 1)
+                        await Task.Delay(attempt == 0 ? 350 : 900, cancellationToken);
+                    else if (error is TaskCanceledException)
+                        break;
                 }
             }
+            if (hasAlternativeMirrors || lastError is HttpRequestException { StatusCode: not null }) {
+                throw new ProviderNetworkException("JavBus", uri,
+                    lastError is TaskCanceledException
+                        ? "JavBus 请求超时，已切换或跳过。"
+                        : $"JavBus 网络错误：{lastError?.Message ?? "未知错误"}",
+                    lastError);
+            }
             using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            probeCts.CancelAfter(TimeSpan.FromSeconds(5));
-            string trace = await ProviderNetworkDiagnostics.ProbeAsync("JavBus", uri, Math.Min(settings.TimeoutSeconds, 5),
+            probeCts.CancelAfter(TimeSpan.FromSeconds(2));
+            string trace = await ProviderNetworkDiagnostics.ProbeAsync("JavBus", uri, Math.Min(settings.TimeoutSeconds, 2),
                 request => ProviderNetworkDiagnostics.BrowserHeaders(request,
                     ScopedProviderHttp.CredentialHostMatches(uri, credentialOrigin) ? settings.Cookie : null,
                     settings.BaseUrl), probeCts.Token, EffectiveNetwork(network));

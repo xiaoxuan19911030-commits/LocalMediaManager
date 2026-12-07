@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ComponentType } from 'react'
+import { lazy, Suspense, useEffect, useState, type ComponentType } from 'react'
 import { CircularProgress, Box } from '@mui/material'
 import { Navigate, createHashRouter } from 'react-router'
 import AppShell from '@/layouts/AppShell'
@@ -54,9 +54,20 @@ export function preloadRoute(path: string) {
   void loader().catch(() => { preloadedRoutes.delete(route) })
 }
 
+function DelayedRouteFallback() {
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(true), 150)
+    return () => window.clearTimeout(timer)
+  }, [])
+  return visible
+    ? <Box sx={{ display: 'grid', placeItems: 'center', minHeight: 160 }}><CircularProgress size={28}/></Box>
+    : <Box sx={{ minHeight: 160 }}/>
+}
+
 function deferred<P extends object>(load: () => Promise<{ default: ComponentType<P> }>) {
   const Page = lazy(load)
-  return (props: P) => <Suspense fallback={<Box sx={{ display: 'grid', placeItems: 'center', minHeight: 160 }}><CircularProgress/></Box>}><Page {...props}/></Suspense>
+  return (props: P) => <Suspense fallback={<DelayedRouteFallback/>}><Page {...props}/></Suspense>
 }
 
 export const router = createHashRouter([{ path: '/', Component: AppShell, children: [

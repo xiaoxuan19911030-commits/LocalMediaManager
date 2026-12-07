@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react'
 import { bridge } from '@/services/bridge'
 import { isWebClient } from '@/services/clientPlatform'
 import { NAS_MEDIA_ROOT, normalizeNasMediaPath } from '@/services/mediaLibraryDirectory'
-import { authorizeAndSelectFnosFolder } from '@/services/pathPicker'
+import { authorizeAndSelectFnosFolder, FNOS_AUTH_FALLBACK_HINT } from '@/services/pathPicker'
 import type { MediaDirectoryItem, MediaDirectoryListing } from '@/types/settings'
 
 interface DirectoryDialogState {
@@ -105,7 +105,14 @@ export function AuthorizedDirectoryDialog({ open, title, initialListing, fnosMan
           <Typography variant="caption" color="primary.main">{authProgress || '正在自动同步挂载到容器…'}</Typography>
         </Stack>
       )}
-      {authError && <Alert severity="warning">{authError}</Alert>}
+      {authError && (
+        <Alert severity="warning">
+          <Typography variant="body2">{authError}</Typography>
+          {!authError.includes('应用中心') && (
+            <Typography variant="caption" sx={{ display: 'block', mt: 0.5 }}>{FNOS_AUTH_FALLBACK_HINT}</Typography>
+          )}
+        </Alert>
+      )}
       {state.error && <Alert severity="error">{state.error}</Alert>}
       {!state.loading && !state.error && state.directories.length === 0 && <Typography variant="body2" color="text.secondary">此文件夹下没有子目录，但仍可以选择当前文件夹。</Typography>}
       <List disablePadding>{state.directories.map(directory => <ListItemButton key={directory.path} disabled={authorizing} onClick={() => void browse(directory.path)}><ListItemIcon><FolderRoundedIcon color="primary"/></ListItemIcon><ListItemText primary={directory.name}/></ListItemButton>)}</List>

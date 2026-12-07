@@ -29,7 +29,7 @@ const DuplicateOrganizerView = lazy(() => import('@/pages/OrganizerPage').then(m
 const embeddedFallback = <Box sx={{ display: 'grid', placeItems: 'center', minHeight: 160 }}><CircularProgress size={28}/></Box>
 
 type OrganizationViewCategoryKey = SmartOrganizationCategoryKey | 'orphans'
-type OrganizationViewCategory = { key: OrganizationViewCategoryKey; label: string; count: number }
+type OrganizationViewCategory = { key: OrganizationViewCategoryKey; label: string; count: number; stale?: boolean }
 type MetadataSubFilter = 'all' | 'unscraped' | 'partial' | 'un-web-enriched' | 'ignored'
 type ImageSubFilter = 'all' | 'standard' | 'local-shot' | 'no-number'
 
@@ -88,6 +88,8 @@ export default function SmartOrganizationPage() {
   const [toolsAnchor, setToolsAnchor] = useState<HTMLElement | null>(null)
   const [duplicateCountsOverride, setDuplicateCountsOverride] = useState<Partial<SmartDuplicateBreakdown>>()
   const applied = useRef(new Set<number>())
+  const enrichSnapshotsRef = useRef<Map<number, { code: string; fields: string[] }>>(new Map())
+  const [recentEnrichFills, setRecentEnrichFills] = useState<Record<number, string[]>>({})
 
   const switchMetadataSubFilter = useCallback((next: MetadataSubFilter) => {
     setMetadataSubFilter(next)
@@ -169,7 +171,45 @@ export default function SmartOrganizationPage() {
     setError('')
     const request = bridge.smartOrganization(backendCategory, issueLimit, controller.signal, refresh)
     return request.then(result => {
-      if (!controller.signal.aborted) setData(result)
+      if (!controller.signal.aborted) {
+        setData(result)
+        if (enrichSnapshotsRef.current.size > 0 && (!backendCategory || backendCategory === 'metadata')) {
+          const metaByMovie = new Map<number, string[]>()
+          for (const item of result.issues) {
+            if (item.category === 'metadata' && item.movieId) {
+              metaByMovie.set(item.movieId, item.missingFields ?? [])
+            }
+          }
+          const ignoredSet = new Set(
+            (result.ignoredMetadataIssues ?? [])
+              .map(item => item.movieId)
+              .filter((id): id is number => typeof id === 'number'),
+          )
+          const nextFills: Record<number, string[]> = {}
+          const clearedCodes: string[] = []
+          for (const [movieId, snapshot] of enrichSnapshotsRef.current.entries()) {
+            if (metaByMovie.has(movieId)) {
+              const nowMissing = new Set((metaByMovie.get(movieId) ?? []).map(f => f.trim()))
+              const filled = snapshot.fields.filter(f => !nowMissing.has(f.trim()))
+              if (filled.length > 0) nextFills[movieId] = filled
+            } else if (!ignoredSet.has(movieId) && backendCategory === 'metadata') {
+              clearedCodes.push(snapshot.code || `#${movieId}`)
+              enrichSnapshotsRef.current.delete(movieId)
+            }
+          }
+          if (Object.keys(nextFills).length > 0) {
+            setRecentEnrichFills(current => ({ ...current, ...nextFills }))
+          }
+          if (clearedCodes.length > 0) {
+            showToast({
+              message: clearedCodes.length === 1
+                ? `${clearedCodes[0]} 已完成联网补缺并从缺项列表移除。`
+                : `已有 ${clearedCodes.length} 部影片完成联网补缺。`,
+              severity: 'success',
+            })
+          }
+        }
+      }
     }).catch((reason: Error) => {
       if (!controller.signal.aborted) setError(reason.message)
     })
@@ -234,8 +274,9 @@ export default function SmartOrganizationPage() {
       ),
       {
         key: 'orphans',
-        label: `孤立资源${orphanSummary?.stale && orphanSummary.status !== 'Never' ? ' · 待更新' : ''}`,
+        label: '孤立资源',
         count: orphanCount,
+        stale: Boolean(orphanSummary?.stale && orphanSummary.status !== 'Never'),
       },
     ]
   }, [data, effectiveDuplicateBreakdown, orphanSummary])
@@ -359,8 +400,15 @@ export default function SmartOrganizationPage() {
 
   const webEnrichSingleMovie = async (movieId: number) => {
     setEnrichingMovieId(movieId)
+    const targetIssue = data?.issues.find(item => item.category === 'metadata' && item.movieId === movieId)
     try {
       const result = await bridge.enqueueWebEnrich([movieId], false)
+      if (result.count > 0 && targetIssue?.missingFields?.length) {
+        enrichSnapshotsRef.current.set(movieId, {
+          code: targetIssue.movieCode || `#${movieId}`,
+          fields: [...targetIssue.missingFields],
+        })
+      }
       showToast({ message: result.message || `已将影片 #${movieId} 提交联网补缺。`, severity: result.count > 0 ? 'success' : 'info' })
     } catch (reason) {
       showWebEnrichError(reason)
@@ -372,8 +420,15 @@ export default function SmartOrganizationPage() {
   const webEnrichSelectedMovies = async () => {
     if (selectedMeta.length === 0) return
     setBatchEnriching(true)
+    const selectedSet = new Set(selectedMeta)
+    const snapshots: Array<[number, { code: string; fields: string[] }]> = (data?.issues ?? [])
+      .filter(item => item.category === 'metadata' && item.movieId && selectedSet.has(item.movieId) && item.missingFields?.length)
+      .map(item => [item.movieId!, { code: item.movieCode || `#${item.movieId}`, fields: [...item.missingFields!] }])
     try {
       const result = await bridge.enqueueWebEnrich(selectedMeta, true)
+      if (result.count > 0) {
+        for (const [id, snap] of snapshots) enrichSnapshotsRef.current.set(id, snap)
+      }
       setSelectedMeta([])
       showToast({
         message: result.message || `已将 ${result.count} 部影片加入联网补缺队列。`,
@@ -724,6 +779,7 @@ export default function SmartOrganizationPage() {
               syncingMovieId={syncingMovieId}
               onWebEnrichMovie={(id) => void webEnrichSingleMovie(id)}
               enrichingMovieId={enrichingMovieId}
+              recentEnrichFills={recentEnrichFills}
               isIgnoredMetadataView={category === 'metadata' && metadataSubFilter === 'ignored'}
               ignoringMovieId={ignoringMovieId}
               onIgnoreMovie={(id) => void ignoreMovies([id], id)}
@@ -912,7 +968,9 @@ function CategoryCard({ item, active, onClick, imageBreakdown, duplicateBreakdow
     ? `缺封面 ${imageBreakdown.missingPoster} · 背景 ${imageBreakdown.missingFanart}`
     : duplicateBreakdown
       ? `规则 ${duplicateBreakdown.ruleGroups} · 多文件 ${duplicateBreakdown.multiFileGroups} · 视觉 ${duplicateBreakdown.visualGroups}`
-      : item.count > 0 ? '点击排查处理' : '当前无异常'
+      : item.stale
+        ? '扫描结果待更新 · 点击排查'
+        : item.count > 0 ? '点击排查处理' : '当前无异常'
   const card = (
     <Card variant="outlined" sx={{ height: '100%', borderColor: active ? 'primary.main' : 'divider', bgcolor: surface, overflow: 'hidden' }}>
       <CardActionArea role="tab" aria-selected={active} onClick={onClick} sx={{ height: '100%', minHeight: 78, bgcolor: surface, '&:hover, &:focus-visible': { bgcolor: active ? surface : 'action.hover' }, '& .MuiCardActionArea-focusHighlight': { display: 'none' } }}>
@@ -952,6 +1010,7 @@ function IssueTable({
   syncingMovieId,
   onWebEnrichMovie,
   enrichingMovieId,
+  recentEnrichFills,
   isIgnoredMetadataView,
   ignoringMovieId,
   onIgnoreMovie,
@@ -978,6 +1037,7 @@ function IssueTable({
   syncingMovieId?: number
   onWebEnrichMovie?: (id: number) => void
   enrichingMovieId?: number
+  recentEnrichFills?: Record<number, string[]>
   isIgnoredMetadataView?: boolean
   ignoringMovieId?: number
   onIgnoreMovie?: (id: number) => void
@@ -989,6 +1049,7 @@ function IssueTable({
   busy: boolean
 }) {
   const [page, setPage] = useState(1)
+  const [expandedRows, setExpandedRows] = useState<Set<number>>(() => new Set())
   const pageSize = 50
   const repairsByMovieId = useMemo(() => new Map(repairs.map(state => [state.movieId, state])), [repairs])
   const selectedImageSet = useMemo(() => new Set(selectedImages), [selectedImages])
@@ -1018,7 +1079,7 @@ function IssueTable({
           <TableHead>
             <TableRow sx={{ bgcolor: 'action.hover' }}>
               {showCheckboxCol && (
-                <TableCell padding="checkbox" sx={{ width: 42 }}>
+                <TableCell padding="checkbox" sx={{ width: 40 }}>
                   <Checkbox
                     size="small"
                     disabled={busy || (category === 'metadata' ? selectableMetaIds.length === 0 : selectableImageIds.length === 0)}
@@ -1029,11 +1090,11 @@ function IssueTable({
                   />
                 </TableCell>
               )}
-              <TableCell sx={{ width: 220, fontWeight: 700 }}>番号 / 影片</TableCell>
-              <TableCell sx={{ width: 155, fontWeight: 700 }}>{category === 'images' ? '缺失图片' : '状态'}</TableCell>
-              {category === 'metadata' && <TableCell sx={{ width: 220, fontWeight: 700, display: { xs: 'none', md: 'table-cell' } }}>缺失项</TableCell>}
-              <TableCell sx={{ fontWeight: 700, display: { xs: 'none', sm: 'table-cell' } }}>详情</TableCell>
-              <TableCell align="right" sx={{ width: category === 'metadata' ? 270 : 210, fontWeight: 700 }}>操作</TableCell>
+              <TableCell sx={{ minWidth: 150, width: '16%', fontWeight: 700 }}>番号 / 影片</TableCell>
+              <TableCell sx={{ minWidth: 112, width: '12%', fontWeight: 700 }}>{category === 'images' ? '缺失图片' : '状态'}</TableCell>
+              {category === 'metadata' && <TableCell sx={{ minWidth: 185, width: '24%', fontWeight: 700, display: { xs: 'none', md: 'table-cell' } }}>缺失项</TableCell>}
+              <TableCell sx={{ minWidth: 180, fontWeight: 700, display: { xs: 'none', sm: 'table-cell' } }}>详情</TableCell>
+              <TableCell align="right" sx={{ width: '1%', whiteSpace: 'nowrap', fontWeight: 700 }}>操作</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
@@ -1062,7 +1123,7 @@ function IssueTable({
                       )}
                     </TableCell>
                   )}
-                  <TableCell sx={{ maxWidth: 230 }}>
+                  <TableCell sx={{ minWidth: 150, maxWidth: 210 }}>
                     <Typography variant="body2" noWrap sx={{ fontWeight: 800 }}>
                       {item.movieCode || '未识别番号'}
                     </Typography>
@@ -1093,19 +1154,44 @@ function IssueTable({
                       {repairState && <Chip size="small" variant="outlined" label={repairLabel(repairState.status)}/>}
                     </Stack>
                   </TableCell>
-                  {category === 'metadata' && (
-                    <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
-                      <Stack direction="row" spacing={0.4} useFlexGap sx={{ flexWrap: 'wrap' }}>
-                        {(item.missingFields ?? []).slice(0, 5).map(field => (
-                          <Chip key={field} size="small" variant="outlined" label={field} sx={{ height: 22, fontSize: '0.72rem' }}/>
-                        ))}
-                        {(item.missingFields?.length ?? 0) > 5 && (
-                          <Chip size="small" variant="outlined" label={`+${item.missingFields!.length - 5}`} sx={{ height: 22, fontSize: '0.72rem' }}/>
-                        )}
-                      </Stack>
-                    </TableCell>
-                  )}
-                  <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' }, maxWidth: 360 }}>
+                  {category === 'metadata' && (() => {
+                    const fields = item.missingFields ?? []
+                    const movieKey = item.movieId ?? index
+                    const expanded = expandedRows.has(movieKey)
+                    const visibleFields = expanded ? fields : fields.slice(0, 4)
+                    const filledNow = item.movieId ? recentEnrichFills?.[item.movieId] : undefined
+                    return (
+                      <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
+                        <Stack direction="row" spacing={0.4} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                          {filledNow && filledNow.length > 0 && (
+                            <Tooltip title={`本次联网补缺新补入：${filledNow.join('、')}`}>
+                              <Chip size="small" color="success" variant="outlined" label={`新补 +${filledNow.length} 项`} sx={{ height: 22, fontSize: '0.72rem' }}/>
+                            </Tooltip>
+                          )}
+                          {visibleFields.map(field => (
+                            <Chip key={field} size="small" variant="outlined" label={field} sx={{ height: 22, fontSize: '0.72rem' }}/>
+                          ))}
+                          {fields.length > 4 && (
+                            <Chip
+                              clickable
+                              size="small"
+                              variant="outlined"
+                              color="primary"
+                              label={expanded ? '收起' : `+${fields.length - 4}`}
+                              onClick={() => setExpandedRows(current => {
+                                const next = new Set(current)
+                                if (next.has(movieKey)) next.delete(movieKey)
+                                else next.add(movieKey)
+                                return next
+                              })}
+                              sx={{ height: 22, fontSize: '0.72rem' }}
+                            />
+                          )}
+                        </Stack>
+                      </TableCell>
+                    )
+                  })()}
+                  <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' }, minWidth: 180, maxWidth: 420 }}>
                     <Tooltip title={repairState?.message || item.detail}>
                       <Typography variant="caption" color="text.secondary" sx={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
                         {repairState?.message || item.detail}
