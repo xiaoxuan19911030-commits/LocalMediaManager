@@ -7,7 +7,7 @@
   "packageManager": "pnpm@11.3.0",
   "scripts": {
     "dev": "vite",
-    "build:web": "tsc --noEmit && vite build --emptyOutDir",
+    "build:web": "node scripts/clean-publish-dir.mjs wipe dist && tsc --noEmit && vite build --emptyOutDir",
     "build:web:fnos": "tsc --noEmit && vite build --base /app/localmediamanager/ --outDir fnos/app/docker/web --emptyOutDir",
     "test:image-resources": "node --experimental-strip-types --test tests/image-ticket-cache.test.ts",
     "test:playback-source": "node --experimental-strip-types --test tests/playback-source.test.ts",
@@ -18,8 +18,8 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "bridge:dev": "dotnet run --project backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj",
-    "bridge:publish": "node -e \"const fs=require('fs'),p=require('path'),d='src-tauri/resources/bridge';fs.mkdirSync(d,{recursive:true});for(const f of fs.readdirSync(d))if(f!=='.gitkeep')fs.rmSync(p.join(d,f),{recursive:true,force:true})\" && dotnet publish backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o src-tauri/resources/bridge && node -e \"const fs=require('fs'),p=require('path'),d='src-tauri/resources/bridge';for(const f of fs.readdirSync(d))if(/\\.(pdb|lib)$|^web\\.config$/i.test(f))fs.rmSync(p.join(d,f),{force:true})\"",
-    "migration:publish": "node -e \"const fs=require('fs'),p=require('path'),d='src-tauri/resources/migration';fs.mkdirSync(d,{recursive:true});for(const f of fs.readdirSync(d))if(f!=='.gitkeep')fs.rmSync(p.join(d,f),{recursive:true,force:true})\" && dotnet publish backend/LocalMediaManager.Migration/LocalMediaManager.Migration.csproj -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o src-tauri/resources/migration && node -e \"const fs=require('fs'),p=require('path'),d='src-tauri/resources/migration';for(const f of fs.readdirSync(d))if(/\\.(pdb|lib)$/i.test(f))fs.rmSync(p.join(d,f),{force:true})\""
+    "bridge:publish": "node scripts/clean-publish-dir.mjs pre src-tauri/resources/bridge && dotnet publish backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o src-tauri/resources/bridge && node scripts/clean-publish-dir.mjs post src-tauri/resources/bridge",
+    "migration:publish": "node scripts/clean-publish-dir.mjs clear-keep-gitkeep src-tauri/resources/migration"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",

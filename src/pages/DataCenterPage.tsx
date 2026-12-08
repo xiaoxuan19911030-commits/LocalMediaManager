@@ -1,5 +1,4 @@
 import { useTaskResult } from '@/services/useTaskResult'
-import AutoFixHighRoundedIcon from '@mui/icons-material/AutoFixHighRounded'
 import BrokenImageRoundedIcon from '@mui/icons-material/BrokenImageRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import DescriptionRoundedIcon from '@mui/icons-material/DescriptionRounded'
@@ -129,7 +128,6 @@ export default function DataCenterPage() {
   return <WorkspacePage title="数据问题处理" description="统一查看完整性、诊断资源问题、处理重复影片和维护数据任务。"
     primaryActions={[
       { key: 'sidecar-import', label: '导入 MDCX/Emby 资料', icon: <FolderCopyRoundedIcon/>, variant: 'outlined', onClick: () => setSidecarImportOpen(true) },
-      { key: 'metadata-repair', label: '关联已有图片/NFO', icon: <AutoFixHighRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/metadata-repair') },
     ]}>
     <SidecarImportDialog open={sidecarImportOpen} onClose={() => setSidecarImportOpen(false)}/>
     <Paper variant="outlined" sx={{ borderRadius: 2.5, mb: 1.5, overflow: 'hidden' }}>

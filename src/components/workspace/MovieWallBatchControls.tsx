@@ -11,6 +11,7 @@ import { Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, D
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
+import { InlineTagQuickCreatePill } from '@/components/InlineTagQuickCreatePill'
 import { RenamePreviewDialog } from '@/components/RenamePreviewDialog'
 import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
 import type { MovieWallRenderContext } from '@/components/workspace/MovieWall'
@@ -81,6 +82,7 @@ export function useMovieWallBatchControls({
   const [batchRatingValue, setBatchRatingValue] = useState<number | null>(5)
   const [batchTagDialog, setBatchTagDialog] = useState(false)
   const [batchTagGroups, setBatchTagGroups] = useState<TagCategory[]>([])
+  const [batchInlineTagGroupId, setBatchInlineTagGroupId] = useState<number | null>(null)
   const [batchAddTagIds, setBatchAddTagIds] = useState<number[]>([])
   const [batchRemoveTagIds, setBatchRemoveTagIds] = useState<number[]>([])
   const [batchBusy, setBatchBusy] = useState(false)
@@ -425,8 +427,15 @@ export function useMovieWallBatchControls({
   const openBatchTags = useCallback(() => {
     setBatchAddTagIds([])
     setBatchRemoveTagIds([])
+    setBatchInlineTagGroupId(null)
     setBatchTagDialog(true)
     bridge.tagGroups().then(setBatchTagGroups).catch((reason: Error) => onNotice(reason.message))
+  }, [onNotice])
+
+  const selectQuickCreatedBatchTag = useCallback((tagId: number, tagName: string, existed: boolean) => {
+    setBatchAddTagIds((current) => (current.includes(tagId) ? current : [...current, tagId]))
+    setBatchRemoveTagIds((current) => current.filter((id) => id !== tagId))
+    if (existed) onNotice(`标签「${tagName}」已存在，已自动加入批量添加列表。`)
   }, [onNotice])
 
   const toggleBatchTag = (tagId: number, mode: 'add' | 'remove') => {
@@ -680,6 +689,10 @@ export function useMovieWallBatchControls({
     batchTagDialog,
     setBatchTagDialog,
     batchTagGroups,
+    setBatchTagGroups,
+    batchInlineTagGroupId,
+    setBatchInlineTagGroupId,
+    selectQuickCreatedBatchTag,
     batchAddTagIds,
     batchRemoveTagIds,
     batchBusy,
@@ -765,6 +778,10 @@ export function MovieWallContextOverlay({
     batchTagDialog,
     setBatchTagDialog,
     batchTagGroups,
+    setBatchTagGroups,
+    batchInlineTagGroupId,
+    setBatchInlineTagGroupId,
+    selectQuickCreatedBatchTag,
     batchAddTagIds,
     batchRemoveTagIds,
     batchBusy,
@@ -851,15 +868,18 @@ export function MovieWallContextOverlay({
         <Button variant="contained" disabled={batchBusy || !batchRatingValue} onClick={() => void applyBatchRating(batchRatingValue)}>应用评分</Button>
       </DialogActions>
     </Dialog>
-    <Dialog open={batchTagDialog} onClose={() => !batchBusy && setBatchTagDialog(false)} fullWidth maxWidth="sm">
+    <Dialog open={batchTagDialog} onClose={() => { if (!batchBusy) { setBatchTagDialog(false); setBatchInlineTagGroupId(null) } }} fullWidth maxWidth="sm">
       <DialogTitle>批量编辑标签（{selected.length} 部影片）</DialogTitle>
       <DialogContent dividers>
         <Stack spacing={1.5}>
           <Typography variant="body2" color="text.secondary">点击“+”为所选影片添加标签，点击“−”从所选影片移除标签。</Typography>
-          {batchTagGroups.map((group) => <Box key={group.id}>
+          {batchTagGroups.map((group) => {
+            const visibleTags = group.tags.filter(tag => !tag.isRating)
+            if (group.tags.some(tag => tag.isRating) && !visibleTags.length) return null
+            return <Box key={group.id}>
             <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: .75 }}>{group.name}</Typography>
-            <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
-              {group.tags.filter(tag => !tag.isRating).map((tag) => {
+            <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+              {visibleTags.map((tag) => {
                 const isAdd = batchAddTagIds.includes(tag.id)
                 const isRemove = batchRemoveTagIds.includes(tag.id)
                 return <Stack key={tag.id} direction="row" spacing={0} sx={{ border: 1, borderColor: isAdd ? 'primary.main' : isRemove ? 'error.main' : 'divider', borderRadius: 999, overflow: 'hidden' }}>
@@ -867,13 +887,25 @@ export function MovieWallContextOverlay({
                   <Button size="small" variant={isRemove ? 'contained' : 'text'} color={isRemove ? 'error' : 'inherit'} onClick={() => toggleBatchTag(tag.id, 'remove')} aria-label={`移除 ${tag.name}`} sx={{ minWidth: 28, px: .6, py: .25, borderRadius: 0, borderLeft: 1, borderColor: 'divider' }}>−</Button>
                 </Stack>
               })}
+              <InlineTagQuickCreatePill
+                groupId={group.id}
+                groupName={group.name}
+                allGroups={batchTagGroups}
+                active={batchInlineTagGroupId === group.id}
+                disabled={batchBusy}
+                onActivate={() => setBatchInlineTagGroupId(group.id)}
+                onCancel={() => setBatchInlineTagGroupId(null)}
+                onGroupsUpdated={setBatchTagGroups}
+                onSelectTag={(createdTag, existed) => selectQuickCreatedBatchTag(createdTag.id, createdTag.name, existed)}
+              />
             </Stack>
-          </Box>)}
+          </Box>
+          })}
           {!batchTagGroups.length && <Typography variant="body2" color="text.disabled">暂无自定义标签</Typography>}
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button disabled={batchBusy} onClick={() => setBatchTagDialog(false)}>取消</Button>
+        <Button disabled={batchBusy} onClick={() => { setBatchTagDialog(false); setBatchInlineTagGroupId(null) }}>取消</Button>
         <Button variant="contained" disabled={batchBusy || (!batchAddTagIds.length && !batchRemoveTagIds.length)} onClick={() => void applyBatchTags()}>应用变更（+{batchAddTagIds.length} / −{batchRemoveTagIds.length}）</Button>
       </DialogActions>
     </Dialog>

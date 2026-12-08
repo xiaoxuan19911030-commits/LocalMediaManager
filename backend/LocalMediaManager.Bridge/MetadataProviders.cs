@@ -474,17 +474,18 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
 
 public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvider metaTube, JavBusProvider javBus,
     IMovieNumberExtractor? movieNumberExtractor = null, AdaptiveMetadataConcurrency? adaptiveConcurrency = null,
-    JavinizerProvider? javinizer = null) : IMetadataProvider, IImageFallbackProvider
+    JavinizerProvider? javinizer = null, AiMetadataService? aiService = null) : IMetadataProvider, IImageFallbackProvider
 {
     private readonly JavinizerProvider javinizer = javinizer ?? new JavinizerProvider();
+    private readonly AiMetadataService? aiService = aiService;
     private readonly ProviderManager providerManager = new(
         new IMetadataProvider[] { amane, metaTube, javinizer ?? new JavinizerProvider(), javBus }, movieNumberExtractor);
     public string Name => "Metadata";
 
     public CompositeMetadataProvider(ProviderManager providerManager, AmaneProvider amane, MetaTubeProvider metaTube,
         JavBusProvider javBus, IMovieNumberExtractor? movieNumberExtractor = null, AdaptiveMetadataConcurrency? adaptiveConcurrency = null,
-        JavinizerProvider? javinizer = null)
-        : this(amane, metaTube, javBus, movieNumberExtractor, adaptiveConcurrency, javinizer)
+        JavinizerProvider? javinizer = null, AiMetadataService? aiService = null)
+        : this(amane, metaTube, javBus, movieNumberExtractor, adaptiveConcurrency, javinizer, aiService)
     {
         this.providerManager = providerManager;
     }
@@ -633,6 +634,43 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
         return (candidates, warnings);
     }
 
+    private async Task<IReadOnlyList<MetadataSearchResult>> DisambiguateWithAiAsync(
+        string code,
+        string sourceName,
+        MetadataProviderContext settings,
+        IReadOnlyList<MetadataSearchResult> results,
+        CancellationToken cancellationToken)
+    {
+        if (aiService is null || results.Count < 2)
+            return results;
+        bool hasAmbiguity = results
+            .Select(r => $"{JavBusCode.Normalize(r.Code)}|{r.Title?.Trim()}")
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Count() >= 2;
+        if (!hasAmbiguity)
+            return results;
+
+        string? fileName = string.IsNullOrWhiteSpace(settings.CurrentMoviePath)
+            ? null
+            : Path.GetFileName(settings.CurrentMoviePath);
+        AiCandidatePickResult? pick = await aiService.TryPickBestCandidateIndexAsync(
+            code,
+            fileName,
+            0,
+            results,
+            cancellationToken);
+        if (pick is null || pick.Index <= 0 || pick.Index >= results.Count)
+            return results;
+
+        var reordered = new List<MetadataSearchResult>(results.Count) { results[pick.Index] };
+        for (int i = 0; i < results.Count; i++)
+        {
+            if (i != pick.Index) reordered.Add(results[i]);
+        }
+        await LogAsync(settings, sourceName, $"AI 候选择优：优先 [{pick.Index}] {results[pick.Index].Code}（{pick.Reason}）", cancellationToken);
+        return reordered;
+    }
+
     private async Task<IReadOnlyList<MetadataSearchResult>> SearchSourceAsync(IProviderSdk source, string code,
         MetadataProviderContext settings, CancellationToken cancellationToken)
     {
@@ -774,6 +812,7 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
             try {
                 results = await SearchSourceAsync(source, code, settings, cancellationToken);
                 await LogAsync(settings, sourceName, $"搜索结束：候选 {results.Count} 个", cancellationToken);
+                results = await DisambiguateWithAiAsync(code, sourceName, settings, results, cancellationToken);
             }
             catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
                 providerFailures++;

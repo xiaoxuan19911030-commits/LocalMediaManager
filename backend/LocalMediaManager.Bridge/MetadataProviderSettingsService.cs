@@ -58,6 +58,7 @@ public sealed record MetadataProviderContext(MetaTubeSettingsDto MetaTube, JavBu
     public AmaneSettingsDto Amane { get; init; } = SettingsDefaults.Amane;
     public JavinizerSettingsDto Javinizer { get; init; } = SettingsDefaults.Javinizer;
     public Crawl4AiSettingsDto Crawl4Ai { get; init; } = SettingsDefaults.Crawl4Ai;
+    public AiProviderSettingsDto AiProvider { get; init; } = SettingsDefaults.AiProvider;
     public string? CurrentMoviePath { get; init; }
     public IReadOnlySet<string>? RequestedFields { get; init; }
     public IReadOnlySet<string>? EnabledHealthFields { get; init; }
@@ -446,6 +447,8 @@ public sealed class MetadataProviderSettingsService(string databasePath)
 
     public async Task<Crawl4AiSettingsDto> ReadCrawl4AiAsync() => BuildCrawl4Ai(await ReadAllMetadataValuesAsync());
 
+    public async Task<AiProviderSettingsDto> ReadAiProviderAsync() => BuildAiProvider(await ReadAllMetadataValuesAsync());
+
     public static JavinizerSettingsDto BuildJavinizer(IReadOnlyDictionary<string, string> values)
     {
         JavinizerSettingsDto defaults = SettingsDefaults.Javinizer;
@@ -469,6 +472,27 @@ public sealed class MetadataProviderSettingsService(string databasePath)
             Bool(values, "metadata.crawl4ai.downloadImages", defaults.DownloadImages));
     }
 
+    public static AiProviderSettingsDto BuildAiProvider(IReadOnlyDictionary<string, string> values)
+    {
+        AiProviderSettingsDto defaults = SettingsDefaults.AiProvider;
+        string protocol = Text(values, "metadata.ai.protocolMode", defaults.ProtocolMode);
+        return new(
+            Bool(values, "metadata.ai.enabled", defaults.Enabled),
+            Text(values, "metadata.ai.baseUrl", defaults.BaseUrl),
+            Text(values, "metadata.ai.apiKey", defaults.ApiKey),
+            Text(values, "metadata.ai.model", defaults.Model),
+            string.Equals(protocol, "responses", StringComparison.OrdinalIgnoreCase) ? "responses" : "chat_completions",
+            Bool(values, "metadata.ai.enableWebSearch", defaults.EnableWebSearch),
+            Math.Clamp(Int(values, "metadata.ai.timeoutSeconds", defaults.TimeoutSeconds), 10, 300),
+            Bool(values, "metadata.ai.useProxy", defaults.UseProxy),
+            Bool(values, "metadata.ai.allowVisionLookup", defaults.AllowVisionLookup),
+            Bool(values, "metadata.ai.preferForWebEnrich", defaults.PreferForWebEnrich),
+            Bool(values, "metadata.ai.preferForRenameShortening", defaults.PreferForRenameShortening),
+            Bool(values, "metadata.ai.preferForNumberGuess", defaults.PreferForNumberGuess),
+            Bool(values, "metadata.ai.preferForActorProfile", defaults.PreferForActorProfile),
+            Bool(values, "metadata.ai.preferForCandidateMatch", defaults.PreferForCandidateMatch));
+    }
+
     public static JavinizerSettingsDto NormalizeJavinizer(JavinizerSettingsDto input)
     {
         string baseUrl = NormalizeOptionalHttpUrl(input.BaseUrl, SettingsDefaults.Javinizer.BaseUrl, "Javinizer 服务地址");
@@ -476,7 +500,7 @@ public sealed class MetadataProviderSettingsService(string databasePath)
             input.Enabled,
             baseUrl,
             input.ApiToken?.Trim() ?? "",
-            Math.Clamp(input.TimeoutSeconds, 10, 180),
+            Math.Clamp(input.TimeoutSeconds, 10, 300),
             input.DownloadImages,
             true,
             input.ApiTokenUpdateRequested);
@@ -489,6 +513,30 @@ public sealed class MetadataProviderSettingsService(string databasePath)
         Math.Clamp(input.MaxBatchSize, 1, 50),
         input.DownloadImages,
         input.ApiKeyUpdateRequested);
+
+    public static AiProviderSettingsDto NormalizeAiProvider(AiProviderSettingsDto input)
+    {
+        string baseUrl = NormalizeOptionalHttpUrl(input.BaseUrl, SettingsDefaults.AiProvider.BaseUrl, "AI 接口 Base URL").TrimEnd('/');
+        string protocol = string.Equals(input.ProtocolMode?.Trim(), "responses", StringComparison.OrdinalIgnoreCase)
+            ? "responses"
+            : "chat_completions";
+        return new(
+            input.Enabled,
+            baseUrl,
+            input.ApiKey?.Trim() ?? "",
+            (input.Model ?? "").Trim(),
+            protocol,
+            input.EnableWebSearch,
+            Math.Clamp(input.TimeoutSeconds, 10, 300),
+            input.UseProxy,
+            input.AllowVisionLookup,
+            input.PreferForWebEnrich,
+            input.PreferForRenameShortening,
+            input.PreferForNumberGuess,
+            input.PreferForActorProfile,
+            input.PreferForCandidateMatch,
+            input.ApiKeyUpdateRequested);
+    }
 
     public static async Task StoreJavinizerAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, JavinizerSettingsDto clean)
     {
@@ -508,6 +556,24 @@ public sealed class MetadataProviderSettingsService(string databasePath)
         await StoreAsync(connection, transaction, "metadata.crawl4ai.maxBatchSize", clean.MaxBatchSize, "integer");
         await StoreAsync(connection, transaction, "metadata.crawl4ai.downloadImages", clean.DownloadImages, "boolean");
     }
+
+    public static async Task StoreAiProviderAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, AiProviderSettingsDto clean)
+    {
+        await StoreAsync(connection, transaction, "metadata.ai.enabled", clean.Enabled, "boolean");
+        await StoreAsync(connection, transaction, "metadata.ai.baseUrl", clean.BaseUrl, "string");
+        await StoreAsync(connection, transaction, "metadata.ai.apiKey", clean.ApiKey, "secret");
+        await StoreAsync(connection, transaction, "metadata.ai.model", clean.Model, "string");
+        await StoreAsync(connection, transaction, "metadata.ai.protocolMode", clean.ProtocolMode, "string");
+        await StoreAsync(connection, transaction, "metadata.ai.enableWebSearch", clean.EnableWebSearch, "boolean");
+        await StoreAsync(connection, transaction, "metadata.ai.timeoutSeconds", clean.TimeoutSeconds, "integer");
+        await StoreAsync(connection, transaction, "metadata.ai.useProxy", clean.UseProxy, "boolean");
+        await StoreAsync(connection, transaction, "metadata.ai.allowVisionLookup", clean.AllowVisionLookup, "boolean");
+        await StoreAsync(connection, transaction, "metadata.ai.preferForWebEnrich", clean.PreferForWebEnrich, "boolean");
+        await StoreAsync(connection, transaction, "metadata.ai.preferForRenameShortening", clean.PreferForRenameShortening, "boolean");
+        await StoreAsync(connection, transaction, "metadata.ai.preferForNumberGuess", clean.PreferForNumberGuess, "boolean");
+        await StoreAsync(connection, transaction, "metadata.ai.preferForActorProfile", clean.PreferForActorProfile, "boolean");
+        await StoreAsync(connection, transaction, "metadata.ai.preferForCandidateMatch", clean.PreferForCandidateMatch, "boolean");
+    }
 }
 
 public sealed record JavinizerSettingsDto(
@@ -525,4 +591,21 @@ public sealed record Crawl4AiSettingsDto(
     int TimeoutSeconds = 45,
     int MaxBatchSize = 20,
     bool DownloadImages = true,
+    bool ApiKeyUpdateRequested = false);
+
+public sealed record AiProviderSettingsDto(
+    bool Enabled = false,
+    string BaseUrl = "https://api.x.ai/v1",
+    string ApiKey = "",
+    string Model = "grok-4",
+    string ProtocolMode = "chat_completions",
+    bool EnableWebSearch = true,
+    int TimeoutSeconds = 60,
+    bool UseProxy = true,
+    bool AllowVisionLookup = false,
+    bool PreferForWebEnrich = true,
+    bool PreferForRenameShortening = true,
+    bool PreferForNumberGuess = true,
+    bool PreferForActorProfile = true,
+    bool PreferForCandidateMatch = true,
     bool ApiKeyUpdateRequested = false);

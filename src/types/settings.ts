@@ -21,6 +21,40 @@ export interface Crawl4AiSettings {
   downloadImages: boolean
   apiKeyUpdateRequested?: boolean
 }
+export type AiProtocolMode = 'chat_completions' | 'responses'
+export interface AiProviderSettings {
+  enabled: boolean
+  baseUrl: string
+  apiKey: string
+  model: string
+  protocolMode: AiProtocolMode
+  enableWebSearch: boolean
+  timeoutSeconds: number
+  useProxy: boolean
+  allowVisionLookup: boolean
+  preferForWebEnrich: boolean
+  preferForRenameShortening: boolean
+  preferForNumberGuess: boolean
+  preferForActorProfile: boolean
+  preferForCandidateMatch: boolean
+  apiKeyUpdateRequested?: boolean
+}
+export const DEFAULT_AI_PROVIDER_SETTINGS: AiProviderSettings = {
+  enabled: false,
+  baseUrl: 'https://api.x.ai/v1',
+  apiKey: '',
+  model: 'grok-4',
+  protocolMode: 'chat_completions',
+  enableWebSearch: true,
+  timeoutSeconds: 60,
+  useProxy: true,
+  allowVisionLookup: false,
+  preferForWebEnrich: true,
+  preferForRenameShortening: true,
+  preferForNumberGuess: true,
+  preferForActorProfile: true,
+  preferForCandidateMatch: true,
+}
 export interface AmaneSiteCookies {
   javDb: string
   javBus: string
@@ -148,6 +182,7 @@ export interface UnifiedSettings {
   metaTube: MetaTubeSettings
   javinizer?: JavinizerSettings
   crawl4Ai?: Crawl4AiSettings
+  aiProvider?: AiProviderSettings
   javBus: JavBusSettings
   minnano: WebMetadataSettings
   wikipediaJp: WebMetadataSettings
@@ -446,4 +481,173 @@ export interface ScraperVersionsOverview {
   checkedAt: string
   amane: ScraperServiceVersion
   metaTube: ScraperServiceVersion
+}
+
+export interface AiProviderStatus {
+  enabled: boolean
+  configured: boolean
+  baseUrl: string
+  model: string
+  protocolMode: AiProtocolMode | string
+  enableWebSearch: boolean
+  allowVisionLookup: boolean
+  preferForWebEnrich: boolean
+  preferForRenameShortening: boolean
+  preferForNumberGuess: boolean
+  preferForActorProfile: boolean
+  preferForCandidateMatch: boolean
+}
+
+export interface AiModelListResult {
+  success: boolean
+  models: string[]
+  message: string
+  elapsedMs: number
+}
+
+export interface AiSourceCitation {
+  title: string
+  url: string
+}
+
+export interface AiEnrichField {
+  key: string
+  label: string
+  currentValue: string
+  suggestedValue: string
+  isMissing: boolean
+  defaultSelected: boolean
+}
+
+export interface AiActorSuggestion {
+  currentActors: string[]
+  suggestedActors: string[]
+  missingActors: string[]
+  defaultSelectMissingActors: boolean
+}
+
+export interface AiTagSuggestion {
+  id: number
+  name: string
+  categoryName: string
+  alreadyAssigned: boolean
+}
+
+export interface AiRenameSuggestion {
+  mediaFileId?: number | null
+  currentFileName: string
+  suggestedFileName: string
+  isReadOnly: boolean
+  defaultSelected: boolean
+}
+
+export interface AiImageCandidate {
+  type: 'Poster' | 'Fanart' | 'Preview' | string
+  label: string
+  url: string
+  previewUrl?: string | null
+  sourceUrl: string
+  isMissing: boolean
+  isLocked: boolean
+  defaultSelected: boolean
+}
+
+export interface AiImageApplyItem {
+  type: string
+  url: string
+  sourceUrl?: string | null
+}
+
+export interface AiMovieEnrichPreview {
+  movieId: number
+  code: string
+  title: string
+  model: string
+  fromCache: boolean
+  confidence: number
+  notes: string
+  fields: AiEnrichField[]
+  actors: AiActorSuggestion
+  tags: AiTagSuggestion[]
+  rename?: AiRenameSuggestion | null
+  sources: AiSourceCitation[]
+  elapsedMs: number
+  images?: AiImageCandidate[]
+}
+
+export interface AiMovieEnrichApplyCommand {
+  selectedFields?: string[]
+  values?: Record<string, string>
+  actors?: string[]
+  addTagIds?: number[]
+  applyRename?: boolean
+  targetFileName?: string | null
+  downloadImages?: AiImageApplyItem[]
+}
+
+export interface AiMovieEnrichApplyResult {
+  changed: boolean
+  appliedFields: string[]
+  addedTags: number
+  renameTaskId?: number | null
+  message: string
+  downloadedImages?: number
+  failedImages?: number
+}
+
+export interface AiVisionCodeCandidate {
+  code: string
+  title?: string | null
+  actors: string[]
+  confidence: number
+  evidence: string
+  sourceUrl?: string | null
+}
+
+export interface AiVisionLookupResult {
+  movieId: number
+  model: string
+  candidates: AiVisionCodeCandidate[]
+  notes?: string | null
+  sources: AiSourceCitation[]
+  elapsedMs: number
+}
+
+export interface AiActorDuplicateItem {
+  actorId: number
+  name: string
+  alias?: string | null
+  movieCount: number
+}
+
+export interface AiActorDuplicateGroupSuggestion {
+  recommendedPrimaryId: number
+  targetName: string
+  confidence: number
+  reason: string
+  actors: AiActorDuplicateItem[]
+}
+
+export interface AiActorDuplicateSuggestionResult {
+  model: string
+  inspectedActors: number
+  groups: AiActorDuplicateGroupSuggestion[]
+  elapsedMs: number
+}
+
+export interface AiNaturalSearchChip {
+  label: string
+  token: string
+}
+
+export interface AiNaturalSearchParseResult {
+  originalQuery: string
+  structuredQuery: string
+  sort?: string | null
+  explanation: string
+  chips: AiNaturalSearchChip[]
+  usedAi: boolean
+  fromCache: boolean
+  model?: string | null
+  elapsedMs: number
 }

@@ -249,8 +249,23 @@ try {
     Invoke-LoggedStep -Name 'Bridge Publish (win-x64)' -Command {
       pnpm.cmd bridge:publish
     }
-    Invoke-LoggedStep -Name 'Migration Publish (win-x64)' -Command {
+    Invoke-LoggedStep -Name 'Migration Publish & Bridge Slim Verification (win-x64)' -Command {
       pnpm.cmd migration:publish
+      if ($LASTEXITCODE -ne 0) { throw 'migration:publish failed.' }
+      $bridgeDir = Join-Path $repoRoot 'src-tauri\resources\bridge'
+      $migSql = Join-Path $bridgeDir 'migrations\0001_InitialSchema.sql'
+      if (-not (Test-Path -LiteralPath $migSql -PathType Leaf)) {
+        throw "Bundled migration SQL missing: $migSql"
+      }
+      $extraneous = Get-ChildItem -LiteralPath $bridgeDir -Recurse -File |
+        Where-Object { $_.Extension -in '.pdb', '.lib' -or $_.Name -ieq 'web.config' -or $_.Name -ieq 'LocalMediaManager.Migration.exe' }
+      if (@($extraneous).Count -gt 0) {
+        throw "Unexpected publish artifacts in resources\bridge: $($extraneous.FullName -join ', ')"
+      }
+      $staleMigDlls = Get-ChildItem -LiteralPath (Join-Path $repoRoot 'src-tauri\resources\migration') -Recurse -File -Filter '*.dll' -ErrorAction SilentlyContinue
+      if (@($staleMigDlls).Count -gt 0) {
+        throw "Stale DLLs remain in resources\migration: $($staleMigDlls.FullName -join ', ')"
+      }
     }
     Invoke-LoggedStep -Name "Tauri Release NSIS Build ($Version)" -Command {
       if ($hasVsDev) {

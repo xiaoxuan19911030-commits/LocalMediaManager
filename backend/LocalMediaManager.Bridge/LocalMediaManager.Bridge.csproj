@@ -7,6 +7,9 @@
     <RootNamespace>LocalMediaManager.Bridge</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\LocalMediaManager.Migration\LocalMediaManager.Migration.csproj" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.22.1" />
     <PackageReference Include="SkiaSharp" Version="4.150.1" />
@@ -17,6 +20,7 @@
     <Content Include="AppResources\AI\Models\YuNet-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="models\ssd_mobilenet_v1_12-int8.onnx" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="models\PERSON_DETECTION_MODEL.md" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\LocalMediaManager.Migration\migrations\*.sql" Link="migrations\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Update="movie-number-rules.json" CopyToOutputDirectory="PreserveNewest" />
     <InternalsVisibleTo Include="LocalMediaManager.PerformanceHarness" />
     <InternalsVisibleTo Include="LocalMediaManager.PerformanceHarness.Tests" />

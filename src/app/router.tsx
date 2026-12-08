@@ -16,8 +16,6 @@ const TagCategoriesPage = deferred(() => import('@/pages/TagCategoriesPage'))
 const CollectionPage = deferred(() => import('@/pages/CollectionPage'))
 const DataCenterPage = deferred(() => import('@/pages/DataCenterPage'))
 const AiProvidersPage = deferred(() => import('@/pages/AiProvidersPage'))
-const MetadataRepairPage = deferred(() => import('@/pages/MetadataRepairPage'))
-const MetadataCompletionPage = deferred(() => import('@/pages/MetadataCompletionPage'))
 const SmartOrganizationPage = deferred(() => import('@/pages/SmartOrganizationPage'))
 const OrganizerPage = deferred(() => import('@/pages/OrganizerPage'))
 const FolderCollectionPage = deferred(() => import('@/pages/FolderCollectionPage'))
@@ -39,8 +37,6 @@ const routePreloaders: Record<string, () => Promise<unknown>> = {
   '/data-center': () => import('@/pages/DataCenterPage'),
   '/smart-organization': () => import('@/pages/SmartOrganizationPage'),
   '/orphan-resources': () => import('@/pages/SmartOrganizationPage'),
-  '/metadata-repair': () => import('@/pages/MetadataRepairPage'),
-  '/metadata-completion': () => import('@/pages/MetadataCompletionPage'),
   '/organizer': () => import('@/pages/OrganizerPage'),
   '/ai-providers': () => import('@/pages/AiProvidersPage'),
 }
@@ -92,8 +88,6 @@ export const router = createHashRouter([{ path: '/', Component: AppShell, childr
   { path: 'data-center', Component: DataCenterPage },
   { path: 'orphan-resources', element: <Navigate to="/smart-organization?category=orphans" replace /> },
   { path: 'smart-organization', Component: SmartOrganizationPage },
-  { path: 'metadata-repair', Component: MetadataRepairPage },
-  { path: 'metadata-completion', Component: MetadataCompletionPage },
   { path: 'metadata', element: <Navigate to="/data-center?tab=overview" replace /> },
   { path: 'diagnostics', element: <Navigate to="/data-center?tab=diagnostics" replace /> },
   { path: 'organizer', Component: OrganizerPage },

@@ -2,7 +2,7 @@ import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import { IconButton, InputAdornment, TextField, Tooltip } from '@mui/material'
 import type { SxProps, Theme } from '@mui/material'
-import type { KeyboardEvent, Ref } from 'react'
+import type { KeyboardEvent, ReactNode, Ref } from 'react'
 
 export function UnifiedSearchField({
   value,
@@ -10,6 +10,7 @@ export function UnifiedSearchField({
   onSubmit,
   placeholder,
   onClear,
+  extraEndAdornment,
   sx,
   inputRef,
 }: {
@@ -18,6 +19,7 @@ export function UnifiedSearchField({
   onSubmit: () => void
   placeholder: string
   onClear?: () => void
+  extraEndAdornment?: ReactNode
   sx?: SxProps<Theme>
   inputRef?: Ref<HTMLInputElement | HTMLTextAreaElement>
 }) {
@@ -46,7 +48,12 @@ export function UnifiedSearchField({
     slotProps={{
       input: {
         startAdornment: <InputAdornment position="start"><SearchRoundedIcon fontSize="small"/></InputAdornment>,
-        endAdornment: value ? <InputAdornment position="end"><Tooltip title="清除搜索"><IconButton size="small" aria-label="清除搜索" onClick={clear}><CloseRoundedIcon fontSize="small"/></IconButton></Tooltip></InputAdornment> : undefined,
+        endAdornment: (value || extraEndAdornment) ? (
+          <InputAdornment position="end">
+            {extraEndAdornment}
+            {value && <Tooltip title="清除搜索"><IconButton size="small" aria-label="清除搜索" onClick={clear}><CloseRoundedIcon fontSize="small"/></IconButton></Tooltip>}
+          </InputAdornment>
+        ) : undefined,
       },
     }}
   />

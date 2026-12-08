@@ -1,3 +1,4 @@
+import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import FilterListRoundedIcon from '@mui/icons-material/FilterListRounded'
@@ -5,7 +6,7 @@ import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownR
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import ShuffleRoundedIcon from '@mui/icons-material/ShuffleRounded'
-import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Snackbar, Stack, TextField, Typography } from '@mui/material'
+import { Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Snackbar, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
@@ -23,6 +24,7 @@ import type { CoverCropBatchScope } from '@/services/coverCropBatch'
 import { beginPerformanceOperation, performanceDiagnosticsEnabled, recordPerformanceEvent } from '@/services/performanceDiagnostics'
 import { movieWallDiagnostic, movieWallDiagnosticError } from '@/components/workspace/movieWallDiagnostics'
 import type { AdvancedSearchFilters, MediaItem, MediaLibrary, MovieDetail } from '@/types/media'
+import type { AiNaturalSearchParseResult, AiProviderSettings } from '@/types/settings'
 import { playMovieFile } from '@/services/desktopPlayback'
 import { isMetadataHealthFilter, metadataHealthFilters } from '@/features/metadataHealth'
 import { formatBytes } from '@/utils/format'
@@ -313,6 +315,9 @@ export function MovieWall({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [aiConfigured, setAiConfigured] = useState(false)
+  const [aiSearchBusy, setAiSearchBusy] = useState(false)
+  const [aiSearchResult, setAiSearchResult] = useState<AiNaturalSearchParseResult>()
   const [randomLoading, setRandomLoading] = useState(false)
   const [missingCleanupOpen, setMissingCleanupOpen] = useState(false)
   const ratingSaveChains = useRef(new Map<number, Promise<unknown>>())
@@ -754,6 +759,7 @@ export function MovieWall({
         setView(settings.movieWallDisplay.defaultViewMode)
       }
       if (settings.system !== undefined) setShortcutsEnabled(settings.system.globalShortcutsEnabled ?? true)
+      if (settings.aiProvider !== undefined) setAiConfigured(isAiProviderConfigured(settings.aiProvider))
       setDisplaySettingsReady(true)
       if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer)
       movieWallDiagnostic('MOVIEWALL_SETTINGS_FINALLY')
@@ -774,6 +780,7 @@ export function MovieWall({
     const onSettingsUpdated = (event: Event) => {
       const detail = (event as CustomEvent<Awaited<ReturnType<typeof bridge.allSettings>>>).detail
       if (detail?.system !== undefined) setShortcutsEnabled(detail.system.globalShortcutsEnabled ?? true)
+      if (detail?.aiProvider !== undefined) setAiConfigured(isAiProviderConfigured(detail.aiProvider))
     }
     void loadSettings()
     // Display preferences are optional for querying. Do not leave the whole
@@ -929,13 +936,34 @@ export function MovieWall({
     })
   }, [defaults.favorite])
   const submitSearch = () => { pendingPerformanceAction.current = 'Search'; setPage(1); setQuery(normalizeSearch(search)) }
-  const clearSearch = () => { pendingPerformanceAction.current = 'SearchClear'; setSearch(''); setQuery(''); setPage(1) }
+  const runAiSearch = async () => {
+    const trimmed = normalizeSearch(search)
+    if (trimmed.length < 2 || aiSearchBusy) return
+    setAiSearchBusy(true)
+    try {
+      const res = await bridge.parseAiSearch(trimmed)
+      setAiSearchResult(res)
+      pendingPerformanceAction.current = 'Search'
+      setPage(1)
+      setSearch(res.structuredQuery)
+      setQuery(res.structuredQuery)
+      if (res.usedAi && res.sort) setSort(res.sort)
+      if (!res.usedAi) setNotice(res.explanation || '已回退普通关键词搜索。')
+    } catch {
+      submitSearch()
+      setNotice('AI 搜索解析失败，已使用普通关键词搜索。')
+    } finally {
+      setAiSearchBusy(false)
+    }
+  }
+  const clearSearch = () => { pendingPerformanceAction.current = 'SearchClear'; setSearch(''); setQuery(''); setAiSearchResult(undefined); setPage(1) }
   const clearAllFilters = () => {
     pendingPerformanceAction.current = 'FilterClear'
     const resetLibraryId = defaults.libraryId ?? 0
     const resetSort = defaults.playedWithinDays ? 'played' : defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort
     setSearch('')
     setQuery('')
+    setAiSearchResult(undefined)
     setSort(resetSort)
     setRating('all')
     setMetadataStatus(defaults.metadataStatus ?? 'all')
@@ -1016,6 +1044,21 @@ export function MovieWall({
     onSubmit={submitSearch}
     onClear={clearSearch}
     placeholder="搜索标题、番号、演员、标签……"
+    extraEndAdornment={aiConfigured && search.trim().length >= 2 ? (
+      <Tooltip title="AI 自然语言搜索：转换为结构化筛选条件">
+        <span>
+          <IconButton
+            size="small"
+            color="primary"
+            aria-label="AI 智能搜索"
+            disabled={aiSearchBusy}
+            onClick={() => void runAiSearch()}
+          >
+            {aiSearchBusy ? <CircularProgress size={14}/> : <AutoAwesomeRoundedIcon fontSize="small"/>}
+          </IconButton>
+        </span>
+      </Tooltip>
+    ) : undefined}
     sx={{ width: '100%', minWidth: 0, '& .MuiInputBase-root': { height: 36, borderRadius: 1.25, bgcolor: 'background.paper', boxShadow: 'inset 0 1px 0 rgba(255,255,255,.04)' } }}
   />
 
@@ -1039,6 +1082,40 @@ export function MovieWall({
 
   const wallContent = <>
     {isMobile && batchBar?.(context, { inline: false })}
+    {aiSearchResult && (
+      <Paper variant="outlined" sx={{ px: 1.25, py: 0.75, mb: 1, borderRadius: 2 }}>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={0.75} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
+          <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
+            <AutoAwesomeRoundedIcon fontSize="small" color={aiSearchResult.usedAi ? 'primary' : 'warning'}/>
+            <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>
+              {`${aiSearchResult.usedAi ? 'AI 解析：' : ''}${aiSearchResult.explanation}${aiSearchResult.fromCache ? '（缓存）' : ''}`}
+            </Typography>
+            {aiSearchResult.chips.map(chip => (
+              <Chip key={chip.token} size="small" variant="outlined" label={chip.label}/>
+            ))}
+          </Stack>
+          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
+            <Button
+              size="small"
+              variant="text"
+              onClick={() => {
+                const raw = normalizeSearch(aiSearchResult.originalQuery)
+                pendingPerformanceAction.current = 'Search'
+                setSearch(aiSearchResult.originalQuery)
+                setQuery(raw)
+                setPage(1)
+                setAiSearchResult(undefined)
+              }}
+            >
+              改用原文搜索
+            </Button>
+            <IconButton size="small" aria-label="关闭 AI 解析提示" onClick={() => setAiSearchResult(undefined)}>
+              <CloseRoundedIcon fontSize="small"/>
+            </IconButton>
+          </Stack>
+        </Stack>
+      </Paper>
+    )}
     <Box sx={{ position: 'relative', pb: total > effectivePageSize ? { xs: 'calc(112px + env(safe-area-inset-bottom))', md: 12 } : { xs: 3, md: 0 } }}>
     <LinearProgress
       aria-label="加载页面中"
@@ -1240,6 +1317,10 @@ function readSavedState(key: string): SavedMovieWallState {
 
 function normalizeSearch(value: string) {
   return value.replace(/\u3000/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
+function isAiProviderConfigured(ai?: Partial<AiProviderSettings>) {
+  return Boolean(ai?.enabled && ai.baseUrl?.trim() && ai.apiKey?.trim() && ai.model?.trim())
 }
 
 function isMovieWallShortcutBlocked(event: globalThis.KeyboardEvent) {

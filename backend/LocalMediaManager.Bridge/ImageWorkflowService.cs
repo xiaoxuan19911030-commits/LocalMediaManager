@@ -306,10 +306,14 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
 
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         ImageRow source = await ReadImageRowAsync(connection, imageId, cancellationToken);
-        if (source.MovieId != movieId || !string.Equals(source.Type, "Screenshot", StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("只能将当前影片的截图设为展示图。", nameof(imageId));
+        bool isScreenshot = string.Equals(source.Type, "Screenshot", StringComparison.OrdinalIgnoreCase);
+        bool isStill = string.Equals(source.Type, "Preview", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(source.Type, "ExtraPic", StringComparison.OrdinalIgnoreCase);
+        if (source.MovieId != movieId || (!isScreenshot && !isStill))
+            throw new ArgumentException("只能将当前影片的截图或剧照设为展示图。", nameof(imageId));
+        string sourceKindLabel = isStill ? "剧照" : "截图";
         if (string.IsNullOrWhiteSpace(source.Path) || !File.Exists(source.Path))
-            throw new KeyNotFoundException("所选截图文件不存在。");
+            throw new KeyNotFoundException($"所选{sourceKindLabel}文件不存在。");
 
         string normalizedTarget = (command.Target ?? "both").Trim().ToLowerInvariant() switch {
             "still" or "preview" => "still",
@@ -318,6 +322,8 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
             _ => "both",
         };
         if (normalizedTarget == "still") {
+            if (!isScreenshot)
+                throw new ArgumentException("只能将当前影片的截图加入剧照。", nameof(imageId));
             ImageValidationResult stillValidation = await ImageFileValidator.ValidateAsync(source.Path, null, cancellationToken);
             if (!stillValidation.Valid) throw new InvalidDataException(stillValidation.Error ?? "所选截图校验失败。");
 
@@ -376,10 +382,10 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
 
         bool requiresConfirmation = await RequiresDisplaySelectionConfirmationAsync(connection, movieId, cancellationToken);
         if (requiresConfirmation && !command.Confirmed)
-            return new(false, true, $"该影片已有同步图片，确认后将使用所选截图覆盖{targetLabel}。");
+            return new(false, true, $"该影片已有同步图片，确认后将使用所选{sourceKindLabel}覆盖{targetLabel}。");
 
         ImageValidationResult validation = await ImageFileValidator.ValidateAsync(source.Path, null, cancellationToken);
-        if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "所选截图校验失败。");
+        if (!validation.Valid) throw new InvalidDataException(validation.Error ?? $"所选{sourceKindLabel}校验失败。");
 
         string suffix = $"display-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}";
         string? cardPath = null;
@@ -422,7 +428,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
             LibraryCacheVersion.BumpMetadata(databasePath);
             SmartOrganizationReader.Invalidate(databasePath);
             await InvalidateMovieCacheAsync(connection, movieId, cancellationToken);
-            return new(true, false, $"已将所选截图设为{targetLabel}，原截图保持不变。");
+            return new(true, false, $"已将所选{sourceKindLabel}设为{targetLabel}，原{sourceKindLabel}保持不变。");
         } catch {
             if (!committed) {
                 try { await transaction.RollbackAsync(CancellationToken.None); } catch { }
@@ -531,6 +537,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         await RegisterImageAsync(connection, movieId, normalized, path, validation, "Generated", true,
             normalized is "Poster" or "Preview" or "GeneratedCard", "FFmpeg", cancellationToken);
         LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
         await InvalidateMovieCacheAsync(connection, movieId, cancellationToken);
     }
 

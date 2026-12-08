@@ -519,17 +519,36 @@ fn migration_args_for_data_root(root: &Path) -> &'static [&'static str] {
     }
 }
 
+fn bridge_migration_args(root: &Path) -> Vec<&'static str> {
+    let mut args = vec!["--migration"];
+    args.extend_from_slice(migration_args_for_data_root(root));
+    args
+}
+
 fn run_local_migration(app: &AppHandle, root: &Path) -> Result<(), String> {
     let args = migration_args_for_data_root(root);
     let is_init = args == ["init"];
-    let Some(path) = migration_candidates_from(app).into_iter().find(|path| path.is_file()) else {
+    let explicit_migration = std::env::var_os("LMM_MIGRATION_PATH")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file());
+    let mut command = if let Some(path) = explicit_migration {
+        let mut cmd = Command::new(path);
+        cmd.args(args);
+        cmd
+    } else if let Some(bridge_path) = bridge_candidates_from(app).into_iter().find(|path| path.is_file()) {
+        let mut cmd = Command::new(bridge_path);
+        cmd.args(bridge_migration_args(root));
+        cmd
+    } else if let Some(mig_path) = migration_candidates_from(app).into_iter().find(|path| path.is_file()) {
+        let mut cmd = Command::new(mig_path);
+        cmd.args(args);
+        cmd
+    } else {
         if is_init {
-            return Err("数据库初始化失败：未找到 LocalMediaManager.Migration.exe。".into());
+            return Err("数据库初始化失败：未找到 LocalMediaManager.Bridge.exe。".into());
         }
         return Ok(());
     };
-    let mut command = Command::new(path);
-    command.args(args);
     command.env("LMM_NEXT_DATA_ROOT", root);
     command.env("LMM_DATA_ROOT", root);
     command.env("LMM_LEGACY_ROOT", root);
@@ -2796,7 +2815,8 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        ApprovedDialogPaths, MainWindowState, build_binary_candidates, check_missing_vc_dlls,
+        ApprovedDialogPaths, MainWindowState, bridge_migration_args, build_binary_candidates,
+        check_missing_vc_dlls,
         clamp_window_state_to_monitors, classify_docker_failure_message, collect_docker_install_roots,
         compute_default_window_size, decode_percent_utf8, docker_install_root_from_cli,
         find_docker_cli_in_roots, find_docker_desktop_in_roots, is_http_ready_status,
@@ -2953,6 +2973,26 @@ mod tests {
         assert_eq!(
             migration_args_for_data_root(&root),
             ["upgrade", "--confirm", "--skip-backup-when-up-to-date"]
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bridge_migration_args_prepend_flag_for_init_and_upgrade() {
+        let root: PathBuf = std::env::temp_dir().join(format!("lmm-bridge-mig-args-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join("data")).unwrap();
+
+        assert_eq!(bridge_migration_args(&root), vec!["--migration", "init"]);
+
+        let db = root.join("data").join("LocalMediaManager.db");
+        OpenOptions::new().create(true).write(true).open(&db).unwrap();
+        assert_eq!(bridge_migration_args(&root), vec!["--migration", "init"]);
+
+        fs::write(&db, b"SQLite format 3\0").unwrap();
+        assert_eq!(
+            bridge_migration_args(&root),
+            vec!["--migration", "upgrade", "--confirm", "--skip-backup-when-up-to-date"]
         );
 
         fs::remove_dir_all(root).unwrap();

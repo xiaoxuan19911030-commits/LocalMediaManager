@@ -4,9 +4,23 @@ import { selectLocalSaveLocation, writeLocalDownload } from '@/services/desktopF
 import { readSuccessfulJson } from '@/services/bridgeResponse'
 import { configurePerformanceEventSink, performanceDiagnosticsEnabled, performanceOperationHeaders, recordPerformanceEvent, type PerformanceEvent } from '@/services/performanceDiagnostics'
 import { createAbortableResponseCache, isSingleMovieUserStatePath, isUserStateOrPlaybackPath } from '@/services/bridgeRequestPolicy'
-import type { ActorAvatarRefreshResult, ActorCategory, ActorDetail, ActorDuplicateGroup, ActorLinkAllMatchedResult, ActorLinkMatchedResult, ActorMergeResult, ActorProfileCandidate, ActorProfileCompleteLaunchResult, ActorProfilePreview, ActorRecommendation, ActorRecommendationAdoptItem, ActorRecommendationAdoptResult, ActorRepairPreview, AdvancedSearchFilters, AllEntitiesPageResult, ApplyMetadataCandidateCommand, BridgeHealth, ClearSuspectPartIndexResult, CoverCrop, DashboardResponse, DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateResults, EmptyActorCleanCommand, EmptyActorCleanPreview, EmptyActorCleanResult, EntityFavoriteResult, EntityPageResult, FavoriteEntityType, FilteredMovieSyncPreview, FilteredMovieSyncResult, GlobalSearchResult, ImageAsset, ImageCacheCleanupResult, ImageCachePreview, ImageCacheRebuildLaunchResult, ImageDisplaySelectionResult, ImageMutationResult, ImageTaskLaunchResult, ImpactPreview, LibraryDeletePreview, LibraryInput, LibraryMissingCleanupPreview, LibraryMissingCleanupResult, LibraryMutationResult, MaintenanceReport, MediaItem, MediaLibrary, MediaPageResult, MetadataCandidateSearchResult, MetadataCompletionExportResult, MetadataCompletionLaunchResult, MetadataCompletionPreview, MetadataCompletionScanCommand, MetadataOverview, MetadataRepairExportResult, MetadataRepairLaunchResult, MetadataRepairPreview, MetadataRepairScanCommand, MovieDetail, MovieMetadataEditorSaveCommand, MovieMetadataEditorSaveResult, MovieMetadataEditorState, MovieMetadataFilenameParseResult, MovieMetadataNfoImportDraft, MovieMetadataNfoPreview, MovieNumberUpdateResult, MultiFileDuplicateResults, MultiFileVisualVerifyResult, MutationResult, NeighborResult, NfoMutationResult, NfoPreview, OrganizerLaunchResult, OrganizerLearnRule, OrganizerPreview, PlatformOpenResult, PlaybackRecordCommand, PlaybackSource, RandomMovieResult, RenameKeptDuplicateCommand, RenameKeptDuplicateResult, SafeDeleteLaunchResult, SafeDeletePreview, SafeDeletePreviewCommand, ScanLaunchResult, SeekPreviewInfo, ServerInfo, SmartOrganizationCategoryKey, SmartOrganizationReport, TaskCleanupResult, TaskItem, TaskLogItem, TaskMutationResult, VideoSubtitleList, VisualDuplicateStatus } from '@/types/media'
+import type { ActorAvatarRefreshResult, ActorCategory, ActorDetail, ActorDuplicateGroup, ActorLinkAllMatchedResult, ActorLinkMatchedResult, ActorMergeResult, ActorProfileCandidate, ActorProfileCompleteLaunchResult, ActorProfilePreview, ActorRecommendation, ActorRecommendationAdoptItem, ActorRecommendationAdoptResult, ActorRepairPreview, AdvancedSearchFilters, AllEntitiesPageResult, ApplyMetadataCandidateCommand, BridgeHealth, ClearSuspectPartIndexResult, CoverCrop, DashboardResponse, DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateResults, EmptyActorCleanCommand, EmptyActorCleanPreview, EmptyActorCleanResult, EntityFavoriteResult, EntityPageResult, FavoriteEntityType, FilteredMovieSyncPreview, FilteredMovieSyncResult, GlobalSearchResult, ImageAsset, ImageCacheCleanupResult, ImageCachePreview, ImageCacheRebuildLaunchResult, ImageDisplaySelectionResult, ImageMutationResult, ImageTaskLaunchResult, ImpactPreview, LibraryDeletePreview, LibraryInput, LibraryMissingCleanupPreview, LibraryMissingCleanupResult, LibraryMutationResult, MaintenanceReport, MediaItem, MediaLibrary, MediaPageResult, MetadataCandidateSearchResult, MetadataOverview, MetadataRepairLaunchResult, MetadataRepairPreview, MetadataRepairScanCommand, MovieDetail, MovieMetadataEditorSaveCommand, MovieMetadataEditorSaveResult, MovieMetadataEditorState, MovieMetadataFilenameParseResult, MovieMetadataNfoImportDraft, MovieMetadataNfoPreview, MovieNumberUpdateResult, MultiFileDuplicateResults, MultiFileVisualVerifyResult, MutationResult, NeighborResult, NfoMutationResult, NfoPreview, OrganizerLaunchResult, OrganizerLearnRule, OrganizerPreview, PlatformOpenResult, PlaybackRecordCommand, PlaybackSource, RandomMovieResult, RenameKeptDuplicateCommand, RenameKeptDuplicateResult, SafeDeleteLaunchResult, SafeDeletePreview, SafeDeletePreviewCommand, ScanLaunchResult, SeekPreviewInfo, ServerInfo, SmartOrganizationCategoryKey, SmartOrganizationReport, TaskCleanupResult, TaskItem, TaskLogItem, TaskMutationResult, VideoSubtitleList, VisualDuplicateStatus } from '@/types/media'
 import type { SyncBatchLaunchResult, SyncBatchProgress } from '@/types/media'
-import type { Crawl4AiSettings, JavBusSettings, JavinizerSettings, ProviderNetworkSettings } from '@/types/settings'
+import type {
+  AiActorDuplicateSuggestionResult,
+  AiModelListResult,
+  AiMovieEnrichApplyCommand,
+  AiMovieEnrichApplyResult,
+  AiMovieEnrichPreview,
+  AiNaturalSearchParseResult,
+  AiProviderSettings,
+  AiProviderStatus,
+  AiVisionLookupResult,
+  Crawl4AiSettings,
+  JavBusSettings,
+  JavinizerSettings,
+  ProviderNetworkSettings,
+} from '@/types/settings'
 import type { AmaneCookieSyncResult, AmaneCookieTestCommand, AmaneCookieTestResult, AmaneRemoteCookieStatus, AmaneSettings, AmaneToolStatus, AmaneWebSessionResult, AutomationCleanupItem, AutomationPlan, AutomationPlanRun, AutomationScheduleUpdate, BackupCreateCommand, BackupResult, BackupValidation, ClientPlaybackSettings, CustomAutomationPlan, CustomAutomationPlanRequest, DataSafetyOverview, DiagnosticsOverview, FfmpegPluginSettings, FfmpegToolStatus, FnosMediaPathSelection, FnosPathDisplayMappings, FnosScraperDeployCommand, FnosScraperDeployStatus, HealthCheckSnapshot, JavBusMirrorBatchTestResult, LogCleanupPreview, LogCleanupResult, MetaTubeSettings, MediaDirectoryListing, MirrorHealthItem, PerformanceDiagnosticsStart, PerformanceDiagnosticsStatus, PersonDetectionStatus, ProviderConnectionResult, ProviderDiagnosticResult, RenameSettings, RestorePlan, RuntimeStorageInfo, ScraperVersionsOverview, SystemDiagnostic, UnifiedSettings, UnifiedSettingsSaveResult, UpdateCheckResult } from '@/types/settings'
 import type { ProviderDashboardItem, ProviderPlaygroundResult } from '@/types/providerEngine'
 
@@ -387,6 +401,18 @@ export const bridge = {
   testAmane: (value: AmaneSettings) => request<ProviderConnectionResult>('/api/settings/providers/amane/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   testJavinizer: (value: JavinizerSettings) => request<ProviderConnectionResult>('/api/settings/providers/javinizer/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   testCrawl4Ai: (value: Crawl4AiSettings) => request<ProviderConnectionResult>('/api/settings/providers/crawl4ai/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
+  aiProviderStatus: () => cachedGet('/api/settings/providers/ai/status', 15_000, () => request<AiProviderStatus>('/api/settings/providers/ai/status')),
+  testAiProvider: (value: AiProviderSettings) => request<ProviderConnectionResult>('/api/settings/providers/ai/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
+  listAiModels: (value: AiProviderSettings) => request<AiModelListResult>('/api/settings/providers/ai/models', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
+  previewMovieAiEnrich: (movieId: number, force = false) => request<AiMovieEnrichPreview>(`/api/videos/${movieId}/ai/enrich-preview?force=${force}`, { method: 'POST' }, true, 310_000),
+  applyMovieAiEnrich: (movieId: number, command: AiMovieEnrichApplyCommand) => request<AiMovieEnrichApplyResult>(`/api/videos/${movieId}/ai/enrich-apply`, { method: 'POST', body: JSON.stringify(command) }, true, 180_000),
+  visionLookupMovieCode: (movieId: number, imageIds: number[]) => request<AiVisionLookupResult>(`/api/videos/${movieId}/ai/vision-lookup`, { method: 'POST', body: JSON.stringify({ imageIds }) }, true, 310_000),
+  suggestAiActorDuplicates: (query?: string, limit = 100) => {
+    const qs = new URLSearchParams({ limit: String(limit) })
+    if (query?.trim()) qs.set('query', query.trim())
+    return request<AiActorDuplicateSuggestionResult>(`/api/actors/ai/suggest-duplicates?${qs}`, { method: 'POST' }, true, 120_000)
+  },
+  parseAiSearch: (query: string) => request<AiNaturalSearchParseResult>('/api/search/ai-parse', { method: 'POST', body: JSON.stringify({ query }) }, true, 45_000),
   testMetaTube: (value: MetaTubeSettings) => request<ProviderConnectionResult>('/api/settings/providers/metatube/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   testJavBus: (value: JavBusSettings) => request<ProviderConnectionResult>('/api/settings/providers/javbus/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   testJavBusUrl: (payload: { url: string; cookie?: string; timeoutSeconds?: number; network?: ProviderNetworkSettings }) => request<ProviderConnectionResult>('/api/settings/providers/javbus/test-url', { method: 'POST', body: JSON.stringify(payload) }, true, 60_000),
@@ -486,24 +512,6 @@ export const bridge = {
   startMetadataRepairDryRun: (value: MetadataRepairScanCommand) => request<MetadataRepairLaunchResult>('/api/metadata/repair/dry-run', { method: 'POST', body: JSON.stringify(value) }),
   metadataRepair: (taskId: number, signal?: AbortSignal) => request<MetadataRepairPreview>(`/api/metadata/repair/${taskId}`, undefined, true, 30_000, signal),
   executeMetadataRepair: (taskId: number, confirmationToken: string) => request<MetadataRepairLaunchResult>(`/api/metadata/repair/${taskId}/execute`, { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
-  cancelMetadataRepair: (taskId: number) => request<TaskMutationResult>(`/api/metadata/repair/${taskId}/cancel`, { method: 'POST' }),
-  rollbackMetadataRepair: (taskId: number) => request<MetadataRepairLaunchResult>(`/api/metadata/repair/${taskId}/rollback`, { method: 'POST' }),
-  exportMetadataRepair: (taskId: number) => request<MetadataRepairExportResult>(`/api/metadata/repair/${taskId}/export`, { method: 'POST' }),
-  downloadMetadataRepair: (taskId: number) => download(`/api/metadata/repair/${taskId}/export/download`, `metadata-repair-${taskId}.csv`),
-  startMetadataCompletionDryRun: (value: MetadataCompletionScanCommand) => request<MetadataCompletionLaunchResult>('/api/metadata/completion/dry-run', { method: 'POST', body: JSON.stringify(value) }),
-  metadataCompletion: (taskId: number, signal?: AbortSignal) => request<MetadataCompletionPreview>(`/api/metadata/completion/${taskId}`, undefined, true, 30_000, signal),
-  executeMetadataCompletion: (taskId: number, confirmationToken: string) => request<MetadataCompletionLaunchResult>(`/api/metadata/completion/${taskId}/execute`, { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
-  pauseMetadataCompletion: (taskId: number) => request<MetadataCompletionLaunchResult>(`/api/metadata/completion/${taskId}/pause`, { method: 'POST' }),
-  resumeMetadataCompletion: (taskId: number) => request<MetadataCompletionLaunchResult>(`/api/metadata/completion/${taskId}/resume`, { method: 'POST' }),
-  rollbackMetadataCompletion: (taskId: number) => request<MetadataCompletionLaunchResult>(`/api/metadata/completion/${taskId}/rollback`, { method: 'POST' }),
-  exportMetadataCompletion: (taskId: number) => request<MetadataCompletionExportResult>(`/api/metadata/completion/${taskId}/export`, { method: 'POST' }),
-  downloadMetadataCompletion: (taskId: number) => download(`/api/metadata/completion/${taskId}/export/download`, `metadata-completion-${taskId}.csv`),
-  downloadMetadataManualTemplate: (taskId: number) => download(`/api/metadata/completion/${taskId}/manual-template/download`, `metadata-manual-${taskId}.csv`),
-  downloadMetadataManualCatalog: () => download('/api/metadata/completion/manual-catalog/download', 'metadata-manual-catalog.csv'),
-  previewMetadataManualCatalog: (csv: string) => request<import('@/types/media').MetadataManualImportPreview>('/api/metadata/completion/manual-catalog/preview', { method: 'POST', body: JSON.stringify({ csv }) }),
-  executeMetadataManualCatalog: (csv: string, confirmationToken: string) => request<import('@/types/media').MetadataManualImportPreview>('/api/metadata/completion/manual-catalog/execute', { method: 'POST', body: JSON.stringify({ csv, confirmationToken }) }, true, 120_000),
-  previewMetadataManualImport: (taskId: number, csv: string) => request<import('@/types/media').MetadataManualImportPreview>(`/api/metadata/completion/${taskId}/manual-import/preview`, { method: 'POST', body: JSON.stringify({ csv }) }),
-  executeMetadataManualImport: (taskId: number, csv: string, confirmationToken: string) => request<import('@/types/media').MetadataManualImportPreview>(`/api/metadata/completion/${taskId}/manual-import/execute`, { method: 'POST', body: JSON.stringify({ csv, confirmationToken }) }, true, 120_000),
   previewDuplicateDelete: (groups: DuplicateDeleteGroupCommand[], mode: 'metadata' | 'media' | 'permanent' = 'permanent', deleteDatabaseInfo = true) =>
     request<DuplicateDeletePreview>('/api/organizer/duplicates/preview-delete', { method: 'POST', body: JSON.stringify({ groups, mode, deleteDatabaseInfo }) }, true, 60_000),
   executeDuplicateDelete: (groups: DuplicateDeleteGroupCommand[], mode: 'metadata' | 'media' | 'permanent', deleteDatabaseInfo: boolean, confirmationToken: string, confirmOriginalMedia = false, confirmCount?: number) =>

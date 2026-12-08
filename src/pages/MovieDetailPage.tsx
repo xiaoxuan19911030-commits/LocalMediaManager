@@ -4,6 +4,7 @@ import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePat
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
 import ArrowDropDownRoundedIcon from '@mui/icons-material/ArrowDropDownRounded'
+import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded'
 import CameraAltRoundedIcon from '@mui/icons-material/CameraAltRounded'
 import CheckRoundedIcon from '@mui/icons-material/CheckRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
@@ -14,6 +15,7 @@ import EditRoundedIcon from '@mui/icons-material/EditRounded'
 import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded'
 import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
+import ImageSearchRoundedIcon from '@mui/icons-material/ImageSearchRounded'
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import NavigateBeforeRoundedIcon from '@mui/icons-material/NavigateBeforeRounded'
@@ -61,9 +63,11 @@ import type { PointerEvent as ReactPointerEvent, ReactNode, WheelEvent, MouseEve
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { FavoriteRatingControl } from '@/components/FavoriteRatingControl'
+import { InlineTagQuickCreatePill } from '@/components/InlineTagQuickCreatePill'
 import { RenamePreviewDialog } from '@/components/RenamePreviewDialog'
 import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
 import { MetadataCandidateDialog } from '@/components/workspace/MetadataCandidateDialog'
+import { AiMovieEnrichDialog, AiVisionLookupDialog } from '@/components/workspace/MovieAiDialogs'
 import { MovieMetadataEditorDialog } from '@/components/workspace/MovieMetadataEditorDialog'
 import { SmartImage, clearImageMemoryCacheForMovie, prefetchSmartImage } from '@/components/SmartImage'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
@@ -80,7 +84,7 @@ import { clientCapabilities } from '@/services/clientPlatform'
 import { formatBytes } from '@/utils/format'
 import { scrollMainTo } from '@/utils/mainScroll'
 import type { ActorRecommendation, AdvancedSearchFilters, FavoriteEntityType, ImageAsset, MovieDetail, NamedItem, OrganizerLaunchResult, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion, TaskItem, VideoSubtitleTrack } from '@/types/media'
-import type { RenameSettings } from '@/types/settings'
+import type { AiProviderStatus, RenameSettings } from '@/types/settings'
 import type { MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 
 const date = (value?: string) => value?.slice(0, 10) || '未知'
@@ -583,8 +587,10 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
         <ToggleButton value="stills">{`剧照 (${stillsCount})`}</ToggleButton>
         <ToggleButton value="screenshots">{`截图 (${screenshotsCount})`}</ToggleButton>
       </ToggleButtonGroup>
-      {imageTab === 'screenshots' && displayedImages.length > 0 && (
-        <Typography variant="caption" color="text.secondary" sx={{ display: { xs: 'none', md: 'block' } }}>悬停或右键截图可直接设为影片墙封面或详情封面</Typography>
+      {(imageTab === 'screenshots' || imageTab === 'stills') && displayedImages.length > 0 && (
+        <Typography variant="caption" color="text.secondary" sx={{ display: { xs: 'none', md: 'block' } }}>
+          {imageTab === 'screenshots' ? '悬停或右键截图可直接设为影片墙封面或详情封面' : '悬停或右键剧照可直接设为影片墙封面或详情封面'}
+        </Typography>
       )}
     </Stack>
     <Box ref={railRef} onWheel={horizontalWheel} sx={{ display: 'flex', gap: { xs: 1, md: 1.25 }, overflowX: 'auto', pb: 0, minHeight: { xs: 82, md: 180 }, ...horizontalScrollSx }}>
@@ -597,7 +603,11 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
           data-active-thumb={isActive ? 'true' : undefined}
           onClick={() => onSelect(asset)}
           onDoubleClick={() => onOpenViewer(index)}
-          onContextMenu={(event) => { if (asset.type === 'Screenshot') onScreenshotContextMenu?.(event, asset) }}
+          onContextMenu={(event) => {
+            if (asset.type === 'Screenshot' || asset.type === 'Preview' || asset.type === 'ExtraPic') {
+              onScreenshotContextMenu?.(event, asset)
+            }
+          }}
           sx={{
             position: 'relative',
             flex: { xs: '0 0 124px', md: '0 0 189px' },
@@ -691,7 +701,7 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
             <CheckRoundedIcon sx={{ fontSize: 14 }}/>
           </Box>
         )}
-        {asset.type === 'Screenshot' && onSetScreenshotTarget && (
+        {(asset.type === 'Screenshot' || asset.type === 'Preview' || asset.type === 'ExtraPic') && onSetScreenshotTarget && (
           <Stack
             className="shot-cover-actions"
             direction="row"
@@ -1041,6 +1051,9 @@ export default function MovieDetailPage() {
   const [displayConfirmation, setDisplayConfirmation] = useState<{ asset: ImageAsset; target: 'wall' | 'detail' | 'both' | 'still' }>()
   const [numberDialog, setNumberDialog] = useState(false)
   const [manualNumber, setManualNumber] = useState('')
+  const [aiStatus, setAiStatus] = useState<AiProviderStatus>()
+  const [aiEnrichOpen, setAiEnrichOpen] = useState(false)
+  const [aiVisionOpen, setAiVisionOpen] = useState(false)
   const [recognitionOpen, setRecognitionOpen] = useState(false)
   const [renameDialogOpen, setRenameDialogOpen] = useState(false)
   const [renameLoading, setRenameLoading] = useState(false)
@@ -1059,6 +1072,7 @@ export default function MovieDetailPage() {
   const [tagGroups, setTagGroups] = useState<TagCategory[]>([])
   const [tagSuggestions, setTagSuggestions] = useState<TagSuggestion[]>([])
   const [selectedTags, setSelectedTags] = useState<NamedItem[]>([])
+  const [inlineTagGroupId, setInlineTagGroupId] = useState<number | null>(null)
   const [actorDialog, setActorDialog] = useState(false)
   const [actorOptions, setActorOptions] = useState<NamedItem[]>([])
   const [selectedActors, setSelectedActors] = useState<NamedItem[]>([])
@@ -1215,6 +1229,8 @@ export default function MovieDetailPage() {
     setRescrapeDialogOpen(false)
     setCandidateDialogOpen(false)
     setNumberDialog(false)
+    setAiEnrichOpen(false)
+    setAiVisionOpen(false)
     setRecognitionOpen(false)
     setRenameDialogOpen(false)
     setTagDialog(false)
@@ -1367,7 +1383,16 @@ export default function MovieDetailPage() {
   }, [])
 
   useEffect(() => {
-    if (currentViewer || metadataEditorOpen || tagDialog || actorDialog || numberDialog || renameDialogOpen || rescrapeDialogOpen || candidateDialogOpen || Boolean(deleteCommand) || Boolean(displayConfirmation)) return
+    const refreshAi = () => {
+      bridge.aiProviderStatus().then(setAiStatus).catch(() => undefined)
+    }
+    refreshAi()
+    window.addEventListener('lmm:settings-updated', refreshAi)
+    return () => window.removeEventListener('lmm:settings-updated', refreshAi)
+  }, [])
+
+  useEffect(() => {
+    if (currentViewer || metadataEditorOpen || tagDialog || actorDialog || numberDialog || aiEnrichOpen || aiVisionOpen || renameDialogOpen || rescrapeDialogOpen || candidateDialogOpen || Boolean(deleteCommand) || Boolean(displayConfirmation)) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return
       const target = event.target
@@ -1398,7 +1423,7 @@ export default function MovieDetailPage() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [actorDialog, candidateDialogOpen, context, currentViewer, deleteCommand, displayConfirmation, metadataEditorOpen, navigate, neighbors.nextId, neighbors.previousId, numberDialog, renameDialogOpen, rescrapeDialogOpen, shortcutsEnabled, tagDialog])
+  }, [actorDialog, aiEnrichOpen, aiVisionOpen, candidateDialogOpen, context, currentViewer, deleteCommand, displayConfirmation, metadataEditorOpen, navigate, neighbors.nextId, neighbors.previousId, numberDialog, renameDialogOpen, rescrapeDialogOpen, shortcutsEnabled, tagDialog])
 
   useEffect(() => {
     if (!viewerItems.length) return
@@ -1577,6 +1602,11 @@ export default function MovieDetailPage() {
   const metadataChecks = movie?.metadataStatus?.checks ?? []
   const metadataComplete = (matcher: (value: string) => boolean) => metadataChecks.some(item => matcher(`${item.key} ${item.label}`.toLowerCase()) && item.complete)
   const hasImageType = (type: string) => imageAssets.some(asset => asset.type === type && asset.url)
+  const hasManualGeneratedCard = imageAssets.some(
+    asset => asset.type === 'GeneratedCard'
+      && Boolean(asset.url)
+      && ['manualdisplay', 'manualcrop', 'localreplace'].includes((asset.provider ?? '').toLowerCase()),
+  )
   const isNonStandardLibrary = movie?.libraryType === 'Local' || movie?.libraryType === 'Folder'
   const isReadOnlyLibrary = movie?.libraryType === 'Imported'
   const statusRows = movie ? (isNonStandardLibrary ? [
@@ -1585,8 +1615,8 @@ export default function MovieDetailPage() {
     { label: '截图', complete: screenshots.length > 0 },
   ] : [
     { label: '元数据', complete: movie.scraped || movie.metadataStatus?.state === 'complete' },
-    { label: '封面', complete: hasImageType('Poster') || Boolean(movie.coverUrl) },
-    { label: '背景图', complete: hasImageType('Fanart') },
+    { label: '封面', complete: hasImageType('Poster') || hasManualGeneratedCard },
+    { label: '背景图', complete: hasImageType('Fanart') || hasImageType('BigPic') || hasImageType('Thumbnail') },
     { label: '演员', complete: movie.actors.length > 0 || metadataComplete(value => value.includes('actor') || value.includes('演员')) },
     { label: '剧照', complete: stills.length > 0 },
     { label: '截图', complete: screenshots.length > 0 },
@@ -1939,6 +1969,7 @@ export default function MovieDetailPage() {
   const openTags = () => {
     if (!movie) return
     setSelectedTags(movie.tags ?? [])
+    setInlineTagGroupId(null)
     setTagDialog(true)
     bridge.tagGroups().then((groups) => {
       setTagGroups(groups)
@@ -2355,6 +2386,14 @@ export default function MovieDetailPage() {
             <MenuItem disabled={busy} onClick={() => { setMobileMoreAnchor(null); setMetadataEditorOpen(true) }}>
               <ListItemIcon sx={{ minWidth: 32 }}><EditRoundedIcon fontSize="small"/></ListItemIcon>
               <ListItemText primary="编辑元数据 / NFO"/>
+            </MenuItem>
+            <MenuItem disabled={busy} onClick={() => { setMobileMoreAnchor(null); setAiEnrichOpen(true) }}>
+              <ListItemIcon sx={{ minWidth: 32 }}><AutoAwesomeRoundedIcon fontSize="small"/></ListItemIcon>
+              <ListItemText primary="AI 补全与翻译"/>
+            </MenuItem>
+            <MenuItem disabled={busy} onClick={() => { setMobileMoreAnchor(null); setAiVisionOpen(true) }}>
+              <ListItemIcon sx={{ minWidth: 32 }}><ImageSearchRoundedIcon fontSize="small"/></ListItemIcon>
+              <ListItemText primary="AI 识图查番号"/>
             </MenuItem>
             <MenuItem disabled={busy} onClick={() => { setMobileMoreAnchor(null); openActors() }}>
               <ListItemIcon sx={{ minWidth: 32 }}><EditRoundedIcon fontSize="small"/></ListItemIcon>
@@ -2911,6 +2950,8 @@ export default function MovieDetailPage() {
           })}
           <Divider orientation="vertical" flexItem sx={{ mx: .25, my: .25, display: { xs: 'none', sm: 'block' } }}/>
           <Button variant="outlined" size="small" startIcon={<EditRoundedIcon/>} onClick={() => setMetadataEditorOpen(true)}>编辑 / NFO</Button>
+          <Button variant="outlined" size="small" startIcon={<AutoAwesomeRoundedIcon/>} disabled={busy} onClick={() => setAiEnrichOpen(true)}>AI 补全</Button>
+          <Button variant="outlined" size="small" startIcon={<ImageSearchRoundedIcon/>} disabled={busy} onClick={() => setAiVisionOpen(true)}>AI 识图查番号</Button>
           <Button variant="outlined" size="small" startIcon={<CameraAltRoundedIcon/>} disabled={busy || isGeneratingScreenshots} onClick={generateScreenshots}>{screenshotButtonLabel}</Button>
           <Tooltip placement="top" title={isReadOnlyLibrary ? '只读资料库禁止重命名或移动原文件' : ''}>
             <span>
@@ -3144,7 +3185,7 @@ export default function MovieDetailPage() {
       onClose={() => { renameRequestSeqRef.current += 1; setRenameDialogOpen(false); setRenamePreview(undefined) }}
     />
 
-    <Dialog open={tagDialog} onClose={() => setTagDialog(false)} maxWidth={false} sx={{ '& .MuiDialog-container': { alignItems: 'flex-start', justifyContent: 'flex-start' } }} slotProps={{ paper: { sx: { m: 0, position: 'fixed', top: tagDialogLayout?.top ?? 8, left: tagDialogLayout?.left ?? 8, width: tagDialogLayout?.width ?? 'calc(100vw - 16px)', height: tagDialogLayout?.height ?? 'calc(100vh - 16px)', maxHeight: 'calc(100vh - 16px)', display: 'flex', flexDirection: 'column' } } }}>
+    <Dialog open={tagDialog} onClose={() => { setTagDialog(false); setInlineTagGroupId(null) }} maxWidth={false} sx={{ '& .MuiDialog-container': { alignItems: 'flex-start', justifyContent: 'flex-start' } }} slotProps={{ paper: { sx: { m: 0, position: 'fixed', top: tagDialogLayout?.top ?? 8, left: tagDialogLayout?.left ?? 8, width: tagDialogLayout?.width ?? 'calc(100vw - 16px)', height: tagDialogLayout?.height ?? 'calc(100vh - 16px)', maxHeight: 'calc(100vh - 16px)', display: 'flex', flexDirection: 'column' } } }}>
       <DialogTitle>选择我的标签</DialogTitle>
       <DialogContent sx={{ minHeight: 0, overflowY: 'auto' }}>
         <Box sx={{ mt: 1.5 }}>
@@ -3186,8 +3227,9 @@ export default function MovieDetailPage() {
                     <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: .75 }}>收藏评分</Typography>
                     <FavoriteRatingControl
                       value={currentDialogRating}
-                      size="medium"
+                      size="large"
                       showHint
+                      hintText="与详情页评分互相同步。"
                       onChange={(next) => {
                         setSelectedTags(value => {
                           const base = value.filter(item => !ratingTagIds.has(item.id))
@@ -3229,6 +3271,19 @@ export default function MovieDetailPage() {
                         </Button>
                       </Tooltip>
                     })}
+                    <InlineTagQuickCreatePill
+                      groupId={group.id}
+                      groupName={group.name}
+                      allGroups={tagGroups}
+                      active={inlineTagGroupId === group.id}
+                      onActivate={() => setInlineTagGroupId(group.id)}
+                      onCancel={() => setInlineTagGroupId(null)}
+                      onGroupsUpdated={setTagGroups}
+                      onSelectTag={(createdTag, existed) => {
+                        setSelectedTags((value) => (value.some((item) => item.id === createdTag.id) ? value : [...value, createdTag]))
+                        if (existed) setNotice(`标签「${createdTag.name}」已存在，已自动为你勾选。`)
+                      }}
+                    />
                   </Box>
                 </Box>)}
                 {!nonRatingGroups.length && ratingTagByStar.size === 0 && <Typography variant="body2" color="text.disabled">暂无自定义标签</Typography>}
@@ -3237,7 +3292,7 @@ export default function MovieDetailPage() {
           </Stack>
         </Paper>
       </DialogContent>
-      <DialogActions><Button sx={{ mr: 'auto' }} onClick={() => { setTagDialog(false); navigate('/tags/custom') }}>标签管理</Button><Button onClick={() => setTagDialog(false)}>取消</Button><Button variant="contained" onClick={saveTags}>保存</Button></DialogActions>
+      <DialogActions><Button sx={{ mr: 'auto' }} onClick={() => { setTagDialog(false); setInlineTagGroupId(null); navigate('/tags/custom') }}>标签管理</Button><Button onClick={() => { setTagDialog(false); setInlineTagGroupId(null) }}>取消</Button><Button variant="contained" onClick={saveTags}>保存</Button></DialogActions>
     </Dialog>
 
     <Dialog open={actorDialog} onClose={() => { if (!savingActors && !creatingInlineActor) setActorDialog(false) }} fullWidth maxWidth="sm">
@@ -3401,6 +3456,8 @@ export default function MovieDetailPage() {
         <MenuItem onClick={() => syncMetadata('Javinizer')}>仅使用 Javinizer 同步</MenuItem>
         <MenuItem onClick={() => syncMetadata('JavBus')}>仅使用 JavBus 同步</MenuItem>
         <MenuItem onClick={() => { setSyncMenuAnchor(null); setCandidateDialogOpen(true) }}>选择候选匹配…</MenuItem>
+        <MenuItem onClick={() => { setSyncMenuAnchor(null); setAiEnrichOpen(true) }}>AI 智能补全与翻译…</MenuItem>
+        <MenuItem onClick={() => { setSyncMenuAnchor(null); setAiVisionOpen(true) }}>AI 视觉识图查番号…</MenuItem>
         <Divider/>
         <MenuItem onClick={rescrapeMetadata} sx={{ color: 'warning.main' }}>强制覆盖重同步</MenuItem>
       </Menu>
@@ -3415,8 +3472,10 @@ export default function MovieDetailPage() {
       <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'wall')}>设为影片墙封面</MenuItem>
       <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'detail')}>设为详情封面</MenuItem>
       <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'both')}>同时设为影片墙与详情封面</MenuItem>
-      <Divider/>
-      <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'still')}>设为剧照</MenuItem>
+      {screenshotContext?.asset.type === 'Screenshot' && <Divider/>}
+      {screenshotContext?.asset.type === 'Screenshot' && (
+        <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'still')}>设为剧照</MenuItem>
+      )}
     </Menu>
 
     <Menu
@@ -3458,7 +3517,7 @@ export default function MovieDetailPage() {
     <Dialog open={Boolean(displayConfirmation)} onClose={() => !busy && setDisplayConfirmation(undefined)} maxWidth="sm" fullWidth>
       <DialogTitle>确认替换展示图</DialogTitle>
       <DialogContent>
-        <DialogContentText>该影片已有番号和同步图片。确认后，所选截图会覆盖对应的展示封面，原始截图和同步图片文件仍会保留。</DialogContentText>
+        <DialogContentText>该影片已有番号和同步图片。确认后，所选图片会覆盖对应的展示封面，原始图片和同步图片文件仍会保留。</DialogContentText>
       </DialogContent>
       <DialogActions>
         <Button onClick={() => setDisplayConfirmation(undefined)} disabled={busy}>取消</Button>
@@ -3514,11 +3573,13 @@ export default function MovieDetailPage() {
         </>}
       </DialogContent>
       <DialogActions sx={{ flexWrap: 'wrap', gap: 0.5 }}>
-        {currentViewer?.type === 'Screenshot' && (
+        {(currentViewer?.type === 'Screenshot' || currentViewer?.type === 'Preview' || currentViewer?.type === 'ExtraPic') && (
           <>
             <Button variant="outlined" size="small" disabled={busy} onClick={() => void setScreenshotAsDisplay(currentViewer, 'wall')}>设为影片墙封面</Button>
             <Button variant="outlined" size="small" disabled={busy} onClick={() => void setScreenshotAsDisplay(currentViewer, 'detail')}>设为详情封面</Button>
-            <Button variant="outlined" size="small" disabled={busy} onClick={() => void setScreenshotAsDisplay(currentViewer, 'still')}>设为剧照</Button>
+            {currentViewer.type === 'Screenshot' && (
+              <Button variant="outlined" size="small" disabled={busy} onClick={() => void setScreenshotAsDisplay(currentViewer, 'still')}>设为剧照</Button>
+            )}
           </>
         )}
         <Button startIcon={<NavigateBeforeRoundedIcon/>} disabled={viewerIndex <= 0} onClick={() => setViewerIndex(value => Math.max(0, value - 1))}>上一张</Button>
@@ -3557,6 +3618,52 @@ export default function MovieDetailPage() {
         setHeroOverrideUrl(undefined)
         if (movieRef.current?.id === targetMovieId) await loadMovie(targetMovieId)
         if (message) setNotice(message)
+      }}
+    />
+
+    <AiMovieEnrichDialog
+      open={aiEnrichOpen}
+      movieId={movie?.id}
+      movieLabel={movie?.code || movie?.title || `影片 ${movie?.id ?? ''}`}
+      aiStatus={aiStatus}
+      onClose={() => setAiEnrichOpen(false)}
+      onOpenSettings={() => navigate('/settings?section=plugins&plugin=ai')}
+      onApplied={async (result) => {
+        if (movie) {
+          invalidateCoverCrop(movie.id)
+          if ((result.downloadedImages ?? 0) > 0) {
+            invalidateMovieImages(movie.id)
+            clearImageMemoryCacheForMovie(movie.id)
+            setHeroOverrideUrl(undefined)
+          }
+          invalidateMovieDetailCache(movie.id)
+          await loadMovie(movie.id)
+          if ((result.downloadedImages ?? 0) > 0) {
+            window.dispatchEvent(new CustomEvent('lmm:cover-display-updated', { detail: movie.id }))
+          }
+        }
+        setNotice(result.message)
+      }}
+    />
+
+    <AiVisionLookupDialog
+      open={aiVisionOpen}
+      movieId={movie?.id}
+      imageAssets={imageAssets}
+      aiStatus={aiStatus}
+      onClose={() => setAiVisionOpen(false)}
+      onOpenSettings={() => navigate('/settings?section=plugins&plugin=ai')}
+      onAdoptCode={async (code, alsoSync) => {
+        if (!movie) return
+        const targetId = movie.id
+        const result = await bridge.updateMovieNumber(targetId, code)
+        invalidateMovieDetailCache(targetId)
+        await loadMovie(targetId)
+        setAiVisionOpen(false)
+        setNotice(result.message)
+        if (alsoSync) {
+          syncMetadata()
+        }
       }}
     />
 

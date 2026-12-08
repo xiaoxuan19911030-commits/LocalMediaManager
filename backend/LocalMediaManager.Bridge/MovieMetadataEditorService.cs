@@ -86,7 +86,8 @@ public sealed record MovieMetadataNfoPreviewResult(string Xml, string? TargetPat
 public sealed class MovieMetadataEditorService(
     string databasePath,
     NfoService nfoService,
-    IMovieNumberExtractor numberExtractor)
+    IMovieNumberExtractor numberExtractor,
+    AiMetadataService? aiService = null)
 {
     private static readonly Regex IsoDatePattern = new(@"(?<!\d)((?:19|20)\d{2})[-_/.](0?[1-9]|1[0-2])[-_/.](0?[1-9]|[12]\d|3[01])(?!\d)", RegexOptions.Compiled);
     private static readonly Regex Resolution4KPattern = new(@"(?<![A-Za-z0-9])(4K|2160P|UHD)(?![A-Za-z0-9])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -204,6 +205,17 @@ public sealed class MovieMetadataEditorService(
 
         string cleanedTitle = stem.Replace('_', ' ').Trim();
         if (cleanedTitle.Length == 0) cleanedTitle = stem;
+
+        if (aiService is not null && (string.IsNullOrWhiteSpace(code) || extracted.Confidence < 0.75)) {
+            string? folderName = string.IsNullOrWhiteSpace(filePath) ? null : Path.GetFileName(Path.GetDirectoryName(filePath));
+            AiNumberGuessResult? guess = await aiService.TryGuessNumberFromFilenameAsync(source, folderName, 0, cancellationToken).ConfigureAwait(false);
+            if (guess is not null) {
+                if (!string.IsNullOrWhiteSpace(guess.Code) && (string.IsNullOrWhiteSpace(code) || guess.Confidence >= 0.7))
+                    code = guess.Code;
+                if (!string.IsNullOrWhiteSpace(guess.CleanTitle) && (string.IsNullOrWhiteSpace(cleanedTitle) || guess.Confidence >= 0.7))
+                    cleanedTitle = guess.CleanTitle;
+            }
+        }
 
         return new(code, cleanedTitle, releaseDate, genres, tags);
     }

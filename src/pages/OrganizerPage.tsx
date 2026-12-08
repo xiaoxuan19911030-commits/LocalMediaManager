@@ -103,11 +103,6 @@ export function DuplicateOrganizerView({
   const [deletePlan, setDeletePlan] = useState<DuplicateDeleteGroupCommand[]>([])
   const [deleteSourceMode, setDeleteSourceMode] = useState<DuplicateTabMode>('rules')
 
-  const [visualScope, setVisualScope] = useState<'uncoded' | 'all'>('uncoded')
-  const [visualMode, setVisualMode] = useState<'cross' | 'fast' | 'deep'>('cross')
-  const [visualLibraryId, setVisualLibraryId] = useState<number | 'all'>('all')
-  const [visualConcurrency, setVisualConcurrency] = useState<number | 'auto'>('auto')
-  const [visualMaxDistance, setVisualMaxDistance] = useState<number>(10)
   const [visualStatus, setVisualStatus] = useState<VisualDuplicateStatus>()
   const [visualError, setVisualError] = useState('')
   const [visualExpanded, setVisualExpanded] = useState<Record<string, boolean>>({})
@@ -676,11 +671,11 @@ export function DuplicateOrganizerView({
     setBusy('visual-start')
     setVisualError('')
     bridge.startVisualDuplicateScan({
-      scope: visualScope,
-      libraryId: visualLibraryId === 'all' ? undefined : visualLibraryId,
-      maxDistance: visualMaxDistance,
-      mode: visualMode,
-      concurrency: visualConcurrency === 'auto' ? undefined : visualConcurrency,
+      scope: 'all',
+      libraryId: undefined,
+      maxDistance: 10,
+      mode: 'deep',
+      concurrency: undefined,
     }).then((status) => {
       setVisualStatus(status)
       syncVisualGroupDefaults(status)
@@ -981,32 +976,10 @@ export function DuplicateOrganizerView({
       <Stack spacing={1}>
         <Stack direction={{ xs: 'column', lg: 'row' }} spacing={1} sx={{ alignItems: { lg: 'center' }, justifyContent: 'space-between' }}>
           <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', flex: 1 }}>
-            <TextField select size="small" label="范围" value={visualScope} onChange={event => setVisualScope(event.target.value as 'uncoded' | 'all')} sx={{ minWidth: 165 }} disabled={visualRunning}>
-              <MenuItem value="uncoded">仅无番号 / 未识别</MenuItem>
-              <MenuItem value="all">全部本地可访问</MenuItem>
-            </TextField>
-            <TextField select size="small" label="模式" value={visualMode} onChange={event => setVisualMode(event.target.value as 'cross' | 'fast' | 'deep')} sx={{ minWidth: 180 }} disabled={visualRunning}>
-              <MenuItem value="cross">跨时长 / 片段模式</MenuItem>
-              <MenuItem value="fast">极速同长模式</MenuItem>
-              <MenuItem value="deep">高精度深度 (64 帧)</MenuItem>
-            </TextField>
-            <TextField select size="small" label="媒体库" value={visualLibraryId === 'all' ? 'all' : String(visualLibraryId)} onChange={event => setVisualLibraryId(event.target.value === 'all' ? 'all' : Number(event.target.value))} sx={{ minWidth: 135 }} disabled={visualRunning}>
-              <MenuItem value="all">全部媒体库</MenuItem>
-              {multiLibraries.map((lib) => <MenuItem key={lib.id} value={String(lib.id)}>{lib.name}</MenuItem>)}
-            </TextField>
-            <TextField select size="small" label="严格度" value={visualMaxDistance} onChange={event => setVisualMaxDistance(Number(event.target.value))} sx={{ minWidth: 160 }} disabled={visualRunning}>
-              <MenuItem value={6}>严格 (汉明距 ≤ 6)</MenuItem>
-              <MenuItem value={10}>推荐 (汉明距 ≤ 10)</MenuItem>
-              <MenuItem value={14}>宽松 (汉明距 ≤ 14)</MenuItem>
-            </TextField>
-            <TextField select size="small" label="并发" value={visualConcurrency === 'auto' ? 'auto' : String(visualConcurrency)} onChange={event => setVisualConcurrency(event.target.value === 'auto' ? 'auto' : Number(event.target.value))} sx={{ minWidth: 95 }} disabled={visualRunning}>
-              <MenuItem value="auto">自动</MenuItem>
-              <MenuItem value="2">2</MenuItem>
-              <MenuItem value="4">4</MenuItem>
-              <MenuItem value="6">6</MenuItem>
-              <MenuItem value="8">8</MenuItem>
-            </TextField>
-            <HelpTip title="抽取视频多点关键帧计算 DCT pHash 指纹并缓存，跳过不同时长偏移定位重复或剪辑版本；勾选待删除项后预览确认。"/>
+            <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 500 }}>
+              全库高精度深度扫描（64 帧 · 推荐汉明距 ≤ 10 · 并发自动 · 指纹缓存永久复用）
+            </Typography>
+            <HelpTip title="固定对全部本地可访问影片以高精度深度模式（64 帧）提取 DCT pHash 指纹并永久增量缓存，后续扫描自动复用已有指纹；采用推荐严格度（汉明距 ≤ 10）与自动并发，勾选待删项后需预览确认。"/>
           </Stack>
           <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             {visualRunning ? (

@@ -67,7 +67,7 @@ public sealed class CoverResolver(string databasePath)
                     SELECT Id,FilePath,ContentType,COALESCE(Ownership,''),COALESCE(SourceProvider,''),ImageType,COALESCE(IsLocked,0){validationCols}
                       FROM Images
                      WHERE MovieId=$movie AND FilePath IS NOT NULL
-                       AND ((ImageType='GeneratedCard' AND SourceProvider IN ('ManualCrop','ManualDisplay'))
+                       AND ((ImageType='GeneratedCard' AND SourceProvider IN ('ManualCrop','ManualDisplay','LocalReplace'))
                             OR ImageType='Poster')
                      ORDER BY
                        CASE WHEN ImageType='GeneratedCard' THEN 0 ELSE 1 END,

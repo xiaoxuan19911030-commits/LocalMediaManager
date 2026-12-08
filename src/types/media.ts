@@ -529,50 +529,6 @@ export interface MetadataRepairPreview {
   before: MetadataRepairProjection; projected: MetadataRepairProjection; after?: MetadataRepairProjection; items: MetadataRepairCandidate[]; warnings: string[]
   createdAt: string; completedAt?: string; canExecute: boolean; canRollback: boolean; dryRun: boolean
 }
-export interface MetadataRepairExportResult { markdownPath: string; csvPath: string; items: number; message: string }
-export interface MetadataCompletionScanCommand {
-  actors: boolean; genres: boolean; poster: boolean; fanart: boolean; nfo: boolean; description: boolean
-  series: boolean; director: boolean; studio: boolean; releaseDate: boolean; concurrency: number
-  maxMovies: number; selectionSeed?: number
-  providerPriorities?: Record<string, string[]>
-}
-export interface MetadataCompletionLaunchResult { taskId: number; status: string; message: string }
-export interface MetadataCompletionProviderCapability { provider: string; fields: string[]; minimumDelayMilliseconds: number }
-export interface MetadataCompletionCounts {
-  scannedStandardMovies: number; incompleteMovies: number; eligibleMovies: number; plannedNetworkMovies: number
-  excludedMissingMedia: number; excludedLowConfidence: number; excludedMultipleNumbers: number
-  excludedCodeConflict: number; excludedLocked: number; missingByField: Record<string, number>
-  providerRequests: Record<string, number>; actualProviderRequests: Record<string, number>; completed: number; partial: number; skipped: number
-  failed: number; noResult: number; conflict: number
-}
-export interface MetadataCompletionProjection {
-  standardMovies: number; completeBefore: number; completeProjected: number; completeAfter?: number; estimatedSeconds: number
-}
-export interface MetadataCompletionSelection {
-  seed: number; maxMovies: number; selectedMovieIds: number[]; balancedCoverage: Record<string, number>
-}
-export interface MetadataCompletionItemLog {
-  at: string; provider: string; stage: string; level: string; message: string; attempt: number
-  elapsedMilliseconds: number; httpStatusCode?: number; failureCategory?: string
-}
-export interface MetadataCompletionItem {
-  itemId: string; movieId: number; number: string; videoPath: string; missingFields: string[]
-  requiredMissingFields: string[]; protectedFields: string[]; providerPlan: string[]; status: string
-  reason: string; failureCategory?: string; attempts: number; elapsedMilliseconds: number; addedFields: string[]
-  providerContributions: Record<string, string[]>; beforeValues: Record<string, string | undefined>
-  afterValues: Record<string, string | undefined>; logs: MetadataCompletionItemLog[]
-}
-export interface MetadataCompletionPreview {
-  taskId: number; status: string; stage: string; progress: number; confirmationToken: string
-  options: MetadataCompletionScanCommand; capabilities: MetadataCompletionProviderCapability[]
-  counts: MetadataCompletionCounts; projection: MetadataCompletionProjection; selection: MetadataCompletionSelection
-  items: MetadataCompletionItem[]
-  warnings: string[]; createdAt: string; completedAt?: string; canExecute: boolean; canResume: boolean
-  canRollback: boolean; dryRun: boolean
-}
-export interface MetadataCompletionExportResult { markdownPath: string; csvPath: string; items: number; message: string }
-export interface MetadataManualImportItem { movieId: number; number: string; status: string; fields: string[]; reason: string; taskId?: number; values?: Record<string, string>; matchedTitle?: string; risk?: string }
-export interface MetadataManualImportPreview { confirmationToken: string; ready: number; skipped: number; conflict: number; failed?: number; partial?: number; items: MetadataManualImportItem[] }
 export interface SyncBatchItemIssue { movieId: number; reason: string }
 export interface SyncBatchLaunchResult { count: number; reused: number; skipped: number; failed: number; taskIds: number[]; issues: SyncBatchItemIssue[]; message: string }
 export interface SyncBatchProgress { total: number; active: number; succeeded: number; failed: number }

@@ -856,7 +856,8 @@ public sealed class Crawl4AiWebEnrichService(
     IMovieNumberExtractor? movieNumberExtractor = null,
     MetadataHealthAnalysisService? healthService = null,
     DashboardSnapshotService? dashboards = null,
-    FreeWebEnrichClient? freeClient = null) : BackgroundService
+    FreeWebEnrichClient? freeClient = null,
+    AiMetadataService? aiService = null) : BackgroundService
 {
     private const int WorkerConcurrency = 4;
     private readonly SemaphoreSlim wakeup = new(0, int.MaxValue);
@@ -873,8 +874,10 @@ public sealed class Crawl4AiWebEnrichService(
     public async Task<WebEnrichLaunchResult> EnqueueAsync(IReadOnlyList<long> movieIds, CancellationToken cancellationToken = default, bool skipAttempted = false)
     {
         Crawl4AiSettingsDto cfg = await settingsService.ReadCrawl4AiAsync().ConfigureAwait(false);
+        AiProviderSettingsDto aiCfg = await settingsService.ReadAiProviderAsync().ConfigureAwait(false);
+        bool hasAi = aiService is not null && AiMetadataService.IsConfigured(aiCfg) && aiCfg.PreferForWebEnrich;
         bool hasCrawl4Ai = cfg.Enabled && !string.IsNullOrWhiteSpace(cfg.ApiKey);
-        if (freeClient is null)
+        if (freeClient is null && !hasCrawl4Ai && !hasAi)
         {
             if (!cfg.Enabled)
                 throw new ArgumentException("请先在「设置 → 插件中心 → Crawl4AI 联网补缺」开启 Crawl4AI 联网补缺。");
@@ -1213,10 +1216,12 @@ public sealed class Crawl4AiWebEnrichService(
                 return;
 
             Crawl4AiSettingsDto cfg = await settingsService.ReadCrawl4AiAsync().ConfigureAwait(false);
+            AiProviderSettingsDto aiCfg = await settingsService.ReadAiProviderAsync().ConfigureAwait(false);
             ProviderNetworkSettingsDto network = await settingsService.ReadNetworkAsync().ConfigureAwait(false);
+            bool hasAi = aiService is not null && AiMetadataService.IsConfigured(aiCfg) && aiCfg.PreferForWebEnrich;
             bool hasCrawl4Ai = cfg.Enabled && !string.IsNullOrWhiteSpace(cfg.ApiKey);
-            if (freeClient is null && !hasCrawl4Ai)
-                throw new Crawl4AiApiException(Crawl4AiErrorKind.Auth, null, "Crawl4AI 未启用或未配置 API 密钥。");
+            if (freeClient is null && !hasCrawl4Ai && !hasAi)
+                throw new Crawl4AiApiException(Crawl4AiErrorKind.Auth, null, "Crawl4AI 与 AI Provider 均未启用或未配置 API 密钥。");
 
             (SyncMovie movie, HashSet<string> requiredMissing, HashSet<string> allMissing) =
                 await LoadMovieAndMissingFieldsAsync(taskId, includeImages: cfg.DownloadImages, ct).ConfigureAwait(false);
@@ -1250,8 +1255,49 @@ public sealed class Crawl4AiWebEnrichService(
             var inspectedCleanUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var jsFallbackCandidates = new List<Crawl4AiSearchRow>();
 
+            // Tier 0: Configured AI Provider (if enabled and preferred for web enrich)
+            if (hasAi)
+            {
+                await logs.WriteAsync(taskId, "Info", $"【第 0 层 · AI 优先（{aiCfg.Model}）】开始尝试联网检索补缺…", ct).ConfigureAwait(false);
+                AiWebEnrichHit? aiHit = await aiService!.TryWebEnrichAsync(
+                    normalizedCode,
+                    movie.PrimaryFile,
+                    movie.Title,
+                    remainingRequired,
+                    ct).ConfigureAwait(false);
+                if (aiHit is not null)
+                {
+                    successfulPages++;
+                    List<string> aiHits = MergeExtractedPage(
+                        movie,
+                        remainingRequired,
+                        allMissing,
+                        includeImages: false,
+                        aiHit.Data,
+                        aiHit.SourceUrl,
+                        accumulator);
+                    if (aiHits.Count > 0)
+                    {
+                        foreach (string hit in aiHits)
+                        {
+                            totalRequiredHits.Add(hit);
+                            remainingRequired.Remove(hit);
+                        }
+                        await logs.WriteAsync(
+                            taskId,
+                            "Info",
+                            $"【第 0 层 · AI 优先（{aiHit.Model}）】命中：{FormatFieldLabels(aiHits)}（{aiHit.SourceUrl}）。",
+                            ct).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    await logs.WriteAsync(taskId, "Info", "【第 0 层 · AI 优先】未命中可用文本字段，继续回退免费直连与公开检索。", ct).ConfigureAwait(false);
+                }
+            }
+
             // Tier 1: Zero-credit official sites / public JSON APIs
-            if (freeClient is not null)
+            if (freeClient is not null && remainingRequired.Count > 0)
             {
                 await freeClient.TryDirectLookupAsync(
                     normalizedCode,

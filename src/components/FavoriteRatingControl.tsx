@@ -9,6 +9,7 @@ export function FavoriteRatingControl({
   onChange,
   size = 'large',
   showHint = false,
+  hintText,
   shortcutTip,
   disabled = false,
 }: {
@@ -16,6 +17,7 @@ export function FavoriteRatingControl({
   onChange: (next: number | null) => void
   size?: 'small' | 'medium' | 'large'
   showHint?: boolean
+  hintText?: string
   shortcutTip?: string
   disabled?: boolean
 }) {
@@ -31,7 +33,16 @@ export function FavoriteRatingControl({
           size={size}
           disabled={disabled}
           onChange={(_, next) => onChange(next)}
-          sx={{ '& .MuiRating-icon': { p: size === 'large' ? 0.25 : 0.15 } }}
+          sx={{
+            '& .MuiRating-icon': {
+              p: size === 'large' ? 0.3 : size === 'medium' ? 0.2 : 0.15,
+              ...(size === 'large'
+                ? { fontSize: { xs: '1.9rem', sm: '2.2rem' } }
+                : size === 'medium'
+                  ? { fontSize: '1.65rem' }
+                  : {}),
+            },
+          }}
         />
         <Chip
           size="small"
@@ -54,9 +65,9 @@ export function FavoriteRatingControl({
       </Stack>
       {showHint && (
         <Typography variant="caption" color="text.secondary">
-          {rated
+          {hintText ?? (rated
             ? '评分即收藏：修改星级保持收藏，点击「清除评分」将取消收藏。'
-            : '评分即收藏：评 1–5 星会自动加入「我的收藏」，清除评分即取消收藏。'}
+            : '评分即收藏：评 1–5 星会自动加入「我的收藏」，清除评分即取消收藏。')}
         </Typography>
       )}
     </Stack>

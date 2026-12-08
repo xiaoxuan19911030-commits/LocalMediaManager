@@ -50,7 +50,8 @@ public sealed record UnifiedSettingsDto(
     AmaneSettingsDto? Amane = null,
     MetadataHealthSettingsDto? MetadataHealth = null,
     JavinizerSettingsDto? Javinizer = null,
-    Crawl4AiSettingsDto? Crawl4Ai = null);
+    Crawl4AiSettingsDto? Crawl4Ai = null,
+    AiProviderSettingsDto? AiProvider = null);
 
 public sealed record UnifiedSettingsSaveResult(UnifiedSettingsDto Settings, IReadOnlyList<string> ChangedFields, string Message);
 
@@ -104,7 +105,8 @@ public sealed class SettingsSaveCoordinator(
             await metadata.ReadAmaneAsync(),
             await ReadMetadataHealthAsync(token),
             await metadata.ReadJavinizerAsync(),
-            await metadata.ReadCrawl4AiAsync());
+            await metadata.ReadCrawl4AiAsync(),
+            await metadata.ReadAiProviderAsync());
     }
 
     public UnifiedSettingsDto DefaultSettings()
@@ -163,11 +165,18 @@ public sealed class SettingsSaveCoordinator(
             : MetadataProviderSettingsService.NormalizeCrawl4Ai(clean.Crawl4Ai ?? SettingsDefaults.Crawl4Ai);
         if (!resolvedCrawl4Ai.ApiKeyUpdateRequested && string.IsNullOrWhiteSpace(resolvedCrawl4Ai.ApiKey) && !string.IsNullOrWhiteSpace(beforeCrawl4Ai.ApiKey))
             resolvedCrawl4Ai = resolvedCrawl4Ai with { ApiKey = beforeCrawl4Ai.ApiKey };
+        AiProviderSettingsDto beforeAiProvider = MetadataProviderSettingsService.NormalizeAiProvider(before.AiProvider ?? SettingsDefaults.AiProvider);
+        AiProviderSettingsDto resolvedAiProvider = input.AiProvider is null
+            ? beforeAiProvider
+            : MetadataProviderSettingsService.NormalizeAiProvider(clean.AiProvider ?? SettingsDefaults.AiProvider);
+        if (!resolvedAiProvider.ApiKeyUpdateRequested && string.IsNullOrWhiteSpace(resolvedAiProvider.ApiKey) && !string.IsNullOrWhiteSpace(beforeAiProvider.ApiKey))
+            resolvedAiProvider = resolvedAiProvider with { ApiKey = beforeAiProvider.ApiKey };
         clean = clean with {
             Amane = cleanAmane,
             MetadataHealth = resolvedMetadataHealth,
             Javinizer = resolvedJavinizer,
             Crawl4Ai = resolvedCrawl4Ai,
+            AiProvider = resolvedAiProvider,
         };
         IReadOnlyList<string> changed = ChangedFields(before, clean);
         if (changed.Count == 0)
@@ -176,6 +185,7 @@ public sealed class SettingsSaveCoordinator(
                 Amane = cleanAmane with { SiteCookiesUpdateRequested = false },
                 Javinizer = resolvedJavinizer with { ApiTokenUpdateRequested = false },
                 Crawl4Ai = resolvedCrawl4Ai with { ApiKeyUpdateRequested = false },
+                AiProvider = resolvedAiProvider with { ApiKeyUpdateRequested = false },
             }, [], "设置没有变化。");
 
         bool mediaStorageRootChanged = !string.Equals(before.MediaStorage.RootPath, clean.MediaStorage.RootPath, StringComparison.OrdinalIgnoreCase);
@@ -194,6 +204,7 @@ public sealed class SettingsSaveCoordinator(
         await MetadataProviderSettingsService.StoreAmaneAsync(connection, transaction, clean.Amane ?? SettingsDefaults.Amane);
         await MetadataProviderSettingsService.StoreJavinizerAsync(connection, transaction, resolvedJavinizer);
         await MetadataProviderSettingsService.StoreCrawl4AiAsync(connection, transaction, resolvedCrawl4Ai);
+        await MetadataProviderSettingsService.StoreAiProviderAsync(connection, transaction, resolvedAiProvider);
         await MetadataProviderSettingsService.StoreJavBusAsync(connection, transaction, clean.JavBus);
         await MetadataProviderSettingsService.StoreWebAsync(connection, transaction, "minnano", clean.Minnano!);
         await MetadataProviderSettingsService.StoreWebAsync(connection, transaction, "wikipediaJp", clean.WikipediaJp!);
@@ -284,6 +295,7 @@ public sealed class SettingsSaveCoordinator(
             Amane = cleanAmane with { SiteCookiesUpdateRequested = false },
             Javinizer = resolvedJavinizer with { ApiTokenUpdateRequested = false },
             Crawl4Ai = resolvedCrawl4Ai with { ApiKeyUpdateRequested = false },
+            AiProvider = resolvedAiProvider with { ApiKeyUpdateRequested = false },
         }, changed, message);
     }
 
@@ -371,7 +383,8 @@ public sealed class SettingsSaveCoordinator(
             MetadataProviderSettingsService.NormalizeAmane(input.Amane ?? SettingsDefaults.Amane),
             NormalizeMetadataHealth(input.MetadataHealth),
             MetadataProviderSettingsService.NormalizeJavinizer(input.Javinizer ?? SettingsDefaults.Javinizer),
-            MetadataProviderSettingsService.NormalizeCrawl4Ai(input.Crawl4Ai ?? SettingsDefaults.Crawl4Ai));
+            MetadataProviderSettingsService.NormalizeCrawl4Ai(input.Crawl4Ai ?? SettingsDefaults.Crawl4Ai),
+            MetadataProviderSettingsService.NormalizeAiProvider(input.AiProvider ?? SettingsDefaults.AiProvider));
     }
 
     private static string NormalizeDirectory(string value, string label)
@@ -769,6 +782,7 @@ public sealed class SettingsSaveCoordinator(
         if (AmaneChanged(before.Amane, after.Amane)) changed.Add("amane");
         if (JavinizerChanged(before.Javinizer, after.Javinizer)) changed.Add("javinizer");
         if (Crawl4AiChanged(before.Crawl4Ai, after.Crawl4Ai)) changed.Add("crawl4Ai");
+        if (AiProviderChanged(before.AiProvider, after.AiProvider)) changed.Add("aiProvider");
         if (before.MetaTube != after.MetaTube) changed.Add("metaTube");
         if (JavBusChanged(before.JavBus, after.JavBus)) changed.Add("javBus");
         if (WebProviderChanged(before.Minnano, after.Minnano)) changed.Add("minnano");
@@ -885,6 +899,25 @@ public sealed class SettingsSaveCoordinator(
             before.TimeoutSeconds != after.TimeoutSeconds ||
             before.MaxBatchSize != after.MaxBatchSize ||
             before.DownloadImages != after.DownloadImages;
+    }
+
+    private static bool AiProviderChanged(AiProviderSettingsDto? before, AiProviderSettingsDto? after)
+    {
+        if (before is null || after is null) return before != after;
+        return before.Enabled != after.Enabled ||
+            before.BaseUrl != after.BaseUrl ||
+            before.ApiKey != after.ApiKey ||
+            before.Model != after.Model ||
+            before.ProtocolMode != after.ProtocolMode ||
+            before.EnableWebSearch != after.EnableWebSearch ||
+            before.TimeoutSeconds != after.TimeoutSeconds ||
+            before.UseProxy != after.UseProxy ||
+            before.AllowVisionLookup != after.AllowVisionLookup ||
+            before.PreferForWebEnrich != after.PreferForWebEnrich ||
+            before.PreferForRenameShortening != after.PreferForRenameShortening ||
+            before.PreferForNumberGuess != after.PreferForNumberGuess ||
+            before.PreferForActorProfile != after.PreferForActorProfile ||
+            before.PreferForCandidateMatch != after.PreferForCandidateMatch;
     }
 
     private static bool JavBusChanged(JavBusSettingsDto before, JavBusSettingsDto after) =>
@@ -1154,6 +1187,7 @@ public static class SettingsDefaults
     public static AmaneSettingsDto Amane => new(false, "http://amane:8000/", "", 120, true, true, 3, new AmaneSiteCookiesDto());
     public static JavinizerSettingsDto Javinizer => new(false, "http://127.0.0.1:8765/", "", 60, true, true);
     public static Crawl4AiSettingsDto Crawl4Ai => new(false, "", 45, 20, true);
+    public static AiProviderSettingsDto AiProvider => new();
     public static JavBusSettingsDto JavBus => new(true, 2, JavBusProvider.DefaultBaseUrl, 30, 1, "", true, true);
     public static WebMetadataSettingsDto Minnano => new(false, 1, MinnanoActorProfileProvider.DefaultBaseUrl, 30, 1, "", true, true);
     public static WebMetadataSettingsDto WikipediaJp => new(false, 2, WikipediaJpActorProfileProvider.DefaultBaseUrl, 30, 1, "", false, true);
@@ -1180,7 +1214,8 @@ public static class SettingsDefaults
         Amane,
         MetadataHealth,
         Javinizer,
-        Crawl4Ai);
+        Crawl4Ai,
+        AiProvider);
 
     public static MediaStorageSettingsDto MediaStorageForEnvironment(
         string? installRoot,

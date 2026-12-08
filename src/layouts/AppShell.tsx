@@ -5,6 +5,7 @@ import { Alert, Badge, BottomNavigation, BottomNavigationAction, Box, Button, Ch
 import { alpha } from '@mui/material/styles'
 import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router'
+import { BackToTopFab } from '@/components/BackToTopFab'
 import { BrandMark } from '@/components/BrandMark'
 import { FloatingCinemaPlayer, type PlayerWindowRect } from '@/components/FloatingCinemaPlayer'
 import { NavActorsIcon, NavFavoritesIcon, NavHistoryIcon, NavHomeIcon, NavLibrariesIcon, NavMoreIcon, NavMoviesIcon, NavSettingsIcon, NavTagsIcon, NavTasksIcon } from '@/components/NavIcons'
@@ -464,6 +465,12 @@ export default function AppShell(){
         <Outlet/>
       </Box>
     </Box>
+    <BackToTopFab
+      pathname={pathname}
+      isMobile={isMobile}
+      isMobileLandscape={isMobileLandscape}
+      hidden={Boolean(isMobile && webPlayback && playbackSettingsLoaded)}
+    />
     {isMobile && <Paper square elevation={6} sx={{flexShrink:0,borderTop:1,borderColor:'divider',bgcolor:theme=>theme.palette.mode==='dark'?'rgba(13,17,26,.88)':'rgba(255,255,255,.9)',backdropFilter:'blur(16px)',WebkitBackdropFilter:'blur(16px)',pl:'env(safe-area-inset-left)',pr:'env(safe-area-inset-right)',pb:'env(safe-area-inset-bottom)',zIndex:theme=>theme.zIndex.appBar}}>
       <BottomNavigation showLabels value={activeBottomTab} onChange={(_,next)=>{if(next==='more'){setMobileDrawerOpen(true);return}navigate(String(next))}} sx={{height:isMobileLandscape?42:50,bgcolor:'transparent','& .MuiBottomNavigationAction-root':{minWidth:0,px:.25,py:.4,transition:'transform .15s ease'},'& .Mui-selected svg':{transform:'scale(1.08)'},'& svg':{transition:'transform .16s ease'}}}>
         <BottomNavigationAction label="首页" value="/" icon={<NavHomeIcon size={isMobileLandscape?18:20}/>}/>

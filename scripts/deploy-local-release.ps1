@@ -164,13 +164,13 @@ try {
 
     $releaseExe = Join-Path $repoRoot 'src-tauri\target\release\local-media-manager.exe'
     $bridgeResources = Join-Path $repoRoot 'src-tauri\resources\bridge'
-    $migrationResources = Join-Path $repoRoot 'src-tauri\resources\migration'
+    $bridgeMigrationsInit = Join-Path $bridgeResources 'migrations\0001_InitialSchema.sql'
     $distIndex = Join-Path $repoRoot 'dist\index.html'
 
     foreach ($required in @(
         $releaseExe,
         (Join-Path $bridgeResources 'LocalMediaManager.Bridge.exe'),
-        (Join-Path $migrationResources 'LocalMediaManager.Migration.exe'),
+        $bridgeMigrationsInit,
         $distIndex
     )) {
         if (-not (Test-Path -LiteralPath $required)) {
@@ -181,7 +181,10 @@ try {
     Copy-Item -LiteralPath $releaseExe -Destination (Join-Path $installFull 'local-media-manager.exe') -Force
     New-Item -ItemType Directory -Path (Join-Path $installFull 'resources') -Force | Out-Null
     Copy-DirectoryClean -Source $bridgeResources -Destination (Join-Path $installFull 'resources\bridge') -AllowedParent $installFull
-    Copy-DirectoryClean -Source $migrationResources -Destination (Join-Path $installFull 'resources\migration') -AllowedParent $installFull
+    $installedMigrationDir = Join-Path $installFull 'resources\migration'
+    if (Test-Path -LiteralPath $installedMigrationDir) {
+        Remove-Item -LiteralPath $installedMigrationDir -Recurse -Force
+    }
 
     $staleWebAssets = Get-ChildItem -LiteralPath $installFull -Force -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -in @('index.html', 'assets', 'dist') } |
@@ -189,13 +192,11 @@ try {
 
     $installedExe = Join-Path $installFull 'local-media-manager.exe'
     $installedBridge = Join-Path $installFull 'resources\bridge\LocalMediaManager.Bridge.exe'
-    $installedMigration = Join-Path $installFull 'resources\migration\LocalMediaManager.Migration.exe'
 
     $exeVerInfo = (Get-Item -LiteralPath $installedExe).VersionInfo
     $summary = [ordered]@{
         InstalledExe = $installedExe
         InstalledBridge = $installedBridge
-        InstalledMigration = $installedMigration
         InstallDir = $installFull
         DataDir = if (Test-Path -LiteralPath $DataDir) { Resolve-StrictPath $DataDir } else { $DataDir }
         BackupDir = $backupDir
@@ -203,7 +204,6 @@ try {
         InstalledFileVersion = $exeVerInfo.FileVersion
         ReleaseExeLastWriteTime = (Get-Item -LiteralPath $installedExe).LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
         BridgeLastWriteTime = (Get-Item -LiteralPath $installedBridge).LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
-        MigrationLastWriteTime = (Get-Item -LiteralPath $installedMigration).LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
         StaleTopLevelWebAssets = @($staleWebAssets)
         SmokeResult = 'NOT_RUN'
     }

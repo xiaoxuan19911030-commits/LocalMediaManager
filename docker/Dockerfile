@@ -9,12 +9,12 @@ FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /src
 COPY Directory.Build.props VERSION ./
 COPY backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj backend/LocalMediaManager.Bridge/
+COPY backend/LocalMediaManager.Migration/LocalMediaManager.Migration.csproj backend/LocalMediaManager.Migration/
 RUN dotnet restore backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj --disable-parallel
+COPY backend/LocalMediaManager.Migration/ backend/LocalMediaManager.Migration/
 COPY backend/LocalMediaManager.Bridge/ backend/LocalMediaManager.Bridge/
 RUN dotnet publish backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj -c Release -r linux-x64 --self-contained false -p:DebugType=None -p:DebugSymbols=false -p:PublishReadyToRun=true -o /out \
     && rm -f /out/*.pdb /out/*.lib
-COPY backend/LocalMediaManager.Migration/LocalMediaManager.Migration.csproj backend/LocalMediaManager.Migration/
-COPY backend/LocalMediaManager.Migration/ backend/LocalMediaManager.Migration/
 RUN dotnet publish backend/LocalMediaManager.Migration/LocalMediaManager.Migration.csproj -c Release -r linux-x64 --self-contained false -p:DebugType=None -p:DebugSymbols=false -p:PublishReadyToRun=true -o /migration \
     && rm -f /migration/*.pdb /migration/*.lib
 

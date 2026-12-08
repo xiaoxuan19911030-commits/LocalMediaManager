@@ -1,7 +1,15 @@
 using Microsoft.Data.Sqlite;
 using System.Text.Json;
 
-string dataRoot = ResolveDefaultDataRoot();
+return await LocalMediaManager.Migration.MigrationCli.RunAsync(args);
+
+namespace LocalMediaManager.Migration
+{
+    public static class MigrationCli
+    {
+        public static async Task<int> RunAsync(string[] args)
+        {
+            string dataRoot = ResolveDefaultDataRoot();
 string legacyRoot = Environment.GetEnvironmentVariable("LMM_LEGACY_ROOT") ?? dataRoot;
 string userRoot = Path.Combine(legacyRoot, "data", Environment.UserName);
 string businessDb = Environment.GetEnvironmentVariable("LMM_LEGACY_DATABASE_PATH") ?? Path.Combine(userRoot, "app_datas.sqlite");
@@ -125,8 +133,9 @@ Console.WriteLine(JsonSerializer.Serialize(new {
     databases = report.Databases.Select(db => new { db.Name, db.Path, db.Sha256, tables = db.Tables.Count }),
 }, jsonOptions));
 return 0;
+        }
 
-static async Task<DatabaseAnalysis> AnalyzeAsync(string name, string path)
+        private static async Task<DatabaseAnalysis> AnalyzeAsync(string name, string path)
 {
     if (!File.Exists(path))
         return new DatabaseAnalysis(name, path, null, 0, [], ["Database file not found"]);
@@ -199,23 +208,23 @@ static async Task<DatabaseAnalysis> AnalyzeAsync(string name, string path)
     return new DatabaseAnalysis(name, path, hash, new FileInfo(path).Length, tables, warnings);
 }
 
-static async Task<long> ScalarLongAsync(SqliteConnection connection, string sql)
+private static async Task<long> ScalarLongAsync(SqliteConnection connection, string sql)
 {
     await using var command = connection.CreateCommand();
     command.CommandText = sql;
     return Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L);
 }
 
-static async Task<string?> ScalarTextAsync(SqliteConnection connection, string sql)
+private static async Task<string?> ScalarTextAsync(SqliteConnection connection, string sql)
 {
     await using var command = connection.CreateCommand();
     command.CommandText = sql;
     return (await command.ExecuteScalarAsync())?.ToString();
 }
 
-static string Q(string identifier) => $"\"{identifier.Replace("\"", "\"\"")}\"";
+private static string Q(string identifier) => $"\"{identifier.Replace("\"", "\"\"")}\"";
 
-static string RenderMarkdown(LegacyAnalysisReport report)
+private static string RenderMarkdown(LegacyAnalysisReport report)
 {
     var text = new System.Text.StringBuilder();
     text.AppendLine("# Legacy database dictionary").AppendLine();
@@ -246,24 +255,23 @@ static string RenderMarkdown(LegacyAnalysisReport report)
     return text.ToString();
 }
 
-internal sealed record LegacyAnalysisReport(string ToolVersion, DateTimeOffset GeneratedAt, IReadOnlyList<DatabaseAnalysis> Databases);
-internal sealed record DatabaseAnalysis(string Name, string Path, string? Sha256, long Size, IReadOnlyList<TableAnalysis> Tables, IReadOnlyList<string> Warnings);
-internal sealed record TableAnalysis(string Name, long RowCount, string CreateSql, IReadOnlyList<ColumnAnalysis> Columns, IReadOnlyList<ForeignKeyAnalysis> ForeignKeys, IReadOnlyList<IndexAnalysis> Indexes);
-internal sealed record ColumnAnalysis(int Ordinal, string Name, string Type, bool NotNull, string? DefaultValue, bool PrimaryKey, long NullCount, long EmptyCount);
-internal sealed record ForeignKeyAnalysis(string From, string Table, string To, string OnUpdate, string OnDelete);
-internal sealed record IndexAnalysis(string Name, bool Unique, IReadOnlyList<string> Columns);
-
-partial class Program
-{
-    static string ResolveDefaultDataRoot()
-    {
-        string? nextRoot = Environment.GetEnvironmentVariable("LMM_NEXT_DATA_ROOT");
-        if (!string.IsNullOrWhiteSpace(nextRoot)) return nextRoot.Trim();
-        string? explicitRoot = Environment.GetEnvironmentVariable("LMM_DATA_ROOT");
-        if (!string.IsNullOrWhiteSpace(explicitRoot)) return explicitRoot.Trim();
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (!string.IsNullOrWhiteSpace(localAppData))
-            return Path.Combine(localAppData, "local.media.manager", "数据");
-        return Path.Combine(AppContext.BaseDirectory, "data-root");
+        private static string ResolveDefaultDataRoot()
+        {
+            string? nextRoot = Environment.GetEnvironmentVariable("LMM_NEXT_DATA_ROOT");
+            if (!string.IsNullOrWhiteSpace(nextRoot)) return nextRoot.Trim();
+            string? explicitRoot = Environment.GetEnvironmentVariable("LMM_DATA_ROOT");
+            if (!string.IsNullOrWhiteSpace(explicitRoot)) return explicitRoot.Trim();
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrWhiteSpace(localAppData))
+                return Path.Combine(localAppData, "local.media.manager", "数据");
+            return Path.Combine(AppContext.BaseDirectory, "data-root");
+        }
     }
+
+    internal sealed record LegacyAnalysisReport(string ToolVersion, DateTimeOffset GeneratedAt, IReadOnlyList<DatabaseAnalysis> Databases);
+    internal sealed record DatabaseAnalysis(string Name, string Path, string? Sha256, long Size, IReadOnlyList<TableAnalysis> Tables, IReadOnlyList<string> Warnings);
+    internal sealed record TableAnalysis(string Name, long RowCount, string CreateSql, IReadOnlyList<ColumnAnalysis> Columns, IReadOnlyList<ForeignKeyAnalysis> ForeignKeys, IReadOnlyList<IndexAnalysis> Indexes);
+    internal sealed record ColumnAnalysis(int Ordinal, string Name, string Type, bool NotNull, string? DefaultValue, bool PrimaryKey, long NullCount, long EmptyCount);
+    internal sealed record ForeignKeyAnalysis(string From, string Table, string To, string OnUpdate, string OnDelete);
+    internal sealed record IndexAnalysis(string Name, bool Unique, IReadOnlyList<string> Columns);
 }

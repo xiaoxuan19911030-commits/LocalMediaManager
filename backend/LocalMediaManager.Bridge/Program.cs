@@ -12,6 +12,12 @@ using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.Net.Http.Headers;
 
 
+if (args.Length > 0 && string.Equals(args[0], "--migration", StringComparison.OrdinalIgnoreCase))
+{
+    Environment.ExitCode = await LocalMediaManager.Migration.MigrationCli.RunAsync(args[1..]);
+    return;
+}
+
 string listenUrl = Environment.GetEnvironmentVariable("LMM_BRIDGE_URL")
     ?? "http://127.0.0.1:47831";
 // The bind address may be 0.0.0.0 inside a container. Resource links must use
@@ -227,6 +233,17 @@ builder.Services.AddSingleton(new FnosPathSelectionService(fnosMediaHostPaths, f
 builder.Services.AddSingleton(new FnosScraperDeployService(fnosHostDataPath));
 builder.Services.AddSingleton(new MediaDirectoryBrowser(fnosMediaHostPaths, standardDockerMode));
 builder.Services.AddSingleton<ImageDownloadService>();
+builder.Services.AddSingleton(new AiResultCache(nextDataRoot));
+builder.Services.AddSingleton(_ => new AiProviderClient());
+builder.Services.AddSingleton(serviceProvider => new AiMetadataService(
+    databasePath,
+    serviceProvider.GetRequiredService<MetadataProviderSettingsService>(),
+    serviceProvider.GetRequiredService<AiProviderClient>(),
+    serviceProvider.GetRequiredService<AiResultCache>(),
+    freeWebClient: serviceProvider.GetRequiredService<FreeWebEnrichClient>(),
+    imageDownload: serviceProvider.GetRequiredService<ImageDownloadService>(),
+    pathResolver: serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
+    coverPreviews: serviceProvider.GetRequiredService<CandidateCoverPreviewStore>()));
 builder.Services.AddSingleton(serviceProvider => new NfoService(
     databasePath,
     serviceProvider.GetRequiredService<MediaStoragePathResolver>()));
@@ -234,7 +251,8 @@ builder.Services.AddSingleton<MovieNfoExporter>();
 builder.Services.AddSingleton(serviceProvider => new MovieMetadataEditorService(
     databasePath,
     serviceProvider.GetRequiredService<NfoService>(),
-    serviceProvider.GetRequiredService<IMovieNumberExtractor>()));
+    serviceProvider.GetRequiredService<IMovieNumberExtractor>(),
+    serviceProvider.GetRequiredService<AiMetadataService>()));
 builder.Services.AddSingleton(serviceProvider => new AmaneConfigSyncService(
     databasePath,
     serviceProvider.GetRequiredService<IHttpClientFactory>(),
@@ -274,7 +292,8 @@ builder.Services.AddSingleton(serviceProvider => new ActorProfileProviderService
     serviceProvider.GetRequiredService<MovieImageImporter>(),
     serviceProvider.GetRequiredService<JavBusProvider>(),
     serviceProvider.GetRequiredService<AmaneActorProfileProvider>(),
-    serviceProvider.GetRequiredService<MetaTubeActorProfileProvider>()));
+    serviceProvider.GetRequiredService<MetaTubeActorProfileProvider>(),
+    serviceProvider.GetRequiredService<AiMetadataService>()));
 builder.Services.AddSingleton(serviceProvider => new ActorProfileCompleteTaskService(
     databasePath,
     serviceProvider.GetRequiredService<ActorProfileProviderService>(),
@@ -304,8 +323,8 @@ builder.Services.AddSingleton<IMetadataProvider>(serviceProvider => new Composit
     serviceProvider.GetRequiredService<JavBusProvider>(),
     serviceProvider.GetRequiredService<IMovieNumberExtractor>(),
     serviceProvider.GetRequiredService<AdaptiveMetadataConcurrency>(),
-    serviceProvider.GetRequiredService<JavinizerProvider>()));
-builder.Services.AddSingleton<IMetadataCompletionProviderClient, MetadataCompletionProviderClient>();
+    serviceProvider.GetRequiredService<JavinizerProvider>(),
+    serviceProvider.GetRequiredService<AiMetadataService>()));
 builder.Services.AddSingleton<CandidateCoverPreviewStore>();
 builder.Services.AddSingleton(serviceProvider => new MetadataSyncExecutor(
     databasePath,
@@ -352,7 +371,9 @@ builder.Services.AddSingleton(serviceProvider => new ImageGenerationTaskService(
     serviceProvider.GetService<IFaceDetectionService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<ImageGenerationTaskService>());
 builder.Services.AddSingleton(serviceProvider => new FileOrganizerService(
-    databasePath, serviceProvider.GetRequiredService<TaskLogService>()));
+    databasePath,
+    serviceProvider.GetRequiredService<TaskLogService>(),
+    serviceProvider.GetRequiredService<AiMetadataService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<FileOrganizerService>());
 builder.Services.AddSingleton(serviceProvider => new MetadataRepairWorkflow(
     databasePath,
@@ -361,22 +382,6 @@ builder.Services.AddSingleton(serviceProvider => new MetadataRepairWorkflow(
     serviceProvider.GetRequiredService<IMovieNumberExtractor>(),
     serviceProvider.GetRequiredService<TaskLogService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataRepairWorkflow>());
-builder.Services.AddSingleton(serviceProvider => new MetadataCompletionWorkflow(
-    databasePath,
-    serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
-    serviceProvider.GetRequiredService<MetadataProviderSettingsService>(),
-    serviceProvider.GetRequiredService<IMetadataCompletionProviderClient>(),
-    serviceProvider.GetRequiredService<MetadataWriteService>(),
-    serviceProvider.GetRequiredService<ImageDownloadService>(),
-    serviceProvider.GetRequiredService<NfoService>(),
-    serviceProvider.GetRequiredService<MetadataHealthAnalysisService>(),
-    serviceProvider.GetRequiredService<IMovieNumberExtractor>(),
-    serviceProvider.GetRequiredService<TaskLogService>(),
-    diagnostics: serviceProvider.GetRequiredService<ProviderDiagnosticsService>(),
-    actorImageImporter: serviceProvider.GetRequiredService<MovieImageImporter>(),
-    coverCrops: serviceProvider.GetRequiredService<CoverCropService>(),
-    amaneConfigSync: serviceProvider.GetRequiredService<AmaneConfigSyncService>()));
-builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataCompletionWorkflow>());
 IPermanentFileDeletion? permanentFiles = PermanentFileDeletion.FromEnvironment()
     ?? (OperatingSystem.IsWindows()
         ? new WindowsPermanentFileDeletion(databasePath, imageRoot, mediaStorageResolver)
@@ -416,7 +421,8 @@ builder.Services.AddSingleton(serviceProvider => new Crawl4AiWebEnrichService(
     serviceProvider.GetRequiredService<IMovieNumberExtractor>(),
     serviceProvider.GetRequiredService<MetadataHealthAnalysisService>(),
     serviceProvider.GetRequiredService<DashboardSnapshotService>(),
-    serviceProvider.GetRequiredService<FreeWebEnrichClient>()));
+    serviceProvider.GetRequiredService<FreeWebEnrichClient>(),
+    serviceProvider.GetRequiredService<AiMetadataService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<Crawl4AiWebEnrichService>());
 builder.Services.AddSingleton(serviceProvider => new TaskCommandService(databasePath,
     serviceProvider.GetRequiredService<LibraryWorkflowService>(),
@@ -427,9 +433,8 @@ builder.Services.AddSingleton(serviceProvider => new TaskCommandService(database
     serviceProvider.GetRequiredService<SafeDeleteWorkflowService>(),
     serviceProvider.GetRequiredService<ActorProfileCompleteTaskService>(),
     serviceProvider.GetRequiredService<GeneratedCoverTaskService>(),
-    serviceProvider.GetRequiredService<MetadataCompletionWorkflow>(),
-    serviceProvider.GetRequiredService<MetadataRepairWorkflow>(),
-    serviceProvider.GetRequiredService<TaskLogService>(),
+    repair: serviceProvider.GetRequiredService<MetadataRepairWorkflow>(),
+    logs: serviceProvider.GetRequiredService<TaskLogService>(),
     serviceProvider.GetRequiredService<LocalSidecarImportService>(),
     serviceProvider.GetRequiredService<VisualDuplicateService>(),
     serviceProvider.GetRequiredService<Crawl4AiWebEnrichService>()));
@@ -825,6 +830,18 @@ app.MapPost("/api/settings/providers/crawl4ai/test", async (Crawl4AiSettingsDto 
     }
     return Results.Ok(await enrich.TestConnectionAsync(clean, await settingsService.ReadNetworkAsync(), token));
 });
+app.MapGet("/api/settings/providers/ai/status", async (AiMetadataService ai, CancellationToken token) =>
+    Results.Ok(await ai.GetStatusAsync(token)));
+app.MapPost("/api/settings/providers/ai/test", async (AiProviderSettingsDto input, AiMetadataService ai, MetadataProviderSettingsService settingsService, CancellationToken token) =>
+    Results.Ok(await ai.TestConnectionAsync(input, await settingsService.ReadNetworkAsync(), token)));
+app.MapPost("/api/settings/providers/ai/models", async (AiProviderSettingsDto input, AiMetadataService ai, MetadataProviderSettingsService settingsService, CancellationToken token) =>
+    Results.Ok(await ai.ListModelsAsync(input, await settingsService.ReadNetworkAsync(), token)));
+app.MapPost("/api/videos/{movieId:long}/ai/enrich-preview", async (long movieId, bool? force, AiMetadataService ai, CancellationToken token) =>
+    Results.Ok(await ai.PreviewMovieEnrichAsync(movieId, force == true, token)));
+app.MapPost("/api/videos/{movieId:long}/ai/enrich-apply", async (long movieId, AiMovieEnrichApplyCommand command, AiMetadataService ai, MovieMetadataEditorService editor, FileOrganizerService organizer, CancellationToken token) =>
+    Results.Ok(await ai.ApplyMovieEnrichAsync(movieId, command, editor, organizer, token)));
+app.MapPost("/api/videos/{movieId:long}/ai/vision-lookup", async (long movieId, AiVisionLookupCommand command, AiMetadataService ai, CancellationToken token) =>
+    Results.Ok(await ai.LookupCodeByVisionAsync(movieId, command.ImageIds ?? [], token)));
 app.MapPost("/api/settings/providers/metatube/test", async (MetaTubeSettingsDto input, MetaTubeProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) =>
     Results.Ok(await provider.TestConnectionAsync(new(input with { BaseUrl = input.BaseUrl.Trim().TrimEnd('/') + "/" }, await settingsService.ReadJavBusAsync(), Network: await settingsService.ReadNetworkAsync()), token)));
 app.MapPost("/api/settings/providers/javbus/test", async (JavBusSettingsDto input, JavBusProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) =>
@@ -1227,6 +1244,9 @@ app.MapGet("/api/search/advanced", async (string? q, long? actorId, long? tagId,
         Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0), genreId, studioId, token, imageStatus ?? "all", recentDays, playedWithinDays, collapseFolders == true))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 
+app.MapPost("/api/search/ai-parse", async (AiNaturalSearchCommand command, AiMetadataService ai, CancellationToken token) =>
+    Results.Ok(await ai.ParseNaturalSearchAsync(command.Query ?? "", token)));
+
 app.MapGet("/api/libraries/{libraryId:long}/folder-page", async (long libraryId, string? path, string? sort, int? limit, int? offset, CancellationToken token) => File.Exists(databasePath)
     ? Results.Ok(await ProductReader.ReadFolderPageAsync(databasePath, bridgeUrl, libraryId, path, sort, Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0), token))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
@@ -1482,6 +1502,8 @@ app.MapPut("/api/actors/{actorId:long}/category", async (long actorId, ActorCate
     Results.Ok(await catalog.AssignCategoryAsync(actorId, command)));
 app.MapGet("/api/actors/duplicates", async (ActorCatalogService catalog) =>
     Results.Ok(await catalog.ReadDuplicateGroupsAsync(bridgeUrl)));
+app.MapPost("/api/actors/ai/suggest-duplicates", async (string? query, int? limit, AiMetadataService ai, CancellationToken token) =>
+    Results.Ok(await ai.SuggestActorDuplicatesAsync(query, limit ?? 100, token)));
 app.MapPost("/api/actors/{actorId:long}/link-matched", async (long actorId, ActorCatalogService catalog) =>
     Results.Ok(await catalog.LinkMatchedMoviesAsync(actorId)));
 app.MapPost("/api/actors/link-matched-all", async (ActorCatalogService catalog) =>
@@ -1613,44 +1635,6 @@ app.MapPost("/api/metadata/repair/{taskId:long}/execute", async (long taskId, Me
     Results.Ok(await repair.ExecuteConfirmedAsync(taskId, command.ConfirmationToken, token)));
 app.MapPost("/api/metadata/repair/{taskId:long}/cancel", async (long taskId, MetadataRepairWorkflow repair) =>
     Results.Ok(await repair.CancelAsync(taskId)));
-app.MapPost("/api/metadata/repair/{taskId:long}/rollback", async (long taskId, MetadataRepairWorkflow repair, CancellationToken token) =>
-    Results.Ok(await repair.RollbackAsync(taskId, token)));
-app.MapPost("/api/metadata/repair/{taskId:long}/export", async (long taskId, MetadataRepairWorkflow repair, CancellationToken token) =>
-    Results.Ok(await repair.ExportAsync(taskId, token)));
-app.MapGet("/api/metadata/repair/{taskId:long}/export/download", async (long taskId, MetadataRepairWorkflow repair, CancellationToken token) => {
-    MetadataRepairExportResult result = await repair.ExportAsync(taskId, token);
-    return Results.File(result.CsvPath, "text/csv; charset=utf-8", $"metadata-repair-{taskId}.csv");
-});
-app.MapPost("/api/metadata/completion/dry-run", async (MetadataCompletionScanCommand command, MetadataCompletionWorkflow completion, CancellationToken token) =>
-    Results.Ok(await completion.StartDryRunAsync(command, token)));
-app.MapGet("/api/metadata/completion/{taskId:long}", async (long taskId, MetadataCompletionWorkflow completion, CancellationToken token) =>
-    Results.Ok(await completion.GetAsync(taskId, token)));
-app.MapPost("/api/metadata/completion/{taskId:long}/execute", async (long taskId, MetadataCompletionExecuteCommand command, MetadataCompletionWorkflow completion, CancellationToken token) =>
-    Results.Ok(await completion.ExecuteConfirmedAsync(taskId, command.ConfirmationToken, token)));
-app.MapPost("/api/metadata/completion/{taskId:long}/pause", async (long taskId, MetadataCompletionWorkflow completion) =>
-    Results.Ok(await completion.PauseAsync(taskId)));
-app.MapPost("/api/metadata/completion/{taskId:long}/resume", async (long taskId, MetadataCompletionWorkflow completion, CancellationToken token) =>
-    Results.Ok(await completion.ResumeAsync(taskId, token)));
-app.MapPost("/api/metadata/completion/{taskId:long}/rollback", async (long taskId, MetadataCompletionWorkflow completion, CancellationToken token) =>
-    Results.Ok(await completion.RollbackAsync(taskId, token)));
-app.MapPost("/api/metadata/completion/{taskId:long}/export", async (long taskId, MetadataCompletionWorkflow completion, CancellationToken token) =>
-    Results.Ok(await completion.ExportAsync(taskId, token)));
-app.MapGet("/api/metadata/completion/{taskId:long}/export/download", async (long taskId, MetadataCompletionWorkflow completion, CancellationToken token) => {
-    MetadataCompletionExportResult result = await completion.ExportAsync(taskId, token);
-    return Results.File(result.CsvPath, "text/csv; charset=utf-8", $"metadata-completion-{taskId}.csv");
-});
-app.MapGet("/api/metadata/completion/{taskId:long}/manual-template/download", async (long taskId, MetadataCompletionWorkflow completion, CancellationToken token) =>
-    Results.File(await completion.ExportManualTemplateAsync(taskId, token), "text/csv; charset=utf-8", $"metadata-manual-{taskId}.csv"));
-app.MapGet("/api/metadata/completion/manual-catalog/download", async (MetadataCompletionWorkflow completion, CancellationToken token) =>
-    Results.File(await completion.ExportManualCatalogAsync(token), "text/csv; charset=utf-8", "metadata-manual-catalog.csv"));
-app.MapPost("/api/metadata/completion/manual-catalog/preview", async (MetadataManualImportCommand command, MetadataCompletionWorkflow completion, CancellationToken token) =>
-    Results.Ok(await completion.PreviewManualImportAsync(0, command, token)));
-app.MapPost("/api/metadata/completion/manual-catalog/execute", async (MetadataManualImportCommand command, MetadataCompletionWorkflow completion, CancellationToken token) =>
-    Results.Ok(await completion.ExecuteManualImportAsync(0, command, token)));
-app.MapPost("/api/metadata/completion/{taskId:long}/manual-import/preview", async (long taskId, MetadataManualImportCommand command, MetadataCompletionWorkflow completion, CancellationToken token) =>
-    Results.Ok(await completion.PreviewManualImportAsync(taskId, command, token)));
-app.MapPost("/api/metadata/completion/{taskId:long}/manual-import/execute", async (long taskId, MetadataManualImportCommand command, MetadataCompletionWorkflow completion, CancellationToken token) =>
-    Results.Ok(await completion.ExecuteManualImportAsync(taskId, command, token)));
 app.MapPost("/api/metadata/sidecar-import/preview", async (SidecarImportOptionsCommand command, LocalSidecarImportService sidecar, CancellationToken token) =>
     Results.Ok(await sidecar.PreviewAsync(command, token)));
 app.MapPost("/api/metadata/sidecar-import/execute", async (SidecarImportExecuteCommand command, LocalSidecarImportService sidecar, CancellationToken token) =>

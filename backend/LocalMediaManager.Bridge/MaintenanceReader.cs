@@ -51,7 +51,7 @@ public static class MaintenanceReader
         HashSet<string> knownPaths;
         List<string> candidateRoots;
         List<string> cachePaths;
-        List<(long MovieId, string ImageType, string FilePath)> movieImagePaths;
+        List<(long MovieId, string ImageType, string FilePath, string SourceProvider)> movieImagePaths;
         List<(long MovieId, string NfoPath)> movieNfoPaths;
 
         var fileSystemBudget = Stopwatch.StartNew();
@@ -87,15 +87,22 @@ public static class MaintenanceReader
         long duplicateMovies = duplicates.Groups.SelectMany(group => group.Items.Select(item => item.MovieId)).Distinct().LongCount();
 
         var allCheckPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach ((_, _, string path) in movieImagePaths) if (!string.IsNullOrWhiteSpace(path)) allCheckPaths.Add(path);
+        foreach ((_, _, string path, _) in movieImagePaths) if (!string.IsNullOrWhiteSpace(path)) allCheckPaths.Add(path);
         foreach ((_, string path) in movieNfoPaths) if (MetadataHealthDefinition.ValidNfoPath(path)) allCheckPaths.Add(path);
         Dictionary<string, bool> existsMap = CheckPathsBatch(allCheckPaths, imageRoot, CancellationToken.None);
 
         var moviesWithPoster = new HashSet<long>();
         var moviesWithFanart = new HashSet<long>();
         var moviesWithAnyVisual = new HashSet<long>();
-        foreach ((long movieId, string imageType, string path) in movieImagePaths) {
+        foreach ((long movieId, string imageType, string path, string sourceProvider) in movieImagePaths) {
             if (!existsMap.GetValueOrDefault(path)) continue;
+            if (imageType.Equals("GeneratedCard", StringComparison.OrdinalIgnoreCase)) {
+                if (IsManualGeneratedCardProvider(sourceProvider)) {
+                    moviesWithAnyVisual.Add(movieId);
+                    moviesWithPoster.Add(movieId);
+                }
+                continue;
+            }
             moviesWithAnyVisual.Add(movieId);
             if (imageType.Equals("Poster", StringComparison.OrdinalIgnoreCase)) moviesWithPoster.Add(movieId);
             else if (imageType.Equals("Fanart", StringComparison.OrdinalIgnoreCase)
@@ -181,7 +188,7 @@ public static class MaintenanceReader
     private static async Task<IReadOnlyList<MaintenanceIssueDto>> ReadMovieIssuesCoreAsync(string databasePath, CancellationToken cancellationToken)
     {
         var movieRows = new List<(long Id, string Name, string VideoPath, bool[] DbFieldPresent)>();
-        List<(long MovieId, string ImageType, string FilePath, bool IsActive)> imageRows;
+        List<(long MovieId, string ImageType, string FilePath, bool IsActive, string SourceProvider)> imageRows;
         List<(long MovieId, string NfoPath)> nfoRows;
         (string Category, string Condition)[] dbFields;
 
@@ -226,7 +233,7 @@ public static class MaintenanceReader
 
         // Check all image & NFO files once per unique directory outside SQLite!
         var uniquePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach ((_, _, string path, _) in imageRows) if (!string.IsNullOrWhiteSpace(path)) uniquePaths.Add(path);
+        foreach ((_, _, string path, _, _) in imageRows) if (!string.IsNullOrWhiteSpace(path)) uniquePaths.Add(path);
         foreach ((_, string path) in nfoRows) if (MetadataHealthDefinition.ValidNfoPath(path)) uniquePaths.Add(path);
         Dictionary<string, bool> existsMap = CheckPathsBatch(uniquePaths, null, cancellationToken);
 
@@ -236,10 +243,13 @@ public static class MaintenanceReader
         var hasScreenshot = new HashSet<long>();
         var hasGif = new HashSet<long>();
         var missingActiveImages = new List<(long MovieId, string FilePath)>();
-        foreach ((long movieId, string imageType, string path, bool isActive) in imageRows) {
+        foreach ((long movieId, string imageType, string path, bool isActive, string sourceProvider) in imageRows) {
             bool exists = !string.IsNullOrWhiteSpace(path) && existsMap.GetValueOrDefault(path);
             if (exists) {
-                if (imageType.Equals("Poster", StringComparison.OrdinalIgnoreCase)) hasPoster.Add(movieId);
+                if (imageType.Equals("Poster", StringComparison.OrdinalIgnoreCase)
+                    || (imageType.Equals("GeneratedCard", StringComparison.OrdinalIgnoreCase)
+                        && IsManualGeneratedCardProvider(sourceProvider)))
+                    hasPoster.Add(movieId);
                 else if (imageType.Equals("Fanart", StringComparison.OrdinalIgnoreCase)
                     || imageType.Equals("BigPic", StringComparison.OrdinalIgnoreCase)
                     || imageType.Equals("Thumbnail", StringComparison.OrdinalIgnoreCase)) hasFanart.Add(movieId);
@@ -326,29 +336,35 @@ public static class MaintenanceReader
         return result;
     }
 
-    private static async Task<List<(long MovieId, string ImageType, string FilePath)>> ReadMovieImagePathsAsync(SqliteConnection connection, string movieFilterSql)
+    private static bool IsManualGeneratedCardProvider(string sourceProvider) =>
+        sourceProvider.Equals("ManualDisplay", StringComparison.OrdinalIgnoreCase)
+        || sourceProvider.Equals("ManualCrop", StringComparison.OrdinalIgnoreCase)
+        || sourceProvider.Equals("LocalReplace", StringComparison.OrdinalIgnoreCase);
+
+    private static async Task<List<(long MovieId, string ImageType, string FilePath, string SourceProvider)>> ReadMovieImagePathsAsync(SqliteConnection connection, string movieFilterSql)
     {
-        var rows = new List<(long, string, string)>();
+        var rows = new List<(long, string, string, string)>();
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
-            SELECT i.MovieId, i.ImageType, i.FilePath
+            SELECT i.MovieId, i.ImageType, i.FilePath, COALESCE(i.SourceProvider,'')
               FROM Images i JOIN Movies m ON m.Id=i.MovieId
              WHERE {movieFilterSql}
                AND trim(COALESCE(i.FilePath,''))<>''
                AND i.ImageType IN ('Poster','Fanart','BigPic','Thumbnail','Screenshot','GeneratedCard')
             """;
         await using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync()) rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetString(2)));
+        while (await reader.ReadAsync()) rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)));
         return rows;
     }
 
-    private static async Task<List<(long MovieId, string ImageType, string FilePath, bool IsActive)>> ReadStandardMovieImagesAsync(SqliteConnection connection, CancellationToken token)
+    private static async Task<List<(long MovieId, string ImageType, string FilePath, bool IsActive, string SourceProvider)>> ReadStandardMovieImagesAsync(SqliteConnection connection, CancellationToken token)
     {
-        var rows = new List<(long, string, string, bool)>();
+        var rows = new List<(long, string, string, bool, string)>();
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT i.MovieId, i.ImageType, i.FilePath,
-                   CASE WHEN {ActiveImageSql("i")} THEN 1 ELSE 0 END
+                   CASE WHEN {ActiveImageSql("i")} THEN 1 ELSE 0 END,
+                   COALESCE(i.SourceProvider,'')
               FROM Images i JOIN Movies m ON m.Id=i.MovieId
              WHERE {MetadataHealthDefinition.StandardMovie("m")}
                AND trim(COALESCE(i.FilePath,''))<>''
@@ -356,7 +372,7 @@ public static class MaintenanceReader
             """;
         await using var reader = await command.ExecuteReaderAsync(token);
         while (await reader.ReadAsync(token))
-            rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3) == 1));
+            rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3) == 1, reader.GetString(4)));
         return rows;
     }
 

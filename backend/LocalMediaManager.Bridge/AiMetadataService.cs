@@ -1,0 +1,2406 @@
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using SkiaSharp;
+
+namespace LocalMediaManager.Bridge;
+
+public sealed record AiProviderStatusDto(
+    bool Enabled,
+    bool Configured,
+    string BaseUrl,
+    string Model,
+    string ProtocolMode,
+    bool EnableWebSearch,
+    bool AllowVisionLookup,
+    bool PreferForWebEnrich,
+    bool PreferForRenameShortening,
+    bool PreferForNumberGuess,
+    bool PreferForActorProfile,
+    bool PreferForCandidateMatch);
+
+public sealed record AiEnrichFieldDto(
+    string Key,
+    string Label,
+    string CurrentValue,
+    string SuggestedValue,
+    bool IsMissing,
+    bool DefaultSelected);
+
+public sealed record AiActorSuggestionDto(
+    IReadOnlyList<string> CurrentActors,
+    IReadOnlyList<string> SuggestedActors,
+    IReadOnlyList<string> MissingActors,
+    bool DefaultSelectMissingActors);
+
+public sealed record AiTagSuggestionDto(
+    long Id,
+    string Name,
+    string CategoryName,
+    bool AlreadyAssigned);
+
+public sealed record AiRenameSuggestionDto(
+    long? MediaFileId,
+    string CurrentFileName,
+    string SuggestedFileName,
+    bool IsReadOnly,
+    bool DefaultSelected = false);
+
+public sealed record AiImageCandidateDto(
+    string Type,
+    string Label,
+    string Url,
+    string? PreviewUrl,
+    string SourceUrl,
+    bool IsMissing,
+    bool IsLocked,
+    bool DefaultSelected);
+
+public sealed record AiImageApplyItem(string Type, string Url, string? SourceUrl = null);
+
+public sealed record AiMovieEnrichPreviewDto(
+    long MovieId,
+    string Code,
+    string Title,
+    string Model,
+    bool FromCache,
+    double Confidence,
+    string Notes,
+    IReadOnlyList<AiEnrichFieldDto> Fields,
+    AiActorSuggestionDto Actors,
+    IReadOnlyList<AiTagSuggestionDto> Tags,
+    AiRenameSuggestionDto? Rename,
+    IReadOnlyList<AiSourceCitation> Sources,
+    long ElapsedMs,
+    IReadOnlyList<AiImageCandidateDto>? Images = null);
+
+public sealed record AiMovieEnrichApplyCommand(
+    IReadOnlyList<string>? SelectedFields,
+    IReadOnlyDictionary<string, string>? Values,
+    IReadOnlyList<string>? Actors,
+    IReadOnlyList<long>? AddTagIds,
+    bool ApplyRename = false,
+    string? TargetFileName = null,
+    IReadOnlyList<AiImageApplyItem>? DownloadImages = null);
+
+public sealed record AiMovieEnrichApplyResultDto(
+    bool Changed,
+    IReadOnlyList<string> AppliedFields,
+    int AddedTags,
+    long? RenameTaskId,
+    string Message,
+    int DownloadedImages = 0,
+    int FailedImages = 0);
+
+public sealed record AiVisionLookupCommand(IReadOnlyList<long>? ImageIds);
+
+public sealed record AiVisionCodeCandidateDto(
+    string Code,
+    string? Title,
+    IReadOnlyList<string> Actors,
+    double Confidence,
+    string Evidence,
+    string? SourceUrl);
+
+public sealed record AiVisionLookupResultDto(
+    long MovieId,
+    string Model,
+    IReadOnlyList<AiVisionCodeCandidateDto> Candidates,
+    string? Notes,
+    IReadOnlyList<AiSourceCitation> Sources,
+    long ElapsedMs);
+
+public sealed record AiActorDuplicateItemDto(
+    long ActorId,
+    string Name,
+    string? Alias,
+    long MovieCount);
+
+public sealed record AiActorDuplicateGroupSuggestionDto(
+    long RecommendedPrimaryId,
+    string TargetName,
+    double Confidence,
+    string Reason,
+    IReadOnlyList<AiActorDuplicateItemDto> Actors);
+
+public sealed record AiActorDuplicateSuggestionResultDto(
+    string Model,
+    int InspectedActors,
+    IReadOnlyList<AiActorDuplicateGroupSuggestionDto> Groups,
+    long ElapsedMs);
+
+public sealed record AiWebEnrichHit(
+    Crawl4AiExtractedMovie Data,
+    string SourceUrl,
+    string Model,
+    double Confidence);
+
+public sealed record AiNumberGuessResult(
+    string? Code,
+    string? CleanTitle,
+    double Confidence,
+    string? Reason);
+
+public sealed record AiShortenStemResult(string Stem, bool FromCache);
+public sealed record AiCandidatePickResult(int Index, string Reason);
+public sealed record AiNaturalSearchCommand(string Query);
+public sealed record AiNaturalSearchChipDto(string Label, string Token);
+public sealed record AiNaturalSearchParseResultDto(
+    string OriginalQuery,
+    string StructuredQuery,
+    string? Sort,
+    string Explanation,
+    IReadOnlyList<AiNaturalSearchChipDto> Chips,
+    bool UsedAi,
+    bool FromCache,
+    string? Model,
+    long ElapsedMs);
+
+public sealed class AiMetadataService(
+    string databasePath,
+    MetadataProviderSettingsService settingsService,
+    AiProviderClient client,
+    AiResultCache cache,
+    MovieMetadataEditorService? metadataEditor = null,
+    FileOrganizerService? organizer = null,
+    FreeWebEnrichClient? freeWebClient = null,
+    ImageDownloadService? imageDownload = null,
+    MediaStoragePathResolver? pathResolver = null,
+    CandidateCoverPreviewStore? coverPreviews = null)
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly string[] RatingAndSystemTagNames = ["五星", "四星", "三星", "二星", "一星", "已收藏", "我的收藏", "新加入"];
+
+    public static bool IsConfigured(AiProviderSettingsDto cfg) =>
+        cfg.Enabled
+        && !string.IsNullOrWhiteSpace(cfg.BaseUrl)
+        && !string.IsNullOrWhiteSpace(cfg.ApiKey)
+        && !string.IsNullOrWhiteSpace(cfg.Model);
+
+    public async Task<AiProviderStatusDto> GetStatusAsync(CancellationToken cancellationToken = default)
+    {
+        AiProviderSettingsDto cfg = MetadataProviderSettingsService.NormalizeAiProvider(
+            await settingsService.ReadAiProviderAsync().ConfigureAwait(false));
+        return new(
+            cfg.Enabled,
+            IsConfigured(cfg),
+            cfg.BaseUrl,
+            cfg.Model,
+            cfg.ProtocolMode,
+            cfg.EnableWebSearch,
+            cfg.AllowVisionLookup,
+            cfg.PreferForWebEnrich,
+            cfg.PreferForRenameShortening,
+            cfg.PreferForNumberGuess,
+            cfg.PreferForActorProfile,
+            cfg.PreferForCandidateMatch);
+    }
+
+    public async Task<ProviderConnectionResult> TestConnectionAsync(
+        AiProviderSettingsDto input,
+        ProviderNetworkSettingsDto? network = null,
+        CancellationToken cancellationToken = default)
+    {
+        AiProviderSettingsDto effective = await ResolveInputSettingsAsync(input).ConfigureAwait(false);
+        ProviderNetworkSettingsDto effectiveNetwork = network ?? await settingsService.ReadNetworkAsync().ConfigureAwait(false);
+        return await client.TestConnectionAsync(effective, effectiveNetwork, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<AiModelListResult> ListModelsAsync(
+        AiProviderSettingsDto input,
+        ProviderNetworkSettingsDto? network = null,
+        CancellationToken cancellationToken = default)
+    {
+        AiProviderSettingsDto effective = await ResolveInputSettingsAsync(input).ConfigureAwait(false);
+        ProviderNetworkSettingsDto effectiveNetwork = network ?? await settingsService.ReadNetworkAsync().ConfigureAwait(false);
+        return await client.ListModelsAsync(effective, effectiveNetwork, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<AiProviderSettingsDto> ResolveInputSettingsAsync(AiProviderSettingsDto input)
+    {
+        AiProviderSettingsDto normalized = MetadataProviderSettingsService.NormalizeAiProvider(input);
+        if (!normalized.ApiKeyUpdateRequested && string.IsNullOrWhiteSpace(normalized.ApiKey))
+        {
+            AiProviderSettingsDto saved = await settingsService.ReadAiProviderAsync().ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(saved.ApiKey))
+                normalized = normalized with { ApiKey = saved.ApiKey };
+        }
+        return normalized;
+    }
+
+    private async Task<(AiProviderSettingsDto Settings, ProviderNetworkSettingsDto Network)> ReadRequiredSettingsAsync()
+    {
+        AiProviderSettingsDto cfg = MetadataProviderSettingsService.NormalizeAiProvider(
+            await settingsService.ReadAiProviderAsync().ConfigureAwait(false));
+        if (!cfg.Enabled)
+            throw new ArgumentException("请先在「设置 → 插件中心 → AI 智能增强」开启 AI Provider。");
+        if (string.IsNullOrWhiteSpace(cfg.BaseUrl) || string.IsNullOrWhiteSpace(cfg.ApiKey) || string.IsNullOrWhiteSpace(cfg.Model))
+            throw new ArgumentException("请先在「设置 → 插件中心 → AI 智能增强」完整配置 Base URL、API Key 与模型名称。");
+        ProviderNetworkSettingsDto network = await settingsService.ReadNetworkAsync().ConfigureAwait(false);
+        return (cfg, network);
+    }
+
+    public async Task<AiMovieEnrichPreviewDto> PreviewMovieEnrichAsync(
+        long movieId,
+        bool forceRefresh = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (movieId <= 0) throw new ArgumentException("影片 ID 无效。", nameof(movieId));
+        (AiProviderSettingsDto cfg, ProviderNetworkSettingsDto network) = await ReadRequiredSettingsAsync().ConfigureAwait(false);
+
+        MovieSnapshot snapshot = await LoadMovieSnapshotAsync(movieId, cancellationToken).ConfigureAwait(false);
+        List<(long Id, string Name, string CategoryName)> availableTags = await LoadCustomTagsAsync(cancellationToken).ConfigureAwait(false);
+        int maxTitleWidth = await ReadMaxTitleWidthAsync(cancellationToken).ConfigureAwait(false);
+
+        string tagInventoryKey = string.Join("|", availableTags.Select(t => $"{t.Id}:{t.Name}"));
+        string cacheKey = $"movie-enrich:v3:{movieId}:{snapshot.Code}:{snapshot.PrimaryFileName}:{cfg.Model}:{cfg.ProtocolMode}:{cfg.EnableWebSearch}:{maxTitleWidth}:{AiResultCache.Hash(tagInventoryKey)}";
+
+        CachedMovieEnrichPayload? payload = null;
+        bool fromCache = false;
+        long elapsedMs = 0;
+        if (!forceRefresh)
+        {
+            payload = await cache.ReadAsync<CachedMovieEnrichPayload>(cacheKey, cancellationToken).ConfigureAwait(false);
+            if (payload is not null)
+                fromCache = true;
+        }
+
+        if (payload is null)
+        {
+            string tagListPrompt = availableTags.Count > 0
+                ? string.Join(", ", availableTags.Select(t => $"{t.CategoryName}/{t.Name}"))
+                : "(无自定义标签)";
+            string systemPrompt = """
+                You are an expert Japanese/Asian & international movie metadata cataloger.
+                Search public information when web search is enabled, avoid hallucination, translate titles/summaries into natural Simplified Chinese while keeping originalTitle accurate, map tags ONLY to the exact provided library tag names, and suggest a concise readable shortened filename stem.
+                Strict anti-fabrication rules:
+                - Never fabricate descriptions, actors, dates, or credits from the filename alone.
+                - NEVER put disclaimers like "未能核实", "无法确认", "仅依据文件名推断" into "title" or "description" — leave any unverified field as "" and explain uncertainty ONLY inside "notes".
+                - Never use generic platform/code prefixes like "FC2" or "FC2-PPV" as "studio" or "series" (for FC2, "studio" must be the actual seller/creator name, otherwise "").
+                Return ONLY a single valid JSON object with these exact keys:
+                {
+                  "code": "string (standardized code/ID if known or inferred from filename, otherwise empty string)",
+                  "title": "string (concise natural Simplified Chinese title)",
+                  "originalTitle": "string (original title if found)",
+                  "releaseDate": "string (YYYY-MM-DD or empty)",
+                  "studio": "string",
+                  "director": "string",
+                  "series": "string",
+                  "description": "string (natural Simplified Chinese summary, <= 400 chars)",
+                  "actors": ["string"],
+                  "suggestedTags": ["exact tag name from provided list"],
+                  "suggestedShortStem": "string (concise clean filename stem without file extension, keeping movie code if present, stripping ad/website noise)",
+                  "confidence": 0.0,
+                  "notes": "string (short Chinese explanation of match certainty or uncertainty)",
+                  "sources": [{ "title": "string", "url": "https://..." }]
+                }
+                """;
+            string userPrompt = $$"""
+                Movie info in local library:
+                - Current code: {{snapshot.Code}}
+                - Current title: {{snapshot.Title}}
+                - Primary filename: {{snapshot.PrimaryFileName}}
+                - Folder hint: {{snapshot.FolderName}}
+                - Duration seconds: {{snapshot.DurationSeconds}}
+                - Existing actors: {{string.Join(", ", snapshot.Actors)}}
+                - Max filename display width (half-width units, 1 CJK char = 2 units): {{(maxTitleWidth > 0 ? maxTitleWidth : 40)}}
+
+                Allowed existing library tags (MUST choose suggestedTags strictly from the tag name after '/'):
+                {{tagListPrompt}}
+                """;
+
+            AiCallResult call = await client.CompleteJsonAsync(
+                cfg,
+                network,
+                systemPrompt,
+                userPrompt,
+                images: null,
+                allowWebSearch: cfg.EnableWebSearch,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            elapsedMs = call.ElapsedMs;
+            if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText))
+                throw new InvalidOperationException(call.ErrorMessage ?? "AI 补全请求失败。");
+
+            CachedMovieEnrichPayload parsedPayload = ParseMovieEnrichPayload(call.JsonText, call.Citations);
+            string effectiveCodeForImages = CleanSuggestedCode(parsedPayload.Code);
+            if (string.IsNullOrWhiteSpace(effectiveCodeForImages))
+                effectiveCodeForImages = snapshot.Code;
+            IReadOnlyList<CachedImageCandidate> discoveredImages = await DiscoverGroundedImagesAsync(
+                effectiveCodeForImages,
+                parsedPayload.Sources ?? [],
+                network,
+                cancellationToken).ConfigureAwait(false);
+            payload = parsedPayload with { DiscoveredImages = discoveredImages };
+            await cache.WriteAsync(cacheKey, payload, cancellationToken).ConfigureAwait(false);
+        }
+
+        bool allowDefaultSelect = Math.Clamp(payload.Confidence, 0, 1) >= 0.55;
+        AiEnrichFieldDto[] fields = [
+            BuildField("code", "番号", snapshot.Code, CleanSuggestedCode(payload.Code), allowDefaultSelect),
+            BuildField("title", "片名（中文）", snapshot.Title, CleanText(payload.Title), allowDefaultSelect),
+            BuildField("originalTitle", "原标题", snapshot.OriginalTitle, CleanText(payload.OriginalTitle), allowDefaultSelect),
+            BuildField("releaseDate", "发行日期", snapshot.ReleaseDate, NormalizeIsoDate(payload.ReleaseDate), allowDefaultSelect),
+            BuildField("studio", "厂商/卖家", snapshot.Studio, CleanText(payload.Studio), allowDefaultSelect),
+            BuildField("director", "导演", snapshot.Director, CleanText(payload.Director), allowDefaultSelect),
+            BuildField("series", "系列", snapshot.Series, CleanText(payload.Series), allowDefaultSelect),
+            BuildField("description", "简介", snapshot.Description, CleanText(payload.Description), allowDefaultSelect),
+        ];
+
+        string[] suggestedActors = (payload.Actors ?? [])
+            .Select(CleanText)
+            .Where(a => !string.IsNullOrWhiteSpace(a))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(20)
+            .ToArray();
+        var currentActorSet = new HashSet<string>(snapshot.Actors, StringComparer.OrdinalIgnoreCase);
+        string[] missingActors = suggestedActors.Where(a => !currentActorSet.Contains(a)).ToArray();
+        var actorSuggestion = new AiActorSuggestionDto(
+            snapshot.Actors,
+            suggestedActors,
+            missingActors,
+            allowDefaultSelect && snapshot.Actors.Count == 0 && missingActors.Length > 0);
+
+        var assignedTagIds = new HashSet<long>(snapshot.AssignedTagIds);
+        var tagByName = new Dictionary<string, (long Id, string Name, string CategoryName)>(StringComparer.OrdinalIgnoreCase);
+        foreach ((long id, string name, string categoryName) tag in availableTags)
+            tagByName.TryAdd(tag.name.Trim(), tag);
+
+        var matchedTags = new List<AiTagSuggestionDto>();
+        var seenMatchedTagIds = new HashSet<long>();
+        foreach (string rawTag in payload.SuggestedTags ?? [])
+        {
+            string trimmed = rawTag.Trim();
+            int slashIdx = trimmed.LastIndexOf('/');
+            if (slashIdx >= 0 && slashIdx + 1 < trimmed.Length)
+                trimmed = trimmed[(slashIdx + 1)..].Trim();
+            if (tagByName.TryGetValue(trimmed, out var matched) && seenMatchedTagIds.Add(matched.Id))
+                matchedTags.Add(new(matched.Id, matched.Name, matched.CategoryName, assignedTagIds.Contains(matched.Id)));
+        }
+
+        AiRenameSuggestionDto? renameSuggestion = null;
+        if (snapshot.PrimaryMediaFileId.HasValue && !string.IsNullOrWhiteSpace(snapshot.PrimaryFileName))
+        {
+            string ext = Path.GetExtension(snapshot.PrimaryFileName);
+            string sanitizedStem = SanitizeAiStem(payload.SuggestedShortStem, ext);
+            if (!string.IsNullOrWhiteSpace(sanitizedStem))
+            {
+                string safeTargetFileName = UncodedTitleCleaner.ClampUtf8Bytes(sanitizedStem, ext, 240);
+                if (!string.IsNullOrWhiteSpace(safeTargetFileName)
+                    && !string.Equals(safeTargetFileName, snapshot.PrimaryFileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    renameSuggestion = new(
+                        snapshot.PrimaryMediaFileId,
+                        snapshot.PrimaryFileName,
+                        safeTargetFileName,
+                        snapshot.IsReadOnly,
+                        DefaultSelected: false);
+                }
+            }
+        }
+
+        MovieImageHealthSnapshot imgState = await LoadMovieImageHealthSnapshotAsync(movieId, cancellationToken).ConfigureAwait(false);
+        var imageCandidates = new List<AiImageCandidateDto>();
+        bool pickedDefaultPoster = false;
+        bool pickedDefaultFanart = false;
+        int pickedDefaultPreview = 0;
+        foreach (CachedImageCandidate item in payload.DiscoveredImages ?? [])
+        {
+            if (!IsPublicHttpUrl(item.Url)) continue;
+            bool isPoster = string.Equals(item.Type, "Poster", StringComparison.OrdinalIgnoreCase);
+            bool isFanart = string.Equals(item.Type, "Fanart", StringComparison.OrdinalIgnoreCase);
+            bool isPreview = string.Equals(item.Type, "Preview", StringComparison.OrdinalIgnoreCase);
+            if (!isPoster && !isFanart && !isPreview) continue;
+
+            string normType = isPoster ? "Poster" : isFanart ? "Fanart" : "Preview";
+            string label = isPoster ? "封面" : isFanart ? "背景图" : "剧照";
+            bool isMissing = isPoster ? !imgState.HasPoster : isFanart ? !imgState.HasFanart : imgState.PreviewCount == 0;
+            bool isLocked = (isPoster && imgState.PosterLocked) || (isFanart && imgState.FanartLocked);
+            bool alreadyRecorded = imgState.RecordedSourceUrls.Contains(item.Url);
+            bool defaultSelected = false;
+            if (!isLocked && !alreadyRecorded)
+            {
+                if (isPoster && !imgState.HasPoster && !pickedDefaultPoster)
+                {
+                    defaultSelected = true;
+                    pickedDefaultPoster = true;
+                }
+                else if (isFanart && !imgState.HasFanart && !pickedDefaultFanart)
+                {
+                    defaultSelected = true;
+                    pickedDefaultFanart = true;
+                }
+                else if (isPreview && imgState.PreviewCount == 0 && pickedDefaultPreview < 4)
+                {
+                    defaultSelected = true;
+                    pickedDefaultPreview++;
+                }
+            }
+
+            string? previewToken = coverPreviews?.Register(item.Url, "WebEnrich");
+            string? previewUrl = previewToken is not null ? $"/api/videos/sync/candidate-cover/{previewToken}" : null;
+            imageCandidates.Add(new(
+                normType,
+                label,
+                item.Url,
+                previewUrl,
+                item.SourceUrl,
+                isMissing,
+                isLocked,
+                defaultSelected));
+        }
+
+        return new(
+            movieId,
+            snapshot.Code,
+            snapshot.Title,
+            cfg.Model,
+            fromCache,
+            Math.Clamp(payload.Confidence, 0, 1),
+            CleanText(payload.Notes),
+            fields,
+            actorSuggestion,
+            matchedTags,
+            renameSuggestion,
+            AiProviderClient.DedupeCitations(payload.Sources ?? []),
+            elapsedMs,
+            imageCandidates);
+    }
+
+    public async Task<AiMovieEnrichApplyResultDto> ApplyMovieEnrichAsync(
+        long movieId,
+        AiMovieEnrichApplyCommand command,
+        MovieMetadataEditorService? editorOverride = null,
+        FileOrganizerService? organizerOverride = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (movieId <= 0) throw new ArgumentException("影片 ID 无效。", nameof(movieId));
+        ArgumentNullException.ThrowIfNull(command);
+
+        MovieMetadataEditorService editor = editorOverride ?? metadataEditor
+            ?? throw new InvalidOperationException("MovieMetadataEditorService is unavailable.");
+
+        MovieMetadataEditorStateDto state = await editor.ReadStateAsync(movieId, cancellationToken).ConfigureAwait(false);
+        var selected = new HashSet<string>(command.SelectedFields ?? [], StringComparer.OrdinalIgnoreCase);
+        IReadOnlyDictionary<string, string> values = command.Values ?? new Dictionary<string, string>();
+
+        string ResolveField(string key, string fallback) =>
+            selected.Contains(key) && values.TryGetValue(key, out string? v)
+                ? v.Trim()
+                : fallback;
+
+        var appliedFields = new List<string>();
+        foreach (string key in new[] { "code", "title", "originalTitle", "releaseDate", "studio", "director", "series", "description" })
+        {
+            if (selected.Contains(key) && values.ContainsKey(key))
+                appliedFields.Add(key);
+        }
+
+        IReadOnlyList<string> finalActors = state.Actors;
+        if (selected.Contains("actors") && command.Actors is { Count: > 0 })
+        {
+            var mergedActors = new List<string>(state.Actors);
+            var seen = new HashSet<string>(state.Actors, StringComparer.OrdinalIgnoreCase);
+            foreach (string actor in command.Actors)
+            {
+                string trimmed = CleanText(actor);
+                if (!string.IsNullOrWhiteSpace(trimmed) && seen.Add(trimmed))
+                    mergedActors.Add(trimmed);
+            }
+            finalActors = mergedActors;
+            appliedFields.Add("actors");
+        }
+
+        bool changed = false;
+        if (appliedFields.Count > 0)
+        {
+            var saveCmd = new MovieMetadataEditorSaveCommand(
+                Code: ResolveField("code", state.Code),
+                Title: ResolveField("title", state.Title),
+                OriginalTitle: ResolveField("originalTitle", state.OriginalTitle),
+                ReleaseDate: ResolveField("releaseDate", state.ReleaseDate),
+                RuntimeMinutes: state.RuntimeMinutes,
+                ProviderRating: state.ProviderRating,
+                UserRating: state.UserRatingSet ? state.UserRating : null,
+                ClearUserRating: false,
+                Studio: ResolveField("studio", state.Studio),
+                Director: ResolveField("director", state.Director),
+                Series: ResolveField("series", state.Series),
+                Publisher: state.Publisher,
+                Description: ResolveField("description", state.Description),
+                Actors: finalActors,
+                Genres: state.Genres,
+                Tags: state.Tags,
+                LockedFields: state.LockedFields,
+                WriteNfo: false,
+                NfoPolicy: null);
+
+            MovieMetadataEditorSaveResult saveResult = await editor.SaveAsync(movieId, saveCmd, cancellationToken).ConfigureAwait(false);
+            changed |= saveResult.Changed;
+        }
+
+        int addedTags = 0;
+        long[] requestedTagIds = (command.AddTagIds ?? []).Where(id => id > 0).Distinct().ToArray();
+        if (requestedTagIds.Length > 0)
+        {
+            addedTags = await AddCustomTagsToMovieAsync(movieId, requestedTagIds, cancellationToken).ConfigureAwait(false);
+            if (addedTags > 0) changed = true;
+        }
+
+        long? renameTaskId = null;
+        if (command.ApplyRename && !string.IsNullOrWhiteSpace(command.TargetFileName))
+        {
+            if (string.Equals(state.LibraryType, "Imported", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("只读资料库禁止重命名原文件。");
+            FileOrganizerService org = organizerOverride ?? organizer
+                ?? throw new InvalidOperationException("FileOrganizerService is unavailable.");
+            long primaryMediaFileId = await ReadPrimaryMediaFileIdAsync(movieId, cancellationToken).ConfigureAwait(false)
+                ?? throw new InvalidOperationException("找不到主视频文件，无法执行重命名。");
+
+            string cleanTarget = UncodedTitleCleaner.SanitizeFileNameChars(Path.GetFileName(command.TargetFileName.Trim()));
+            if (string.IsNullOrWhiteSpace(cleanTarget))
+                throw new ArgumentException("目标文件名无效。");
+
+            OrganizerPreview preview = await org.DryRunAsync(
+                new OrganizerPlanCommand(
+                    [movieId],
+                    "{MovieCode}",
+                    null,
+                    CustomFileNames: new Dictionary<long, string> { [primaryMediaFileId] = cleanTarget }),
+                cancellationToken).ConfigureAwait(false);
+
+            OrganizerLaunchResult launch = await org.ExecuteConfirmedAsync(
+                preview.TaskId,
+                new OrganizerExecuteCommand(preview.ConfirmationToken),
+                cancellationToken).ConfigureAwait(false);
+            renameTaskId = launch.TaskId;
+            changed = true;
+        }
+
+        int downloadedImages = 0;
+        int failedImages = 0;
+        if (command.DownloadImages is { Count: > 0 } && imageDownload is not null && pathResolver is not null)
+        {
+            string effectiveCode = ResolveField("code", state.Code);
+            string effectiveTitle = ResolveField("title", state.Title);
+            (int dlOk, int dlFail) = await DownloadAndRegisterSelectedImagesAsync(
+                movieId,
+                effectiveCode,
+                effectiveTitle,
+                command.DownloadImages,
+                cancellationToken).ConfigureAwait(false);
+            downloadedImages = dlOk;
+            failedImages = dlFail;
+            if (downloadedImages > 0) changed = true;
+        }
+
+        var parts = new List<string>();
+        if (appliedFields.Count > 0) parts.Add($"已更新 {appliedFields.Count} 项元数据");
+        if (addedTags > 0) parts.Add($"新增 {addedTags} 个标签");
+        if (downloadedImages > 0) parts.Add($"下载 {downloadedImages} 张图片");
+        if (failedImages > 0) parts.Add($"{failedImages} 张图片下载失败");
+        if (renameTaskId.HasValue) parts.Add($"已提交重命名任务 #{renameTaskId.Value}");
+        string msg = parts.Count > 0 ? $"AI 补全应用完成：{string.Join("，", parts)}。" : "未选择需要应用的更改。";
+        return new(changed, appliedFields, addedTags, renameTaskId, msg, downloadedImages, failedImages);
+    }
+
+    public async Task<AiWebEnrichHit?> TryWebEnrichAsync(
+        string normalizedCode,
+        string? fileName,
+        string? currentTitle,
+        IReadOnlySet<string> missingFields,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedCode)) return null;
+        try
+        {
+            AiProviderSettingsDto cfg = MetadataProviderSettingsService.NormalizeAiProvider(
+                await settingsService.ReadAiProviderAsync().ConfigureAwait(false));
+            if (!IsConfigured(cfg) || !cfg.PreferForWebEnrich) return null;
+
+            string key = $"web-enrich:v1:{normalizedCode}:{cfg.Model}:{cfg.ProtocolMode}:{cfg.EnableWebSearch}";
+            CachedWebEnrichPayload? cached = await cache.ReadAsync<CachedWebEnrichPayload>(key, cancellationToken).ConfigureAwait(false);
+            if (cached is null)
+            {
+                ProviderNetworkSettingsDto network = await settingsService.ReadNetworkAsync().ConfigureAwait(false);
+                string systemPrompt = """
+                    You are a movie metadata lookup assistant. Use web search if enabled and return factual metadata in Simplified Chinese where appropriate.
+                    Do NOT guess or fabricate image URLs; return only verified text metadata.
+                    Reply strictly with a single JSON object:
+                    {
+                      "code": "string",
+                      "title": "string",
+                      "originalTitle": "string",
+                      "description": "string",
+                      "releaseDate": "string (YYYY-MM-DD or empty)",
+                      "director": "string",
+                      "studio": "string",
+                      "series": "string",
+                      "actors": ["string"],
+                      "genres": ["string"],
+                      "confidence": 0.0,
+                      "sourceUrl": "https://..."
+                    }
+                    """;
+                string userPrompt = $$"""
+                    Code: {{normalizedCode}}
+                    Filename: {{fileName}}
+                    Current title: {{currentTitle}}
+                    Missing fields: {{string.Join(", ", missingFields)}}
+                    """;
+
+                AiCallResult call = await client.CompleteJsonAsync(
+                    cfg,
+                    network,
+                    systemPrompt,
+                    userPrompt,
+                    images: null,
+                    allowWebSearch: cfg.EnableWebSearch,
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText)) return null;
+
+                cached = ParseWebEnrichPayload(call.JsonText, call.Citations);
+                if (cached is null) return null;
+                await cache.WriteAsync(key, cached, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (cached.Confidence < 0.4) return null;
+            var extracted = new Crawl4AiExtractedMovie(
+                Code: CleanSuggestedCode(cached.Code),
+                Title: CleanText(cached.Title),
+                OriginalTitle: CleanText(cached.OriginalTitle),
+                Description: CleanText(cached.Description),
+                ReleaseDate: NormalizeIsoDate(cached.ReleaseDate),
+                RuntimeMinutes: null,
+                Director: CleanText(cached.Director),
+                Studio: CleanText(cached.Studio),
+                Publisher: null,
+                Series: CleanText(cached.Series),
+                Actors: (cached.Actors ?? []).Select(CleanText).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+                Genres: (cached.Genres ?? []).Select(CleanText).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+                PosterUrl: null,
+                FanartUrl: null,
+                PreviewUrls: [],
+                CostCredits: null,
+                BalanceCredits: null);
+
+            bool hasTextHit = !string.IsNullOrWhiteSpace(extracted.Title)
+                || !string.IsNullOrWhiteSpace(extracted.Description)
+                || !string.IsNullOrWhiteSpace(extracted.ReleaseDate)
+                || !string.IsNullOrWhiteSpace(extracted.Studio)
+                || !string.IsNullOrWhiteSpace(extracted.Director)
+                || !string.IsNullOrWhiteSpace(extracted.Series)
+                || extracted.Actors.Count > 0
+                || extracted.Genres.Count > 0;
+            if (!hasTextHit) return null;
+
+            string sourceUrl = IsValidHttpUrl(cached.SourceUrl) ? cached.SourceUrl! : $"ai://{cfg.Model}";
+            return new(extracted, sourceUrl, cfg.Model, cached.Confidence);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<AiShortenStemResult?> TryShortenStemAsync(
+        string inputStem,
+        string? code,
+        string? title,
+        int maxTitleWidth,
+        CancellationToken cancellationToken = default,
+        bool allowRemoteCall = true)
+    {
+        if (string.IsNullOrWhiteSpace(inputStem)) return null;
+        try
+        {
+            AiProviderSettingsDto cfg = MetadataProviderSettingsService.NormalizeAiProvider(
+                await settingsService.ReadAiProviderAsync().ConfigureAwait(false));
+            if (!IsConfigured(cfg) || !cfg.PreferForRenameShortening) return null;
+
+            int effectiveWidth = maxTitleWidth > 0 ? maxTitleWidth : 40;
+            string key = $"shorten-stem:v1:{inputStem}:{code}:{effectiveWidth}:{cfg.Model}";
+            CachedShortenPayload? cached = await cache.ReadAsync<CachedShortenPayload>(key, cancellationToken).ConfigureAwait(false);
+            if (cached is not null && !string.IsNullOrWhiteSpace(cached.Stem))
+                return new(cached.Stem, FromCache: true);
+
+            if (!allowRemoteCall) return null;
+
+            ProviderNetworkSettingsDto network = await settingsService.ReadNetworkAsync().ConfigureAwait(false);
+            string systemPrompt = """
+                You shorten messy video filename stems cleanly while keeping the core code/ID, meaningful subject, and readability. Remove website/ad prefixes and redundant filler.
+                Reply strictly with valid JSON: {"shortStem":"..."}. Never include a file extension or path slashes.
+                """;
+            string userPrompt = $$"""
+                Original filename stem: {{inputStem}}
+                Movie code (if any): {{code}}
+                Movie title (if any): {{title}}
+                Max display width (1 CJK char = 2, 1 ASCII char = 1): {{effectiveWidth}}
+                """;
+
+            AiCallResult call = await client.CompleteJsonAsync(
+                cfg,
+                network,
+                systemPrompt,
+                userPrompt,
+                images: null,
+                allowWebSearch: false,
+                timeoutOverrideSeconds: Math.Min(cfg.TimeoutSeconds, 20),
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText)) return null;
+
+            using JsonDocument doc = JsonDocument.Parse(call.JsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
+            string? rawStem = doc.RootElement.TryGetProperty("shortStem", out JsonElement el) && el.ValueKind == JsonValueKind.String
+                ? el.GetString()
+                : null;
+            string cleanStem = SanitizeAiStem(rawStem, null);
+            if (string.IsNullOrWhiteSpace(cleanStem)
+                || cleanStem.Contains('/')
+                || cleanStem.Contains('\\')
+                || cleanStem.Length > inputStem.Length + 4)
+            {
+                return null;
+            }
+
+            await cache.WriteAsync(key, new CachedShortenPayload(cleanStem), cancellationToken).ConfigureAwait(false);
+            return new(cleanStem, FromCache: false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<AiNumberGuessResult?> TryGuessNumberFromFilenameAsync(
+        string fileName,
+        string? folderName,
+        int durationSeconds,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return null;
+        try
+        {
+            AiProviderSettingsDto cfg = MetadataProviderSettingsService.NormalizeAiProvider(
+                await settingsService.ReadAiProviderAsync().ConfigureAwait(false));
+            if (!IsConfigured(cfg) || !cfg.PreferForNumberGuess) return null;
+
+            string key = $"guess-code:v1:{fileName}:{folderName}:{durationSeconds}:{cfg.Model}";
+            AiNumberGuessResult? cached = await cache.ReadAsync<AiNumberGuessResult>(key, cancellationToken).ConfigureAwait(false);
+            if (cached is not null) return cached;
+
+            ProviderNetworkSettingsDto network = await settingsService.ReadNetworkAsync().ConfigureAwait(false);
+            string systemPrompt = """
+                Extract or infer the standardized release code/ID (e.g. ABC-123, FC2-PPV-1234567) and clean title from noisy video filenames when regex missed them.
+                If it is truly an uncoded amateur video with no release code, set "code" to "" rather than inventing one.
+                Reply strictly with valid JSON:
+                {"code":"","cleanTitle":"","confidence":0.0,"reason":""}
+                """;
+            string userPrompt = $"Filename: {fileName}\nFolder: {folderName}\nDuration seconds: {durationSeconds}";
+
+            AiCallResult call = await client.CompleteJsonAsync(
+                cfg,
+                network,
+                systemPrompt,
+                userPrompt,
+                images: null,
+                allowWebSearch: cfg.EnableWebSearch,
+                timeoutOverrideSeconds: Math.Min(cfg.TimeoutSeconds, 25),
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText)) return null;
+
+            using JsonDocument doc = JsonDocument.Parse(call.JsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
+            JsonElement root = doc.RootElement;
+            string code = CleanSuggestedCode(TryGetString(root, "code"));
+            string cleanTitle = CleanText(TryGetString(root, "cleanTitle"));
+            double confidence = Math.Clamp(TryGetDouble(root, "confidence"), 0, 1);
+            string reason = CleanText(TryGetString(root, "reason"));
+            if (string.IsNullOrWhiteSpace(code) && string.IsNullOrWhiteSpace(cleanTitle)) return null;
+
+            var result = new AiNumberGuessResult(code, cleanTitle, confidence, reason);
+            await cache.WriteAsync(key, result, cancellationToken).ConfigureAwait(false);
+            return result;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<AiVisionLookupResultDto> LookupCodeByVisionAsync(
+        long movieId,
+        IReadOnlyList<long> imageIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (movieId <= 0) throw new ArgumentException("影片 ID 无效。", nameof(movieId));
+        long[] distinctIds = (imageIds ?? []).Where(id => id > 0).Distinct().ToArray();
+        if (distinctIds.Length is < 1 or > 3)
+            throw new ArgumentException("请选择 1 到 3 张当前影片的图片进行视觉识别。");
+
+        (AiProviderSettingsDto cfg, ProviderNetworkSettingsDto network) = await ReadRequiredSettingsAsync().ConfigureAwait(false);
+        if (!cfg.AllowVisionLookup)
+            throw new ArgumentException("未开启「允许视觉查番号（发送本地图片给 AI）」开关，请先在「设置 → 插件中心 → AI 智能增强」开启。");
+
+        (string fileName, int durationSeconds, int width, int height, List<string> paths) =
+            await LoadMovieVisionInputsAsync(movieId, distinctIds, cancellationToken).ConfigureAwait(false);
+
+        var encodedImages = new List<AiImageInput>(paths.Count);
+        foreach (string path in paths)
+            encodedImages.Add(EncodeImageForVision(path));
+
+        string systemPrompt = """
+            Identify the likely release code/ID (e.g. ABC-123, FC2-PPV-1234567), title, and performers from the provided movie frames/images plus local filename context.
+            Do NOT fabricate certainty when uncertain; rank up to 5 plausible candidates with evidence and valid source URLs when web search finds matches.
+            Reply strictly with valid JSON:
+            {
+              "candidates": [
+                {
+                  "code": "string",
+                  "title": "string",
+                  "actors": ["string"],
+                  "confidence": 0.0,
+                  "evidence": "string (Chinese)",
+                  "sourceUrl": "https://..."
+                }
+              ],
+              "notes": "string (Chinese)"
+            }
+            """;
+        string userPrompt = $"Local filename: {fileName}\nDuration seconds: {durationSeconds}\nResolution: {width}x{height}";
+
+        AiCallResult call = await client.CompleteJsonAsync(
+            cfg,
+            network,
+            systemPrompt,
+            userPrompt,
+            images: encodedImages,
+            allowWebSearch: cfg.EnableWebSearch,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText))
+            throw new InvalidOperationException(call.ErrorMessage ?? "AI 视觉识别未返回有效结果。");
+
+        using JsonDocument doc = JsonDocument.Parse(call.JsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
+        JsonElement root = doc.RootElement;
+        var candidates = new List<AiVisionCodeCandidateDto>();
+        if (root.TryGetProperty("candidates", out JsonElement arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement item in arr.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                string code = CleanSuggestedCode(TryGetString(item, "code"));
+                if (string.IsNullOrWhiteSpace(code)) continue;
+                string? title = NullIfEmpty(CleanText(TryGetString(item, "title")));
+                string[] actors = ReadStringArray(item, "actors");
+                double confidence = Math.Clamp(TryGetDouble(item, "confidence"), 0, 1);
+                string evidence = CleanText(TryGetString(item, "evidence"));
+                string? sourceUrl = ValidateOptionalHttpUrl(TryGetString(item, "sourceUrl"));
+                candidates.Add(new(code, title, actors, confidence, evidence, sourceUrl));
+                if (candidates.Count >= 5) break;
+            }
+        }
+
+        return new(
+            movieId,
+            cfg.Model,
+            candidates,
+            NullIfEmpty(CleanText(TryGetString(root, "notes"))),
+            call.Citations,
+            call.ElapsedMs);
+    }
+
+    public async Task<ActorProfileCandidate?> TryLookupActorProfileAsync(
+        string name,
+        IReadOnlyList<string> aliases,
+        CancellationToken cancellationToken = default)
+    {
+        string cleanName = CleanText(name);
+        if (string.IsNullOrWhiteSpace(cleanName)) return null;
+        try
+        {
+            AiProviderSettingsDto cfg = MetadataProviderSettingsService.NormalizeAiProvider(
+                await settingsService.ReadAiProviderAsync().ConfigureAwait(false));
+            if (!IsConfigured(cfg) || !cfg.PreferForActorProfile) return null;
+
+            string key = $"actor-profile:v1:{cleanName}:{string.Join(",", aliases ?? [])}:{cfg.Model}:{cfg.EnableWebSearch}";
+            CachedActorProfilePayload? cached = await cache.ReadAsync<CachedActorProfilePayload>(key, cancellationToken).ConfigureAwait(false);
+            if (cached is null)
+            {
+                ProviderNetworkSettingsDto network = await settingsService.ReadNetworkAsync().ConfigureAwait(false);
+                string systemPrompt = """
+                    Look up factual public profile details for the performer using web search when enabled. Do NOT guess or fabricate avatarUrl.
+                    Reply strictly with valid JSON:
+                    {
+                      "matchedName": "string",
+                      "birthDate": "YYYY-MM-DD or empty",
+                      "heightCm": null,
+                      "cup": "single letter A-Z or empty",
+                      "birthPlace": "string",
+                      "activityPeriod": "string",
+                      "description": "string (Simplified Chinese bio)",
+                      "aliases": ["string"],
+                      "measurements": "string (e.g. B88 / W58 / H86)",
+                      "bloodType": "string (A/B/O/AB)",
+                      "debutDate": "YYYY-MM-DD or YYYY-MM",
+                      "sourceUrl": "https://...",
+                      "confidence": 0.0
+                    }
+                    """;
+                string userPrompt = $"Actor name: {cleanName}\nKnown aliases: {string.Join(", ", aliases ?? [])}";
+
+                AiCallResult call = await client.CompleteJsonAsync(
+                    cfg,
+                    network,
+                    systemPrompt,
+                    userPrompt,
+                    images: null,
+                    allowWebSearch: cfg.EnableWebSearch,
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText)) return null;
+
+                cached = ParseActorProfilePayload(call.JsonText, call.Citations);
+                if (cached is null) return null;
+                await cache.WriteAsync(key, cached, cancellationToken).ConfigureAwait(false);
+            }
+
+            double confidence = Math.Clamp(cached.Confidence, 0, 0.95);
+            if (confidence < 0.85) return null;
+
+            var profile = new ActorProfileData(
+                BirthDate: NormalizeIsoDate(cached.BirthDate),
+                HeightCm: cached.HeightCm is >= 100 and <= 250 ? cached.HeightCm : null,
+                Cup: NullIfEmpty(CleanText(cached.Cup)),
+                BirthPlace: NullIfEmpty(CleanText(cached.BirthPlace)),
+                ActivityPeriod: NullIfEmpty(CleanText(cached.ActivityPeriod)),
+                Description: NullIfEmpty(CleanText(cached.Description)),
+                Aliases: (cached.Aliases ?? []).Select(CleanText).Where(a => !string.IsNullOrWhiteSpace(a)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+                AvatarUrl: null,
+                Gender: null,
+                FallbackAvatarUrls: null,
+                Measurements: NullIfEmpty(CleanText(cached.Measurements)),
+                BloodType: NullIfEmpty(CleanText(cached.BloodType)),
+                DebutDate: NullIfEmpty(CleanText(cached.DebutDate)),
+                SourceUrl: ValidateOptionalHttpUrl(cached.SourceUrl));
+
+            bool hasMeaningful = !string.IsNullOrWhiteSpace(profile.BirthDate)
+                || profile.HeightCm.HasValue
+                || !string.IsNullOrWhiteSpace(profile.Cup)
+                || !string.IsNullOrWhiteSpace(profile.Description)
+                || (profile.Aliases?.Count ?? 0) > 0
+                || !string.IsNullOrWhiteSpace(profile.Measurements);
+            if (!hasMeaningful) return null;
+
+            return new ActorProfileCandidate(
+                $"AI ({cfg.Model})",
+                string.IsNullOrWhiteSpace(cached.MatchedName) ? cleanName : cached.MatchedName.Trim(),
+                profile.SourceUrl ?? $"ai://{cfg.Model}",
+                confidence,
+                profile);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<AiActorDuplicateSuggestionResultDto> SuggestActorDuplicatesAsync(
+        string? query = null,
+        int limit = 100,
+        CancellationToken cancellationToken = default)
+    {
+        (AiProviderSettingsDto cfg, ProviderNetworkSettingsDto network) = await ReadRequiredSettingsAsync().ConfigureAwait(false);
+        int boundedLimit = Math.Clamp(limit, 20, 200);
+        List<AiActorDuplicateItemDto> actors = await LoadActorsForDuplicateScanAsync(query, boundedLimit, cancellationToken).ConfigureAwait(false);
+        if (actors.Count < 2)
+            return new(cfg.Model, actors.Count, [], 0);
+
+        var actorById = actors.ToDictionary(a => a.ActorId);
+        string actorLines = string.Join("\n", actors.Select(a =>
+            $"- id={a.ActorId} | name={a.Name} | alias={a.Alias ?? ""} | movies={a.MovieCount}"));
+
+        string systemPrompt = """
+            Find ONLY high-confidence duplicate actor records representing the SAME real person (stage name changes, Japanese/Chinese/English transliterations, hyphen/spacing differences).
+            Do NOT group distinct actors together. Use ONLY the provided numeric actorIds.
+            Reply strictly with valid JSON:
+            {
+              "groups": [
+                {
+                  "actorIds": [1, 2],
+                  "recommendedPrimaryId": 1,
+                  "targetName": "preferred canonical name",
+                  "confidence": 0.9,
+                  "reason": "short Chinese reason"
+                }
+              ]
+            }
+            """;
+
+        AiCallResult call = await client.CompleteJsonAsync(
+            cfg,
+            network,
+            systemPrompt,
+            $"Candidate actors:\n{actorLines}",
+            images: null,
+            allowWebSearch: false,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText))
+            throw new InvalidOperationException(call.ErrorMessage ?? "AI 演员查重分析失败。");
+
+        using JsonDocument doc = JsonDocument.Parse(call.JsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
+        var resultGroups = new List<AiActorDuplicateGroupSuggestionDto>();
+        if (doc.RootElement.TryGetProperty("groups", out JsonElement groupsEl) && groupsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement item in groupsEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                var validMembers = new List<AiActorDuplicateItemDto>();
+                var seenMemberIds = new HashSet<long>();
+                if (item.TryGetProperty("actorIds", out JsonElement idsEl) && idsEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement idEl in idsEl.EnumerateArray())
+                    {
+                        if (idEl.TryGetInt64(out long aid) && actorById.TryGetValue(aid, out AiActorDuplicateItemDto? actorItem) && seenMemberIds.Add(aid))
+                            validMembers.Add(actorItem);
+                    }
+                }
+                if (validMembers.Count < 2) continue;
+
+                double confidence = Math.Clamp(TryGetDouble(item, "confidence"), 0, 1);
+                if (confidence < 0.7) continue;
+
+                long recPrimary = item.TryGetProperty("recommendedPrimaryId", out JsonElement recEl) && recEl.TryGetInt64(out long parsedPrimary)
+                    && seenMemberIds.Contains(parsedPrimary)
+                    ? parsedPrimary
+                    : validMembers.OrderByDescending(a => a.MovieCount).ThenBy(a => a.ActorId).First().ActorId;
+
+                AiActorDuplicateItemDto primaryActor = actorById[recPrimary];
+                string targetName = CleanText(TryGetString(item, "targetName"));
+                if (string.IsNullOrWhiteSpace(targetName))
+                    targetName = primaryActor.Name;
+                string reason = CleanText(TryGetString(item, "reason"));
+                if (string.IsNullOrWhiteSpace(reason))
+                    reason = "AI 识别为同人不同名/译名";
+
+                resultGroups.Add(new(
+                    recPrimary,
+                    targetName,
+                    confidence,
+                    reason,
+                    validMembers.OrderByDescending(a => a.ActorId == recPrimary).ThenByDescending(a => a.MovieCount).ToArray()));
+            }
+        }
+
+        return new(cfg.Model, actors.Count, resultGroups, call.ElapsedMs);
+    }
+
+    public async Task<AiCandidatePickResult?> TryPickBestCandidateIndexAsync(
+        string queryCode,
+        string? fileName,
+        int durationSeconds,
+        IReadOnlyList<MetadataSearchResult> candidates,
+        CancellationToken cancellationToken = default)
+    {
+        if (candidates is null || candidates.Count < 2) return null;
+        try
+        {
+            AiProviderSettingsDto cfg = MetadataProviderSettingsService.NormalizeAiProvider(
+                await settingsService.ReadAiProviderAsync().ConfigureAwait(false));
+            if (!IsConfigured(cfg) || !cfg.PreferForCandidateMatch) return null;
+
+            MetadataSearchResult[] slice = candidates.Take(8).ToArray();
+            string candSignature = string.Join("|", slice.Select((c, i) => $"{i}:{c.Provider}:{c.Code}:{c.Title}:{c.ReleaseDate}"));
+            string key = $"pick-candidate:v1:{queryCode}:{fileName}:{durationSeconds}:{cfg.Model}:{AiResultCache.Hash(candSignature)}";
+            AiCandidatePickResult? cached = await cache.ReadAsync<AiCandidatePickResult>(key, cancellationToken).ConfigureAwait(false);
+            if (cached is not null && cached.Index >= 0 && cached.Index < slice.Length)
+                return cached;
+
+            ProviderNetworkSettingsDto network = await settingsService.ReadNetworkAsync().ConfigureAwait(false);
+            string lines = string.Join("\n", slice.Select((c, i) =>
+                $"[{i}] source={c.Source ?? c.Provider}, code={c.Code}, date={c.ReleaseDate ?? ""}, title={c.Title ?? ""}"));
+            string systemPrompt = """
+                Choose the single best matching candidate index for the local video file.
+                Reply strictly with valid JSON: {"bestIndex":0,"confidence":0.0,"reason":"short Chinese reason"}.
+                If none is clearly better, set confidence < 0.65.
+                """;
+            string userPrompt = $"Query code: {queryCode}\nLocal filename: {fileName}\nDuration seconds: {durationSeconds}\nCandidates:\n{lines}";
+
+            AiCallResult call = await client.CompleteJsonAsync(
+                cfg,
+                network,
+                systemPrompt,
+                userPrompt,
+                images: null,
+                allowWebSearch: false,
+                timeoutOverrideSeconds: Math.Min(cfg.TimeoutSeconds, 15),
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText)) return null;
+
+            using JsonDocument doc = JsonDocument.Parse(call.JsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
+            if (!doc.RootElement.TryGetProperty("bestIndex", out JsonElement idxEl) || !idxEl.TryGetInt32(out int bestIndex))
+                return null;
+            if (bestIndex < 0 || bestIndex >= slice.Length) return null;
+
+            double confidence = Math.Clamp(TryGetDouble(doc.RootElement, "confidence"), 0, 1);
+            if (confidence < 0.65) return null;
+
+            string reason = CleanText(TryGetString(doc.RootElement, "reason"));
+            if (string.IsNullOrWhiteSpace(reason)) reason = "AI 语义比对最匹配";
+            var picked = new AiCandidatePickResult(bestIndex, reason);
+            await cache.WriteAsync(key, picked, cancellationToken).ConfigureAwait(false);
+            return picked;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<AiNaturalSearchParseResultDto> ParseNaturalSearchAsync(
+        string? query,
+        CancellationToken cancellationToken = default)
+    {
+        string trimmed = CleanText(query);
+        if (string.IsNullOrWhiteSpace(trimmed))
+            return new("", "", null, "", [], false, false, null, 0);
+
+        AiProviderSettingsDto cfg = MetadataProviderSettingsService.NormalizeAiProvider(
+            await settingsService.ReadAiProviderAsync().ConfigureAwait(false));
+        if (!IsConfigured(cfg))
+        {
+            return new(
+                trimmed,
+                trimmed,
+                null,
+                "AI 未启用或未完整配置，已使用普通关键词搜索。",
+                [],
+                UsedAi: false,
+                FromCache: false,
+                Model: null,
+                ElapsedMs: 0);
+        }
+
+        try
+        {
+            List<(long Id, string Name, string CategoryName)> availableTags = await LoadCustomTagsAsync(cancellationToken).ConfigureAwait(false);
+            List<string> libraries = await LoadLibraryNamesAsync(cancellationToken).ConfigureAwait(false);
+            string tagInventory = string.Join(", ", availableTags.Select(t => t.Name).Distinct(StringComparer.OrdinalIgnoreCase).Take(150));
+            string libraryInventory = string.Join(", ", libraries.Take(50));
+            string cacheKey = $"nl-search:v1:{trimmed}:{cfg.Model}:{AiResultCache.Hash(tagInventory + "|" + libraryInventory)}";
+
+            CachedNaturalSearchPayload? cached = await cache.ReadAsync<CachedNaturalSearchPayload>(cacheKey, cancellationToken).ConfigureAwait(false);
+            if (cached is not null)
+            {
+                return new(
+                    trimmed,
+                    cached.StructuredQuery,
+                    cached.Sort,
+                    cached.Explanation,
+                    cached.Chips,
+                    cached.UsedAi,
+                    FromCache: true,
+                    Model: cfg.Model,
+                    ElapsedMs: 0);
+            }
+
+            ProviderNetworkSettingsDto network = await settingsService.ReadNetworkAsync().ConfigureAwait(false);
+            string systemPrompt = """
+                Convert a natural-language movie library search query into structured search filters.
+                Reply strictly with valid JSON matching this schema:
+                {
+                  "yearOp": ">=|<=|>|<|=|null",
+                  "year": 2023,
+                  "ratingOp": ">=|<=|>|<|=|null",
+                  "rating": 4,
+                  "unrated": false,
+                  "favorite": null,
+                  "watched": null,
+                  "actors": ["string"],
+                  "directors": ["string"],
+                  "tags": ["string"],
+                  "studios": ["string"],
+                  "series": ["string"],
+                  "codes": ["string"],
+                  "libraries": ["string"],
+                  "keywords": ["string"],
+                  "sort": "newest:desc|newest:asc|release:desc|release:asc|rating:desc|rating:asc|played:desc|size:desc|code:asc|title:asc|null",
+                  "explanation": "string (concise Chinese summary)"
+                }
+                Rules:
+                - Prefer exact tag names from AvailableTags when the user mentions a matching concept.
+                - Put general hints like resolution/subtitles (e.g. 4K, 中字) into "keywords" only when not already in AvailableTags.
+                - Use numeric "rating" 1..5 (e.g. 高分 -> ratingOp ">=", rating 4). Use "year" 1950..2100.
+                - Set unrequested booleans to null and arrays to [].
+                """;
+            string userPrompt = $$"""
+                User query: {{trimmed}}
+                AvailableTags: {{(string.IsNullOrWhiteSpace(tagInventory) ? "(none)" : tagInventory)}}
+                AvailableLibraries: {{(string.IsNullOrWhiteSpace(libraryInventory) ? "(none)" : libraryInventory)}}
+                """;
+
+            AiCallResult call = await client.CompleteJsonAsync(
+                cfg,
+                network,
+                systemPrompt,
+                userPrompt,
+                images: null,
+                allowWebSearch: false,
+                timeoutOverrideSeconds: Math.Min(cfg.TimeoutSeconds, 30),
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText))
+            {
+                return new(
+                    trimmed,
+                    trimmed,
+                    null,
+                    "AI 搜索解析暂时不可用，已回退普通关键词搜索。",
+                    [],
+                    UsedAi: false,
+                    FromCache: false,
+                    Model: cfg.Model,
+                    ElapsedMs: call.ElapsedMs);
+            }
+
+            CachedNaturalSearchPayload? built = BuildNaturalSearchPayload(call.JsonText, trimmed);
+            if (built is null)
+            {
+                return new(
+                    trimmed,
+                    trimmed,
+                    null,
+                    "AI 未返回可解析的筛选结构，已使用普通关键词搜索。",
+                    [],
+                    UsedAi: false,
+                    FromCache: false,
+                    Model: cfg.Model,
+                    ElapsedMs: call.ElapsedMs);
+            }
+
+            await cache.WriteAsync(cacheKey, built, cancellationToken).ConfigureAwait(false);
+            return new(
+                trimmed,
+                built.StructuredQuery,
+                built.Sort,
+                built.Explanation,
+                built.Chips,
+                built.UsedAi,
+                FromCache: false,
+                Model: cfg.Model,
+                ElapsedMs: call.ElapsedMs);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return new(
+                trimmed,
+                trimmed,
+                null,
+                "AI 搜索解析失败，已回退普通关键词搜索。",
+                [],
+                UsedAi: false,
+                FromCache: false,
+                Model: cfg.Model,
+                ElapsedMs: 0);
+        }
+    }
+
+    private static AiImageInput EncodeImageForVision(string path)
+    {
+        if (!File.Exists(path))
+            throw new KeyNotFoundException($"图片文件不存在：{path}");
+        using SKBitmap? decoded = SKBitmap.Decode(path);
+        if (decoded is null || decoded.Width <= 0 || decoded.Height <= 0)
+            throw new InvalidDataException($"无法解码图片文件：{path}");
+
+        const int maxDim = 1024;
+        int targetW = decoded.Width;
+        int targetH = decoded.Height;
+        if (Math.Max(decoded.Width, decoded.Height) > maxDim)
+        {
+            double scale = maxDim / (double)Math.Max(decoded.Width, decoded.Height);
+            targetW = Math.Max(1, (int)Math.Round(decoded.Width * scale));
+            targetH = Math.Max(1, (int)Math.Round(decoded.Height * scale));
+        }
+
+        using SKBitmap resized = targetW == decoded.Width && targetH == decoded.Height
+            ? decoded
+            : decoded.Resize(new SKImageInfo(targetW, targetH, SKColorType.Rgba8888, SKAlphaType.Premul), new SKSamplingOptions(SKFilterMode.Linear))
+              ?? throw new InvalidOperationException("缩放图片失败。");
+        using SKImage img = SKImage.FromBitmap(resized);
+        using SKData encoded = img.Encode(SKEncodedImageFormat.Jpeg, 80);
+        return new AiImageInput("image/jpeg", Convert.ToBase64String(encoded.ToArray()));
+    }
+
+    private async Task<MovieSnapshot> LoadMovieSnapshotAsync(long movieId, CancellationToken ct)
+    {
+        await using var conn = await OpenReadOnlyAsync(ct).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT COALESCE(m.Code,''), COALESCE(m.Title,''), COALESCE(m.OriginalTitle,''),
+                   COALESCE(m.ReleaseDate,''), COALESCE(m.Description,''), COALESCE(m.DurationSeconds,0),
+                   COALESCE((SELECT mf.Id FROM MediaFiles mf WHERE mf.MovieId=m.Id AND mf.MediaType='Video' ORDER BY mf.IsPrimary DESC, mf.Id LIMIT 1), 0),
+                   COALESCE((SELECT mf.FileName FROM MediaFiles mf WHERE mf.MovieId=m.Id AND mf.MediaType='Video' ORDER BY mf.IsPrimary DESC, mf.Id LIMIT 1), ''),
+                   COALESCE((SELECT mf.FilePath FROM MediaFiles mf WHERE mf.MovieId=m.Id AND mf.MediaType='Video' ORDER BY mf.IsPrimary DESC, mf.Id LIMIT 1), ''),
+                   COALESCE((SELECT l.LibraryType FROM MediaFiles mf JOIN Libraries l ON l.Id=mf.LibraryId WHERE mf.MovieId=m.Id AND mf.MediaType='Video' ORDER BY mf.IsPrimary DESC, mf.Id LIMIT 1), 'Standard')
+              FROM Movies m
+             WHERE m.Id=$id
+            """;
+        cmd.Parameters.AddWithValue("$id", movieId);
+        await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        if (!await r.ReadAsync(ct).ConfigureAwait(false))
+            throw new KeyNotFoundException("影片不存在。");
+
+        string code = r.GetString(0).Trim();
+        string title = r.GetString(1).Trim();
+        string originalTitle = r.GetString(2).Trim();
+        string releaseDate = r.GetString(3).Trim();
+        string description = r.GetString(4).Trim();
+        int durationSeconds = r.GetInt32(5);
+        long rawMediaId = r.GetInt64(6);
+        string primaryFileName = r.GetString(7).Trim();
+        string primaryFilePath = r.GetString(8).Trim();
+        string libraryType = r.GetString(9).Trim();
+        await r.DisposeAsync().ConfigureAwait(false);
+
+        string studio = await ReadFirstScalarTextAsync(conn,
+            "SELECT e.Name FROM Studios e JOIN MovieStudios r ON r.StudioId=e.Id WHERE r.MovieId=$id ORDER BY r.Id LIMIT 1", movieId, ct).ConfigureAwait(false) ?? "";
+        string director = await ReadFirstScalarTextAsync(conn,
+            "SELECT e.Name FROM Directors e JOIN MovieDirectors r ON r.DirectorId=e.Id WHERE r.MovieId=$id ORDER BY e.Name LIMIT 1", movieId, ct).ConfigureAwait(false) ?? "";
+        string series = await ReadFirstScalarTextAsync(conn,
+            "SELECT e.Name FROM Series e JOIN MovieSeries r ON r.SeriesId=e.Id WHERE r.MovieId=$id ORDER BY r.SortOrder, e.Name LIMIT 1", movieId, ct).ConfigureAwait(false) ?? "";
+
+        var actors = new List<string>();
+        await using (var aCmd = conn.CreateCommand())
+        {
+            aCmd.CommandText = "SELECT e.Name FROM Actors e JOIN MovieActors r ON r.ActorId=e.Id WHERE r.MovieId=$id ORDER BY r.SortOrder, e.Id";
+            aCmd.Parameters.AddWithValue("$id", movieId);
+            await using var aReader = await aCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await aReader.ReadAsync(ct).ConfigureAwait(false))
+                actors.Add(aReader.GetString(0).Trim());
+        }
+
+        var tagIds = new List<long>();
+        await using (var tCmd = conn.CreateCommand())
+        {
+            tCmd.CommandText = "SELECT TagId FROM MovieTags WHERE MovieId=$id";
+            tCmd.Parameters.AddWithValue("$id", movieId);
+            await using var tReader = await tCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await tReader.ReadAsync(ct).ConfigureAwait(false))
+                tagIds.Add(tReader.GetInt64(0));
+        }
+
+        string? folderName = string.IsNullOrWhiteSpace(primaryFilePath) ? null : Path.GetFileName(Path.GetDirectoryName(primaryFilePath));
+        return new(
+            code,
+            title,
+            originalTitle,
+            releaseDate,
+            studio,
+            director,
+            series,
+            description,
+            durationSeconds,
+            rawMediaId > 0 ? rawMediaId : null,
+            primaryFileName,
+            folderName,
+            string.Equals(libraryType, "Imported", StringComparison.OrdinalIgnoreCase),
+            actors,
+            tagIds);
+    }
+
+    private async Task<List<(long Id, string Name, string CategoryName)>> LoadCustomTagsAsync(CancellationToken ct)
+    {
+        var list = new List<(long, string, string)>();
+        await using var conn = await OpenReadOnlyAsync(ct).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT t.Id, t.Name, COALESCE(c.Name, '自定义')
+              FROM Tags t
+              LEFT JOIN TagCategories c ON c.Id=t.CategoryId
+             WHERE t.Source IN ('User','LegacyLabel')
+               AND t.Name NOT IN ('五星','四星','三星','二星','一星','已收藏','我的收藏','新加入')
+             ORDER BY COALESCE(c.SortOrder, 999), t.Name
+             LIMIT 250
+            """;
+        await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await r.ReadAsync(ct).ConfigureAwait(false))
+            list.Add((r.GetInt64(0), r.GetString(1).Trim(), r.GetString(2).Trim()));
+        return list;
+    }
+
+    private async Task<List<string>> LoadLibraryNamesAsync(CancellationToken ct)
+    {
+        var list = new List<string>();
+        await using var conn = await OpenReadOnlyAsync(ct).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT Name FROM Libraries WHERE COALESCE(Name,'')<>'' ORDER BY Name LIMIT 50";
+        await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await r.ReadAsync(ct).ConfigureAwait(false))
+            list.Add(r.GetString(0).Trim());
+        return list;
+    }
+
+    private async Task<int> ReadMaxTitleWidthAsync(CancellationToken ct)
+    {
+        await using var conn = await OpenReadOnlyAsync(ct).ConfigureAwait(false);
+        string? raw = await ReadFirstScalarTextAsync(conn, "SELECT ValueJson FROM AppSettings WHERE Key='rename.settings'", null, ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(raw)) return 40;
+        try
+        {
+            RenameSettingsDto? dto = JsonSerializer.Deserialize<RenameSettingsDto>(raw, JsonOptions);
+            return dto?.MaxTitleWidth ?? 40;
+        }
+        catch (JsonException)
+        {
+            return 40;
+        }
+    }
+
+    private async Task<int> AddCustomTagsToMovieAsync(long movieId, long[] tagIds, CancellationToken ct)
+    {
+        int added = 0;
+        await using var conn = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            Mode = SqliteOpenMode.ReadWrite,
+            Pooling = false,
+        }.ToString());
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await SqlitePriority.ConfigureConnectionAsync(conn, SqliteOpenMode.ReadWrite, ct).ConfigureAwait(false);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+
+        foreach (long tagId in tagIds)
+        {
+            await using var checkCmd = conn.CreateCommand();
+            checkCmd.Transaction = tx;
+            checkCmd.CommandText = "SELECT Name FROM Tags WHERE Id=$id";
+            checkCmd.Parameters.AddWithValue("$id", tagId);
+            string? tagName = Convert.ToString(await checkCmd.ExecuteScalarAsync(ct).ConfigureAwait(false));
+            if (string.IsNullOrWhiteSpace(tagName)
+                || RatingAndSystemTagNames.Contains(tagName.Trim(), StringComparer.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            await using var insCmd = conn.CreateCommand();
+            insCmd.Transaction = tx;
+            insCmd.CommandText = "INSERT OR IGNORE INTO MovieTags(MovieId, TagId, CreatedAt) VALUES($m, $t, $at)";
+            insCmd.Parameters.AddWithValue("$m", movieId);
+            insCmd.Parameters.AddWithValue("$t", tagId);
+            insCmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+            added += await insCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+        if (added > 0)
+        {
+            LibraryCacheVersion.BumpMetadata(databasePath);
+            SmartOrganizationReader.Invalidate(databasePath);
+        }
+        return added;
+    }
+
+    private async Task<long?> ReadPrimaryMediaFileIdAsync(long movieId, CancellationToken ct)
+    {
+        await using var conn = await OpenReadOnlyAsync(ct).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT Id FROM MediaFiles WHERE MovieId=$m AND MediaType='Video' ORDER BY IsPrimary DESC, Id LIMIT 1";
+        cmd.Parameters.AddWithValue("$m", movieId);
+        object? raw = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        return raw is null or DBNull ? null : Convert.ToInt64(raw);
+    }
+
+    private async Task<(string FileName, int DurationSeconds, int Width, int Height, List<string> Paths)> LoadMovieVisionInputsAsync(
+        long movieId,
+        long[] imageIds,
+        CancellationToken ct)
+    {
+        await using var conn = await OpenReadOnlyAsync(ct).ConfigureAwait(false);
+        await using var mCmd = conn.CreateCommand();
+        mCmd.CommandText = """
+            SELECT COALESCE((SELECT mf.FileName FROM MediaFiles mf WHERE mf.MovieId=m.Id AND mf.MediaType='Video' ORDER BY mf.IsPrimary DESC, mf.Id LIMIT 1),''),
+                   COALESCE(m.DurationSeconds,0),
+                   COALESCE((SELECT mf.ResolutionWidth FROM MediaFiles mf WHERE mf.MovieId=m.Id AND mf.MediaType='Video' ORDER BY mf.IsPrimary DESC, mf.Id LIMIT 1),0),
+                   COALESCE((SELECT mf.ResolutionHeight FROM MediaFiles mf WHERE mf.MovieId=m.Id AND mf.MediaType='Video' ORDER BY mf.IsPrimary DESC, mf.Id LIMIT 1),0)
+              FROM Movies m WHERE m.Id=$m
+            """;
+        mCmd.Parameters.AddWithValue("$m", movieId);
+        await using var mr = await mCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        if (!await mr.ReadAsync(ct).ConfigureAwait(false))
+            throw new KeyNotFoundException("影片不存在。");
+        string fileName = mr.GetString(0).Trim();
+        int duration = mr.GetInt32(1);
+        int width = mr.GetInt32(2);
+        int height = mr.GetInt32(3);
+        await mr.DisposeAsync().ConfigureAwait(false);
+
+        var pathById = new Dictionary<long, string>();
+        await using (var iCmd = conn.CreateCommand())
+        {
+            iCmd.CommandText = "SELECT Id, COALESCE(FilePath,'') FROM Images WHERE MovieId=$m AND Id IN (SELECT value FROM json_each($ids))";
+            iCmd.Parameters.AddWithValue("$m", movieId);
+            iCmd.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(imageIds));
+            await using var ir = await iCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await ir.ReadAsync(ct).ConfigureAwait(false))
+                pathById[ir.GetInt64(0)] = ir.GetString(1);
+        }
+
+        var paths = new List<string>(imageIds.Length);
+        foreach (long id in imageIds)
+        {
+            if (!pathById.TryGetValue(id, out string? p) || string.IsNullOrWhiteSpace(p))
+                throw new ArgumentException($"所选图片 #{id} 不属于当前影片或缺少文件路径。");
+            paths.Add(p);
+        }
+        return (fileName, duration, width, height, paths);
+    }
+
+    private async Task<List<AiActorDuplicateItemDto>> LoadActorsForDuplicateScanAsync(string? query, int limit, CancellationToken ct)
+    {
+        var list = new List<AiActorDuplicateItemDto>();
+        await using var conn = await OpenReadOnlyAsync(ct).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        string filter = string.IsNullOrWhiteSpace(query)
+            ? ""
+            : "WHERE a.Name LIKE $like OR COALESCE(a.Alias,'') LIKE $like";
+        cmd.CommandText = $"""
+            SELECT a.Id, a.Name, a.Alias, COUNT(ma.MovieId) AS MovieCount
+              FROM Actors a
+              LEFT JOIN MovieActors ma ON ma.ActorId=a.Id
+              {filter}
+             GROUP BY a.Id, a.Name, a.Alias
+             ORDER BY MovieCount DESC, a.Name
+             LIMIT $limit
+            """;
+        if (!string.IsNullOrWhiteSpace(query))
+            cmd.Parameters.AddWithValue("$like", $"%{query.Trim()}%");
+        cmd.Parameters.AddWithValue("$limit", limit);
+        await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await r.ReadAsync(ct).ConfigureAwait(false))
+        {
+            list.Add(new(r.GetInt64(0), r.GetString(1).Trim(), r.IsDBNull(2) ? null : r.GetString(2).Trim(), r.GetInt64(3)));
+        }
+        return list;
+    }
+
+    private async Task<SqliteConnection> OpenReadOnlyAsync(CancellationToken ct)
+    {
+        var conn = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false,
+        }.ToString());
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await SqlitePriority.ConfigureConnectionAsync(conn, SqliteOpenMode.ReadOnly, ct).ConfigureAwait(false);
+        return conn;
+    }
+
+    private static async Task<string?> ReadFirstScalarTextAsync(SqliteConnection conn, string sql, long? movieId, CancellationToken ct)
+    {
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = sql;
+            if (movieId.HasValue) cmd.Parameters.AddWithValue("$id", movieId.Value);
+            return (await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false))?.ToString();
+        }
+        catch (SqliteException)
+        {
+            return null;
+        }
+    }
+
+    private static AiEnrichFieldDto BuildField(string key, string label, string current, string suggested, bool allowDefaultSelect = true)
+    {
+        bool isMissing = string.IsNullOrWhiteSpace(current);
+        return new(key, label, current, suggested, isMissing, allowDefaultSelect && isMissing && !string.IsNullOrWhiteSpace(suggested));
+    }
+
+    private static string SanitizeAiStem(string? raw, string? extension)
+    {
+        string value = CleanText(raw);
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        value = Path.GetFileName(value.Trim());
+        if (!string.IsNullOrWhiteSpace(extension) && value.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+            value = value[..^extension.Length];
+        return UncodedTitleCleaner.SanitizeFileNameChars(value).Trim().Trim('.');
+    }
+
+    private static string CleanSuggestedCode(string? raw)
+    {
+        string text = CleanText(raw).ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(text) || text is "NONE" or "N/A" or "UNKNOWN" or "NULL")
+            return string.Empty;
+        return text.Length > 48 ? text[..48] : text;
+    }
+
+    private static string NormalizeIsoDate(string? raw)
+    {
+        string text = CleanText(raw);
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        if (DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateOnly exact))
+            return exact.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        if (DateTime.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime parsed))
+            return parsed.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        return string.Empty;
+    }
+
+    private static string CleanText(string? value) => (value ?? string.Empty).Trim();
+    private static string? NullIfEmpty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static bool IsValidHttpUrl(string? raw) =>
+        !string.IsNullOrWhiteSpace(raw)
+        && Uri.TryCreate(raw.Trim(), UriKind.Absolute, out Uri? uri)
+        && uri.Scheme is "http" or "https";
+
+    private static string? ValidateOptionalHttpUrl(string? raw) =>
+        IsValidHttpUrl(raw) ? raw!.Trim() : null;
+
+    private static bool? TryGetBool(JsonElement obj, string prop)
+    {
+        if (!obj.TryGetProperty(prop, out JsonElement el)) return null;
+        if (el.ValueKind == JsonValueKind.True) return true;
+        if (el.ValueKind == JsonValueKind.False) return false;
+        if (el.ValueKind == JsonValueKind.String && bool.TryParse(el.GetString(), out bool parsed))
+            return parsed;
+        return null;
+    }
+
+    private static CachedNaturalSearchPayload? BuildNaturalSearchPayload(string jsonText, string fallbackQuery)
+    {
+        using JsonDocument doc = JsonDocument.Parse(jsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
+        JsonElement root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) return null;
+
+        var tokens = new List<string>();
+        var chips = new List<AiNaturalSearchChipDto>();
+
+        bool? favorite = TryGetBool(root, "favorite");
+        if (favorite == true) { tokens.Add("已收藏"); chips.Add(new("已收藏", "已收藏")); }
+        else if (favorite == false) { tokens.Add("未收藏"); chips.Add(new("未收藏", "未收藏")); }
+
+        bool? watched = TryGetBool(root, "watched");
+        if (watched == true) { tokens.Add("已观看"); chips.Add(new("已观看", "已观看")); }
+        else if (watched == false) { tokens.Add("未观看"); chips.Add(new("未观看", "未观看")); }
+
+        if (TryGetBool(root, "unrated") == true)
+        {
+            tokens.Add("未评分");
+            chips.Add(new("未评分", "未评分"));
+        }
+
+        int? year = TryGetInt(root, "year");
+        if (year is >= 1950 and <= 2100)
+        {
+            string op = WhitelistSearchOp(TryGetString(root, "yearOp"));
+            string token = $"年份{op}{year.Value}";
+            tokens.Add(token);
+            chips.Add(new($"年份 {op} {year.Value}", token));
+        }
+
+        double rating = TryGetDouble(root, "rating");
+        if (rating is >= 1 and <= 5)
+        {
+            string op = WhitelistSearchOp(TryGetString(root, "ratingOp"));
+            string ratingStr = rating % 1 == 0
+                ? ((int)rating).ToString(CultureInfo.InvariantCulture)
+                : rating.ToString("0.#", CultureInfo.InvariantCulture);
+            string token = $"评分{op}{ratingStr}";
+            tokens.Add(token);
+            chips.Add(new($"评分 {op} {ratingStr}", token));
+        }
+
+        void AppendFieldTokens(string jsonProp, string queryPrefix, string chipPrefix)
+        {
+            foreach (string rawVal in ReadStringArray(root, jsonProp))
+            {
+                string val = SanitizeSearchValue(rawVal);
+                if (string.IsNullOrWhiteSpace(val)) continue;
+                string token = $"{queryPrefix}:{QuoteSearchValueIfNeeded(val)}";
+                tokens.Add(token);
+                chips.Add(new($"{chipPrefix}: {val}", token));
+            }
+        }
+
+        AppendFieldTokens("codes", "番号", "番号");
+        AppendFieldTokens("actors", "演员", "演员");
+        AppendFieldTokens("directors", "导演", "导演");
+        AppendFieldTokens("tags", "标签", "标签");
+        AppendFieldTokens("studios", "厂商", "厂商");
+        AppendFieldTokens("series", "系列", "系列");
+        AppendFieldTokens("libraries", "媒体库", "媒体库");
+
+        foreach (string rawKw in ReadStringArray(root, "keywords"))
+        {
+            string kw = SanitizeSearchValue(rawKw);
+            if (string.IsNullOrWhiteSpace(kw)) continue;
+            string token = QuoteSearchValueIfNeeded(kw);
+            tokens.Add(token);
+            chips.Add(new($"关键词: {kw}", token));
+        }
+
+        string? sort = WhitelistSearchSort(TryGetString(root, "sort"));
+        if (tokens.Count == 0 && string.IsNullOrWhiteSpace(sort))
+        {
+            return new(fallbackQuery, null, "未识别出额外结构化条件，已使用普通关键词搜索。", [], false);
+        }
+
+        string structured = string.Join(" ", tokens);
+        _ = SearchQueryParser.Parse(structured);
+        string explanation = CleanText(TryGetString(root, "explanation"));
+        if (string.IsNullOrWhiteSpace(explanation))
+            explanation = chips.Count > 0 ? $"已解析为 {chips.Count} 个筛选条件" : "已应用排序偏好";
+        return new(structured, sort, explanation, chips, true);
+    }
+
+    private static string WhitelistSearchOp(string? raw) => (raw ?? string.Empty).Trim() switch
+    {
+        ">=" => ">=",
+        "<=" => "<=",
+        ">" => ">",
+        "<" => "<",
+        _ => "=",
+    };
+
+    private static string? WhitelistSearchSort(string? raw)
+    {
+        string value = CleanText(raw).ToLowerInvariant();
+        return value switch
+        {
+            "newest:desc" or "newest:asc" or "played:desc" or "played:asc"
+                or "release:desc" or "release:asc" or "rating:desc" or "rating:asc"
+                or "size:desc" or "size:asc" or "code:asc" or "code:desc"
+                or "title:asc" or "title:desc" => value,
+            _ => null,
+        };
+    }
+
+    private static string SanitizeSearchValue(string raw)
+    {
+        var sb = new System.Text.StringBuilder(raw.Length);
+        foreach (char ch in raw)
+        {
+            if (char.IsControl(ch) || ch == '"') continue;
+            sb.Append(ch);
+        }
+        return sb.ToString().Trim();
+    }
+
+    private static string QuoteSearchValueIfNeeded(string value) =>
+        value.Any(char.IsWhiteSpace) ? $"\"{value}\"" : value;
+
+    private static string? TryGetString(JsonElement obj, string prop) =>
+        obj.TryGetProperty(prop, out JsonElement el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+
+    private static int? TryGetInt(JsonElement obj, string prop)
+    {
+        if (!obj.TryGetProperty(prop, out JsonElement el)) return null;
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out int num)) return num;
+        if (el.ValueKind == JsonValueKind.String && int.TryParse(el.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+            return parsed;
+        return null;
+    }
+
+    private static double TryGetDouble(JsonElement obj, string prop)
+    {
+        if (!obj.TryGetProperty(prop, out JsonElement el)) return 0;
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double num)) return num;
+        if (el.ValueKind == JsonValueKind.String && double.TryParse(el.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
+            return parsed;
+        return 0;
+    }
+
+    private static string[] ReadStringArray(JsonElement obj, string prop)
+    {
+        if (!obj.TryGetProperty(prop, out JsonElement el) || el.ValueKind != JsonValueKind.Array)
+            return [];
+        return el.EnumerateArray()
+            .Where(x => x.ValueKind == JsonValueKind.String)
+            .Select(x => x.GetString()!.Trim())
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private static CachedMovieEnrichPayload ParseMovieEnrichPayload(string jsonText, IReadOnlyList<AiSourceCitation> citations)
+    {
+        using JsonDocument doc = JsonDocument.Parse(jsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
+        JsonElement root = doc.RootElement;
+        var combinedSources = new List<AiSourceCitation>(citations);
+        if (root.TryGetProperty("sources", out JsonElement srcEl) && srcEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement item in srcEl.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                    AiProviderClient.AddValidCitation(combinedSources, null, item.GetString());
+                else if (item.ValueKind == JsonValueKind.Object)
+                    AiProviderClient.AddValidCitation(combinedSources, TryGetString(item, "title"), TryGetString(item, "url"));
+            }
+        }
+        return new(
+            TryGetString(root, "code"),
+            TryGetString(root, "title"),
+            TryGetString(root, "originalTitle"),
+            TryGetString(root, "releaseDate"),
+            TryGetString(root, "studio"),
+            TryGetString(root, "director"),
+            TryGetString(root, "series"),
+            TryGetString(root, "description"),
+            ReadStringArray(root, "actors"),
+            ReadStringArray(root, "suggestedTags"),
+            TryGetString(root, "suggestedShortStem"),
+            TryGetDouble(root, "confidence"),
+            TryGetString(root, "notes"),
+            combinedSources);
+    }
+
+    private static CachedWebEnrichPayload? ParseWebEnrichPayload(string jsonText, IReadOnlyList<AiSourceCitation> citations)
+    {
+        using JsonDocument doc = JsonDocument.Parse(jsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
+        JsonElement root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        string? url = ValidateOptionalHttpUrl(TryGetString(root, "sourceUrl"))
+            ?? citations.FirstOrDefault()?.Url;
+        return new(
+            TryGetString(root, "code"),
+            TryGetString(root, "title"),
+            TryGetString(root, "originalTitle"),
+            TryGetString(root, "description"),
+            TryGetString(root, "releaseDate"),
+            TryGetString(root, "director"),
+            TryGetString(root, "studio"),
+            TryGetString(root, "series"),
+            ReadStringArray(root, "actors"),
+            ReadStringArray(root, "genres"),
+            Math.Clamp(TryGetDouble(root, "confidence"), 0, 1),
+            url);
+    }
+
+    private static CachedActorProfilePayload? ParseActorProfilePayload(string jsonText, IReadOnlyList<AiSourceCitation> citations)
+    {
+        using JsonDocument doc = JsonDocument.Parse(jsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
+        JsonElement root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        string? sourceUrl = ValidateOptionalHttpUrl(TryGetString(root, "sourceUrl"))
+            ?? citations.FirstOrDefault()?.Url;
+        return new(
+            TryGetString(root, "matchedName"),
+            TryGetString(root, "birthDate"),
+            TryGetInt(root, "heightCm"),
+            TryGetString(root, "cup"),
+            TryGetString(root, "birthPlace"),
+            TryGetString(root, "activityPeriod"),
+            TryGetString(root, "description"),
+            ReadStringArray(root, "aliases"),
+            TryGetString(root, "measurements"),
+            TryGetString(root, "bloodType"),
+            TryGetString(root, "debutDate"),
+            sourceUrl,
+            TryGetDouble(root, "confidence"));
+    }
+
+    private async Task<IReadOnlyList<CachedImageCandidate>> DiscoverGroundedImagesAsync(
+        string? normalizedCode,
+        IReadOnlyList<AiSourceCitation> sources,
+        ProviderNetworkSettingsDto network,
+        CancellationToken cancellationToken)
+    {
+        if (freeWebClient is null) return [];
+
+        using var budgetCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budgetCts.CancelAfter(TimeSpan.FromSeconds(12));
+        CancellationToken imgCt = budgetCts.Token;
+
+        var collected = new List<CachedImageCandidate>();
+        var seenUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int posterCount = 0;
+        int fanartCount = 0;
+        int previewCount = 0;
+
+        void TryAddImage(string type, string? url, string sourceUrl)
+        {
+            if (collected.Count >= 12 || !IsPublicHttpUrl(url)) return;
+            string cleanUrl = url!.Trim();
+            if (!seenUrls.Add(cleanUrl)) return;
+            if (type == "Poster")
+            {
+                if (posterCount >= 2) return;
+                posterCount++;
+            }
+            else if (type == "Fanart")
+            {
+                if (fanartCount >= 2) return;
+                fanartCount++;
+            }
+            else if (type == "Preview")
+            {
+                if (previewCount >= 8) return;
+                previewCount++;
+            }
+            else return;
+            collected.Add(new(type, cleanUrl, IsPublicHttpUrl(sourceUrl) ? sourceUrl.Trim() : cleanUrl));
+        }
+
+        void CollectFromExtracted(Crawl4AiExtractedMovie? data, string sourceUrl)
+        {
+            if (data is null) return;
+            TryAddImage("Poster", data.PosterUrl, sourceUrl);
+            TryAddImage("Fanart", data.FanartUrl, sourceUrl);
+            foreach (string pv in data.PreviewUrls ?? [])
+            {
+                TryAddImage("Preview", pv, sourceUrl);
+                if (previewCount >= 8) break;
+            }
+        }
+
+        try
+        {
+            string cleanCode = CleanText(normalizedCode);
+            foreach (AiSourceCitation cite in sources.Where(s => IsPublicHttpUrl(s.Url)).DistinctBy(s => s.Url, StringComparer.OrdinalIgnoreCase).Take(3))
+            {
+                if (imgCt.IsCancellationRequested || collected.Count >= 12) break;
+                try
+                {
+                    FreeHtmlPageOutcome outcome = await freeWebClient.FetchAndParseHtmlPageAsync(
+                        cite.Url,
+                        cleanCode,
+                        network,
+                        imgCt).ConfigureAwait(false);
+                    if (outcome.Status == FreeHtmlPageStatus.Ok && outcome.Data is not null)
+                        CollectFromExtracted(outcome.Data, cite.Url);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // Single source page failure must not fail AI enrich preview.
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(cleanCode)
+                && !imgCt.IsCancellationRequested
+                && (posterCount == 0 || fanartCount == 0 || previewCount < 4))
+            {
+                var wanted = new HashSet<string>(["Poster", "Fanart", "Preview"], StringComparer.OrdinalIgnoreCase);
+                await freeWebClient.TryDirectLookupAsync(
+                    cleanCode,
+                    wanted,
+                    network,
+                    hit =>
+                    {
+                        CollectFromExtracted(hit.Data, hit.SourceUrl);
+                        return Task.FromResult(posterCount > 0 && fanartCount > 0 && previewCount >= 4);
+                    },
+                    null,
+                    imgCt).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            // Keep partial image candidates if budget expires or remote host rejects.
+        }
+
+        return collected;
+    }
+
+    private async Task<MovieImageHealthSnapshot> LoadMovieImageHealthSnapshotAsync(long movieId, CancellationToken ct)
+    {
+        bool hasPoster = false;
+        bool posterLocked = false;
+        bool hasFanart = false;
+        bool fanartLocked = false;
+        int previewCount = 0;
+        var recordedSourceUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        await using var conn = await OpenReadOnlyAsync(ct).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT ImageType, COALESCE(FilePath,''), COALESCE(SourceUrl,''),
+                   COALESCE(IsLocked,0), COALESCE(Ownership,''), COALESCE(SourceProvider,'')
+              FROM Images
+             WHERE MovieId=$m AND ActorId IS NULL
+               AND ImageType IN ('Poster','Fanart','Preview','GeneratedCard')
+            """;
+        cmd.Parameters.AddWithValue("$m", movieId);
+        await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await r.ReadAsync(ct).ConfigureAwait(false))
+        {
+            string type = r.GetString(0);
+            string filePath = r.GetString(1);
+            string srcUrl = r.GetString(2).Trim();
+            bool isLockedFlag = r.GetInt64(3) == 1 || string.Equals(r.GetString(4), "User", StringComparison.OrdinalIgnoreCase);
+            string srcProvider = r.GetString(5);
+            bool exists = !string.IsNullOrWhiteSpace(filePath) && File.Exists(filePath);
+            if (!string.IsNullOrWhiteSpace(srcUrl))
+                recordedSourceUrls.Add(srcUrl);
+
+            if (type == "Poster")
+            {
+                if (exists) hasPoster = true;
+                if (isLockedFlag) posterLocked = true;
+            }
+            else if (type == "Fanart")
+            {
+                if (exists) hasFanart = true;
+                if (isLockedFlag) fanartLocked = true;
+            }
+            else if (type == "Preview")
+            {
+                if (exists) previewCount++;
+            }
+            else if (type == "GeneratedCard"
+                && (isLockedFlag || srcProvider is "ManualDisplay" or "ManualCrop" or "LocalReplace"))
+            {
+                if (exists) hasPoster = true;
+                posterLocked = true;
+            }
+        }
+        return new(hasPoster, posterLocked, hasFanart, fanartLocked, previewCount, recordedSourceUrls);
+    }
+
+    private async Task<(int Downloaded, int Failed)> DownloadAndRegisterSelectedImagesAsync(
+        long movieId,
+        string code,
+        string title,
+        IReadOnlyList<AiImageApplyItem> items,
+        CancellationToken ct)
+    {
+        if (imageDownload is null || pathResolver is null)
+            return (0, 0);
+
+        MovieImageHealthSnapshot imgState = await LoadMovieImageHealthSnapshotAsync(movieId, ct).ConfigureAwait(false);
+        var filtered = new List<MetadataImage>();
+        var refererByUrl = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool addedPoster = false;
+        bool addedFanart = false;
+
+        foreach (AiImageApplyItem raw in items)
+        {
+            if (filtered.Count >= 12) break;
+            if (!IsPublicHttpUrl(raw.Url)) continue;
+            string cleanUrl = raw.Url.Trim();
+            string? normType = raw.Type?.Trim() switch
+            {
+                string t when t.Equals("Poster", StringComparison.OrdinalIgnoreCase) => "Poster",
+                string t when t.Equals("Fanart", StringComparison.OrdinalIgnoreCase) => "Fanart",
+                string t when t.Equals("Preview", StringComparison.OrdinalIgnoreCase) => "Preview",
+                _ => null,
+            };
+            if (normType is null) continue;
+            if (normType == "Poster")
+            {
+                if (imgState.PosterLocked || addedPoster) continue;
+                addedPoster = true;
+            }
+            else if (normType == "Fanart")
+            {
+                if (imgState.FanartLocked || addedFanart) continue;
+                addedFanart = true;
+            }
+            if (!seen.Add($"{normType}|{cleanUrl}")) continue;
+
+            filtered.Add(new(normType, cleanUrl, "AiWebEnrich"));
+            if (!string.IsNullOrWhiteSpace(raw.SourceUrl) && IsPublicHttpUrl(raw.SourceUrl))
+                refererByUrl[cleanUrl] = raw.SourceUrl.Trim();
+        }
+
+        if (filtered.Count == 0)
+            return (0, 0);
+
+        MetadataProviderContext ctx = await settingsService.ReadAllContextAsync(ct).ConfigureAwait(false);
+        ImageDownloadOptions baseOptions = ImageDownloadService.OptionsForSource(ctx, "WebEnrich");
+        int timeoutSeconds = Math.Clamp(ctx.AiProvider.TimeoutSeconds, 15, 60);
+        var storageMovie = new MediaStorageMovie(movieId, code, title);
+
+        ImageDownloadBatchResult batch = await imageDownload.DownloadBatchAsync(
+            pathResolver,
+            storageMovie,
+            filtered,
+            timeoutSeconds,
+            overwriteExisting: false,
+            ct,
+            options: baseOptions,
+            optionsForImage: img =>
+            {
+                if (refererByUrl.TryGetValue(img.Url, out string? srcPage)
+                    && Uri.TryCreate(srcPage, UriKind.Absolute, out Uri? refUri)
+                    && Uri.TryCreate(img.Url, UriKind.Absolute, out Uri? imgUri)
+                    && refUri.Host.Equals(imgUri.Host, StringComparison.OrdinalIgnoreCase))
+                {
+                    return baseOptions with
+                    {
+                        RestrictedHost = imgUri.Host,
+                        Referer = $"{refUri.Scheme}://{refUri.Host}/",
+                    };
+                }
+                return baseOptions;
+            },
+            network: ctx.NetworkSettings).ConfigureAwait(false);
+
+        if (batch.Images.Count == 0)
+            return (0, batch.Failures.Count);
+
+        string[] createdPaths = batch.Images.Where(i => i.Created).Select(i => i.Path).ToArray();
+        using IDisposable permit = await MediaMutationGuard.EnterAsync(databasePath, movieId, createdPaths, ct).ConfigureAwait(false);
+
+        await using var conn = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            Mode = SqliteOpenMode.ReadWrite,
+            Pooling = false,
+        }.ToString());
+        await conn.OpenAsync(ct).ConfigureAwait(false);
+        await SqlitePriority.ConfigureConnectionAsync(conn, SqliteOpenMode.ReadWrite, ct).ConfigureAwait(false);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+
+        string now = DateTimeOffset.UtcNow.ToString("O");
+        bool coverChanged = false;
+        int registered = 0;
+
+        foreach (SavedImage image in batch.Images)
+        {
+            if (image.Type is "Poster" or "Fanart")
+            {
+                await using var lockCmd = conn.CreateCommand();
+                lockCmd.Transaction = tx;
+                lockCmd.CommandText = "SELECT COUNT(*) FROM Images WHERE MovieId=$m AND ActorId IS NULL AND ImageType=$t AND (IsLocked=1 OR Ownership='User')";
+                lockCmd.Parameters.AddWithValue("$m", movieId);
+                lockCmd.Parameters.AddWithValue("$t", image.Type);
+                long locked = Convert.ToInt64(await lockCmd.ExecuteScalarAsync(ct).ConfigureAwait(false));
+                if (locked > 0) continue;
+            }
+
+            long lockedPrimaryPoster = 0;
+            if (image.Type == "Poster")
+            {
+                await using var lpCmd = conn.CreateCommand();
+                lpCmd.Transaction = tx;
+                lpCmd.CommandText = "SELECT COUNT(*) FROM Images WHERE MovieId=$m AND ActorId IS NULL AND ImageType='Poster' AND IsPrimary=1 AND (IsLocked=1 OR Ownership='User')";
+                lpCmd.Parameters.AddWithValue("$m", movieId);
+                lockedPrimaryPoster = Convert.ToInt64(await lpCmd.ExecuteScalarAsync(ct).ConfigureAwait(false));
+                if (lockedPrimaryPoster == 0)
+                {
+                    await using var resetCmd = conn.CreateCommand();
+                    resetCmd.Transaction = tx;
+                    resetCmd.CommandText = "UPDATE Images SET IsPrimary=0, UpdatedAt=$at WHERE MovieId=$m AND ActorId IS NULL AND ImageType='Poster' AND IsPrimary=1 AND COALESCE(IsLocked,0)=0 AND COALESCE(Ownership,'')<>'User'";
+                    resetCmd.Parameters.AddWithValue("$at", now);
+                    resetCmd.Parameters.AddWithValue("$m", movieId);
+                    await resetCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+            }
+
+            await using var insCmd = conn.CreateCommand();
+            insCmd.Transaction = tx;
+            insCmd.CommandText = """
+                INSERT INTO Images(MovieId,ActorId,ImageType,FilePath,SourceUrl,Width,Height,FileSize,FileHash,
+                    IsPrimary,SourceProvider,DownloadedAt,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ContentType,ValidationStatus,ValidatedAt)
+                SELECT $movie,NULL,$type,$path,$url,$width,$height,$size,$hash,$primary,$provider,$at,$at,$at,
+                    $ownership,0,$derived,$content,'Valid',$at
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM Images
+                     WHERE MovieId=$movie AND ActorId IS NULL AND ImageType=$type
+                       AND lower(FilePath)=lower($path))
+                """;
+            insCmd.Parameters.AddWithValue("$movie", movieId);
+            insCmd.Parameters.AddWithValue("$type", image.Type);
+            insCmd.Parameters.AddWithValue("$path", image.Path);
+            insCmd.Parameters.AddWithValue("$url", image.SourceUrl);
+            insCmd.Parameters.AddWithValue("$width", image.Width);
+            insCmd.Parameters.AddWithValue("$height", image.Height);
+            insCmd.Parameters.AddWithValue("$size", image.Size);
+            insCmd.Parameters.AddWithValue("$hash", (object?)image.FileHash ?? DBNull.Value);
+            insCmd.Parameters.AddWithValue("$primary", image.Type == "Poster" && lockedPrimaryPoster == 0 ? 1 : 0);
+            insCmd.Parameters.AddWithValue("$provider", image.SourceProvider ?? "AiWebEnrich");
+            insCmd.Parameters.AddWithValue("$ownership", image.Ownership);
+            insCmd.Parameters.AddWithValue("$derived", image.IsDerived ? 1 : 0);
+            insCmd.Parameters.AddWithValue("$content", (object?)image.ContentType ?? DBNull.Value);
+            insCmd.Parameters.AddWithValue("$at", now);
+            registered += await insCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+            if (image.Type is "Poster" or "Fanart")
+                coverChanged = true;
+        }
+
+        if (coverChanged)
+        {
+            await using var tblCmd = conn.CreateCommand();
+            tblCmd.Transaction = tx;
+            tblCmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='MovieCoverCropSettings'";
+            if (Convert.ToInt64(await tblCmd.ExecuteScalarAsync(ct).ConfigureAwait(false)) > 0)
+            {
+                await using var delCrop = conn.CreateCommand();
+                delCrop.Transaction = tx;
+                delCrop.CommandText = "DELETE FROM MovieCoverCropSettings WHERE MovieId=$m AND CoverCropMode='AutoFace'";
+                delCrop.Parameters.AddWithValue("$m", movieId);
+                await delCrop.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+        }
+
+        await tx.CommitAsync(ct).ConfigureAwait(false);
+        if (registered > 0 || batch.Images.Any(i => i.Created))
+        {
+            LibraryCacheVersion.BumpMetadata(databasePath);
+            SmartOrganizationReader.Invalidate(databasePath);
+        }
+
+        return (Math.Max(registered, batch.Images.Count(i => i.Created)), batch.Failures.Count);
+    }
+
+    private static bool IsPublicHttpUrl(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        if (!Uri.TryCreate(raw.Trim(), UriKind.Absolute, out Uri? uri)) return false;
+        if (uri.Scheme is not ("http" or "https")) return false;
+        if (uri.IsLoopback) return false;
+        string host = uri.DnsSafeHost.Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(host)
+            || host == "localhost"
+            || host.EndsWith(".local", StringComparison.Ordinal)
+            || host.EndsWith(".internal", StringComparison.Ordinal))
+        {
+            return false;
+        }
+        if (System.Net.IPAddress.TryParse(host, out System.Net.IPAddress? ip))
+        {
+            if (System.Net.IPAddress.IsLoopback(ip)
+                || ip.Equals(System.Net.IPAddress.Any)
+                || ip.Equals(System.Net.IPAddress.IPv6Any)
+                || ip.IsIPv6LinkLocal
+                || ip.IsIPv6SiteLocal)
+            {
+                return false;
+            }
+            byte[] bytes = ip.GetAddressBytes();
+            if (bytes.Length == 4)
+            {
+                if (bytes[0] == 10
+                    || (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31)
+                    || (bytes[0] == 192 && bytes[1] == 168)
+                    || (bytes[0] == 169 && bytes[1] == 254)
+                    || bytes[0] == 127
+                    || bytes[0] == 0)
+                {
+                    return false;
+                }
+            }
+            else if (bytes.Length == 16 && (bytes[0] & 0xFE) == 0xFC)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private sealed record MovieImageHealthSnapshot(
+        bool HasPoster,
+        bool PosterLocked,
+        bool HasFanart,
+        bool FanartLocked,
+        int PreviewCount,
+        HashSet<string> RecordedSourceUrls);
+
+    private sealed record MovieSnapshot(
+        string Code,
+        string Title,
+        string OriginalTitle,
+        string ReleaseDate,
+        string Studio,
+        string Director,
+        string Series,
+        string Description,
+        int DurationSeconds,
+        long? PrimaryMediaFileId,
+        string PrimaryFileName,
+        string? FolderName,
+        bool IsReadOnly,
+        IReadOnlyList<string> Actors,
+        IReadOnlyList<long> AssignedTagIds);
+
+    private sealed record CachedImageCandidate(string Type, string Url, string SourceUrl);
+
+    private sealed record CachedMovieEnrichPayload(
+        string? Code,
+        string? Title,
+        string? OriginalTitle,
+        string? ReleaseDate,
+        string? Studio,
+        string? Director,
+        string? Series,
+        string? Description,
+        IReadOnlyList<string>? Actors,
+        IReadOnlyList<string>? SuggestedTags,
+        string? SuggestedShortStem,
+        double Confidence,
+        string? Notes,
+        IReadOnlyList<AiSourceCitation>? Sources,
+        IReadOnlyList<CachedImageCandidate>? DiscoveredImages = null);
+
+    private sealed record CachedWebEnrichPayload(
+        string? Code,
+        string? Title,
+        string? OriginalTitle,
+        string? Description,
+        string? ReleaseDate,
+        string? Director,
+        string? Studio,
+        string? Series,
+        IReadOnlyList<string>? Actors,
+        IReadOnlyList<string>? Genres,
+        double Confidence,
+        string? SourceUrl);
+
+    private sealed record CachedActorProfilePayload(
+        string? MatchedName,
+        string? BirthDate,
+        int? HeightCm,
+        string? Cup,
+        string? BirthPlace,
+        string? ActivityPeriod,
+        string? Description,
+        IReadOnlyList<string>? Aliases,
+        string? Measurements,
+        string? BloodType,
+        string? DebutDate,
+        string? SourceUrl,
+        double Confidence);
+
+    private sealed record CachedShortenPayload(string Stem);
+
+    private sealed record CachedNaturalSearchPayload(
+        string StructuredQuery,
+        string? Sort,
+        string Explanation,
+        IReadOnlyList<AiNaturalSearchChipDto> Chips,
+        bool UsedAi);
+}

@@ -1283,7 +1283,7 @@ export function MovieMetadataEditorDialog({
                                 <DeleteOutlineRoundedIcon sx={{ fontSize: 14 }} />
                               </IconButton>
                             </Box>
-                            {galleryTab === 'screenshots' && (
+                            {(galleryTab === 'screenshots' || galleryTab === 'stills') && asset.id > 0 && (
                               <Stack direction="row" spacing={0.5}>
                                 <Button
                                   size="small"

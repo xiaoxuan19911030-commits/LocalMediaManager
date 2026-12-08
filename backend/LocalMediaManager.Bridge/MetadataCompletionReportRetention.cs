@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace LocalMediaManager.Bridge;
@@ -43,5 +45,48 @@ public static class MetadataCompletionReportRetention
             catch (UnauthorizedAccessException error) { failed++; failureReasons.Add($"{Path.GetFileName(path)}: {error.GetType().Name}"); }
         }
         return new(deleted, freed, failed, checkedFiles, failureReasons);
+    }
+}
+
+internal static class MetadataCompletionTaskStatus
+{
+    private static readonly Regex CompletedCount = new(
+        @"(?:^|[：；，])\s*完成\s*(?<count>\d+)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    public static string Normalize(string taskType, string status, string? resultJson)
+    {
+        if (!taskType.Equals("MetadataCompletion", StringComparison.OrdinalIgnoreCase)
+            || !status.Equals("Completed", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(resultJson)) return status;
+        try {
+            using JsonDocument document = JsonDocument.Parse(resultJson);
+            if (!document.RootElement.TryGetProperty("items", out JsonElement items)
+                || items.ValueKind != JsonValueKind.Array) return status;
+            foreach (JsonElement item in items.EnumerateArray()) {
+                if (!item.TryGetProperty("status", out JsonElement itemStatus)
+                    || !string.Equals(itemStatus.GetString(), "Completed", StringComparison.OrdinalIgnoreCase))
+                    return "CompletedWithErrors";
+            }
+        }
+        catch (JsonException) { }
+        return status;
+    }
+
+    public static string NormalizeSummary(
+        string taskType,
+        string status,
+        string? resultSummary,
+        long totalItems)
+    {
+        if (!taskType.Equals("MetadataCompletion", StringComparison.OrdinalIgnoreCase)
+            || !status.Equals("Completed", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(resultSummary)) return status;
+        Match match = CompletedCount.Match(resultSummary);
+        return match.Success
+            && long.TryParse(match.Groups["count"].Value, CultureInfo.InvariantCulture, out long completed)
+            && completed < totalItems
+                ? "CompletedWithErrors"
+                : status;
     }
 }

@@ -837,7 +837,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
              WHERE MovieId=$movie AND FilePath IS NOT NULL
                AND {ActiveImagePredicate}
                AND (IsDerived=0 OR ($variant='thumbnail' AND ImageType='GeneratedCard')
-                    OR (ImageType='GeneratedCard' AND SourceProvider IN ('ManualDisplay','ManualCrop'))
+                    OR (ImageType='GeneratedCard' AND SourceProvider IN ('ManualDisplay','ManualCrop','LocalReplace'))
                     OR ImageType='Screenshot')
                AND ($source<>'fanart' OR ImageType IN ('Fanart','BigPic','GeneratedCard','Poster','Screenshot'))
                AND ($source<>'poster' OR ImageType IN ('Poster','GeneratedCard','Thumbnail','Preview','Screenshot'))

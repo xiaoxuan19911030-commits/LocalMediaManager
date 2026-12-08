@@ -2564,7 +2564,7 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
     MetadataSyncExecutor sync, ImageCacheTaskService imageCache, FileOrganizerService organizer,
     ImageGenerationTaskService imageGeneration, SafeDeleteWorkflowService safeDelete,
     ActorProfileCompleteTaskService actorProfileComplete, GeneratedCoverTaskService? generatedCover = null,
-    MetadataCompletionWorkflow? completion = null, MetadataRepairWorkflow? repair = null, TaskLogService? logs = null,
+    MetadataRepairWorkflow? repair = null, TaskLogService? logs = null,
     LocalSidecarImportService? sidecarImport = null, VisualDuplicateService? visualDuplicate = null,
     Crawl4AiWebEnrichService? webEnrich = null)
 {
@@ -2582,7 +2582,7 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
         }
         if (type == "WebEnrich" && webEnrich is not null)
             return await webEnrich.CancelAsync(id);
-        return type switch { "Sync"=>await sync.CancelAsync(id), "MetadataCompletion" when completion is not null=>await completion.CancelAsync(id), "MetadataRepair" when repair is not null=>await repair.CancelAsync(id), "SidecarImport" when sidecarImport is not null=>await sidecarImport.CancelAsync(id), "ImageCacheRebuild"=>await imageCache.CancelAsync(id), "Organizer"=>await organizer.CancelAsync(id), "ActorProfileComplete"=>await actorProfileComplete.CancelAsync(id), "GeneratedCover" when generatedCover is not null=>await generatedCover.CancelAsync(id), var t when IsImageGeneration(t)=>await imageGeneration.CancelAsync(id), var t when IsDelete(t)=>await safeDelete.CancelAsync(id), _=>await libraries.CancelTaskAsync(id) };
+        return type switch { "Sync"=>await sync.CancelAsync(id), "MetadataRepair" when repair is not null=>await repair.CancelAsync(id), "SidecarImport" when sidecarImport is not null=>await sidecarImport.CancelAsync(id), "ImageCacheRebuild"=>await imageCache.CancelAsync(id), "Organizer"=>await organizer.CancelAsync(id), "ActorProfileComplete"=>await actorProfileComplete.CancelAsync(id), "GeneratedCover" when generatedCover is not null=>await generatedCover.CancelAsync(id), var t when IsImageGeneration(t)=>await imageGeneration.CancelAsync(id), var t when IsDelete(t)=>await safeDelete.CancelAsync(id), _=>await libraries.CancelTaskAsync(id) };
     }
     public async Task<object> RetryAsync(long id)
     {
@@ -2849,7 +2849,7 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
         || imageCache?.IsExecuting(id) == true || organizer?.IsExecuting(id) == true
         || imageGeneration?.IsExecuting(id) == true || safeDelete?.IsExecuting(id) == true
         || actorProfileComplete?.IsExecuting(id) == true || generatedCover?.IsExecuting(id) == true
-        || completion?.IsExecuting(id) == true || repair?.IsExecuting(id) == true
+        || repair?.IsExecuting(id) == true
         || sidecarImport?.IsExecuting(id) == true || visualDuplicate?.IsExecuting(id) == true
         || webEnrich?.IsExecuting(id) == true;
 
@@ -2881,7 +2881,6 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
             try {
                 Task? signal=task.Type switch {
                     "Sync" => sync?.SignalCancellation(task.Id),
-                    "MetadataCompletion" => completion?.SignalCancellation(task.Id),
                     "MetadataRepair" => repair?.SignalCancellation(task.Id),
                     "Scan" => libraries?.SignalCancellation(task.Id),
                     "ImageCacheRebuild" => imageCache?.SignalCancellation(task.Id),

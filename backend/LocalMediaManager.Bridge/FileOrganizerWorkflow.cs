@@ -60,7 +60,8 @@ public sealed record OrganizerLaunchResult(long TaskId, string Status, long Tota
 
 public sealed class FileOrganizerService(
     string databasePath,
-    TaskLogService logs) : BackgroundService
+    TaskLogService logs,
+    AiMetadataService? aiService = null) : BackgroundService
 {
     private static readonly ConcurrentDictionary<string, bool> IdentityColumnsCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
@@ -1046,6 +1047,8 @@ public sealed class FileOrganizerService(
         int skippedReadOnly = 0;
         int recoveredOriginalTitleCount = 0;
         bool anyManualAttention = false;
+        int uncachedAiShortenCalls = 0;
+        const int maxUncachedAiShortenPerPreview = 20;
 
         foreach (long movieId in movieIds) {
             if (!movieValues.TryGetValue(movieId, out RenameValues? values)) continue;
@@ -1354,6 +1357,30 @@ public sealed class FileOrganizerService(
                             } else {
                                 foreach (var kvp in cleanContext.BatchNumberCounters)
                                     batchNumberCounters[kvp.Key] = kvp.Value;
+                            }
+                            if (aiService is not null
+                                && settings.MaxTitleWidth > 0
+                                && !clean.IsGibberish
+                                && !currentHasAutoNumber
+                                && (clean.Reason.Contains("柔和截断", StringComparison.Ordinal)
+                                    || UncodedTitleCleaner.DisplayWidth(inputStem) > settings.MaxTitleWidth)) {
+                                string shortenSource = inputStem.Length >= clean.CleanStem.Length ? inputStem : clean.CleanStem;
+                                AiShortenStemResult? aiShorten = await aiService.TryShortenStemAsync(
+                                    shortenSource,
+                                    dirtyCodeTrimmed,
+                                    values.Title,
+                                    settings.MaxTitleWidth,
+                                    token,
+                                    allowRemoteCall: uncachedAiShortenCalls < maxUncachedAiShortenPerPreview);
+                                if (aiShorten is not null) {
+                                    if (!aiShorten.FromCache) uncachedAiShortenCalls++;
+                                    string aiWidthSummary = $"AI 语义缩短(≤{Math.Max(1, settings.MaxTitleWidth / 2)}字)";
+                                    clean = clean with {
+                                        CleanStem = aiShorten.Stem,
+                                        CleanTitleForDb = aiShorten.Stem,
+                                        Reason = string.IsNullOrWhiteSpace(clean.Reason) ? aiWidthSummary : $"{clean.Reason}；{aiWidthSummary}",
+                                    };
+                                }
                             }
                         }
 

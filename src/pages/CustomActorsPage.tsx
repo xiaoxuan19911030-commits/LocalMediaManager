@@ -14,11 +14,14 @@ import {
   CardActions,
   CardContent,
   Checkbox,
+  Chip,
+  CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
   DialogContentText,
   DialogTitle,
+  Divider,
   FormControlLabel,
   IconButton,
   MenuItem,
@@ -40,6 +43,7 @@ import { actorAvatarUrl, prefetchActorImageTickets } from '@/services/imageResou
 import { showToast } from '@/services/toast'
 import { getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
 import type { ActorDuplicateGroup, ActorRecommendation, CustomActorOption } from '@/types/media'
+import type { AiActorDuplicateGroupSuggestion, AiActorDuplicateSuggestionResult, AiProviderStatus } from '@/types/settings'
 
 const CUSTOM_ACTORS_BROWSE_KEY = 'lmm:custom-actors-browse-state'
 type CustomActorsBrowseState = { input?: string; query?: string; sort?: 'count' | 'name'; scrollY?: number; restoreScroll?: boolean }
@@ -64,6 +68,7 @@ const cleanAliasesForDisplay = (name?: string, alias?: string) => {
   return result.join(', ')
 }
 const recKey = (item: ActorRecommendation) => item.existingActorId ? `existing:${item.existingActorId}` : `cand:${item.name}`
+const aiDupGroupKey = (group: AiActorDuplicateGroupSuggestion) => `${group.recommendedPrimaryId}:${group.actors.map(a => a.actorId).join(',')}`
 
 export default function CustomActorsPage() {
   const navigate = useNavigate()
@@ -106,6 +111,11 @@ export default function CustomActorsPage() {
   const [dupSelectedKeys, setDupSelectedKeys] = useState<Set<string>>(new Set())
   const [dupTargetNames, setDupTargetNames] = useState<Record<string, string>>({})
   const [dupBusy, setDupBusy] = useState(false)
+  const [aiStatus, setAiStatus] = useState<AiProviderStatus>()
+  const [aiDupBusy, setAiDupBusy] = useState(false)
+  const [aiDupError, setAiDupError] = useState('')
+  const [aiDupResult, setAiDupResult] = useState<AiActorDuplicateSuggestionResult>()
+  const [aiDupTargetNames, setAiDupTargetNames] = useState<Record<string, string>>({})
 
   // Safe delete dialog state
   const [deletePreview, setDeletePreview] = useState<{ actor: CustomActorOption; token: string; count: number } | null>(null)
@@ -366,6 +376,10 @@ export default function CustomActorsPage() {
   const openDuplicates = () => {
     setDupOpen(true)
     setDupLoading(true)
+    setAiDupError('')
+    setAiDupResult(undefined)
+    setAiDupTargetNames({})
+    bridge.aiProviderStatus().then(setAiStatus).catch(() => undefined)
     bridge.actorDuplicates()
       .then((list) => {
         setDuplicateGroups(list)
@@ -373,6 +387,46 @@ export default function CustomActorsPage() {
       })
       .catch((reason: Error) => setError(reason.message))
       .finally(() => setDupLoading(false))
+  }
+
+  const runAiDuplicateScan = async () => {
+    if (aiDupBusy) return
+    setAiDupBusy(true)
+    setAiDupError('')
+    try {
+      const res = await bridge.suggestAiActorDuplicates(undefined, 100)
+      setAiDupResult(res)
+      const names: Record<string, string> = {}
+      res.groups.forEach((group) => {
+        names[aiDupGroupKey(group)] = group.targetName || group.actors[0]?.name || ''
+      })
+      setAiDupTargetNames(names)
+    } catch (reason) {
+      setAiDupError(reason instanceof Error ? reason.message : 'AI 识别马甲/别名重复失败。')
+    } finally {
+      setAiDupBusy(false)
+    }
+  }
+
+  const mergeAiDuplicateGroup = async (group: AiActorDuplicateGroupSuggestion) => {
+    if (dupBusy || group.actors.length < 2) return
+    const key = aiDupGroupKey(group)
+    const targetName = (aiDupTargetNames[key] ?? group.targetName).trim()
+    if (!targetName) return
+    setDupBusy(true)
+    try {
+      await bridge.mergeActors(group.actors.map(a => a.actorId), targetName)
+      setNotice(`已合并 AI 建议分组至「${targetName}」，保留全部别名并去重关联影片。`)
+      setAiDupResult(prev => prev ? { ...prev, groups: prev.groups.filter(item => aiDupGroupKey(item) !== key) } : prev)
+      const refreshed = await bridge.actorDuplicates().catch(() => [] as ActorDuplicateGroup[])
+      setDuplicateGroups(refreshed)
+      initDuplicateDialogState(refreshed)
+      load()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '合并 AI 建议重复演员失败。')
+    } finally {
+      setDupBusy(false)
+    }
   }
 
   const mergeDuplicateGroups = async (groups: ActorDuplicateGroup[]) => {
@@ -817,6 +871,92 @@ export default function CustomActorsPage() {
                 })}
               </Stack>
             )}
+            <Divider/>
+            <Stack spacing={1.25}>
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
+                <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                  <AutoAwesomeRoundedIcon fontSize="small" color="primary"/>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>AI 识别马甲 / 日英译名重复（预览建议）</Typography>
+                </Stack>
+                <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                  {!aiStatus?.configured && (
+                    <Button size="small" variant="text" onClick={() => { setDupOpen(false); navigate('/settings?section=plugins&plugin=ai') }}>
+                      前往配置 AI
+                    </Button>
+                  )}
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={aiDupBusy ? <CircularProgress size={14}/> : <AutoAwesomeRoundedIcon/>}
+                    disabled={aiDupBusy || dupBusy || !aiStatus?.configured}
+                    onClick={() => void runAiDuplicateScan()}
+                  >
+                    {aiDupBusy ? 'AI 识别中…' : 'AI 识别马甲/别名重复'}
+                  </Button>
+                </Stack>
+              </Stack>
+              {aiDupError && <Alert severity="error">{aiDupError}</Alert>}
+              {aiDupResult && (
+                <Stack spacing={1}>
+                  <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                    <StatusBadge tone="info" label={aiDupResult.model}/>
+                    <Chip size="small" variant="outlined" label={`已检视 ${aiDupResult.inspectedActors} 位演员`}/>
+                    <Chip size="small" variant="outlined" label={`${aiDupResult.elapsedMs} ms`}/>
+                  </Stack>
+                  {aiDupResult.groups.length === 0 ? (
+                    <Alert severity="success">AI 未发现额外可合并的中/日/英马甲或同人重复组。</Alert>
+                  ) : (
+                    <Stack spacing={1} sx={{ maxHeight: '35vh', overflowY: 'auto', pr: 0.5 }}>
+                      {aiDupResult.groups.map((group) => {
+                        const key = aiDupGroupKey(group)
+                        const targetName = aiDupTargetNames[key] ?? group.targetName
+                        return (
+                          <Paper key={key} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
+                            <Stack spacing={1}>
+                              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' } }}>
+                                <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap', flex: 1 }}>
+                                  <StatusBadge tone={group.confidence >= 0.8 ? 'warning' : 'info'} label={`置信度 ${Math.round(group.confidence * 100)}%`}/>
+                                  <Typography variant="caption" color="text.secondary">{group.reason}</Typography>
+                                </Stack>
+                                <TextField
+                                  size="small"
+                                  label="合并后主名称"
+                                  value={targetName}
+                                  onChange={e => setAiDupTargetNames(prev => ({ ...prev, [key]: e.target.value }))}
+                                  sx={{ width: { xs: '100%', sm: 200 } }}
+                                />
+                                <Button
+                                  size="small"
+                                  variant="contained"
+                                  disabled={dupBusy || !targetName.trim() || group.actors.length < 2}
+                                  onClick={() => void mergeAiDuplicateGroup(group)}
+                                  sx={{ flexShrink: 0 }}
+                                >
+                                  合并此组
+                                </Button>
+                              </Stack>
+                              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+                                {group.actors.map(member => {
+                                  const memberAlias = cleanAliasesForDisplay(member.name, member.alias ?? undefined)
+                                  return (
+                                    <Tooltip key={member.actorId} title={memberAlias ? `别名：${memberAlias}` : '无别名'}>
+                                      <Box sx={{ px: 1, py: 0.35, borderRadius: 1.5, border: 1, borderColor: 'divider', bgcolor: 'action.hover', fontSize: '.82rem' }}>
+                                        <strong>{member.name}</strong> · {member.movieCount} 部
+                                        {memberAlias ? ` (${memberAlias})` : ''}
+                                      </Box>
+                                    </Tooltip>
+                                  )
+                                })}
+                              </Box>
+                            </Stack>
+                          </Paper>
+                        )
+                      })}
+                    </Stack>
+                  )}
+                </Stack>
+              )}
+            </Stack>
           </Stack>
         </DialogContent>
         <DialogActions>

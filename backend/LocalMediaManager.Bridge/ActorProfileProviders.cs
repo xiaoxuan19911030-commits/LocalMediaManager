@@ -23,7 +23,7 @@ public sealed record ActorAvatarRefreshResult(long ActorId, bool Downloaded, str
 
 public sealed class ActorProfileProviderService(string databasePath, MetadataProviderSettingsService settings, MinnanoActorProfileProvider minnano,
     WikipediaJpActorProfileProvider wikipedia, ActorProfileService profiles, MovieImageImporter? imageImporter = null, JavBusProvider? javBus = null,
-    AmaneActorProfileProvider? amane = null, MetaTubeActorProfileProvider? metaTube = null)
+    AmaneActorProfileProvider? amane = null, MetaTubeActorProfileProvider? metaTube = null, AiMetadataService? aiService = null)
 {
     public Task<ActorProfilePreview> PreviewAsync(long actorId, string? source, CancellationToken cancellationToken) =>
         PreviewCoreAsync(actorId, source, stopWhenComplete: false, cancellationToken);
@@ -39,6 +39,15 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         ActorExistingState actor = existing ?? await ReadActorStateAsync(actorId, cancellationToken);
         var candidates = new List<ActorProfileCandidate>();
         var warnings = new List<string>();
+        if (aiService is not null && (string.IsNullOrWhiteSpace(source) || string.Equals(source, "AI", StringComparison.OrdinalIgnoreCase))) {
+            try {
+                ActorProfileCandidate? aiCandidate = await aiService.TryLookupActorProfileAsync(actor.Name, actor.Aliases, cancellationToken);
+                if (aiCandidate is not null && aiCandidate.Confidence >= 0.85)
+                    candidates.Add(aiCandidate);
+            } catch (Exception error) when (error is not OperationCanceledException) {
+                warnings.Add($"AI: {SafeError(error)}");
+            }
+        }
         foreach ((IActorProfileProvider provider, WebMetadataSettingsDto providerSettings) in await ProvidersAsync(source)) {
             if (!providerSettings.Enabled) continue;
             try {

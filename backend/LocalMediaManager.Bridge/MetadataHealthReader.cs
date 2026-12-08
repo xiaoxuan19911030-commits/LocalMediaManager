@@ -262,7 +262,7 @@ public static class MetadataHealthDefinition
         "Fanart" => $"{alias}.ImageType IN ('Fanart','BigPic','Thumbnail')",
         "Preview" => $"{alias}.ImageType IN ('Preview','ExtraPic')",
         "Screenshot" => $"{alias}.ImageType='Screenshot'",
-        _ => $"({alias}.ImageType='Poster' OR ({alias}.ImageType='GeneratedCard' AND COALESCE({alias}.SourceProvider,'') IN ('ManualDisplay','ManualCrop')))",
+        _ => $"({alias}.ImageType='Poster' OR ({alias}.ImageType='GeneratedCard' AND COALESCE({alias}.SourceProvider,'') IN ('ManualDisplay','ManualCrop','LocalReplace')))",
     };
 
     private static string NfoPredicate(string movieAlias, bool hasNfoDocuments, Func<string, string> predicate)
@@ -551,7 +551,8 @@ public static class MetadataHealthReader
             string sourceProvider = reader.GetString(3);
             if (string.Equals(rawType, "GeneratedCard", StringComparison.OrdinalIgnoreCase)) {
                 if (!string.Equals(sourceProvider, "ManualDisplay", StringComparison.OrdinalIgnoreCase)
-                    && !string.Equals(sourceProvider, "ManualCrop", StringComparison.OrdinalIgnoreCase))
+                    && !string.Equals(sourceProvider, "ManualCrop", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(sourceProvider, "LocalReplace", StringComparison.OrdinalIgnoreCase))
                     continue;
                 result.Add(new(reader.GetInt64(0), "Poster", reader.IsDBNull(2) ? null : reader.GetString(2), true));
                 continue;

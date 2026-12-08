@@ -148,9 +148,9 @@ public static class SmartOrganizationReader
         foreach ((long movieId, string imageType, string path, string sourceProvider) in imageRows) {
             bool exists = !string.IsNullOrWhiteSpace(path) && existsMap.GetValueOrDefault(path);
             if (imageType.Equals("GeneratedCard", StringComparison.OrdinalIgnoreCase)) {
-                if (exists && (sourceProvider.Equals("ManualDisplay", StringComparison.OrdinalIgnoreCase)
-                    || sourceProvider.Equals("ManualCrop", StringComparison.OrdinalIgnoreCase))) {
+                if (exists && IsManualGeneratedCardProvider(sourceProvider)) {
                     hasPoster.Add(movieId);
+                    hasExactPoster.Add(movieId);
                     hasAnyLocalVisual.Add(movieId);
                 }
                 continue;
@@ -256,7 +256,7 @@ public static class SmartOrganizationReader
         var reportedBrokenMovies = new HashSet<long>();
         foreach ((long movieId, string exactType) in brokenExactImageMovies) {
             if (!standardActiveIds.Contains(movieId) || reportedBrokenMovies.Contains(movieId)) continue;
-            bool hasUsable = exactType == "封面" ? hasExactPoster.Contains(movieId) : hasExactFanart.Contains(movieId);
+            bool hasUsable = exactType == "封面" ? hasPoster.Contains(movieId) : hasFanart.Contains(movieId);
             if (!hasUsable) {
                 reportedBrokenMovies.Add(movieId);
                 movieInfoById.TryGetValue(movieId, out var info);
@@ -453,8 +453,7 @@ public static class SmartOrganizationReader
             if (!existsMap.GetValueOrDefault(filePath)) continue;
             if (imageType.Equals("Poster", StringComparison.OrdinalIgnoreCase)
                 || (imageType.Equals("GeneratedCard", StringComparison.OrdinalIgnoreCase)
-                    && (sourceProvider.Equals("ManualDisplay", StringComparison.OrdinalIgnoreCase)
-                        || sourceProvider.Equals("ManualCrop", StringComparison.OrdinalIgnoreCase))))
+                    && IsManualGeneratedCardProvider(sourceProvider)))
                 hasPoster.Add(movieId);
             else if (imageType.Equals("Fanart", StringComparison.OrdinalIgnoreCase)
                 || imageType.Equals("BigPic", StringComparison.OrdinalIgnoreCase)
@@ -462,6 +461,11 @@ public static class SmartOrganizationReader
         }
         return activeIds.Where(id => !hasPoster.Contains(id) || !hasFanart.Contains(id)).ToArray();
     }
+
+    private static bool IsManualGeneratedCardProvider(string sourceProvider) =>
+        sourceProvider.Equals("ManualDisplay", StringComparison.OrdinalIgnoreCase)
+        || sourceProvider.Equals("ManualCrop", StringComparison.OrdinalIgnoreCase)
+        || sourceProvider.Equals("LocalReplace", StringComparison.OrdinalIgnoreCase);
 
     private static async Task<Dictionary<long, (string Status, string? AttemptedAt)>> ReadLatestWebEnrichAttemptsAsync(SqliteConnection connection)
     {

@@ -137,7 +137,7 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
                       FROM Images
                      WHERE MovieId IN (SELECT value FROM json_each($ids))
                        AND FilePath IS NOT NULL
-                       AND (IsDerived=0 OR (ImageType='GeneratedCard' AND SourceProvider IN ('ManualDisplay','ManualCrop')) OR ImageType='Screenshot')
+                       AND (IsDerived=0 OR (ImageType='GeneratedCard' AND SourceProvider IN ('ManualDisplay','ManualCrop','LocalReplace')) OR ImageType='Screenshot')
                      ORDER BY MovieId,
                               CASE WHEN ImageType='GeneratedCard' AND SourceProvider='ManualDisplay' THEN 0
                                    WHEN ImageType='GeneratedCard' THEN 1
@@ -282,7 +282,7 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
         command.CommandText = """
             SELECT FilePath, ImageType FROM Images
              WHERE MovieId=$id AND FilePath IS NOT NULL
-               AND (IsDerived=0 OR (ImageType='GeneratedCard' AND SourceProvider IN ('ManualDisplay','ManualCrop')) OR ImageType='Screenshot')
+               AND (IsDerived=0 OR (ImageType='GeneratedCard' AND SourceProvider IN ('ManualDisplay','ManualCrop','LocalReplace')) OR ImageType='Screenshot')
              ORDER BY
                CASE WHEN ImageType='GeneratedCard' AND SourceProvider='ManualDisplay' THEN 0
                     WHEN ImageType='GeneratedCard' THEN 1
