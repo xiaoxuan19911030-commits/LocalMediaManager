@@ -45,6 +45,7 @@ export default defineConfig({
             { name: 'vendor-react', test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/, priority: 30 },
             { name: 'vendor-router', test: /node_modules[\\/](?:react-router)[\\/]/, priority: 25 },
             { name: 'vendor-mui', test: /node_modules[\\/](?:@mui[\\/](?:material|system|utils)|@emotion[\\/])/, priority: 20 },
+            { name: 'bridge', test: /[\\/]src[\\/]services[\\/]bridge(?:Response|RequestPolicy)?\.ts$/, priority: 15 },
           ],
         },
       },
