@@ -164,9 +164,9 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(tasksPage, /\{mainButton\}[\s\S]*variant="contained"[\s\S]*清除所有任务/)
 
   assert.match(smartOrg, /MissingMoviesCleanupDialog/)
-  assert.match(smartOrg, /backfillSmartScreenshots/)
+  assert.match(smartOrg, /repairSmartImages/)
   assert.match(smartOrg, /createBatchSync/)
-  assert.match(smartOrg, /一键补抽缺失截图/)
+  assert.match(smartOrg, /深度补全/)
 
   const orphanPanel = read('src/components/workspace/OrphanResourcePanel.tsx')
   assert.match(orphanPanel, /可安全清理/)
@@ -357,7 +357,8 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(smartOrgSource, /bridge\.syncMovie\(movieId,\s*undefined,\s*true\)/)
   assert.match(smartOrgSource, /bridge\.createBatchSync\(selectedMeta,\s*true\)/)
   assert.doesNotMatch(smartOrgSource, /MetadataCompletionPage/)
-  assert.match(smartOrgSource, /一键深度补全缺图/)
+  assert.match(smartOrgSource, /深度补全 \(/)
+  assert.doesNotMatch(smartOrgSource, /一键深度补全缺图/)
   assert.doesNotMatch(smartOrgSource, /补全全部标准库缺图/)
 
   const dataCenterSource = read('src/pages/DataCenterPage.tsx')
@@ -409,7 +410,8 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(smartOrgSource, /unignoreMetadataIssues/)
   assert.match(smartOrgSource, /已忽略 \(/)
   assert.match(smartOrgSource, /缺封面/)
-  assert.match(smartOrgSource, /缺背景图/)
+  assert.match(smartOrgSource, /缺封面\/背景/)
+  assert.match(smartOrgSource, /'背景图'/)
   assert.doesNotMatch(smartOrgSource, /缺 Poster/)
   assert.doesNotMatch(smartOrgSource, /缺 Fanart/)
 

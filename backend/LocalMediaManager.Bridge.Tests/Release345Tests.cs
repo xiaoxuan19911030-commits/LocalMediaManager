@@ -362,49 +362,43 @@ public sealed class Release345Tests : IDisposable
         int searchCalls = 0;
         var scrapeCalls = new List<string>();
         byte[] jpeg = CreateJpeg();
-        var recordedRetryDelays = new List<TimeSpan>();
         var handler = new StubHttpHandler(req =>
         {
-            string body = req.Content?.ReadAsStringAsync().GetAwaiter().GetResult() ?? "";
-            if (req.RequestUri!.AbsolutePath == "/tools/search")
+            string url = req.RequestUri!.ToString();
+            if (url.Contains("duckduckgo.com", StringComparison.OrdinalIgnoreCase))
             {
                 searchCalls++;
-                if (searchCalls == 1)
+                return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    var r429 = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
-                    r429.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(1));
-                    return r429;
-                }
-                return JsonResponse("""
-                {
-                  "rows": [
-                    {"url":"https://bad-502.example/stars-638","title":"STARS-638 サンプル画像","snippet":"STARS-638"},
-                    {"url":"https://good-gallery.example/stars-638","title":"STARS-638 サンプル画像","snippet":"STARS-638 gallery"}
-                  ]
-                }
-                """, HttpStatusCode.OK);
+                    Content = new StringContent("""
+                    <html><body>
+                      <a class="result__a" href="https://bad-502.example/stars-638">STARS-638 サンプル画像</a>
+                      <div class="result__snippet">STARS-638</div>
+                      <a class="result__a" href="https://good-gallery.example/stars-638">STARS-638 サンプル画像</a>
+                      <div class="result__snippet">STARS-638 gallery</div>
+                    </body></html>
+                    """)
+                };
             }
-            if (req.RequestUri.AbsolutePath == "/tools/scrape")
+            if (url.Contains("bad-502.example", StringComparison.OrdinalIgnoreCase))
             {
-                scrapeCalls.Add(body);
-                if (body.Contains("bad-502.example", StringComparison.OrdinalIgnoreCase))
-                    return new HttpResponseMessage(HttpStatusCode.BadGateway);
-                if (body.Contains("good-gallery.example", StringComparison.OrdinalIgnoreCase))
+                scrapeCalls.Add(url);
+                return new HttpResponseMessage(HttpStatusCode.BadGateway);
+            }
+            if (url.Contains("good-gallery.example", StringComparison.OrdinalIgnoreCase))
+            {
+                scrapeCalls.Add(url);
+                return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    return JsonResponse("""
-                    {
-                      "data": {
-                        "html": "<a class=\"sample-box\" href=\"https://img.example.test/stars638-jp-1.jpg\"></a>",
-                        "media": {
-                          "images": [
-                            {"src": "https://img.example.test/logo.png"},
-                            {"src": "https://img.example.test/stars638-jp-2.jpg"}
-                          ]
-                        }
-                      }
-                    }
-                    """, HttpStatusCode.OK);
-                }
+                    Content = new StringContent("""
+                    <html><body>
+                      <p>STARS-638</p>
+                      <a class="sample-box" href="https://img.example.test/stars638-jp-1.jpg"></a>
+                      <img src="https://img.example.test/logo.png" />
+                      <a class="sample-box" href="https://img.example.test/stars638-jp-2.jpg"></a>
+                    </body></html>
+                    """)
+                };
             }
             if (req.RequestUri.Host == "img.example.test")
             {
@@ -415,24 +409,21 @@ public sealed class Release345Tests : IDisposable
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         });
 
-        var client = new Crawl4AiClient(
-            new Crawl4AiRateLimiter(2, 10, delayAsync: (_, _) => Task.CompletedTask, minSpacing: TimeSpan.Zero),
-            (_, _) => new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri(Crawl4AiClient.DefaultBaseUrl) },
-            (wait, _) => { recordedRetryDelays.Add(wait); return Task.CompletedTask; });
+        var freeClient = new FreeWebEnrichClient((_, _) => new HttpClient(handler, disposeHandler: false));
         var enrich = new Crawl4AiWebEnrichService(
             Database,
             new MediaStoragePathResolver(Database, root),
             settingsService,
-            client,
+            client: null,
             new MetadataWriteService(Database),
             new ImageDownloadService(new StubHttpClientFactory(handler)),
-            new TaskLogService(Database));
+            new TaskLogService(Database),
+            freeClient: freeClient);
 
         WebEnrichLaunchResult launched = await enrich.EnqueueAsync([1], CancellationToken.None);
         await enrich.ProcessSingleTaskAsync(launched.TaskIds[0], CancellationToken.None);
 
-        Assert.Single(recordedRetryDelays);
-        Assert.True(recordedRetryDelays[0] >= TimeSpan.FromSeconds(6));
+        Assert.True(searchCalls >= 1);
         Assert.Equal(2, scrapeCalls.Count);
 
         await using (var conn = new SqliteConnection($"Data Source={Database}"))
@@ -448,7 +439,7 @@ public sealed class Release345Tests : IDisposable
             string json = reader.GetString(2);
             Assert.DoesNotContain("{", summary);
             Assert.Contains("剧照", summary);
-            Assert.Contains("\"Provider\":\"Crawl4AI\"", json);
+            Assert.Contains("\"Provider\":\"WebEnrich\"", json);
 
             await using var imgCmd = conn.CreateCommand();
             imgCmd.CommandText = "SELECT COUNT(*) FROM Images WHERE MovieId=1 AND ImageType='Preview'";

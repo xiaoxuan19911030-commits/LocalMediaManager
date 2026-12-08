@@ -264,69 +264,90 @@ public sealed class Release344Tests : IDisposable
         var extractUrls = new List<string>();
         var handler = new StubHttpHandler(req =>
         {
-            string body = req.Content?.ReadAsStringAsync().GetAwaiter().GetResult() ?? "";
-            if (req.RequestUri!.AbsolutePath == "/tools/search")
+            string url = req.RequestUri!.ToString();
+            if (url.Contains("duckduckgo.com", StringComparison.OrdinalIgnoreCase))
             {
                 searchCalls++;
-                if (body.Contains("AOZ-314", StringComparison.OrdinalIgnoreCase))
+                if (url.Contains("AOZ-314", StringComparison.OrdinalIgnoreCase))
                 {
-                    return JsonResponse("""
+                    return new HttpResponseMessage(HttpStatusCode.OK)
                     {
-                      "rows": [
-                        {"url":"https://www.javlibrary.com/cn/publictopic.php?t=99","title":"AOZ-314 演员","snippet":"AOZ-314Z 出演女優：三尾みぐ"},
-                        {"url":"https://www.avdbs.com/menu/dvd.php?dvd_idx=88","title":"AOZ-314Z 作品情報","snippet":"AOZ-314Z 出演女優：さつき芽衣、小花のん、三尾めぐ | 発売日 2024-01-01"}
-                      ]
-                    }
-                    """, HttpStatusCode.OK);
+                        Content = new StringContent("""
+                        <html><body>
+                          <a class="result__a" href="https://www.javlibrary.com/cn/publictopic.php?t=99">AOZ-314 演员</a>
+                          <div class="result__snippet">AOZ-314Z 出演女優：三尾みぐ</div>
+                          <a class="result__a" href="https://www.avdbs.com/menu/dvd.php?dvd_idx=88">AOZ-314Z 作品情報</a>
+                          <div class="result__snippet">AOZ-314Z 出演女優：さつき芽衣、小花のん、三尾めぐ | 発売日 2024-01-01</div>
+                        </body></html>
+                        """)
+                    };
                 }
-                if (body.Contains("259LUXU-714", StringComparison.OrdinalIgnoreCase))
+                if (url.Contains("259LUXU-714", StringComparison.OrdinalIgnoreCase))
                 {
-                    return JsonResponse("""
+                    return new HttpResponseMessage(HttpStatusCode.OK)
                     {
-                      "rows": [
-                        {"url":"https://site-miss.example/v/259LUXU-714","title":"259LUXU-714 detail","snippet":"259LUXU-714 overview"},
-                        {"url":"https://site-hit.example/v/259LUXU-714","title":"259LUXU-714 second","snippet":"259LUXU-714 cast"}
-                      ]
-                    }
-                    """, HttpStatusCode.OK);
+                        Content = new StringContent("""
+                        <html><body>
+                          <a class="result__a" href="https://site-miss.example/v/259LUXU-714">259LUXU-714 detail</a>
+                          <div class="result__snippet">259LUXU-714 overview</div>
+                          <a class="result__a" href="https://site-hit.example/v/259LUXU-714">259LUXU-714 second</a>
+                          <div class="result__snippet">259LUXU-714 cast</div>
+                        </body></html>
+                        """)
+                    };
                 }
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html><body></body></html>") };
             }
-            if (req.RequestUri.AbsolutePath == "/tools/extract")
+            if (url.Contains("site-miss.example", StringComparison.OrdinalIgnoreCase))
             {
-                extractUrls.Add(body);
-                if (body.Contains("site-miss.example", StringComparison.OrdinalIgnoreCase))
-                    return JsonResponse("""{"rows":[{"data":{"code":"259LUXU-714","director":"Someone Dir"}}]}""", HttpStatusCode.OK);
-                if (body.Contains("site-hit.example", StringComparison.OrdinalIgnoreCase))
-                    return JsonResponse("""{"rows":[{"data":{"code":"259LUXU-714","actors":["Test Luxu Actress"]}}]}""", HttpStatusCode.OK);
+                extractUrls.Add(url);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                    <html><head><script type="application/ld+json">
+                    {"name":"259LUXU-714","director":"Someone Dir"}
+                    </script></head><body>259LUXU-714</body></html>
+                    """)
+                };
+            }
+            if (url.Contains("site-hit.example", StringComparison.OrdinalIgnoreCase))
+            {
+                extractUrls.Add(url);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                    <html><head><script type="application/ld+json">
+                    {"name":"259LUXU-714","actor":["Test Luxu Actress"]}
+                    </script></head><body>259LUXU-714</body></html>
+                    """)
+                };
             }
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         });
 
-        var client = new Crawl4AiClient(
-            new Crawl4AiRateLimiter(2, 10),
-            (_, _) => new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri(Crawl4AiClient.DefaultBaseUrl) },
-            (_, _) => Task.CompletedTask);
+        var freeClient = new FreeWebEnrichClient((_, _) => new HttpClient(handler, disposeHandler: false));
         var service = new Crawl4AiWebEnrichService(
             Database,
             new MediaStoragePathResolver(Database, root),
             settingsService,
-            client,
+            client: null,
             new MetadataWriteService(Database),
             new ImageDownloadService(new StubHttpClientFactory(handler)),
-            new TaskLogService(Database));
+            new TaskLogService(Database),
+            freeClient: freeClient);
 
-        // Case A: AOZ-314 missing only Actors -> snippet hits avdbs directly with 0 /tools/extract calls.
+        // Case A: AOZ-314 missing only Actors -> snippet hits avdbs directly with 0 page fetch calls.
         WebEnrichLaunchResult launchA = await service.EnqueueAsync([1], CancellationToken.None);
         await service.ProcessSingleTaskAsync(launchA.TaskIds[0], CancellationToken.None);
         Assert.Empty(extractUrls);
 
-        // Case B: MIDE-900 only missing disabled Director -> 0 search or extract calls, skips immediately.
+        // Case B: MIDE-900 only missing disabled Director -> 0 search or fetch calls, skips immediately.
         int callsBeforeB = searchCalls;
         WebEnrichLaunchResult launchB = await service.EnqueueAsync([2], CancellationToken.None);
         await service.ProcessSingleTaskAsync(launchB.TaskIds[0], CancellationToken.None);
         Assert.Equal(callsBeforeB, searchCalls);
 
-        // Case C: 259LUXU-714 misses Actors on page 1 (javct.net has only Director) -> continues to page 2 (seesaawiki.jp) and fills Actors.
+        // Case C: 259LUXU-714 misses Actors on page 1 (only Director) -> continues to page 2 and fills Actors.
         WebEnrichLaunchResult launchC = await service.EnqueueAsync([3], CancellationToken.None);
         await service.ProcessSingleTaskAsync(launchC.TaskIds[0], CancellationToken.None);
         Assert.Equal(2, extractUrls.Count);

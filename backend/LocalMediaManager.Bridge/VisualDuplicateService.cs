@@ -90,7 +90,10 @@ public sealed record DenseMatchResult(
     double MatchedSecondA = 0d,
     double MatchedSecondB = 0d);
 
-internal sealed record DenseCandidate(VisualDuplicateService.DbMovieRow Row, DenseVideoFingerprint Fingerprint);
+internal sealed record DenseCandidate(
+    VisualDuplicateService.DbMovieRow Row,
+    DenseVideoFingerprint Fingerprint,
+    DenseVideoFingerprint? CropFingerprint = null);
 
 public sealed record MultiFileVisualVerifyCommand(
     IReadOnlyList<long> MovieIds,
@@ -165,6 +168,8 @@ public sealed class VisualDuplicateService(
     private const int PHashByteLength = PHashWidth * PHashWidth; // 32x32 8-bit grayscale (v2 DCT pHash)
     private const int BatchFrameLimit = 12;
     private const int CheckpointSaveInterval = 25;
+    private const string CropIndexFileName = "fingerprints-crop-v1.bin";
+    private const double CenterCropRatio = 0.68d;
     private static readonly float[] DctCosineTable = BuildDctCosineTable();
     private static readonly byte[][] LshBandBitIndices = BuildLshBandBitIndices();
     private static readonly SemaphoreSlim FrameExtractGate = new(3, 3);
@@ -433,23 +438,22 @@ public sealed class VisualDuplicateService(
                 scanRunning = activeTask is not null && !activeTask.IsCompleted;
             if (!scanRunning)
             {
-                string binPath = Path.Combine(cacheDir, "fingerprints-v2.bin");
-                if (File.Exists(binPath))
+                foreach (string indexFile in new[] { "fingerprints-v2.bin", CropIndexFileName })
                 {
+                    string binPath = Path.Combine(cacheDir, indexFile);
+                    if (!File.Exists(binPath)) continue;
                     Dictionary<long, DenseVideoFingerprint> cache = LoadDenseIndex(binPath);
-                    if (cache.Count > 0)
+                    if (cache.Count == 0) continue;
+                    var removeKeys = cache
+                        .Where(kv => deletedFileIds.Count > 0
+                            ? deletedFileIds.Contains(kv.Key)
+                            : deletedMovieIds.Contains(kv.Value.MovieId))
+                        .Select(kv => kv.Key)
+                        .ToArray();
+                    if (removeKeys.Length > 0)
                     {
-                        var removeKeys = cache
-                            .Where(kv => deletedFileIds.Count > 0
-                                ? deletedFileIds.Contains(kv.Key)
-                                : deletedMovieIds.Contains(kv.Value.MovieId))
-                            .Select(kv => kv.Key)
-                            .ToArray();
-                        if (removeKeys.Length > 0)
-                        {
-                            foreach (long key in removeKeys) cache.Remove(key);
-                            SaveDenseIndex(cacheDir, binPath, cache);
-                        }
+                        foreach (long key in removeKeys) cache.Remove(key);
+                        SaveDenseIndex(cacheDir, binPath, cache);
                     }
                 }
             }
@@ -961,6 +965,37 @@ public sealed class VisualDuplicateService(
             Math.Round(validA[crossI].Second, 1), Math.Round(validB[crossJ].Second, 1));
     }
 
+    internal static DenseMatchResult CompareDenseFingerprintsWithCrop(
+        DenseVideoFingerprint fullA,
+        DenseVideoFingerprint? cropA,
+        DenseVideoFingerprint fullB,
+        DenseVideoFingerprint? cropB,
+        int maxDistance,
+        string mode)
+    {
+        DenseMatchResult fullResult = CompareDenseFingerprints(fullA, fullB, maxDistance, mode);
+        DenseMatchResult? bestMatch = fullResult.Matched ? fullResult : null;
+        int cropMaxDist = Math.Max(4, maxDistance - 1);
+
+        void Consider(DenseVideoFingerprint? left, DenseVideoFingerprint? right)
+        {
+            if (left is null || right is null) return;
+            DenseMatchResult candidate = CompareDenseFingerprints(left, right, cropMaxDist, mode);
+            if (!candidate.Matched) return;
+            if (bestMatch is null
+                || candidate.AvgDistance < bestMatch.AvgDistance
+                || (Math.Abs(candidate.AvgDistance - bestMatch.AvgDistance) < 1e-6d && candidate.MatchedFrames > bestMatch.MatchedFrames))
+            {
+                bestMatch = candidate;
+            }
+        }
+
+        Consider(cropA, cropB);
+        Consider(cropA, fullB);
+        Consider(fullA, cropB);
+        return bestMatch ?? fullResult;
+    }
+
     private static (int I, int J, int Dist) PickRepresentativeMatchedPair(IReadOnlyList<(int I, int J, int Dist)> pairs)
     {
         int mid = pairs.Count / 2;
@@ -1012,8 +1047,10 @@ public sealed class VisualDuplicateService(
                 for (int j = i + 1; j < n; j++)
                 {
                     if (items[i].Row.MovieId == items[j].Row.MovieId) continue;
-                    DenseMatchResult res = CompareDenseFingerprints(
-                        items[i].Fingerprint, items[j].Fingerprint, maxDistance, mode);
+                    DenseMatchResult res = CompareDenseFingerprintsWithCrop(
+                        items[i].Fingerprint, items[i].CropFingerprint,
+                        items[j].Fingerprint, items[j].CropFingerprint,
+                        maxDistance, mode);
                     if (res.Matched)
                     {
                         Union(i, j);
@@ -1024,7 +1061,7 @@ public sealed class VisualDuplicateService(
         }
         else
         {
-            // 12-band 12-bit LSH Multi-Index Hashing for 5k-10k+ scale libraries.
+            // 12-band 12-bit LSH Multi-Index Hashing for 5k-10k+ scale libraries (indexes both full and center-crop frames).
             int megaThreshold = Math.Max(64, n / 4);
             var pairHitCounts = new Dictionary<long, int>();
             for (int band = 0; band < LshBandBitIndices.Length; band++)
@@ -1033,23 +1070,28 @@ public sealed class VisualDuplicateService(
                 var buckets = new Dictionary<int, List<int>>(4096);
                 for (int i = 0; i < n; i++)
                 {
-                    IReadOnlyList<DenseFrameSample> samples = items[i].Fingerprint.Samples;
                     var seenBucketsForItem = new HashSet<int>();
-                    for (int s = 0; s < samples.Count; s++)
+                    void IndexSamples(IReadOnlyList<DenseFrameSample>? samples)
                     {
-                        ulong h = samples[s].Hash;
-                        if (h == 0UL) continue;
-                        int key = 0;
-                        for (int b = 0; b < 12; b++)
+                        if (samples is null) return;
+                        for (int s = 0; s < samples.Count; s++)
                         {
-                            if (((h >> maskBits[b]) & 1UL) != 0UL)
-                                key |= 1 << b;
+                            ulong h = samples[s].Hash;
+                            if (h == 0UL) continue;
+                            int key = 0;
+                            for (int b = 0; b < 12; b++)
+                            {
+                                if (((h >> maskBits[b]) & 1UL) != 0UL)
+                                    key |= 1 << b;
+                            }
+                            if (!seenBucketsForItem.Add(key)) continue;
+                            if (!buckets.TryGetValue(key, out List<int>? list))
+                                buckets[key] = list = [];
+                            list.Add(i);
                         }
-                        if (!seenBucketsForItem.Add(key)) continue;
-                        if (!buckets.TryGetValue(key, out List<int>? list))
-                            buckets[key] = list = [];
-                        list.Add(i);
                     }
+                    IndexSamples(items[i].Fingerprint.Samples);
+                    IndexSamples(items[i].CropFingerprint?.Samples);
                 }
 
                 foreach (List<int> bucket in buckets.Values)
@@ -1081,8 +1123,10 @@ public sealed class VisualDuplicateService(
                 int requiredHits = minValid < 4 ? 1 : 2;
                 if (pair.Value < requiredHits) continue;
 
-                DenseMatchResult res = CompareDenseFingerprints(
-                    items[i].Fingerprint, items[j].Fingerprint, maxDistance, mode);
+                DenseMatchResult res = CompareDenseFingerprintsWithCrop(
+                    items[i].Fingerprint, items[i].CropFingerprint,
+                    items[j].Fingerprint, items[j].CropFingerprint,
+                    maxDistance, mode);
                 if (res.Matched)
                 {
                     Union(i, j);
@@ -1511,7 +1555,9 @@ public sealed class VisualDuplicateService(
     {
         string cacheDir = string.Empty;
         string binIndexPath = string.Empty;
+        string cropIndexPath = string.Empty;
         var cache = new Dictionary<long, DenseVideoFingerprint>();
+        var cropCache = new Dictionary<long, DenseVideoFingerprint>();
         int newlyExtractedSinceSave = 0;
         bool fullScanPruned = false;
         object cacheLock = new();
@@ -1527,18 +1573,35 @@ public sealed class VisualDuplicateService(
             List<DbMovieRow> rows = await QueryCandidatesAsync(scope, libraryId, token);
             cacheDir = await mediaStorage.ResolveVisualFingerprintCacheDirectoryAsync(token);
             binIndexPath = Path.Combine(cacheDir, "fingerprints-v2.bin");
+            cropIndexPath = Path.Combine(cacheDir, CropIndexFileName);
             cache = LoadDenseIndex(binIndexPath);
+            cropCache = LoadDenseIndex(cropIndexPath);
             byte requestedTier = TierForMode(mode);
 
-            await TryAppendVisualTaskLogAsync(taskId, "Info", $"已查询到 {rows.Count} 个候选视频，已加载 {cache.Count} 条历史指纹缓存，正在校验本地文件状态...");
+            await TryAppendVisualTaskLogAsync(taskId, "Info", $"已查询到 {rows.Count} 个候选视频，已加载 {cache.Count} 条历史指纹缓存（裁剪缓存 {cropCache.Count} 条），正在校验本地文件状态...");
             UpdateStatus(s => s with { TotalCandidates = rows.Count, Phase = "extracting" });
             await TryUpdateVisualTaskProgressAsync(taskId, "extracting", rows.Count, 0, null);
 
             var candidates = new List<DenseCandidate>(rows.Count);
             var extractionTargets = new List<DbMovieRow>();
             int cacheHits = 0;
+            int cropBackfillCount = 0;
             int processed = 0;
             int preMissing = 0;
+
+            static bool IsValidCacheEntry(Dictionary<long, DenseVideoFingerprint> map, long fileId, FileInfo fi, byte minTier, out DenseVideoFingerprint? fp)
+            {
+                if (map.TryGetValue(fileId, out fp)
+                    && fp.FileSize == fi.Length
+                    && fp.LastWriteTicks == fi.LastWriteTimeUtc.Ticks
+                    && fp.Tier >= minTier
+                    && fp.Samples.Count(s => s.Hash != 0UL) >= 2)
+                {
+                    return true;
+                }
+                fp = null;
+                return false;
+            }
 
             foreach (DbMovieRow row in rows)
             {
@@ -1550,24 +1613,23 @@ public sealed class VisualDuplicateService(
                     preMissing++;
                     continue;
                 }
-                if (cache.TryGetValue(row.MediaFileId, out DenseVideoFingerprint? cached)
-                    && cached.FileSize == fi.Length
-                    && cached.LastWriteTicks == fi.LastWriteTimeUtc.Ticks
-                    && cached.Tier >= requestedTier
-                    && cached.Samples.Count(s => s.Hash != 0UL) >= 2)
+                bool hasFull = IsValidCacheEntry(cache, row.MediaFileId, fi, requestedTier, out DenseVideoFingerprint? cachedFull);
+                bool hasCrop = IsValidCacheEntry(cropCache, row.MediaFileId, fi, requestedTier, out DenseVideoFingerprint? cachedCrop);
+                if (hasFull && hasCrop)
                 {
                     cacheHits++;
                     processed++;
-                    double effDur = row.DurationSeconds > 0 ? row.DurationSeconds : cached.DurationSeconds;
-                    candidates.Add(new(row with { DurationSeconds = effDur }, cached));
+                    double effDur = row.DurationSeconds > 0 ? row.DurationSeconds : cachedFull!.DurationSeconds;
+                    candidates.Add(new(row with { DurationSeconds = effDur }, cachedFull!, cachedCrop!));
                 }
                 else
                 {
+                    if (hasFull) cropBackfillCount++;
                     extractionTargets.Add(row);
                 }
             }
 
-            string startSummary = $"扫描准备就绪：候选 {rows.Count} 个视频（缓存命中 {cacheHits}，待提取 {extractionTargets.Count}{(preMissing > 0 ? $"，缺失跳过 {preMissing}" : "")}）。";
+            string startSummary = $"扫描准备就绪：候选 {rows.Count} 个视频（缓存命中 {cacheHits}，待提取 {extractionTargets.Count}{(cropBackfillCount > 0 ? $"，含补建中心裁剪指纹 {cropBackfillCount}" : "")}{(preMissing > 0 ? $"，缺失跳过 {preMissing}" : "")}）。";
             UpdateStatus(s => s with { Processed = processed, CachedHits = cacheHits });
             await TryUpdateVisualTaskProgressAsync(taskId, "extracting", rows.Count, processed, startSummary);
             await TryAppendVisualTaskLogAsync(taskId, "Info", startSummary);
@@ -1609,12 +1671,13 @@ public sealed class VisualDuplicateService(
                             await TryUpdateVisualTaskProgressAsync(taskId, "extracting", rows.Count, missingDone, missingSummary);
                         return;
                     }
-                    DenseVideoFingerprint? extracted = await ExtractDenseFingerprintAsync(
+                    (DenseVideoFingerprint? extractedFull, DenseVideoFingerprint? extractedCrop) = await ExtractDenseFingerprintPairAsync(
                         ffmpegPath, ffprobePath, row, fi, mode, requestedTier, ct);
-                    if (extracted is not null && row.DurationSeconds <= 0.5d && extracted.DurationSeconds > 0.5d)
-                        await TryPersistProbedDurationAsync(row.MovieId, row.MediaFileId, extracted.DurationSeconds);
+                    if (extractedFull is not null && row.DurationSeconds <= 0.5d && extractedFull.DurationSeconds > 0.5d)
+                        await TryPersistProbedDurationAsync(row.MovieId, row.MediaFileId, extractedFull.DurationSeconds);
 
                     Dictionary<long, DenseVideoFingerprint>? checkpointSnapshot = null;
+                    Dictionary<long, DenseVideoFingerprint>? cropCheckpointSnapshot = null;
                     int checkpointCount = 0;
                     bool shouldWriteTaskProgress = false;
                     bool shouldWriteStepLog = false;
@@ -1625,13 +1688,20 @@ public sealed class VisualDuplicateService(
                     {
                         processed++;
                         extractedInRun++;
-                        if (extracted is not null)
+                        if (extractedFull is not null)
                         {
                             newlyExtracted++;
                             newlyExtractedSinceSave++;
-                            cache[row.MediaFileId] = extracted;
-                            double effDur = row.DurationSeconds > 0 ? row.DurationSeconds : extracted.DurationSeconds;
-                            candidates.Add(new(row with { DurationSeconds = effDur }, extracted));
+                            cache[row.MediaFileId] = extractedFull;
+                            if (extractedCrop is not null) cropCache[row.MediaFileId] = extractedCrop;
+                            double effDur = row.DurationSeconds > 0 ? row.DurationSeconds : extractedFull.DurationSeconds;
+                            candidates.Add(new(row with { DurationSeconds = effDur }, extractedFull, extractedCrop));
+                        }
+                        else if (IsValidCacheEntry(cache, row.MediaFileId, fi, requestedTier, out DenseVideoFingerprint? preservedFull))
+                        {
+                            double effDur = row.DurationSeconds > 0 ? row.DurationSeconds : preservedFull!.DurationSeconds;
+                            candidates.Add(new(row with { DurationSeconds = effDur }, preservedFull!, null));
+                            failed++;
                         }
                         else
                         {
@@ -1641,6 +1711,7 @@ public sealed class VisualDuplicateService(
                         if (newlyExtractedSinceSave >= CheckpointSaveInterval)
                         {
                             checkpointSnapshot = new Dictionary<long, DenseVideoFingerprint>(cache);
+                            cropCheckpointSnapshot = new Dictionary<long, DenseVideoFingerprint>(cropCache);
                             checkpointCount = checkpointSnapshot.Count;
                             newlyExtractedSinceSave = 0;
                         }
@@ -1681,6 +1752,8 @@ public sealed class VisualDuplicateService(
                     if (checkpointSnapshot is not null && !string.IsNullOrEmpty(binIndexPath))
                     {
                         SaveDenseIndex(cacheDir, binIndexPath, checkpointSnapshot);
+                        if (cropCheckpointSnapshot is not null && !string.IsNullOrEmpty(cropIndexPath))
+                            SaveDenseIndex(cacheDir, cropIndexPath, cropCheckpointSnapshot);
                         await TryAppendVisualTaskLogAsync(taskId, "Info", $"已保存指纹缓存检查点（累计 {checkpointCount} 条）。");
                     }
                     if (shouldWriteTaskProgress)
@@ -1702,6 +1775,11 @@ public sealed class VisualDuplicateService(
                     foreach (long staleKey in cache.Keys.Where(k => !liveFileIds.Contains(k)).ToArray())
                     {
                         cache.Remove(staleKey);
+                        fullScanPruned = true;
+                    }
+                    foreach (long staleKey in cropCache.Keys.Where(k => !liveFileIds.Contains(k)).ToArray())
+                    {
+                        cropCache.Remove(staleKey);
                         fullScanPruned = true;
                     }
                 }
@@ -1742,12 +1820,16 @@ public sealed class VisualDuplicateService(
             if ((newlyExtractedSinceSave > 0 || fullScanPruned) && !string.IsNullOrEmpty(binIndexPath))
             {
                 Dictionary<long, DenseVideoFingerprint> finalSnapshot;
+                Dictionary<long, DenseVideoFingerprint> finalCropSnapshot;
                 lock (cacheLock)
                 {
                     finalSnapshot = new Dictionary<long, DenseVideoFingerprint>(cache);
+                    finalCropSnapshot = new Dictionary<long, DenseVideoFingerprint>(cropCache);
                     newlyExtractedSinceSave = 0;
                 }
                 SaveDenseIndex(cacheDir, binIndexPath, finalSnapshot);
+                if (!string.IsNullOrEmpty(cropIndexPath))
+                    SaveDenseIndex(cacheDir, cropIndexPath, finalCropSnapshot);
             }
         }
     }
@@ -1787,7 +1869,9 @@ public sealed class VisualDuplicateService(
         string? ffprobePath = ResolveSiblingFfprobePath(ffmpegPath);
         string cacheDir = await mediaStorage.ResolveVisualFingerprintCacheDirectoryAsync(verifyToken);
         string binIndexPath = Path.Combine(cacheDir, "fingerprints-v2.bin");
+        string cropIndexPath = Path.Combine(cacheDir, CropIndexFileName);
         Dictionary<long, DenseVideoFingerprint> cache = LoadDenseIndex(binIndexPath);
+        Dictionary<long, DenseVideoFingerprint> cropCache = LoadDenseIndex(cropIndexPath);
         object cacheLock = new();
 
         try
@@ -1798,24 +1882,33 @@ public sealed class VisualDuplicateService(
             int cachedHits = 0;
             var toExtract = new List<DbMovieRow>();
             var fpByFileId = new ConcurrentDictionary<long, DenseVideoFingerprint>();
+            var cropByFileId = new ConcurrentDictionary<long, DenseVideoFingerprint>();
 
             foreach (DbMovieRow row in filesByMovie.SelectMany(kv => kv.Value))
             {
                 var fi = new FileInfo(row.FilePath);
                 if (!fi.Exists) continue;
-                if (cache.TryGetValue(row.MediaFileId, out DenseVideoFingerprint? cached)
+                bool hasFull = cache.TryGetValue(row.MediaFileId, out DenseVideoFingerprint? cached)
                     && cached.FileSize == fi.Length
                     && cached.LastWriteTicks == fi.LastWriteTimeUtc.Ticks
                     && cached.Tier >= 2
-                    && cached.Samples.Count(s => s.Hash != 0UL) >= 2)
+                    && cached.Samples.Count(s => s.Hash != 0UL) >= 2;
+                bool hasCrop = cropCache.TryGetValue(row.MediaFileId, out DenseVideoFingerprint? cachedCrop)
+                    && cachedCrop.FileSize == fi.Length
+                    && cachedCrop.LastWriteTicks == fi.LastWriteTimeUtc.Ticks
+                    && cachedCrop.Tier >= 2
+                    && cachedCrop.Samples.Count(s => s.Hash != 0UL) >= 2;
+                if (hasFull && hasCrop)
                 {
                     cachedHits++;
-                    fpByFileId[row.MediaFileId] = cached;
-                    if (row.DurationSeconds <= 0.5d && cached.DurationSeconds > 0.5d)
-                        await TryPersistProbedDurationAsync(row.MovieId, row.MediaFileId, cached.DurationSeconds);
+                    fpByFileId[row.MediaFileId] = cached!;
+                    cropByFileId[row.MediaFileId] = cachedCrop!;
+                    if (row.DurationSeconds <= 0.5d && cached!.DurationSeconds > 0.5d)
+                        await TryPersistProbedDurationAsync(row.MovieId, row.MediaFileId, cached!.DurationSeconds);
                 }
                 else
                 {
+                    if (hasFull) fpByFileId[row.MediaFileId] = cached!;
                     toExtract.Add(row);
                 }
             }
@@ -1832,19 +1925,24 @@ public sealed class VisualDuplicateService(
                         await SqlitePriority.WaitForCpuBackgroundTurnAsync(ct);
                         var fi = new FileInfo(row.FilePath);
                         if (!fi.Exists) return;
-                        DenseVideoFingerprint? fp = await ExtractDenseFingerprintAsync(ffmpegPath, ffprobePath, row, fi, "cross", 2, ct);
+                        (DenseVideoFingerprint? fp, DenseVideoFingerprint? cropFp) = await ExtractDenseFingerprintPairAsync(ffmpegPath, ffprobePath, row, fi, "cross", 2, ct);
                         if (fp is null) return;
                         if (row.DurationSeconds <= 0.5d && fp.DurationSeconds > 0.5d)
                             await TryPersistProbedDurationAsync(row.MovieId, row.MediaFileId, fp.DurationSeconds);
                         fpByFileId[row.MediaFileId] = fp;
+                        if (cropFp is not null) cropByFileId[row.MediaFileId] = cropFp;
                         lock (cacheLock)
                         {
                             newlyExtracted++;
                             cache[row.MediaFileId] = fp;
+                            if (cropFp is not null) cropCache[row.MediaFileId] = cropFp;
                         }
                     });
                 if (newlyExtracted > 0)
+                {
                     SaveDenseIndex(cacheDir, binIndexPath, cache);
+                    SaveDenseIndex(cacheDir, cropIndexPath, cropCache);
+                }
             }
             else
             {
@@ -1873,7 +1971,9 @@ public sealed class VisualDuplicateService(
                         continue;
                     }
 
-                    DenseMatchResult match = CompareDenseFingerprints(fa, fb, maxDistance, "cross");
+                    cropByFileId.TryGetValue(ra.MediaFileId, out DenseVideoFingerprint? cropA);
+                    cropByFileId.TryGetValue(rb.MediaFileId, out DenseVideoFingerprint? cropB);
+                    DenseMatchResult match = CompareDenseFingerprintsWithCrop(fa, cropA, fb, cropB, maxDistance, "cross");
                     double sim = match.Matched
                         ? Math.Round(Math.Clamp((1d - (match.AvgDistance / 64d)) * 100d, 0d, 100d), 1)
                         : 0d;
@@ -2297,7 +2397,7 @@ public sealed class VisualDuplicateService(
         return 0d;
     }
 
-    private static async Task<DenseVideoFingerprint?> ExtractDenseFingerprintAsync(
+    private static async Task<(DenseVideoFingerprint? Full, DenseVideoFingerprint? Crop)> ExtractDenseFingerprintPairAsync(
         string ffmpegPath,
         string? ffprobePath,
         DbMovieRow row,
@@ -2314,21 +2414,26 @@ public sealed class VisualDuplicateService(
         }
 
         double[] timestamps = BuildSampleTimestamps(duration, mode);
-        var samples = new List<DenseFrameSample>(timestamps.Length);
-        int nonFlat = 0;
+        var fullSamples = new List<DenseFrameSample>(timestamps.Length);
+        var cropSamples = new List<DenseFrameSample>(timestamps.Length);
+        int nonFlatFull = 0;
+        int nonFlatCrop = 0;
 
         foreach (double[] chunk in timestamps.Chunk(BatchFrameLimit))
         {
             token.ThrowIfCancellationRequested();
             await SqlitePriority.WaitForCpuBackgroundTurnAsync(token);
-            ulong[]? batchHashes = await SampleBatchFramesPHashAsync(ffmpegPath, row.FilePath, chunk, token);
-            if (batchHashes is not null && batchHashes.Length == chunk.Length)
+            (ulong[] Full, ulong[] Crop)? batch = await SampleBatchFramesDualPHashAsync(ffmpegPath, row.FilePath, chunk, token);
+            if (batch is not null && batch.Value.Full.Length == chunk.Length && batch.Value.Crop.Length == chunk.Length)
             {
                 for (int i = 0; i < chunk.Length; i++)
                 {
-                    ulong h = batchHashes[i];
-                    if (h != 0UL) nonFlat++;
-                    samples.Add(new((float)chunk[i], h));
+                    ulong fh = batch.Value.Full[i];
+                    ulong ch = batch.Value.Crop[i];
+                    if (fh != 0UL) nonFlatFull++;
+                    if (ch != 0UL) nonFlatCrop++;
+                    fullSamples.Add(new((float)chunk[i], fh));
+                    cropSamples.Add(new((float)chunk[i], ch));
                 }
             }
             else
@@ -2336,28 +2441,35 @@ public sealed class VisualDuplicateService(
                 foreach (double sec in chunk)
                 {
                     token.ThrowIfCancellationRequested();
-                    ulong h = await SampleSingleFramePHashAsync(ffmpegPath, row.FilePath, sec, token);
-                    if (h != 0UL) nonFlat++;
-                    samples.Add(new((float)sec, h));
+                    (ulong fh, ulong ch) = await SampleSingleFrameDualPHashAsync(ffmpegPath, row.FilePath, sec, token);
+                    if (fh != 0UL) nonFlatFull++;
+                    if (ch != 0UL) nonFlatCrop++;
+                    fullSamples.Add(new((float)sec, fh));
+                    cropSamples.Add(new((float)sec, ch));
                 }
             }
         }
 
-        if (nonFlat == 0) return null;
-        return new(row.MovieId, row.MediaFileId, fi.Length, fi.LastWriteTimeUtc.Ticks, duration, tier, samples);
+        DenseVideoFingerprint? fullFp = nonFlatFull == 0
+            ? null
+            : new(row.MovieId, row.MediaFileId, fi.Length, fi.LastWriteTimeUtc.Ticks, duration, tier, fullSamples);
+        DenseVideoFingerprint? cropFp = nonFlatCrop == 0
+            ? null
+            : new(row.MovieId, row.MediaFileId, fi.Length, fi.LastWriteTimeUtc.Ticks, duration, tier, cropSamples);
+        return (fullFp, cropFp);
     }
 
-    private static async Task<ulong[]?> SampleBatchFramesPHashAsync(
+    private static async Task<(ulong[] Full, ulong[] Crop)?> SampleBatchFramesDualPHashAsync(
         string ffmpegPath,
         string videoPath,
         double[] seconds,
         CancellationToken token)
     {
-        if (seconds.Length == 0) return [];
+        if (seconds.Length == 0) return ([], []);
         if (seconds.Length == 1)
         {
-            ulong single = await SampleSingleFramePHashAsync(ffmpegPath, videoPath, seconds[0], token);
-            return [single];
+            (ulong fh, ulong ch) = await SampleSingleFrameDualPHashAsync(ffmpegPath, videoPath, seconds[0], token);
+            return ([fh], [ch]);
         }
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -2380,6 +2492,7 @@ public sealed class VisualDuplicateService(
         startInfo.ArgumentList.Add("1");
         startInfo.ArgumentList.Add("-nostdin");
 
+        string cropRatioText = CenterCropRatio.ToString("0.##", CultureInfo.InvariantCulture);
         var filterSb = new StringBuilder();
         var concatInputsSb = new StringBuilder();
         for (int i = 0; i < seconds.Length; i++)
@@ -2392,10 +2505,13 @@ public sealed class VisualDuplicateService(
             startInfo.ArgumentList.Add("-i");
             startInfo.ArgumentList.Add(videoPath);
             if (i > 0) filterSb.Append(';');
-            filterSb.Append($"[{i}:v]trim=end_frame=1,scale={PHashWidth}:{PHashWidth}:flags=fast_bilinear,format=gray,setpts=PTS-STARTPTS[v{i}]");
-            concatInputsSb.Append($"[v{i}]");
+            filterSb.Append(
+                $"[{i}:v]trim=end_frame=1,format=gray,split[fs{i}][cs{i}];"
+                + $"[fs{i}]scale={PHashWidth}:{PHashWidth}:flags=fast_bilinear,setpts=PTS-STARTPTS[fv{i}];"
+                + $"[cs{i}]crop=w=max(2\\,iw*{cropRatioText}):h=max(2\\,ih*{cropRatioText}),scale={PHashWidth}:{PHashWidth}:flags=fast_bilinear,setpts=PTS-STARTPTS[cv{i}]");
+            concatInputsSb.Append($"[fv{i}][cv{i}]");
         }
-        filterSb.Append($";{concatInputsSb}concat=n={seconds.Length}:v=1:a=0[out]");
+        filterSb.Append($";{concatInputsSb}concat=n={seconds.Length * 2}:v=1:a=0[out]");
 
         startInfo.ArgumentList.Add("-filter_complex");
         startInfo.ArgumentList.Add(filterSb.ToString());
@@ -2408,17 +2524,18 @@ public sealed class VisualDuplicateService(
         startInfo.ArgumentList.Add("rawvideo");
         startInfo.ArgumentList.Add("pipe:1");
 
-        using Process? process = Process.Start(startInfo);
-        if (process is null) return null;
-        TryLowerProcessPriority(process);
-        try { process.StandardInput.Close(); } catch { }
-
-        int expectedBytes = seconds.Length * PHashByteLength;
-        byte[] buffer = new byte[expectedBytes];
-        int totalRead = 0;
-        Task<string> stderrTask = process.StandardError.ReadToEndAsync(cts.Token);
+        Process? process = null;
         try
         {
+            process = Process.Start(startInfo);
+            if (process is null) return null;
+            TryLowerProcessPriority(process);
+            try { process.StandardInput.Close(); } catch { }
+
+            int expectedBytes = seconds.Length * 2 * PHashByteLength;
+            byte[] buffer = new byte[expectedBytes];
+            int totalRead = 0;
+            Task<string> stderrTask = process.StandardError.ReadToEndAsync(cts.Token);
             Stream stdout = process.StandardOutput.BaseStream;
             while (totalRead < expectedBytes)
             {
@@ -2431,27 +2548,34 @@ public sealed class VisualDuplicateService(
             if (process.ExitCode != 0 || totalRead != expectedBytes)
                 return null;
 
-            ulong[] hashes = new ulong[seconds.Length];
+            ulong[] fullHashes = new ulong[seconds.Length];
+            ulong[] cropHashes = new ulong[seconds.Length];
             for (int i = 0; i < seconds.Length; i++)
             {
-                (ulong hash, bool isFlat) = ComputePHash64(buffer.AsSpan(i * PHashByteLength, PHashByteLength));
-                hashes[i] = isFlat ? 0UL : hash;
+                (ulong fHash, bool fFlat) = ComputePHash64(buffer.AsSpan((i * 2) * PHashByteLength, PHashByteLength));
+                (ulong cHash, bool cFlat) = ComputePHash64(buffer.AsSpan((i * 2 + 1) * PHashByteLength, PHashByteLength));
+                fullHashes[i] = fFlat ? 0UL : fHash;
+                cropHashes[i] = cFlat ? 0UL : cHash;
             }
-            return hashes;
+            return (fullHashes, cropHashes);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            try { process.Kill(entireProcessTree: true); } catch { }
+            if (process is not null) { try { process.Kill(entireProcessTree: true); } catch { } }
             throw;
         }
         catch
         {
-            try { process.Kill(entireProcessTree: true); } catch { }
+            if (process is not null) { try { process.Kill(entireProcessTree: true); } catch { } }
             return null;
+        }
+        finally
+        {
+            process?.Dispose();
         }
     }
 
-    private static async Task<ulong> SampleSingleFramePHashAsync(
+    private static async Task<(ulong Full, ulong Crop)> SampleSingleFrameDualPHashAsync(
         string ffmpegPath,
         string videoPath,
         double second,
@@ -2468,13 +2592,19 @@ public sealed class VisualDuplicateService(
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+        string cropRatioText = CenterCropRatio.ToString("0.##", CultureInfo.InvariantCulture);
+        string singleFilter =
+            $"[0:v]trim=end_frame=1,format=gray,split[fs][cs];"
+            + $"[fs]scale={PHashWidth}:{PHashWidth}:flags=fast_bilinear,setpts=PTS-STARTPTS[fv];"
+            + $"[cs]crop=w=max(2\\,iw*{cropRatioText}):h=max(2\\,ih*{cropRatioText}),scale={PHashWidth}:{PHashWidth}:flags=fast_bilinear,setpts=PTS-STARTPTS[cv];"
+            + "[fv][cv]concat=n=2:v=1:a=0[out]";
         foreach (string arg in new[]
         {
             "-hide_banner", "-loglevel", "error", "-threads", "1", "-nostdin",
             "-noaccurate_seek", "-ss", second.ToString("0.###", CultureInfo.InvariantCulture),
             "-i", videoPath,
-            "-frames:v", "1",
-            "-vf", $"scale={PHashWidth}:{PHashWidth}:flags=fast_bilinear,format=gray",
+            "-filter_complex", singleFilter,
+            "-map", "[out]",
             "-an", "-sn", "-dn",
             "-f", "rawvideo", "pipe:1",
         })
@@ -2482,39 +2612,46 @@ public sealed class VisualDuplicateService(
             startInfo.ArgumentList.Add(arg);
         }
 
-        using Process? process = Process.Start(startInfo);
-        if (process is null) return 0UL;
-        TryLowerProcessPriority(process);
-        try { process.StandardInput.Close(); } catch { }
-
-        byte[] buffer = new byte[PHashByteLength];
-        int totalRead = 0;
-        Task<string> stderrTask = process.StandardError.ReadToEndAsync(cts.Token);
+        Process? process = null;
         try
         {
+            process = Process.Start(startInfo);
+            if (process is null) return (0UL, 0UL);
+            TryLowerProcessPriority(process);
+            try { process.StandardInput.Close(); } catch { }
+
+            int expectedBytes = 2 * PHashByteLength;
+            byte[] buffer = new byte[expectedBytes];
+            int totalRead = 0;
+            Task<string> stderrTask = process.StandardError.ReadToEndAsync(cts.Token);
             Stream stdout = process.StandardOutput.BaseStream;
-            while (totalRead < PHashByteLength)
+            while (totalRead < expectedBytes)
             {
-                int read = await stdout.ReadAsync(buffer.AsMemory(totalRead, PHashByteLength - totalRead), cts.Token);
+                int read = await stdout.ReadAsync(buffer.AsMemory(totalRead, expectedBytes - totalRead), cts.Token);
                 if (read <= 0) break;
                 totalRead += read;
             }
             await process.WaitForExitAsync(cts.Token);
             _ = await stderrTask;
-            if (process.ExitCode != 0 || totalRead != PHashByteLength)
-                return 0UL;
-            (ulong hash, bool isFlat) = ComputePHash64(buffer);
-            return isFlat ? 0UL : hash;
+            if (process.ExitCode != 0 || totalRead != expectedBytes)
+                return (0UL, 0UL);
+            (ulong fHash, bool fFlat) = ComputePHash64(buffer.AsSpan(0, PHashByteLength));
+            (ulong cHash, bool cFlat) = ComputePHash64(buffer.AsSpan(PHashByteLength, PHashByteLength));
+            return (fFlat ? 0UL : fHash, cFlat ? 0UL : cHash);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            try { process.Kill(entireProcessTree: true); } catch { }
+            if (process is not null) { try { process.Kill(entireProcessTree: true); } catch { } }
             throw;
         }
         catch
         {
-            try { process.Kill(entireProcessTree: true); } catch { }
-            return 0UL;
+            if (process is not null) { try { process.Kill(entireProcessTree: true); } catch { } }
+            return (0UL, 0UL);
+        }
+        finally
+        {
+            process?.Dispose();
         }
     }
 
@@ -2563,7 +2700,7 @@ public sealed class VisualDuplicateService(
         try
         {
             Directory.CreateDirectory(cacheDir);
-            string tempPath = Path.Combine(cacheDir, $"fingerprints-v2.{Guid.NewGuid():N}.tmp");
+            string tempPath = Path.Combine(cacheDir, $"{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
             using (FileStream fs = File.Create(tempPath))
             using (var bw = new BinaryWriter(fs, Encoding.UTF8, leaveOpen: false))
             {

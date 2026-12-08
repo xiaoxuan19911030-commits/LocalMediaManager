@@ -61,6 +61,12 @@ public static class MetadataHealthRules
     public static readonly IReadOnlyList<string> DefaultLabels =
         AllFields.Where(item => item.DefaultEnabled).Select(item => item.Label).ToArray();
 
+    public static readonly IReadOnlySet<string> ImageFieldKeys =
+        new HashSet<string>(["poster", "fanart", "preview", "screenshot"], StringComparer.OrdinalIgnoreCase);
+
+    public static bool IsImageField(string? key) =>
+        !string.IsNullOrWhiteSpace(key) && ImageFieldKeys.Contains(key.Trim());
+
     public static IReadOnlyList<string> NormalizeEnabledFields(IEnumerable<string>? fields)
     {
         if (fields is null) return DefaultEnabledFields;

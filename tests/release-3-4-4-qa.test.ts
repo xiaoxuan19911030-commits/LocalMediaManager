@@ -24,15 +24,16 @@ test('Release 3.4.4 QA round fixes are wired across Settings, SmartOrganization,
   assert.match(settings, /javinizerTokenReady/)
   assert.match(settings, /Javinizer Token 已就绪/)
 
-  // #3 & #4: refreshDiagnostics tests Crawl4AI and Crawl4AI row button uses '测试连接'
-  assert.match(settings, /refreshDiagnostics[\s\S]*bridge\.testCrawl4Ai/)
+  // #3 & #4: refreshDiagnostics tests AI provider instead of removed Crawl4AI
+  assert.match(settings, /refreshDiagnostics[\s\S]*bridge\.testAiProvider/)
   assert.match(settings, />测试连接<\/Button>/)
   assert.doesNotMatch(settings, /测试连接 \/ 查余额/)
 
-  // #5: Crawl4AI batch limit helper text + Problem Center '未联网查过' + skipAttempted batch call
-  assert.match(settings, /防止误全选耗光 API 额度/)
-  assert.match(smartOrg, /未联网查过/)
-  assert.match(smartOrg, /enqueueWebEnrich\(selectedMeta,\s*true\)/)
+  // #5: Crawl4AI UI removed, AI enrich flag retained + Problem Center '未 AI 补全' + eligibleIds batch call
+  assert.doesNotMatch(settings, /testCrawl4Ai/)
+  assert.match(settings, /preferForWebEnrich/)
+  assert.match(smartOrg, /未 AI 补全/)
+  assert.match(smartOrg, /enqueueWebEnrich\(eligibleIds,\s*true\)/)
   assert.match(smartOrg, /enqueueWebEnrich\(\[movieId\],\s*false\)/)
 
   // #6 & #7: TasksPage status filter label distinction and filter reset placed before clear-all

@@ -434,57 +434,68 @@ public sealed class Release343Tests : IDisposable
 
         var handler = new StubHttpHandler(req =>
         {
-            if (req.RequestUri!.AbsolutePath == "/v1/billing/balance")
-                return JsonResponse("""{"balance":950.5,"allowance_left":950}""", HttpStatusCode.OK);
-            string body = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
-            if (req.RequestUri.AbsolutePath == "/tools/search")
+            string url = req.RequestUri!.ToString();
+            if (url.Contains("duckduckgo.com", StringComparison.OrdinalIgnoreCase))
             {
-                if (body.Contains("SSIS-101", StringComparison.OrdinalIgnoreCase))
-                    return JsonResponse("""{"rows":[{"url":"https://catalog.test/SSIS-101","title":"SSIS-101 Info","snippet":"SSIS-101 desc","source":"catalog.test"}],"usage":{"credits":1}}""", HttpStatusCode.OK);
-                if (body.Contains("SSIS-102", StringComparison.OrdinalIgnoreCase))
-                    return JsonResponse("""{"rows":[{"url":"https://catalog.test/SSIS-102","title":"SSIS-102 Info","snippet":"SSIS-102 desc","source":"catalog.test"}]}""", HttpStatusCode.OK);
-                if (body.Contains("SSIS-103", StringComparison.OrdinalIgnoreCase))
-                    return JsonResponse("""{"code":"no_credit","message":"quota depleted"}""", HttpStatusCode.PaymentRequired);
+                if (url.Contains("SSIS-101", StringComparison.OrdinalIgnoreCase))
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""<html><body><a class="result__a" href="https://catalog.test/SSIS-101">SSIS-101 Info</a><div class="result__snippet">SSIS-101 desc</div></body></html>""") };
+                if (url.Contains("SSIS-102", StringComparison.OrdinalIgnoreCase))
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""<html><body><a class="result__a" href="https://catalog.test/SSIS-102">SSIS-102 Info</a><div class="result__snippet">SSIS-102 desc</div></body></html>""") };
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html><body></body></html>") };
             }
-            if (req.RequestUri.AbsolutePath == "/tools/extract")
+            if (url == "https://catalog.test/SSIS-101")
             {
-                if (body.Contains("SSIS-101", StringComparison.OrdinalIgnoreCase))
-                    return JsonResponse("""{"rows":[{"data":{"code":"SSIS-101","title":"Attempted Overwrite Title","description":"Web Enriched Plot","director":"Director Web","actors":["Actor Web"]}}]}""", HttpStatusCode.OK);
-                if (body.Contains("SSIS-102", StringComparison.OrdinalIgnoreCase))
-                    return JsonResponse("""{"rows":[{"data":{"code":"WRONG-999","description":"Should Be Rejected"}}]}""", HttpStatusCode.OK);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                    <html><head><script type="application/ld+json">
+                    {"name":"Attempted Overwrite Title","description":"Web Enriched Plot","director":"Director Web","actor":["Actor Web"]}
+                    </script></head><body>SSIS-101</body></html>
+                    """)
+                };
+            }
+            if (url == "https://catalog.test/SSIS-102")
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                    <html><head><script type="application/ld+json">
+                    {"name":"WRONG-999 Title","description":"Should Be Rejected"}
+                    </script></head><body>WRONG-999</body></html>
+                    """)
+                };
             }
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         });
 
-        var client = new Crawl4AiClient(
-            new Crawl4AiRateLimiter(2, 10),
-            (_, _) => new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri(Crawl4AiClient.DefaultBaseUrl) },
-            (_, _) => Task.CompletedTask);
-
+        var freeClient = new FreeWebEnrichClient((_, _) => new HttpClient(handler, disposeHandler: false));
         var service = new Crawl4AiWebEnrichService(
             Database,
             new MediaStoragePathResolver(Database, root),
             settingsService,
-            client,
+            client: null,
             new MetadataWriteService(Database),
             new ImageDownloadService(new StubHttpClientFactory(handler)),
-            new TaskLogService(Database));
+            new TaskLogService(Database),
+            freeClient: freeClient);
 
-        ProviderConnectionResult bal = await service.TestConnectionAsync(
-            new Crawl4AiSettingsDto(true, "c4-test-key", 30, 5, false),
-            CancellationToken.None);
-        Assert.True(bal.Success);
-        Assert.Contains("950.5", bal.Message);
-
-        // Over batch cap rejected cleanly
-        await Assert.ThrowsAsync<ArgumentException>(() => service.EnqueueAsync([1, 2, 3, 4, 5, 6]));
-
-        WebEnrichLaunchResult launch = await service.EnqueueAsync([1, 2, 3]);
+        // Batch enqueue >5 items is no longer artificially capped in 3.5.0
+        WebEnrichLaunchResult launch = await service.EnqueueAsync([1, 2, 3, 1, 2, 3]);
         Assert.Equal(3, launch.Count);
 
         await service.ProcessSingleTaskAsync(launch.TaskIds[0], CancellationToken.None);
         await service.ProcessSingleTaskAsync(launch.TaskIds[1], CancellationToken.None);
-        await Assert.ThrowsAsync<Crawl4AiApiException>(() => service.ProcessSingleTaskAsync(launch.TaskIds[2], CancellationToken.None));
+
+        // When neither freeClient nor AI is configured, running a task throws Crawl4AiApiException
+        var unconfigured = new Crawl4AiWebEnrichService(
+            Database,
+            new MediaStoragePathResolver(Database, root),
+            settingsService,
+            client: null,
+            new MetadataWriteService(Database),
+            new ImageDownloadService(new StubHttpClientFactory(handler)),
+            new TaskLogService(Database));
+        await Assert.ThrowsAsync<Crawl4AiApiException>(() => unconfigured.ProcessSingleTaskAsync(launch.TaskIds[2], CancellationToken.None));
 
         await using (var conn = new SqliteConnection($"Data Source={Database}"))
         {

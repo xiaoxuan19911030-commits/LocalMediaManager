@@ -532,6 +532,8 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
     private static void ApplyOptions(HttpRequestMessage request, ImageDownloadOptions? options) {
         request.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", "image");
         request.Headers.TryAddWithoutValidation("Sec-Fetch-Mode", "no-cors");
+        request.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "cross-site");
+        request.Headers.TryAddWithoutValidation("Accept-Language", "ja,zh-CN;q=0.9,en;q=0.8");
         if (options is null) return;
         string? credentialHost = options.CookieRestrictedHost ?? options.RestrictedHost;
         bool credentialMatch = AppliesTo(request.RequestUri, options.RestrictedHost)
@@ -1600,6 +1602,7 @@ public sealed partial class MetadataSyncExecutor(
                 if (await autoSyncFailures.ShouldSkipAsync(movie.Id, cancellationToken)) {
                     await FinishWithoutWriteAsync(taskId, "Blocked", "已跳过重复资源失败的自动同步",
                         "该影片已连续 3 次因相同番号或资源问题自动同步失败；手动同步仍可执行。");
+                    await EnqueueAutoScreenshotAfterSyncAsync(movieId, automatic, CancellationToken.None);
                     return;
                 }
                 await autoSyncFailures.RecordAutomaticAttemptAsync(movie.Id, cancellationToken);
@@ -1891,6 +1894,7 @@ public sealed partial class MetadataSyncExecutor(
                 await SafeDeleteAsync(createdPaths);
                 await logs.EnqueueDetachedAsync(taskId, "Warning", summary, cancellationToken);
                 await FinishWithoutWriteAsync(taskId, "Blocked", "后台结果已过期，已保留最新数据", summary);
+                await EnqueueAutoScreenshotAfterSyncAsync(movieId, automatic, CancellationToken.None);
                 return;
             }
             await logs.EnqueueDetachedAsync(taskId, "Info", $"数据库合并：{summary}", cancellationToken);

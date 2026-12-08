@@ -167,7 +167,8 @@ public sealed class MovieImageImporter(
                     UseKnownSourceReferer: true, AmaneCacheBaseUrl: restrictedOrigin)
                 : new(Cookie: restrictedUri is null ? null : cookie,
                     Referer: (restrictedUri ?? actorUri)?.GetLeftPart(UriPartial.Authority) + "/",
-                    CookieRestrictedHost: restrictedUri?.Host);
+                    CookieRestrictedHost: restrictedUri?.Host,
+                    UseKnownSourceReferer: true);
             string[] candidates = isAmane
                 ? ImageDownloadService.AmaneImageCandidates(new("ActorAvatar", rawUrl, "Amane"), options)
                 : [rawUrl];
@@ -177,10 +178,12 @@ public sealed class MovieImageImporter(
                     lastError = new InvalidAvatarPlaceholderException($"来源地址为占位图，已跳过：{candidateUrl}");
                     continue;
                 }
+                bool retryWithoutReferer = false;
                 for (int attempt = 0; attempt < 2; attempt++) {
                     string temporary = Path.Combine(directory, $"{Guid.NewGuid():N}.part");
+                    ImageDownloadOptions requestOptions = retryWithoutReferer ? new ImageDownloadOptions() : options;
                     try {
-                        using HttpResponseMessage response = await ImageDownloadService.SendWithRedirectsAsync(client, candidateUrl, options, cancellationToken);
+                        using HttpResponseMessage response = await ImageDownloadService.SendWithRedirectsAsync(client, candidateUrl, requestOptions, cancellationToken);
                         response.EnsureSuccessStatusCode();
                         string? declaredType = response.Content.Headers.ContentType?.MediaType;
                         await using (Stream source = await response.Content.ReadAsStreamAsync(cancellationToken))
@@ -204,6 +207,13 @@ public sealed class MovieImageImporter(
                     } catch (Exception error) {
                         try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
                         lastError = error;
+                        bool refererRejected = error is InvalidDataException
+                            || (error is HttpRequestException httpErr && httpErr.StatusCode == System.Net.HttpStatusCode.Forbidden);
+                        if (attempt == 0 && !retryWithoutReferer && refererRejected
+                            && (!string.IsNullOrWhiteSpace(options.Referer) || options.UseKnownSourceReferer)) {
+                            retryWithoutReferer = true;
+                            continue;
+                        }
                         bool transient = error is TaskCanceledException || (error is HttpRequestException h && h.StatusCode is null);
                         if (transient && attempt == 0) {
                             await Task.Delay(250, cancellationToken);

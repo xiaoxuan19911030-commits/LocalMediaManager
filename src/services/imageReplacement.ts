@@ -10,10 +10,10 @@ const mimeFor = (path: string) => path.toLowerCase().endsWith('.png') ? 'image/p
   : path.toLowerCase().endsWith('.webp') ? 'image/webp'
     : path.toLowerCase().endsWith('.gif') ? 'image/gif' : 'image/jpeg'
 
-export async function chooseAndReplaceMovieImage(movieId: number, type: string) {
+export async function chooseAndReplaceMovieImage(movieId: number, type: string, accept = '.jpg,.jpeg,.png,.webp,.gif') {
   let path: string | null = null
   let result
-  const selected = await selectFile('image', '.jpg,.jpeg,.png,.webp,.gif')
+  const selected = await selectFile('image', accept)
   if (!selected) return undefined
   if (selected.file) result = await bridge.uploadMovieImage(movieId, type, selected.file, selected.file.name)
   path = selected.path ?? null

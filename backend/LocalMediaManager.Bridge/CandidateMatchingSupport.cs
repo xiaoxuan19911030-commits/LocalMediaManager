@@ -194,29 +194,39 @@ public static partial class CandidateNumberSuggester
 
 public sealed class CandidateCoverPreviewStore
 {
-    private sealed record CandidateCoverEntry(Uri Url, string Source, DateTimeOffset ExpiresAt);
+    private sealed record CandidateCoverEntry(Uri Url, string Source, DateTimeOffset ExpiresAt, Uri? Referer);
 
     private static readonly TimeSpan EntryTtl = TimeSpan.FromMinutes(10);
     private const int MaxEntries = 256;
     private readonly ConcurrentDictionary<string, CandidateCoverEntry> entries = new(StringComparer.Ordinal);
 
-    public string? Register(string? rawUrl, string source)
+    public string? Register(string? rawUrl, string source, string? refererUrl = null)
     {
         if (string.IsNullOrWhiteSpace(rawUrl)) return null;
         if (!Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out Uri? uri)
             || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
             return null;
 
+        Uri? referer = !string.IsNullOrWhiteSpace(refererUrl)
+            && Uri.TryCreate(refererUrl.Trim(), UriKind.Absolute, out Uri? parsedRef)
+            && (parsedRef.Scheme == Uri.UriSchemeHttp || parsedRef.Scheme == Uri.UriSchemeHttps)
+            ? parsedRef
+            : null;
+
         PruneIfNeeded();
         string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-        entries[token] = new CandidateCoverEntry(uri, source?.Trim() ?? string.Empty, DateTimeOffset.UtcNow.Add(EntryTtl));
+        entries[token] = new CandidateCoverEntry(uri, source?.Trim() ?? string.Empty, DateTimeOffset.UtcNow.Add(EntryTtl), referer);
         return token;
     }
 
-    public bool TryResolve(string token, out Uri url, out string source)
+    public bool TryResolve(string token, out Uri url, out string source) =>
+        TryResolve(token, out url, out source, out _);
+
+    public bool TryResolve(string token, out Uri url, out string source, out Uri? referer)
     {
         url = default!;
         source = string.Empty;
+        referer = null;
         if (string.IsNullOrWhiteSpace(token) || token.Length != 32 || !token.All(Uri.IsHexDigit))
             return false;
         if (!entries.TryGetValue(token.ToLowerInvariant(), out CandidateCoverEntry? entry))
@@ -227,6 +237,7 @@ public sealed class CandidateCoverPreviewStore
         }
         url = entry.Url;
         source = entry.Source;
+        referer = entry.Referer;
         return true;
     }
 
@@ -254,44 +265,49 @@ public static class CandidateCoverPreviewEndpoint
         IHttpClientFactory httpClients,
         CancellationToken cancellationToken)
     {
-        if (!store.TryResolve(token, out Uri initialUri, out string source))
+        if (!store.TryResolve(token, out Uri initialUri, out string source, out Uri? storedReferer))
             return Results.NotFound();
 
         MetadataProviderContext context = await settingsService.ReadAllContextAsync(cancellationToken);
-        Uri currentUri = initialUri;
         bool isJavBus = source.Equals("JavBus", StringComparison.OrdinalIgnoreCase);
         bool isAmane = source.Equals("Amane", StringComparison.OrdinalIgnoreCase);
 
         try {
-            for (int redirect = 0; redirect <= 3; redirect++) {
-                ProviderNetworkSettingsDto effectiveNetwork = ProviderHttpClients.ForEndpoint(currentUri.AbsoluteUri, context.NetworkSettings);
-                using HttpClient client = effectiveNetwork.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
-                    ? httpClients.CreateClient(isJavBus ? "JavBus" : isAmane ? "Amane" : "MetaTube")
-                    : ProviderHttpClients.Create(10, effectiveNetwork);
-                client.Timeout = TimeSpan.FromSeconds(10);
+            for (int refererAttempt = 0; refererAttempt < 2; refererAttempt++) {
+                Uri currentUri = initialUri;
+                bool allowReferer = refererAttempt == 0;
+                for (int redirect = 0; redirect <= 3; redirect++) {
+                    ProviderNetworkSettingsDto effectiveNetwork = ProviderHttpClients.ForEndpoint(currentUri.AbsoluteUri, context.NetworkSettings);
+                    using HttpClient client = effectiveNetwork.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
+                        ? httpClients.CreateClient(isJavBus ? "JavBus" : isAmane ? "Amane" : "MetaTube")
+                        : ProviderHttpClients.Create(10, effectiveNetwork);
+                    client.Timeout = TimeSpan.FromSeconds(10);
 
-                using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
-                ApplyHeaders(request, currentUri, isJavBus, isAmane, context);
+                    using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
+                    ApplyHeaders(request, currentUri, isJavBus, isAmane, context, allowReferer ? storedReferer : null, allowReferer);
 
-                using HttpResponseMessage response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-                if (IsRedirect(response.StatusCode) && response.Headers.Location is { } location) {
-                    currentUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
-                    continue;
+                    using HttpResponseMessage response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                    if (IsRedirect(response.StatusCode) && response.Headers.Location is { } location) {
+                        currentUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
+                        continue;
+                    }
+                    if (allowReferer && !isJavBus && response.StatusCode == HttpStatusCode.Forbidden && request.Headers.Referrer is not null)
+                        break;
+                    if (!response.IsSuccessStatusCode)
+                        return Results.StatusCode(StatusCodes.Status502BadGateway);
+
+                    string? contentType = response.Content.Headers.ContentType?.MediaType;
+                    await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+                    byte[]? bytes = await ReadBoundedAsync(stream, MaxCoverBytes, cancellationToken);
+                    if (bytes is null || bytes.Length == 0)
+                        return Results.StatusCode(StatusCodes.Status502BadGateway);
+
+                    string? resolvedContentType = DetectImageContentType(bytes, contentType);
+                    if (resolvedContentType is null)
+                        return Results.StatusCode(StatusCodes.Status502BadGateway);
+
+                    return Results.File(bytes, resolvedContentType, enableRangeProcessing: false);
                 }
-                if (!response.IsSuccessStatusCode)
-                    return Results.StatusCode(StatusCodes.Status502BadGateway);
-
-                string? contentType = response.Content.Headers.ContentType?.MediaType;
-                await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-                byte[]? bytes = await ReadBoundedAsync(stream, MaxCoverBytes, cancellationToken);
-                if (bytes is null || bytes.Length == 0)
-                    return Results.StatusCode(StatusCodes.Status502BadGateway);
-
-                string? resolvedContentType = DetectImageContentType(bytes, contentType);
-                if (resolvedContentType is null)
-                    return Results.StatusCode(StatusCodes.Status502BadGateway);
-
-                return Results.File(bytes, resolvedContentType, enableRangeProcessing: false);
             }
             return Results.StatusCode(StatusCodes.Status502BadGateway);
         } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
@@ -301,7 +317,14 @@ public static class CandidateCoverPreviewEndpoint
         }
     }
 
-    private static void ApplyHeaders(HttpRequestMessage request, Uri targetUri, bool isJavBus, bool isAmane, MetadataProviderContext context)
+    private static void ApplyHeaders(
+        HttpRequestMessage request,
+        Uri targetUri,
+        bool isJavBus,
+        bool isAmane,
+        MetadataProviderContext context,
+        Uri? storedReferer,
+        bool allowReferer)
     {
         if (isJavBus) {
             string referer = Uri.TryCreate(context.JavBus.BaseUrl, UriKind.Absolute, out Uri? jbBase)
@@ -311,8 +334,17 @@ public static class CandidateCoverPreviewEndpoint
             DirectScrapeBrowserProfiles.ApplyNavigationHeaders(request, targetUri, referer, cookie);
             return;
         }
-        if (ImageDownloadService.RefererFor(targetUri, new ImageDownloadOptions(UseKnownSourceReferer: true)) is { } knownReferer)
-            request.Headers.Referrer = knownReferer;
+        request.Headers.UserAgent.TryParseAdd(DirectScrapeBrowserProfiles.DefaultUserAgent);
+        request.Headers.Accept.TryParseAdd("image/webp,image/jpeg,image/png,image/gif,*/*;q=0.8");
+        request.Headers.TryAddWithoutValidation("Accept-Language", "ja,zh-CN;q=0.9,en;q=0.8");
+        request.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", "image");
+        request.Headers.TryAddWithoutValidation("Sec-Fetch-Mode", "no-cors");
+        request.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "cross-site");
+        if (allowReferer) {
+            Uri? knownReferer = storedReferer ?? ImageDownloadService.RefererFor(targetUri, new ImageDownloadOptions(UseKnownSourceReferer: true));
+            if (knownReferer is not null)
+                request.Headers.Referrer = knownReferer;
+        }
 
         if (isAmane
             && !string.IsNullOrWhiteSpace(context.Amane.ApiToken)

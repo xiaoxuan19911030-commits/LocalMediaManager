@@ -1551,7 +1551,7 @@ public static class ProductReader
             "MetadataRepair" => "元数据修复",
             "ImageCacheRebuild" => "图片缓存重建",
             "GeneratedCover" => "备用封面生成",
-            "WebEnrich" => "Crawl4AI 联网补缺",
+            "WebEnrich" => "AI 补全",
             "Scan" => "媒体库扫描",
             _ => type,
         };
@@ -2247,11 +2247,26 @@ public static class ProductReader
         if (watched.HasValue) conditions.Add(watched.Value ? "s.PlayCount>0" : "COALESCE(s.PlayCount,0)=0");
         AddRatingCondition(conditions, parameters, parsed.Rating, parsed.Unrated, ratingFilter, ratingMin);
         AddYearCondition(conditions, parameters, parsed.Year);
-        if (metadata == "complete") conditions.Add("m.IsScraped=1"); else if (metadata == "missing") conditions.Add("m.IsScraped=0");
+        AddYearCondition(conditions, parameters, parsed.YearMax, "$yearMax");
+        if (parsed.DurationMinutes is { } dur) {
+            conditions.Add($"CASE WHEN COALESCE(m.DurationSeconds,0) > 0 THEN m.DurationSeconds ELSE COALESCE((SELECT MAX(mf.DurationSeconds) FROM MediaFiles mf WHERE mf.MovieId=m.Id),0) END {ComparisonSql(dur.Comparison)} $durationSec");
+            parameters.Add(("$durationSec", (int)Math.Round(dur.Value * 60d)));
+        }
+        if (parsed.MissingActors) conditions.Add("NOT EXISTS(SELECT 1 FROM MovieActors ma WHERE ma.MovieId=m.Id)");
+        string effectiveMetadata = string.Equals(metadata, "all", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(parsed.MetadataStatusHint)
+            ? parsed.MetadataStatusHint
+            : metadata;
+        if (effectiveMetadata == "complete") conditions.Add("m.IsScraped=1"); else if (effectiveMetadata == "missing") conditions.Add("m.IsScraped=0");
         await AddMetadataStatusConditionAsync(databasePath, existingConnection, conditions, metadataStatus, hasDirectors, hasNfoDocuments);
         string normalizedImageStatus = (imageStatus ?? "all").Trim().ToLowerInvariant();
+        if (normalizedImageStatus == "all" && !string.IsNullOrWhiteSpace(parsed.ImageStatusHint))
+            normalizedImageStatus = parsed.ImageStatusHint;
         if (normalizedImageStatus == "missing-screenshot") {
             conditions.Add($"NOT ({MetadataHealthDefinition.ImagePhysical("m", "Screenshot")})");
+        } else if (normalizedImageStatus == "missing-cover") {
+            conditions.Add(MissingCoverSql());
+        } else if (normalizedImageStatus == "missing-fanart") {
+            conditions.Add(MissingFanartSql());
         } else if (normalizedImageStatus is "missing" or "normal") {
             bool hasFolderColumn;
             if (existingConnection is not null) {
@@ -2455,12 +2470,12 @@ public static class ProductReader
         }
     }
 
-    private static void AddYearCondition(List<string> conditions, List<(string, object)> parameters, YearSearchCondition? year)
+    private static void AddYearCondition(List<string> conditions, List<(string, object)> parameters, YearSearchCondition? year, string paramName = "$year")
     {
         if (year is null) return;
         string expression = "CAST(substr(m.ReleaseDate,1,4) AS INTEGER)";
-        conditions.Add($"trim(COALESCE(m.ReleaseDate,''))<>'' AND {expression}{ComparisonSql(year.Comparison)}$year");
-        parameters.Add(("$year", year.Value));
+        conditions.Add($"trim(COALESCE(m.ReleaseDate,''))<>'' AND {expression}{ComparisonSql(year.Comparison)}{paramName}");
+        parameters.Add((paramName, year.Value));
     }
 
     private static string ComparisonSql(SearchComparison comparison) => comparison switch

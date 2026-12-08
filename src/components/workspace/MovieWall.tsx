@@ -1133,6 +1133,22 @@ export function MovieWall({
     />
     <Box sx={{ opacity: loading && items.length > 0 ? 0.55 : 1, transition: 'opacity .12s ease' }}>
       <MovieResultContainer items={items} total={total} display={movieWallDisplay} view={view} selectable={selectable} selectedIds={selectedIds} onSelect={onSelect} onRatingClick={onRatingClick ?? saveRating} onContextMenu={onContextMenu} onPageCapacityChange={updatePageCapacity} measureOnly={displaySettingsReady && !initialLayoutReady && view === 'grid'} onDiagnostic={movieWallDiagnostic} onPlay={movieActions.playMovie} onOpen={openMovie} coverCropScope={visibleCoverCropScope} emptyTitle={emptyTitle} emptyDescription={emptyDescription}/>
+      {!loading && total === 0 && query.trim().length >= 2 && aiConfigured && !aiSearchResult?.usedAi && (
+        <Stack direction="row" spacing={1} sx={{ mt: 1.5, justifyContent: 'center', alignItems: 'center', flexWrap: 'wrap' }}>
+          <Typography variant="caption" color="text.secondary">
+            本地规则未匹配到影片？试试由 AI 将自然语言转为筛选条件：
+          </Typography>
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={aiSearchBusy ? <CircularProgress size={14}/> : <AutoAwesomeRoundedIcon fontSize="small"/>}
+            disabled={aiSearchBusy}
+            onClick={() => void runAiSearch()}
+          >
+            {aiSearchBusy ? 'AI 解析中…' : '尝试 AI 语义搜索'}
+          </Button>
+        </Stack>
+      )}
     </Box>
     </Box>
     {total > effectivePageSize && <FloatingPagination page={page} totalPages={totalPages} onPageChange={goToPage} focusSignal={pageInputFocusSignal} enableKeyboardShortcuts={false} loading={loading && items.length > 0}/>}

@@ -532,10 +532,12 @@ public sealed class VisualDuplicateServiceTests : IDisposable
         var mediaStorage = new MediaStoragePathResolver(dbPath, root);
         string cacheDir = await mediaStorage.ResolveVisualFingerprintCacheDirectoryAsync(CancellationToken.None);
         string binPath = Path.Combine(cacheDir, "fingerprints-v2.bin");
+        string cropBinPath = Path.Combine(cacheDir, "fingerprints-crop-v1.bin");
         var fp = new DenseVideoFingerprint(
             1, 10, cachedFi.Length, cachedFi.LastWriteTimeUtc.Ticks, 600d, 2,
             [new(10f, 0x1111111111111111UL), new(20f, 0x2222222222222222UL), new(30f, 0x3333333333333333UL)]);
         VisualDuplicateService.SaveDenseIndex(cacheDir, binPath, new Dictionary<long, DenseVideoFingerprint> { [10L] = fp });
+        VisualDuplicateService.SaveDenseIndex(cacheDir, cropBinPath, new Dictionary<long, DenseVideoFingerprint> { [10L] = fp });
 
         var service = new VisualDuplicateService(dbPath, mediaStorage, locator, ffmpegSettings);
         var createMethod = typeof(VisualDuplicateService).GetMethod("TryCreateVisualTaskAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;

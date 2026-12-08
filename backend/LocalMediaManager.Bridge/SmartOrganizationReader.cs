@@ -7,12 +7,13 @@ public sealed record SmartOrganizationCategoryDto(string Key, string Label, long
 public sealed record SmartOrganizationIssueDto(string Category, string Severity, string Title, string Detail, long? MovieId, long? TaskId,
     string? MovieCode = null, string? MovieTitle = null, IReadOnlyList<string>? MissingFields = null, bool? HasSource = null,
     string? WebEnrichStatus = null, string? WebEnrichAttemptedAt = null);
-public sealed record SmartImageRepairBreakdownDto(long MissingPoster, long MissingFanart, long NoNumber, long WithNumber, long MissingLocalCover = 0);
+public sealed record SmartImageRepairBreakdownDto(long MissingPoster, long MissingFanart, long NoNumber, long WithNumber, long MissingLocalCover = 0, long MissingPreview = 0, long MissingScreenshot = 0);
 public sealed record SmartDuplicateBreakdownDto(long RuleGroups, long MultiFileGroups, long VisualGroups = 0);
 public sealed record SmartOrganizationReportDto(IReadOnlyList<SmartOrganizationCategoryDto> Categories, IReadOnlyList<SmartOrganizationIssueDto> Issues,
     SmartImageRepairBreakdownDto? ImageRepairBreakdown = null,
     IReadOnlyList<SmartOrganizationIssueDto>? IgnoredMetadataIssues = null,
-    SmartDuplicateBreakdownDto? DuplicateBreakdown = null);
+    SmartDuplicateBreakdownDto? DuplicateBreakdown = null,
+    IReadOnlyList<SmartOrganizationIssueDto>? IgnoredImageIssues = null);
 
 public static class SmartOrganizationReader
 {
@@ -102,6 +103,7 @@ public static class SmartOrganizationReader
     {
         var groups = new Dictionary<string, List<SmartOrganizationIssueDto>>(StringComparer.Ordinal);
         var ignoredMetadataIssues = new List<SmartOrganizationIssueDto>();
+        var ignoredImageIssues = new List<SmartOrganizationIssueDto>();
         var movieIndex = new Dictionary<(string Category, long MovieId), int>();
         List<(long Id, string Code, string Title, bool HasSource, Dictionary<string, bool> DbFlags, bool IsStandard, bool IsLocalOrFolder)> movieRows;
         List<(long MovieId, string ImageType, string FilePath, string SourceProvider)> imageRows;
@@ -175,32 +177,33 @@ public static class SmartOrganizationReader
                 hasNfoPhysical.Add(movieId);
 
         var enabledSet = new HashSet<string>(enabledFields, StringComparer.OrdinalIgnoreCase);
-        long missingPoster = 0, missingFanart = 0, noNumber = 0, withNumber = 0, missingLocalCover = 0;
+        long missingPoster = 0, missingFanart = 0, noNumber = 0, withNumber = 0, missingLocalCover = 0, missingPreview = 0, missingScreenshot = 0;
         var standardActiveIds = new HashSet<long>(movieRows.Count);
         var movieInfoById = new Dictionary<long, (string Code, string Title)>(movieRows.Count);
         foreach ((long id, string code, string title, bool hasSource, Dictionary<string, bool> dbFlags, bool isStandard, bool isLocalOrFolder) in movieRows) {
             movieInfoById[id] = (code, title);
             bool posterOk = hasPoster.Contains(id);
             bool fanartOk = hasFanart.Contains(id);
+            bool previewOk = hasPreview.Contains(id);
+            bool screenshotOk = hasScreenshot.Contains(id);
+            bool ignored = ignoredMovieIds.Contains(id);
             string displayCode = string.IsNullOrWhiteSpace(code) ? "未识别番号" : code;
             string? movieCodeValue = string.IsNullOrWhiteSpace(code) ? null : code;
             string? movieTitleValue = string.IsNullOrWhiteSpace(title) ? null : title;
+            webEnrichAttempts.TryGetValue(id, out var webEnrichAttempt);
             if (isStandard) {
                 bool nfoOk = hasNfoPhysical.Contains(id);
                 var missing = new List<string>(enabledFields.Count);
                 foreach (string key in enabledFields) {
+                    // Metadata issues strictly cover non-image metadata; image deficits live in the "images" category.
+                    if (MetadataHealthRules.IsImageField(key)) continue;
                     bool ok = key switch {
-                        "poster" => posterOk,
-                        "fanart" => fanartOk,
                         "nfo" => nfoOk,
-                        "preview" => hasPreview.Contains(id),
-                        "screenshot" => hasScreenshot.Contains(id),
                         _ => dbFlags.GetValueOrDefault(key, true),
                     };
                     if (!ok) missing.Add(MetadataHealthRules.LabelFor(key));
                 }
-                webEnrichAttempts.TryGetValue(id, out var webEnrichAttempt);
-                if (ignoredMovieIds.Contains(id)) {
+                if (ignored) {
                     string missingDesc = missing.Count > 0 ? $"当前缺项：{string.Join("、", missing)}。" : "当前启用规则已完整。";
                     ignoredMetadataIssues.Add(new("metadata", "warning", "已忽略",
                         $"番号：{displayCode}；{missingDesc}已手动忽略，不计入首页缺少信息。", id, null,
@@ -217,40 +220,73 @@ public static class SmartOrganizationReader
             if (isLocalOrFolder) {
                 // 普通媒体库 / 文件夹媒体库没有番号和海报体系：只要有有效截图或封面图即视为正常。
                 if (!hasAnyLocalVisual.Contains(id)) {
-                    missingLocalCover++;
                     string localPrefix = movieCodeValue is not null
                         ? $"番号：{movieCodeValue}；"
                         : movieTitleValue is not null
                             ? $"影片：{movieTitleValue}；"
                             : string.Empty;
-                    Add(groups, movieIndex, new("images", "warning", "缺少截图或封面",
-                        $"{localPrefix}普通/文件夹媒体库影片尚未生成截图或封面，可在影片详情生成截图或挑选封面。", id, null,
-                        movieCodeValue, movieTitleValue, ["截图/封面"], hasSource));
+                    if (ignored) {
+                        ignoredImageIssues.Add(new("images", "warning", "已忽略",
+                            $"{localPrefix}当前缺项：截图/封面。已手动忽略。", id, null,
+                            movieCodeValue, movieTitleValue, ["截图/封面"], hasSource,
+                            webEnrichAttempt.Status, webEnrichAttempt.AttemptedAt));
+                    } else {
+                        missingLocalCover++;
+                        Add(groups, movieIndex, new("images", "warning", "缺少截图或封面",
+                            $"{localPrefix}普通/文件夹媒体库影片尚未生成截图或封面，可在影片详情生成截图或挑选封面。", id, null,
+                            movieCodeValue, movieTitleValue, ["截图/封面"], hasSource,
+                            webEnrichAttempt.Status, webEnrichAttempt.AttemptedAt));
+                    }
                 }
                 continue;
             }
             standardActiveIds.Add(id);
-            if (!posterOk || !fanartOk) {
-                if (!posterOk) missingPoster++;
-                if (!fanartOk) missingFanart++;
-                var missingImgFields = new List<string>(2);
-                if (!posterOk) missingImgFields.Add("封面");
-                if (!fanartOk) missingImgFields.Add("背景图");
-                string missing = string.Join("、", missingImgFields);
-                string imgTitle = !posterOk && !fanartOk
-                    ? "缺少封面和背景图"
-                    : posterOk
-                        ? "缺少背景图"
-                        : "缺少封面";
-                bool hasNumber = !string.IsNullOrWhiteSpace(code);
-                if (hasNumber) withNumber++; else noNumber++;
-                string codePrefix = hasNumber ? $"番号：{code}；" : string.Empty;
-                string numberHint = !hasNumber
-                    ? " 未保存番号，此图片修复入口会跳过；请先在影片详情核对番号，或上传图片。"
-                    : string.Empty;
-                Add(groups, movieIndex, new("images", "warning", imgTitle,
-                    $"{codePrefix}没有可访问的 {missing} 文件。{numberHint}", id, null,
-                    movieCodeValue, movieTitleValue, missingImgFields.ToArray(), hasSource));
+            bool checkPoster = enabledSet.Contains("poster");
+            bool checkFanart = enabledSet.Contains("fanart");
+            bool checkPreview = enabledSet.Contains("preview");
+            bool checkScreenshot = enabledSet.Contains("screenshot");
+            bool missPoster = checkPoster && !posterOk;
+            bool missFanart = checkFanart && !fanartOk;
+            bool missPreview = checkPreview && !previewOk;
+            bool missScreenshot = checkScreenshot && !screenshotOk;
+            if (missPoster || missFanart || missPreview || missScreenshot) {
+                var missingImgFields = new List<string>(4);
+                if (missPoster) missingImgFields.Add("封面");
+                if (missFanart) missingImgFields.Add("背景图");
+                if (missPreview) missingImgFields.Add(MetadataHealthRules.LabelFor("preview"));
+                if (missScreenshot) missingImgFields.Add(MetadataHealthRules.LabelFor("screenshot"));
+                if (ignored) {
+                    string codePrefix = movieCodeValue is not null ? $"番号：{movieCodeValue}；" : string.Empty;
+                    ignoredImageIssues.Add(new("images", "warning", "已忽略",
+                        $"{codePrefix}当前缺项：{string.Join("、", missingImgFields)}。已手动忽略。", id, null,
+                        movieCodeValue, movieTitleValue, missingImgFields.ToArray(), hasSource,
+                        webEnrichAttempt.Status, webEnrichAttempt.AttemptedAt));
+                } else {
+                    if (missPoster) missingPoster++;
+                    if (missFanart) missingFanart++;
+                    if (missPreview) missingPreview++;
+                    if (missScreenshot) missingScreenshot++;
+                    bool needsScrape = missPoster || missFanart || missPreview;
+                    bool hasNumber = !string.IsNullOrWhiteSpace(code);
+                    if (needsScrape) {
+                        if (hasNumber) withNumber++; else noNumber++;
+                    }
+                    string missing = string.Join("、", missingImgFields);
+                    string imgTitle = missingImgFields.Count switch {
+                        1 => $"缺少{missingImgFields[0]}",
+                        2 => $"缺少{missingImgFields[0]}和{missingImgFields[1]}",
+                        _ => $"缺少 {missingImgFields.Count} 项图片",
+                    };
+                    string codePrefix = hasNumber ? $"番号：{code}；" : string.Empty;
+                    string detail = !needsScrape
+                        ? $"{codePrefix}尚未生成视频截图，点击深度补全将自动发起本地 FFmpeg 截图任务。"
+                        : $"{codePrefix}没有可访问的 {missing} 文件。" + (!hasNumber
+                            ? " 未保存番号，此图片修复入口会跳过；请先在影片详情核对番号，或上传图片。"
+                            : string.Empty);
+                    Add(groups, movieIndex, new("images", "warning", imgTitle, detail, id, null,
+                        movieCodeValue, movieTitleValue, missingImgFields.ToArray(), hasSource,
+                        webEnrichAttempt.Status, webEnrichAttempt.AttemptedAt));
+                }
             }
         }
         var reportedBrokenMovies = new HashSet<long>();
@@ -263,13 +299,23 @@ public static class SmartOrganizationReader
                 string? codeVal = string.IsNullOrWhiteSpace(info.Code) ? null : info.Code;
                 string? titleVal = string.IsNullOrWhiteSpace(info.Title) ? null : info.Title;
                 string prefix = codeVal is not null ? $"番号：{codeVal}；" : string.Empty;
+                if (ignoredMovieIds.Contains(movieId)) {
+                    if (ignoredImageIssues.All(x => x.MovieId != movieId)) {
+                        webEnrichAttempts.TryGetValue(movieId, out var brokenAttempt);
+                        ignoredImageIssues.Add(new("images", "warning", "已忽略",
+                            $"{prefix}当前缺项：图片文件丢失。已手动忽略。", movieId, null,
+                            codeVal, titleVal, ["图片文件丢失"], null,
+                            brokenAttempt.Status, brokenAttempt.AttemptedAt));
+                    }
+                    continue;
+                }
                 Add(groups, movieIndex, new("images", "warning", "图片文件丢失",
                     $"{prefix}数据库已有封面或背景图记录，但对应图片文件不存在。", movieId, null,
                     codeVal, titleVal, ["图片文件丢失"], null));
             }
         }
 
-        SmartImageRepairBreakdownDto imageRepairBreakdown = new(missingPoster, missingFanart, noNumber, withNumber, missingLocalCover);
+        SmartImageRepairBreakdownDto imageRepairBreakdown = new(missingPoster, missingFanart, noNumber, withNumber, missingLocalCover, missingPreview, missingScreenshot);
         long totalDuplicateGroups = duplicateBreakdown.RuleGroups + duplicateBreakdown.MultiFileGroups + duplicateBreakdown.VisualGroups;
         var categories = new[] {
             new SmartOrganizationCategoryDto("duplicates", "重复影片", totalDuplicateGroups),
@@ -278,7 +324,7 @@ public static class SmartOrganizationReader
             Category("images", "图片异常", groups),
             Category("tasks", "失败任务", groups),
         };
-        return new(categories, groups.Values.SelectMany(value => value).ToList(), imageRepairBreakdown, ignoredMetadataIssues, duplicateBreakdown);
+        return new(categories, groups.Values.SelectMany(value => value).ToList(), imageRepairBreakdown, ignoredMetadataIssues, duplicateBreakdown, ignoredImageIssues);
     }
 
     public static SmartOrganizationReportDto WithVisualDuplicates(SmartOrganizationReportDto report, int visualGroupCount)
@@ -377,7 +423,14 @@ public static class SmartOrganizationReader
         IReadOnlyList<SmartOrganizationIssueDto>? ignored = (selected is "all" or "metadata")
             ? (report.IgnoredMetadataIssues ?? []).Take(safeLimit).ToList()
             : [];
-        return report with { Issues = issues.Take(safeLimit).ToList(), IgnoredMetadataIssues = ignored };
+        IReadOnlyList<SmartOrganizationIssueDto>? ignoredImages = (selected is "all" or "images")
+            ? (report.IgnoredImageIssues ?? []).Take(safeLimit).ToList()
+            : [];
+        return report with {
+            Issues = issues.Take(safeLimit).ToList(),
+            IgnoredMetadataIssues = ignored,
+            IgnoredImageIssues = ignoredImages,
+        };
     }
 
     private static SmartOrganizationCategoryDto Category(string key, string label, IReadOnlyDictionary<string, List<SmartOrganizationIssueDto>> groups) =>
@@ -429,18 +482,27 @@ public static class SmartOrganizationReader
         }
     }
 
-    public static async Task<long[]> ReadImageIssueIdsAsync(string path, CancellationToken token = default)
+    public static async Task<long[]> ReadImageIssueIdsAsync(string path, CancellationToken token = default, bool includeLocalMissingVisual = false)
     {
-        var activeIds = new List<long>();
+        var standardIds = new List<long>();
+        var localIds = new List<long>();
         List<(long MovieId, string ImageType, string FilePath, string SourceProvider)> imageRows;
+        IReadOnlyList<string> enabledFields;
+        HashSet<long> ignoredMovieIds;
         await using (var db = await OpenAsync(path)) {
             bool hasFolderColumn = await ColumnExistsAsync(db, "Libraries", "IsFolder");
             string localOrFolder = MetadataHealthDefinition.LocalOrFolderOnlyMovie("m", hasFolderColumn);
+            enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(db);
+            ignoredMovieIds = await MetadataHealthRules.ReadIgnoredMovieIdsAsync(db);
             await using (var read = db.CreateCommand()) {
-                // Only Standard (and unassigned legacy) movies participate in Poster/Fanart scraping repair.
-                read.CommandText = $"SELECT m.Id FROM Movies m WHERE {MetadataHealthDefinition.ActiveMovie("m")} AND NOT ({localOrFolder})";
+                read.CommandText = $"SELECT m.Id, CASE WHEN {localOrFolder} THEN 1 ELSE 0 END FROM Movies m WHERE {MetadataHealthDefinition.ActiveMovie("m")} ORDER BY m.Id";
                 await using var rows = await read.ExecuteReaderAsync(token);
-                while (await rows.ReadAsync(token)) activeIds.Add(rows.GetInt64(0));
+                while (await rows.ReadAsync(token)) {
+                    long id = rows.GetInt64(0);
+                    if (ignoredMovieIds.Contains(id)) continue;
+                    if (rows.GetInt64(1) == 1) localIds.Add(id);
+                    else standardIds.Add(id);
+                }
             }
             imageRows = await ReadActiveMovieImagesAsync(db);
         }
@@ -449,17 +511,51 @@ public static class SmartOrganizationReader
         Dictionary<string, bool> existsMap = MaintenanceReader.CheckPathsBatch(uniquePaths, null, token);
         var hasPoster = new HashSet<long>();
         var hasFanart = new HashSet<long>();
+        var hasPreview = new HashSet<long>();
+        var hasScreenshot = new HashSet<long>();
+        var hasAnyLocalVisual = new HashSet<long>();
         foreach ((long movieId, string imageType, string filePath, string sourceProvider) in imageRows) {
             if (!existsMap.GetValueOrDefault(filePath)) continue;
-            if (imageType.Equals("Poster", StringComparison.OrdinalIgnoreCase)
-                || (imageType.Equals("GeneratedCard", StringComparison.OrdinalIgnoreCase)
-                    && IsManualGeneratedCardProvider(sourceProvider)))
+            if (imageType.Equals("GeneratedCard", StringComparison.OrdinalIgnoreCase)) {
+                if (IsManualGeneratedCardProvider(sourceProvider)) {
+                    hasPoster.Add(movieId);
+                    hasAnyLocalVisual.Add(movieId);
+                }
+                continue;
+            }
+            hasAnyLocalVisual.Add(movieId);
+            if (imageType.Equals("Poster", StringComparison.OrdinalIgnoreCase))
                 hasPoster.Add(movieId);
             else if (imageType.Equals("Fanart", StringComparison.OrdinalIgnoreCase)
                 || imageType.Equals("BigPic", StringComparison.OrdinalIgnoreCase)
-                || imageType.Equals("Thumbnail", StringComparison.OrdinalIgnoreCase)) hasFanart.Add(movieId);
+                || imageType.Equals("Thumbnail", StringComparison.OrdinalIgnoreCase))
+                hasFanart.Add(movieId);
+            else if (imageType.Equals("Preview", StringComparison.OrdinalIgnoreCase)
+                || imageType.Equals("ExtraPic", StringComparison.OrdinalIgnoreCase))
+                hasPreview.Add(movieId);
+            else if (imageType.Equals("Screenshot", StringComparison.OrdinalIgnoreCase))
+                hasScreenshot.Add(movieId);
         }
-        return activeIds.Where(id => !hasPoster.Contains(id) || !hasFanart.Contains(id)).ToArray();
+        var enabledSet = new HashSet<string>(enabledFields, StringComparer.OrdinalIgnoreCase);
+        bool checkPoster = enabledSet.Contains("poster");
+        bool checkFanart = enabledSet.Contains("fanart");
+        bool checkPreview = enabledSet.Contains("preview");
+        bool checkScreenshot = enabledSet.Contains("screenshot");
+
+        var result = new List<long>();
+        foreach (long id in standardIds) {
+            if ((checkPoster && !hasPoster.Contains(id))
+                || (checkFanart && !hasFanart.Contains(id))
+                || (checkPreview && !hasPreview.Contains(id))
+                || (checkScreenshot && !hasScreenshot.Contains(id)))
+                result.Add(id);
+        }
+        if (includeLocalMissingVisual) {
+            foreach (long id in localIds) {
+                if (!hasAnyLocalVisual.Contains(id)) result.Add(id);
+            }
+        }
+        return [.. result];
     }
 
     private static bool IsManualGeneratedCardProvider(string sourceProvider) =>

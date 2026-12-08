@@ -1,170 +1,314 @@
+import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded'
 import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded'
-import CloudRoundedIcon from '@mui/icons-material/CloudRounded'
+import CloudDoneRoundedIcon from '@mui/icons-material/CloudDoneRounded'
 import ImageSearchRoundedIcon from '@mui/icons-material/ImageSearchRounded'
 import ManageSearchRoundedIcon from '@mui/icons-material/ManageSearchRounded'
 import PeopleAltRoundedIcon from '@mui/icons-material/PeopleAltRounded'
 import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded'
 import TranslateRoundedIcon from '@mui/icons-material/TranslateRounded'
-import DriveFileRenameOutlineRoundedIcon from '@mui/icons-material/DriveFileRenameOutlineRounded'
-import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Stack, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CardActionArea, CardContent, Chip, CircularProgress, Divider, Paper, Stack, Typography } from '@mui/material'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage } from '@/components/workspace/Workspace'
-import { bridge } from '@/services/bridge'
-import type { AiProviderStatus } from '@/types/settings'
+import { bridge, LMM_DATA_CHANGED_EVENT } from '@/services/bridge'
+import { showToast } from '@/services/toast'
+import type { TaskItem } from '@/types/media'
+import type { AiProviderSettings, AiProviderStatus } from '@/types/settings'
+
+function taskStatusBadge(status: string): { label: string; tone: 'success' | 'warning' | 'error' | 'info' | 'neutral' } {
+  if (status === 'Completed') return { label: '已完成', tone: 'success' }
+  if (status === 'CompletedWithErrors' || status === 'CompletedWithWarnings' || status === 'NoResult') return { label: status === 'NoResult' ? '无新增' : '部分完成', tone: 'warning' }
+  if (status === 'Failed' || status === 'Blocked') return { label: status === 'Blocked' ? '受阻' : '失败', tone: 'error' }
+  if (status === 'Running' || status === 'Pending' || status === 'Retrying') return { label: '进行中', tone: 'info' }
+  return { label: status, tone: 'neutral' }
+}
+
+const reservedSlots = [
+  {
+    title: '批量标题 / 简介翻译',
+    description: '按媒体库或筛选条件一键译为简体中文。',
+  },
+  {
+    title: '多模型分场景路由',
+    description: '联网补全、翻译与视觉识图分别指定不同模型。',
+  },
+  {
+    title: '批量标签整理 / 提示词模板',
+    description: '按库自动建议标签并支持自定义微调指令。',
+  },
+] as const
 
 export default function AiProvidersPage() {
   const navigate = useNavigate()
   const [status, setStatus] = useState<AiProviderStatus>()
+  const [aiSettings, setAiSettings] = useState<AiProviderSettings>()
+  const [recentTasks, setRecentTasks] = useState<TaskItem[]>([])
+  const [pendingMetaCount, setPendingMetaCount] = useState<number>()
   const [loading, setLoading] = useState(true)
+  const [testing, setTesting] = useState(false)
   const [error, setError] = useState('')
 
-  const loadStatus = useCallback(() => {
+  const loadHub = useCallback(() => {
     setLoading(true)
     setError('')
-    bridge.aiProviderStatus()
-      .then((res) => setStatus(res))
-      .catch((reason: Error) => setError(reason.message || '读取 AI Provider 状态失败。'))
+    Promise.all([
+      bridge.aiProviderStatus(),
+      bridge.allSettings().catch(() => undefined),
+      bridge.tasksPage(6, 0, 'all', 'WebEnrich').catch(() => ({ items: [] as TaskItem[], total: 0 })),
+      bridge.smartOrganization('metadata', 1).catch(() => undefined),
+    ])
+      .then(([providerStatus, allSettings, tasksRes, smartOrg]) => {
+        setStatus(providerStatus)
+        if (allSettings?.aiProvider) setAiSettings(allSettings.aiProvider)
+        setRecentTasks(tasksRes.items ?? [])
+        const metaCategory = smartOrg?.categories.find(item => item.key === 'metadata')
+        if (metaCategory) setPendingMetaCount(metaCategory.count)
+      })
+      .catch((reason: Error) => setError(reason.message || '读取 AI 中心状态失败。'))
       .finally(() => setLoading(false))
   }, [])
 
   useEffect(() => {
-    loadStatus()
-    const onUpdated = () => loadStatus()
+    loadHub()
+    const onUpdated = () => loadHub()
     window.addEventListener('lmm:settings-updated', onUpdated)
-    return () => window.removeEventListener('lmm:settings-updated', onUpdated)
-  }, [loadStatus])
+    window.addEventListener(LMM_DATA_CHANGED_EVENT, onUpdated)
+    return () => {
+      window.removeEventListener('lmm:settings-updated', onUpdated)
+      window.removeEventListener(LMM_DATA_CHANGED_EVENT, onUpdated)
+    }
+  }, [loadHub])
 
   const configured = Boolean(status?.configured)
   const enabled = Boolean(status?.enabled)
+  const goToSettings = () => navigate('/settings?section=plugins&plugin=ai')
 
-  const capabilityCards = [
+  const testConnection = async () => {
+    if (!configured || !aiSettings) {
+      showToast({
+        message: '请先在「设置 → 插件中心 → AI 智能增强」完整填写并开启 AI 服务。',
+        severity: 'warning',
+        actionLabel: '前往配置',
+        onAction: goToSettings,
+      })
+      return
+    }
+    setTesting(true)
+    try {
+      const result = await bridge.testAiProvider(aiSettings)
+      showToast({
+        message: `${result.message}（${result.elapsedMilliseconds} ms）`,
+        severity: result.success ? 'success' : 'warning',
+      })
+    } catch (reason) {
+      showToast({ message: (reason as Error).message || '测试 AI 连接失败。', severity: 'error' })
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const quickTools = [
     {
-      title: 'A1 / A2 / A3 影片资料与翻译补全',
-      description: '影片详情页手动点击「AI 补全」：结合联网查询补全缺失资料、翻译中文标题/简介，并自动匹配已有标签分类。',
-      icon: <TranslateRoundedIcon/>,
-      badge: configured
-        ? (status?.preferForWebEnrich ? { label: 'AI 优先 + 手动预览', tone: 'success' as const } : { label: '详情页手动触发', tone: 'info' as const })
-        : { label: '未启用', tone: 'neutral' as const },
+      key: 'enrich',
+      title: '缺失资料 AI 补全',
+      description: '在问题中心批量勾选任意数量影片发起 AI 文本与图片补全。',
+      icon: <TranslateRoundedIcon fontSize="small"/>,
+      badge: typeof pendingMetaCount === 'number' && pendingMetaCount > 0 ? `${pendingMetaCount} 部待补` : undefined,
+      actionText: '前往问题中心发起',
+      onClick: () => navigate('/smart-organization?category=metadata'),
     },
     {
-      title: '过长文件名智能缩短（A4 番号兜底）',
-      description: '整理重命名超长标题时 AI 优先提炼简短文件名（失败回退本地词表）；正则低置信度时辅助推测番号。',
-      icon: <DriveFileRenameOutlineRoundedIcon/>,
-      badge: configured && (status?.preferForRenameShortening || status?.preferForNumberGuess)
-        ? { label: '已开启优先兜底', tone: 'success' as const }
-        : { label: configured ? '已关闭自动接管' : '未启用', tone: 'neutral' as const },
+      key: 'actors',
+      title: '演员 AI 查重与合并',
+      description: '识别同一演员的日文原名、繁/简译名与别名分组并预览合并。',
+      icon: <PeopleAltRoundedIcon fontSize="small"/>,
+      actionText: '前往自定义演员',
+      onClick: () => navigate('/actors/custom'),
     },
     {
+      key: 'vision',
       title: '视觉识图查番号',
-      description: '在详情页手动勾选 1–3 张本地截图压缩后发送给多模态模型识别候选番号，仅作为预览候选供手工采纳。',
-      icon: <ImageSearchRoundedIcon/>,
-      badge: !configured
-        ? { label: '未启用', tone: 'neutral' as const }
-        : status?.allowVisionLookup
-          ? { label: '已开启（手动勾选）', tone: 'success' as const }
-          : { label: '隐私开关已关闭', tone: 'warning' as const },
+      description: '挑选无番号影片截图交由视觉模型识别片名与番号线索并返回候选。',
+      icon: <ImageSearchRoundedIcon fontSize="small"/>,
+      actionText: '筛选未识别番号影片',
+      onClick: () => navigate('/media?metadata=missing'),
     },
     {
-      title: 'B1 / B2 演员资料、马甲归并 & 候选消歧',
-      description: '演员补全优先查询 AI、重复演员弹窗提供马甲同人建议，多源刮削重名候选时由 AI 辅助选出最佳匹配。',
-      icon: <PeopleAltRoundedIcon/>,
-      badge: configured && (status?.preferForActorProfile || status?.preferForCandidateMatch)
-        ? { label: 'AI 优先已开启', tone: 'success' as const }
-        : { label: configured ? '预览可用' : '未启用', tone: 'neutral' as const },
-    },
-    {
-      title: 'B3 自然语言智能搜索',
-      description: '在影片墙或搜索框输入口语化条件（如「2023 年后 4K 泳衣高分中字」），AI 仅转成结构化条件，SQLite 仍由后端安全查询。',
-      icon: <ManageSearchRoundedIcon/>,
-      badge: configured
-        ? { label: '已就绪（手动点击图标）', tone: 'success' as const }
-        : { label: '未启用', tone: 'neutral' as const },
+      key: 'search',
+      title: '自然语言搜索',
+      description: '常见「五星以上 / 2022到2024年」本地秒解析，复杂描述可一键转 AI 语义筛选。',
+      icon: <ManageSearchRoundedIcon fontSize="small"/>,
+      actionText: '打开搜索页',
+      onClick: () => navigate('/search'),
     },
   ]
 
-  const goToSettings = () => navigate('/settings?section=plugins&plugin=ai')
-
   return (
     <WorkspacePage
-      title="AI Provider"
-      description="支持 xAI Grok、OpenAI 兼容中转站与本地网关的统一能力总览；配置统一在「设置 → 插件中心」保存。"
+      title="AI 中心"
+      description="统一管理智能增强能力、查看 AI 补全动态并直达各功能入口；接口密钥与模型配置统一在设置中心保存。"
       primaryActions={[
         {
+          key: 'test',
+          label: testing ? '测试中…' : '测试连接',
+          icon: testing ? <CircularProgress size={14}/> : <CloudDoneRoundedIcon/>,
+          variant: 'outlined',
+          disabled: testing || loading,
+          onClick: () => void testConnection(),
+        },
+        {
           key: 'configure',
-          label: '前往配置 AI Provider',
+          label: '配置 AI 服务',
           icon: <SettingsRoundedIcon/>,
           variant: 'contained',
           onClick: goToSettings,
         },
       ]}
     >
-      {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+      <Stack spacing={2.5}>
+        {error && <Alert severity="error">{error}</Alert>}
 
-      <Card variant="outlined" sx={{ mb: 2.5 }}>
-        <CardContent>
-          <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ alignItems: { md: 'center' }, justifyContent: 'space-between' }}>
-            <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', minWidth: 0 }}>
-              <Box sx={{ width: 48, height: 48, borderRadius: 2.25, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center', flexShrink: 0 }}>
-                {loading ? <CircularProgress size={22}/> : <CloudRoundedIcon/>}
-              </Box>
-              <Box sx={{ minWidth: 0 }}>
-                <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-                  <Typography sx={{ fontWeight: 800 }}>OpenAI 兼容服务 / xAI Grok</Typography>
-                  <StatusBadge
-                    label={configured ? '已配置并启用' : enabled ? '已开启但参数不完整' : '默认关闭'}
-                    tone={configured ? 'success' : enabled ? 'warning' : 'neutral'}
-                  />
-                </Stack>
-                <Typography variant="body2" color="text.secondary" noWrap>
-                  {status
-                    ? `模型：${status.model || '未设置'} · 接口：${status.baseUrl || '未设置'} · 协议：${status.protocolMode === 'responses' ? 'Responses API' : 'Chat Completions'}`
-                    : '正在读取配置状态…'}
-                </Typography>
-              </Box>
-            </Stack>
-            <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
-              {status && (
-                <>
-                  <Chip size="small" icon={<AutoAwesomeRoundedIcon/>} label={status.enableWebSearch ? '联网搜索已开' : '仅离线推理'} variant="outlined"/>
-                  <Chip size="small" label={status.allowVisionLookup ? '允许视觉查番号' : '视觉查番号已关'} color={status.allowVisionLookup ? 'primary' : 'default'} variant="outlined"/>
-                </>
-              )}
-              <Button size="small" variant="outlined" startIcon={<SettingsRoundedIcon/>} onClick={goToSettings}>
-                在设置中修改
-              </Button>
-            </Stack>
-          </Stack>
-        </CardContent>
-      </Card>
-
-      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: 1.5 }}>
-        {capabilityCards.map(item => (
-          <Card key={item.title} variant="outlined">
-            <CardContent>
-              <Stack spacing={1}>
-                <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center' }}>
-                  <Box sx={{ width: 42, height: 42, borderRadius: 2, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center', flexShrink: 0 }}>
-                    {item.icon}
-                  </Box>
-                  <Box sx={{ flex: 1, minWidth: 0 }}>
-                    <Typography sx={{ fontWeight: 800 }} noWrap>{item.title}</Typography>
-                  </Box>
-                  <StatusBadge label={item.badge.label} tone={item.badge.tone}/>
-                </Stack>
-                <Typography variant="body2" color="text.secondary">
-                  {item.description}
+        {/* ① Status Bar */}
+        {loading && !status ? (
+          <Paper variant="outlined" sx={{ p: 2.5, display: 'flex', alignItems: 'center', gap: 1.5, borderRadius: 2 }}>
+            <CircularProgress size={20}/>
+            <Typography variant="body2" color="text.secondary">正在读取 AI 服务配置状态…</Typography>
+          </Paper>
+        ) : configured && status ? (
+          <Paper variant="outlined" sx={{ px: 2, py: 1.5, borderRadius: 2 }}>
+            <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} sx={{ alignItems: { md: 'center' }, justifyContent: 'space-between' }}>
+              <Stack direction="row" spacing={1.25} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
+                <StatusBadge label="已就绪" tone="success"/>
+                <Chip size="small" icon={<AutoAwesomeRoundedIcon/>} label={status.model} variant="outlined" sx={{ fontFamily: 'monospace', fontWeight: 700 }}/>
+                <Typography variant="caption" color="text.secondary" noWrap sx={{ maxWidth: 360 }}>
+                  {status.baseUrl} · {status.protocolMode === 'responses' ? 'Responses API' : 'Chat Completions'}
                 </Typography>
               </Stack>
-            </CardContent>
-          </Card>
-        ))}
-      </Box>
+              <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                <Chip size="small" label={status.enableWebSearch ? '联网检索 ✓' : '仅离线推理'} color={status.enableWebSearch ? 'primary' : 'default'} variant="outlined"/>
+                <Chip size="small" label={status.allowVisionLookup ? '视觉识图 ✓' : '视觉识图关'} color={status.allowVisionLookup ? 'primary' : 'default'} variant="outlined"/>
+                <Chip size="small" label={status.preferForWebEnrich ? 'AI 优先补全 ✓' : '手动单部触发'} variant="outlined"/>
+              </Stack>
+            </Stack>
+          </Paper>
+        ) : (
+          <Alert
+            severity="warning"
+            action={
+              <Button size="small" variant="contained" color="warning" onClick={goToSettings} sx={{ whiteSpace: 'nowrap' }}>
+                前往填写 API
+              </Button>
+            }
+          >
+            <Typography variant="subtitle2" sx={{ fontWeight: 750 }}>
+              {enabled ? 'AI 服务已开启，但配置尚未填写完整' : '尚未配置 AI 服务密钥'}
+            </Typography>
+            <Typography variant="caption" component="div" color="text.secondary">
+              本地自然语言基础筛选可免 AI 秒搜；前往「设置 → 插件中心 → AI 智能增强」填写 Base URL、API Key 与模型后即可解锁联网补全、补图、识图与演员查重。
+            </Typography>
+          </Alert>
+        )}
 
-      <Alert severity="info" sx={{ mt: 2.5 }}>
-        安全与回退约定：AI 绝不直接访问数据库或硬盘文件，所有详情补全、重命名缩短、视觉查番号与演员马甲合并均先预览后由你确认保存；当 AI 关闭、超额或网络异常时，系统自动回退 Crawl4AI、本地正则与原有刮削器。
-      </Alert>
+        {/* ② Quick AI Tools (2x2 Grid) */}
+        <Stack spacing={1.25}>
+          <Typography variant="subtitle2" color="text.secondary" sx={{ fontWeight: 800 }}>
+            快捷智能工具
+          </Typography>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1.5 }}>
+            {quickTools.map(tool => (
+              <Card key={tool.key} variant="outlined" sx={{ borderRadius: 2 }}>
+                <CardActionArea onClick={tool.onClick} sx={{ height: '100%' }}>
+                  <CardContent sx={{ height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 1.25 }}>
+                    <Stack spacing={0.75}>
+                      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                        <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0 }}>
+                          <Box sx={{ width: 32, height: 32, borderRadius: 1.5, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center', flexShrink: 0 }}>
+                            {tool.icon}
+                          </Box>
+                          <Typography variant="subtitle2" sx={{ fontWeight: 800 }} noWrap>{tool.title}</Typography>
+                        </Stack>
+                        {tool.badge && <Chip size="small" color="warning" variant="outlined" label={tool.badge}/>}
+                      </Stack>
+                      <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.55 }}>
+                        {tool.description}
+                      </Typography>
+                    </Stack>
+                    <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', color: 'primary.main' }}>
+                      <Typography variant="caption" sx={{ fontWeight: 700 }}>{tool.actionText}</Typography>
+                      <ArrowForwardRoundedIcon sx={{ fontSize: 14 }}/>
+                    </Stack>
+                  </CardContent>
+                </CardActionArea>
+              </Card>
+            ))}
+          </Box>
+        </Stack>
+
+        {/* ③ Recent AI Tasks */}
+        <Stack spacing={1}>
+          <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+            <Typography variant="subtitle2" color="text.secondary" sx={{ fontWeight: 800 }}>
+              近期 AI 任务动态
+            </Typography>
+            <Button size="small" endIcon={<ArrowForwardRoundedIcon fontSize="small"/>} onClick={() => navigate('/tasks?type=WebEnrich')}>
+              查看全部任务
+            </Button>
+          </Stack>
+          <Paper variant="outlined" sx={{ borderRadius: 2, overflow: 'hidden' }}>
+            {recentTasks.length === 0 ? (
+              <Box sx={{ px: 2, py: 2 }}>
+                <Typography variant="caption" color="text.secondary">
+                  暂无 AI 补全任务记录，可在数据问题处理或影片详情页发起。
+                </Typography>
+              </Box>
+            ) : (
+              recentTasks.map((task, idx) => {
+                const badge = taskStatusBadge(task.status)
+                const detail = task.errorMessage || task.resultSummary || '等待调度或正在处理…'
+                return (
+                  <Box key={task.id}>
+                    {idx > 0 && <Divider/>}
+                    <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ px: 2, py: 1.25, alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
+                      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0 }}>
+                        <Typography variant="body2" sx={{ fontWeight: 750 }} noWrap>
+                          {task.name || `任务 #${task.id}`}
+                        </Typography>
+                        <StatusBadge label={badge.label} tone={badge.tone}/>
+                      </Stack>
+                      <Typography variant="caption" color="text.secondary" noWrap sx={{ maxWidth: { sm: 460 } }} title={detail}>
+                        {detail}
+                      </Typography>
+                    </Stack>
+                  </Box>
+                )
+              })
+            )}
+          </Paper>
+        </Stack>
+
+        {/* ④ Reserved Extension Slots */}
+        <Stack spacing={1}>
+          <Typography variant="subtitle2" color="text.secondary" sx={{ fontWeight: 800 }}>
+            后续扩展预留区
+          </Typography>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3, minmax(0, 1fr))' }, gap: 1.25 }}>
+            {reservedSlots.map(slot => (
+              <Paper key={slot.title} variant="outlined" sx={{ p: 1.75, borderRadius: 2, borderStyle: 'dashed' }}>
+                <Stack spacing={0.75}>
+                  <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                    <Typography variant="body2" sx={{ fontWeight: 750 }}>{slot.title}</Typography>
+                    <Chip size="small" label="规划中" variant="outlined" sx={{ height: 20, fontSize: '0.68rem' }}/>
+                  </Stack>
+                  <Typography variant="caption" color="text.secondary">
+                    {slot.description}
+                  </Typography>
+                </Stack>
+              </Paper>
+            ))}
+          </Box>
+        </Stack>
+      </Stack>
     </WorkspacePage>
   )
 }

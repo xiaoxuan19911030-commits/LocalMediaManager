@@ -152,8 +152,11 @@ public sealed class MetadataHealthRulesAndIgnoreTests : IAsyncLifetime
         DashboardDto? beforeSnapshot = await snapshots.GetSnapshotAsync(force: false);
         Assert.NotNull(beforeSnapshot);
         Assert.Equal(1, beforeSnapshot.PendingMetadataCount);
-        SmartOrganizationReportDto beforeOrg = await SmartOrganizationReader.ReadAsync(scenario.Database, "metadata", 50, CancellationToken.None, forceRefresh: true);
-        Assert.Contains(beforeOrg.Issues, issue => issue.Category == "metadata" && issue.MovieId == 1 && issue.Detail.Contains("封面"));
+        // Metadata category no longer includes image deficits; cover issues appear under "images".
+        SmartOrganizationReportDto beforeMetaOrg = await SmartOrganizationReader.ReadAsync(scenario.Database, "metadata", 50, CancellationToken.None, forceRefresh: true);
+        Assert.DoesNotContain(beforeMetaOrg.Issues, issue => issue.MovieId == 1 && issue.Detail.Contains("封面"));
+        SmartOrganizationReportDto beforeOrg = await SmartOrganizationReader.ReadAsync(scenario.Database, "images", 50, CancellationToken.None, forceRefresh: true);
+        Assert.Contains(beforeOrg.Issues, issue => issue.Category == "images" && issue.MovieId == 1 && issue.Detail.Contains("封面"));
 
         // Promote screenshot to wall cover ('GeneratedCard' with SourceProvider='ManualDisplay')
         var workflow = new ImageWorkflowService(scenario.Database, scenario.StorageRoot, resolver);
@@ -169,8 +172,8 @@ public sealed class MetadataHealthRulesAndIgnoreTests : IAsyncLifetime
         Assert.Equal(1, afterSnapshot.CompleteMetadataCount);
 
         // SmartOrganizationReader cache must be invalidated immediately too
-        SmartOrganizationReportDto afterOrg = await SmartOrganizationReader.ReadAsync(scenario.Database, "metadata", 50);
-        Assert.DoesNotContain(afterOrg.Issues, issue => issue.Category == "metadata" && issue.MovieId == 1);
+        SmartOrganizationReportDto afterOrg = await SmartOrganizationReader.ReadAsync(scenario.Database, "images", 50);
+        Assert.DoesNotContain(afterOrg.Issues, issue => issue.Category == "images" && issue.MovieId == 1);
 
         // ImageAssetService returns FileHash for stills/display dedup
         var assetService = new ImageAssetService(scenario.Database, scenario.StorageRoot);

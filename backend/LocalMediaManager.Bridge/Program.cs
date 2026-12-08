@@ -406,15 +406,12 @@ builder.Services.AddSingleton(serviceProvider => new LocalSidecarImportService(
     serviceProvider.GetRequiredService<MetadataHealthAnalysisService>(),
     serviceProvider.GetRequiredService<TaskLogService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<LocalSidecarImportService>());
-builder.Services.AddSingleton<Crawl4AiRateLimiter>();
 builder.Services.AddSingleton<FreeWebEnrichClient>();
-builder.Services.AddSingleton(serviceProvider => new Crawl4AiClient(
-    serviceProvider.GetRequiredService<Crawl4AiRateLimiter>()));
 builder.Services.AddSingleton(serviceProvider => new Crawl4AiWebEnrichService(
     databasePath,
     serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
     serviceProvider.GetRequiredService<MetadataProviderSettingsService>(),
-    serviceProvider.GetRequiredService<Crawl4AiClient>(),
+    client: null,
     serviceProvider.GetRequiredService<MetadataWriteService>(),
     serviceProvider.GetRequiredService<ImageDownloadService>(),
     serviceProvider.GetRequiredService<TaskLogService>(),
@@ -821,14 +818,6 @@ app.MapPost("/api/settings/providers/javinizer/test", async (JavinizerSettingsDt
         if (!string.IsNullOrWhiteSpace(saved.ApiToken)) clean = clean with { ApiToken = saved.ApiToken };
     }
     return Results.Ok(await provider.TestConnectionAsync(new(await settingsService.ReadMetaTubeAsync(), await settingsService.ReadJavBusAsync(), Network: await settingsService.ReadNetworkAsync()) { Javinizer = clean }, token));
-});
-app.MapPost("/api/settings/providers/crawl4ai/test", async (Crawl4AiSettingsDto input, Crawl4AiWebEnrichService enrich, MetadataProviderSettingsService settingsService, CancellationToken token) => {
-    Crawl4AiSettingsDto clean = MetadataProviderSettingsService.NormalizeCrawl4Ai(input);
-    if (!clean.ApiKeyUpdateRequested && string.IsNullOrWhiteSpace(clean.ApiKey)) {
-        Crawl4AiSettingsDto saved = await settingsService.ReadCrawl4AiAsync();
-        if (!string.IsNullOrWhiteSpace(saved.ApiKey)) clean = clean with { ApiKey = saved.ApiKey };
-    }
-    return Results.Ok(await enrich.TestConnectionAsync(clean, await settingsService.ReadNetworkAsync(), token));
 });
 app.MapGet("/api/settings/providers/ai/status", async (AiMetadataService ai, CancellationToken token) =>
     Results.Ok(await ai.GetStatusAsync(token)));

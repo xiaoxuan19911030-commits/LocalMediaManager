@@ -41,7 +41,7 @@ const taskNames: Record<string, string> = {
   MetadataCompletion: '元数据补全',
   MetadataRepair: '元数据修复预演',
   SidecarImport: '导入 MDCX/Emby 资料',
-  WebEnrich: '联网补缺',
+  WebEnrich: 'AI 补全',
   ImageCacheRebuild: '图片缓存重建',
   GeneratedCover: '备用封面生成',
   Organizer: '批量整理',
@@ -74,7 +74,7 @@ const sourceNames: Record<string, string> = {
   ActorProfileComplete: '演员资料',
   MetadataCompletion: '多源元数据引擎',
   SidecarImport: '本地 NFO/图片',
-  WebEnrich: 'Crawl4AI',
+  WebEnrich: 'AI 补全',
   VisualDuplicateScan: '视觉指纹扫描',
   VisualDuplicateVerify: '多文件验证',
   HealthCheck: '系统诊断',
@@ -170,7 +170,7 @@ function formatTaskResultSummary(summary?: string | null): string {
       if (typeof parsed.Genres === 'number' && parsed.Genres > 0) parts.push(`标签 ${parsed.Genres} 项`)
       if (typeof parsed.ImagesDownloaded === 'number' && parsed.ImagesDownloaded > 0) parts.push(`图片 ${parsed.ImagesDownloaded} 张`)
     }
-    return parts.length > 0 ? `已补充：${parts.join('、')}` : '联网补缺已完成'
+    return parts.length > 0 ? `已补充：${parts.join('、')}` : 'AI 补全已完成'
   } catch {
     return raw
   }
@@ -197,7 +197,7 @@ function formatTaskLogMessage(message: string) {
 const preferredTypeOptions: TaskTypeOption[] = [
   { value: 'all', label: '全部类型', types: [] },
   { value: 'Sync', label: '同步信息', types: ['Sync'] },
-  { value: 'WebEnrich', label: '联网补缺', types: ['WebEnrich'] },
+  { value: 'WebEnrich', label: 'AI 补全', types: ['WebEnrich'] },
   { value: 'ActorProfileComplete', label: '演员资料补全', types: ['ActorProfileComplete'] },
   { value: 'Scan', label: '扫描影片', types: ['Scan'] },
   { value: 'Screenshot', label: '生成截图', types: ['Screenshot'] },
@@ -604,7 +604,7 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovi
         </Typography>
       </Box>
       <Box sx={{ mt: 0.5, display: 'flex', alignItems: 'center', gap: 1 }}>
-        <LinearProgress variant="determinate" value={progress} sx={{ flex: 1, height: 4, borderRadius: 99 }}/>
+        <LinearProgress variant="determinate" value={progress} color={progressBarColor(task.status)} sx={{ flex: 1, height: 4, borderRadius: 99 }}/>
         <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0, fontSize: '0.68rem' }}>{progressLabel}</Typography>
       </Box>
       {task.resultSummary && !task.errorMessage && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.6 }}>{formatTaskResultSummary(task.resultSummary)}</Typography>}
@@ -669,10 +669,17 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovi
         <Typography variant="caption" color="text.disabled">—</Typography>
       )}
     </Box>
-    <Box><LinearProgress variant="determinate" value={progress}/><Typography variant="caption" color="text.secondary">{progressLabel}</Typography></Box>
+    <Box><LinearProgress variant="determinate" value={progress} color={progressBarColor(task.status)}/><Typography variant="caption" color="text.secondary">{progressLabel}</Typography></Box>
     <Typography variant="body2" color="text.secondary" noWrap sx={{ fontVariantNumeric: 'tabular-nums' }}>{formatDate(task.createdAt)}</Typography>
     {actionButtons(false)}
   </Box></Card>
+}
+
+function progressBarColor(status: string): 'primary' | 'success' | 'warning' | 'error' {
+  if (status === 'Failed' || status === 'Blocked') return 'error'
+  if (['CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Paused', 'Cancelled'].includes(status)) return 'warning'
+  if (status === 'Completed') return 'success'
+  return 'primary'
 }
 
 function matchesStatus(task: TaskItem, filter: StatusFilter) {

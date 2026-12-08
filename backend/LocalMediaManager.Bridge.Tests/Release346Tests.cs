@@ -551,45 +551,54 @@ public sealed class Release346Tests : IDisposable
 
         byte[] jpeg = CreateJpeg();
         var scrapeUrls = new List<string>();
-        var extractUrls = new List<string>();
         var handler = new StubHttpHandler(req =>
         {
-            string body = req.Content?.ReadAsStringAsync().GetAwaiter().GetResult() ?? "";
-            if (req.RequestUri!.AbsolutePath == "/tools/search")
+            string url = req.RequestUri!.ToString();
+            if (url.Contains("duckduckgo.com", StringComparison.OrdinalIgnoreCase))
             {
-                return JsonResponse("""
+                return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                  "rows": [
-                    {"url":"https://err1.example/tier3-777","title":"TIER3-777 p1","snippet":"TIER3-777 サンプル画像"},
-                    {"url":"https://err2.example/tier3-777","title":"TIER3-777 p2","snippet":"TIER3-777 サンプル画像"},
-                    {"url":"https://empty-scrape.example/tier3-777","title":"TIER3-777 p3","snippet":"TIER3-777 サンプル画像"},
-                    {"url":"https://winner.example/tier3-777","title":"TIER3-777 p4","snippet":"TIER3-777"}
-                  ]
-                }
-                """, HttpStatusCode.OK);
+                    Content = new StringContent("""
+                    <html><body>
+                      <a class="result__a" href="https://err1.example/tier3-777">TIER3-777 p1</a>
+                      <div class="result__snippet">TIER3-777 サンプル画像</div>
+                      <a class="result__a" href="https://err2.example/tier3-777">TIER3-777 p2</a>
+                      <div class="result__snippet">TIER3-777 サンプル画像</div>
+                      <a class="result__a" href="https://empty-scrape.example/tier3-777">TIER3-777 p3</a>
+                      <div class="result__snippet">TIER3-777 サンプル画像</div>
+                      <a class="result__a" href="https://winner.example/tier3-777">TIER3-777 p4</a>
+                      <div class="result__snippet">TIER3-777</div>
+                    </body></html>
+                    """)
+                };
             }
-            if (req.RequestUri.AbsolutePath == "/tools/scrape")
+            if (url.Contains("err1.example") || url.Contains("err2.example"))
             {
-                scrapeUrls.Add(body);
-                if (body.Contains("err1.example") || body.Contains("err2.example"))
-                    return new HttpResponseMessage(HttpStatusCode.InternalServerError);
-                if (body.Contains("empty-scrape.example"))
-                    return JsonResponse("""{"data":{"html":"<div>no samples here</div>","media":{"images":[]}}}""", HttpStatusCode.OK);
-                if (body.Contains("winner.example"))
+                scrapeUrls.Add(url);
+                return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+            }
+            if (url.Contains("empty-scrape.example"))
+            {
+                scrapeUrls.Add(url);
+                return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    return JsonResponse("""
-                    {
-                      "data": {
-                        "html": "<a class='sample-box' href='https://img.tier3.test/tier3-777_1.jpg'></a><a class='sample-box' href='https://img.tier3.test/tier3-777_bad.jpg'></a><a class='sample-box' href='https://img.tier3.test/tier3-777_2.jpg'></a>"
-                      }
-                    }
-                    """, HttpStatusCode.OK);
-                }
+                    Content = new StringContent("<html><body><div>TIER3-777 no samples here</div></body></html>")
+                };
             }
-            if (req.RequestUri.AbsolutePath == "/tools/extract")
+            if (url.Contains("winner.example"))
             {
-                extractUrls.Add(body);
-                return JsonResponse("""{"data":{}}""", HttpStatusCode.OK);
+                scrapeUrls.Add(url);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                    <html><body>
+                      <p>TIER3-777</p>
+                      <a class='sample-box' href='https://img.tier3.test/tier3-777_1.jpg'></a>
+                      <a class='sample-box' href='https://img.tier3.test/tier3-777_bad.jpg'></a>
+                      <a class='sample-box' href='https://img.tier3.test/tier3-777_2.jpg'></a>
+                    </body></html>
+                    """)
+                };
             }
             if (req.RequestUri.Host == "img.tier3.test")
             {
@@ -602,27 +611,23 @@ public sealed class Release346Tests : IDisposable
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         });
 
-        var crawlClient = new Crawl4AiClient(
-            new Crawl4AiRateLimiter(2, 10),
-            (_, _) => new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri(Crawl4AiClient.DefaultBaseUrl) },
-            (_, _) => Task.CompletedTask);
+        var freeClient = new FreeWebEnrichClient((_, _) => new HttpClient(handler, disposeHandler: false));
         var enrich = new Crawl4AiWebEnrichService(
             Database,
             new MediaStoragePathResolver(Database, root),
             settingsService,
-            crawlClient,
+            client: null,
             new MetadataWriteService(Database),
             new ImageDownloadService(new StubHttpClientFactory(handler)),
-            new TaskLogService(Database));
+            new TaskLogService(Database),
+            freeClient: freeClient);
 
         WebEnrichLaunchResult launched = await enrich.EnqueueAsync([1], CancellationToken.None);
         await enrich.ProcessSingleTaskAsync(launched.TaskIds[0], CancellationToken.None);
 
-        // 1. 500 on p1 & p2 skipped without consuming 3-page budget so p4 winner still ran
+        // 1. 500 on p1 & p2 skipped without consuming budget so p4 winner still ran
         Assert.Equal(4, scrapeUrls.Count);
-        // 2. Empty /tools/scrape result on p3 must NOT double-charge /tools/extract on p3!
-        Assert.DoesNotContain(extractUrls, u => u.Contains("empty-scrape.example"));
-        // 3. Partial download survived 1 failed 404 image and saved the 2 valid previews
+        // 2. Partial download survived 1 failed 404 image and saved the 2 valid previews
         await using (var conn = new SqliteConnection($"Data Source={Database}"))
         {
             await conn.OpenAsync();

@@ -104,17 +104,20 @@ public sealed partial class MetadataSyncWorkflowTests
         });
         var executor = RepairExecutor(factory);
         ImageRepairTask task = Assert.Single(await executor.EnqueueImageRepairAsync(new([1])));
+        if (!standardCopy) {
+            // Local-only movies route to local Screenshot generation (no Sync scraping) and require no external provider calls.
+            Assert.Equal("Screenshot", task.TaskType);
+            Assert.Equal("Skipped", task.Status);
+            Assert.Equal(0, requests);
+            executor.Dispose();
+            return;
+        }
         await executor.StartAsync(default);
         try {
             Assert.Equal("Failed", await AwaitRepair(task.TaskId));
             ImageRepairTask state = Assert.Single(await executor.ReadImageRepairStatesAsync([task.TaskId]));
-            if (standardCopy) {
-                Assert.True(requests > 0);
-                Assert.DoesNotContain("普通媒体库", state.Message);
-            } else {
-                Assert.Equal(0, requests);
-                Assert.Contains("普通媒体库", state.Message);
-            }
+            Assert.True(requests > 0);
+            Assert.DoesNotContain("普通媒体库", state.Message);
         } finally { await executor.StopAsync(default); executor.Dispose(); }
     }
 

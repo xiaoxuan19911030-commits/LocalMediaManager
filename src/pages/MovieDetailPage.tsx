@@ -79,6 +79,7 @@ import { LMM_ACTIVE_PLAYBACK_EVENT, getActivePlayback, playMovie, playMovieFile,
 import { launchExternalWebPlayer, type ExternalWebPlayerKind } from '@/services/externalPlayerLinks'
 import { isFnosIframeHost, isFnosMobileApp, tryOpenInFnosNativePlayer } from '@/services/fnosHostPlayback'
 import { invalidateCoverCrop } from '@/services/coverCropBatch'
+import { chooseAndReplaceMovieImage } from '@/services/imageReplacement'
 import { actorAvatarUrl, invalidateMovieImages, prefetchActorImageTickets, prefetchAssetImageTickets, useResolvedImageResource } from '@/services/imageResources'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { formatBytes } from '@/utils/format'
@@ -477,14 +478,16 @@ function DetailActorRail({ actors, onOpen, onEdit, onToggleFavorite, onContextMe
   </Box>
 }
 
-function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedImages, activeImageUrl, defaultHeroUrl, onImageTabChange, onSelect, onOpenViewer, onScreenshotContextMenu, onSetScreenshotTarget, busy }: {
-  imageTab: 'stills' | 'screenshots'
+function DetailImageRail({ imageTab, stillsCount, screenshotsCount, gifsCount, displayedImages, activeImageUrl, defaultHeroUrl, onImageTabChange, onUploadGif, onSelect, onOpenViewer, onScreenshotContextMenu, onSetScreenshotTarget, busy }: {
+  imageTab: 'stills' | 'screenshots' | 'gifs'
   stillsCount: number
   screenshotsCount: number
+  gifsCount: number
   displayedImages: ImageAsset[]
   activeImageUrl?: string
   defaultHeroUrl?: string
-  onImageTabChange: (_: unknown, value: 'stills' | 'screenshots' | null) => void
+  onImageTabChange: (_: unknown, value: 'stills' | 'screenshots' | 'gifs' | null) => void
+  onUploadGif?: () => void
   onSelect: (asset: ImageAsset) => void
   onOpenViewer: (index: number) => void
   onScreenshotContextMenu?: (event: ReactMouseEvent<HTMLElement>, asset: ImageAsset) => void
@@ -559,37 +562,56 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
 
   return <Box>
     <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', mb: .5, flexWrap: 'wrap' }}>
-      <ToggleButtonGroup
-        exclusive
-        size="small"
-        value={imageTab}
-        onChange={onImageTabChange}
-        sx={{
-          alignSelf: 'flex-start',
-          '& .MuiToggleButton-root': {
-            minHeight: { xs: 26, md: 31 },
-            minWidth: { xs: 74, md: 96 },
-            px: { xs: 1.25, md: 2 },
-            py: 0.25,
-            fontWeight: 600,
-            whiteSpace: 'nowrap',
-            '&.Mui-selected': {
-              bgcolor: 'primary.main',
-              color: 'primary.contrastText',
-              borderColor: 'primary.main',
-              '&:hover': {
-                bgcolor: 'primary.dark',
+      <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+        <ToggleButtonGroup
+          exclusive
+          size="small"
+          value={imageTab}
+          onChange={onImageTabChange}
+          sx={{
+            alignSelf: 'flex-start',
+            '& .MuiToggleButton-root': {
+              minHeight: { xs: 26, md: 31 },
+              minWidth: { xs: 74, md: 96 },
+              px: { xs: 1.25, md: 2 },
+              py: 0.25,
+              fontWeight: 600,
+              whiteSpace: 'nowrap',
+              '&.Mui-selected': {
+                bgcolor: 'primary.main',
+                color: 'primary.contrastText',
+                borderColor: 'primary.main',
+                '&:hover': {
+                  bgcolor: 'primary.dark',
+                },
               },
             },
-          },
-        }}
-      >
-        <ToggleButton value="stills">{`剧照 (${stillsCount})`}</ToggleButton>
-        <ToggleButton value="screenshots">{`截图 (${screenshotsCount})`}</ToggleButton>
-      </ToggleButtonGroup>
-      {(imageTab === 'screenshots' || imageTab === 'stills') && displayedImages.length > 0 && (
+          }}
+        >
+          <ToggleButton value="stills">{`剧照 (${stillsCount})`}</ToggleButton>
+          <ToggleButton value="screenshots">{`截图 (${screenshotsCount})`}</ToggleButton>
+          {gifsCount > 0 && <ToggleButton value="gifs">{`GIF (${gifsCount})`}</ToggleButton>}
+        </ToggleButtonGroup>
+        {onUploadGif && (
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<AddRoundedIcon sx={{ fontSize: 15 }}/>}
+            disabled={busy}
+            onClick={onUploadGif}
+            sx={{ minHeight: { xs: 26, md: 31 }, px: 1.25, py: 0.25, fontSize: '0.75rem', whiteSpace: 'nowrap' }}
+          >
+            上传 GIF
+          </Button>
+        )}
+      </Stack>
+      {(imageTab === 'screenshots' || imageTab === 'stills' || imageTab === 'gifs') && displayedImages.length > 0 && (
         <Typography variant="caption" color="text.secondary" sx={{ display: { xs: 'none', md: 'block' } }}>
-          {imageTab === 'screenshots' ? '悬停或右键截图可直接设为影片墙封面或详情封面' : '悬停或右键剧照可直接设为影片墙封面或详情封面'}
+          {imageTab === 'screenshots'
+            ? '悬停或右键截图可设为封面或删除'
+            : imageTab === 'stills'
+              ? '悬停或右键剧照可设为封面或删除'
+              : '双击可放大播放，右键可删除 GIF'}
         </Typography>
       )}
     </Stack>
@@ -604,7 +626,7 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
           onClick={() => onSelect(asset)}
           onDoubleClick={() => onOpenViewer(index)}
           onContextMenu={(event) => {
-            if (asset.type === 'Screenshot' || asset.type === 'Preview' || asset.type === 'ExtraPic') {
+            if (asset.type === 'Screenshot' || asset.type === 'Preview' || asset.type === 'ExtraPic' || asset.type === 'GIF') {
               onScreenshotContextMenu?.(event, asset)
             }
           }}
@@ -726,7 +748,7 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
         )}
       </Box>
       }) : <Box sx={{ width: '100%', minHeight: { xs: 82, md: 180 }, display: 'grid', placeItems: 'center', border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'action.hover' }}>
-        <Typography color="text.secondary">{imageTab === 'stills' ? '暂无剧照' : '暂无截图'}</Typography>
+        <Typography color="text.secondary">{imageTab === 'stills' ? '暂无剧照' : imageTab === 'screenshots' ? '暂无截图' : '暂无 GIF'}</Typography>
       </Box>}
     </Box>
     {scrollMetrics.canScroll && (
@@ -1044,9 +1066,11 @@ export default function MovieDetailPage() {
   const [descriptionExpanded, setDescriptionExpanded] = useState(false)
   const [descriptionOverflow, setDescriptionOverflow] = useState(false)
   const descriptionRef = useRef<HTMLDivElement | null>(null)
-  const [imageTab, setImageTab] = useState<'stills' | 'screenshots'>('stills')
+  const [imageTab, setImageTab] = useState<'stills' | 'screenshots' | 'gifs'>('stills')
   const [heroOverrideUrl, setHeroOverrideUrl] = useState<string>()
   const [screenshotContext, setScreenshotContext] = useState<{ asset: ImageAsset; x: number; y: number }>()
+  const [imageDeletePreview, setImageDeletePreview] = useState<{ imageId: number; type: string; fileName: string; path?: string; fileWillBeDeleted: boolean; confirmationToken: string; warnings: string[]; assetUrl?: string }>()
+  const [deletingImage, setDeletingImage] = useState(false)
   const [mediaFileContext, setMediaFileContext] = useState<{ file: PlaybackFile; x: number; y: number }>()
   const [displayConfirmation, setDisplayConfirmation] = useState<{ asset: ImageAsset; target: 'wall' | 'detail' | 'both' | 'still' }>()
   const [numberDialog, setNumberDialog] = useState(false)
@@ -1455,14 +1479,15 @@ export default function MovieDetailPage() {
     })
   }, [imageAssets])
   const screenshots = useMemo(() => imageAssets.filter(asset => asset.type === 'Screenshot' && asset.url), [imageAssets])
+  const gifs = useMemo(() => imageAssets.filter(asset => asset.type === 'GIF' && asset.url), [imageAssets])
 
   useEffect(() => {
     const currentId = movie?.id ?? 0
     if (!currentId || lastTabMovieId.current === currentId) return
-    if (stills.length === 0 && screenshots.length === 0) return
+    if (stills.length === 0 && screenshots.length === 0 && gifs.length === 0) return
     lastTabMovieId.current = currentId
-    setImageTab(stills.length ? 'stills' : 'screenshots')
-  }, [movie?.id, screenshots.length, stills.length])
+    setImageTab(stills.length ? 'stills' : screenshots.length ? 'screenshots' : 'gifs')
+  }, [gifs.length, movie?.id, screenshots.length, stills.length])
 
   const heroImageUrl = resolveHeroImageUrl(movie, imageAssets, detailImageSource)
   const displayedHeroImageUrl = heroOverrideUrl ?? heroImageUrl
@@ -1501,8 +1526,10 @@ export default function MovieDetailPage() {
           return true
         }),
       ]
-      : screenshots
-  ), [defaultHeroAsset, defaultHeroHash, heroImageUrl, imageTab, screenshots, stills])
+      : imageTab === 'screenshots'
+        ? screenshots
+        : gifs
+  ), [defaultHeroAsset, defaultHeroHash, gifs, heroImageUrl, imageTab, screenshots, stills])
   useEffect(() => {
     if (heroOverrideUrl && !displayedImages.some((asset) => asset.url === heroOverrideUrl)) setHeroOverrideUrl(undefined)
   }, [displayedImages, heroOverrideUrl])
@@ -1800,6 +1827,56 @@ export default function MovieDetailPage() {
       .then(() => setNumberDialog(false))
       .catch((reason: Error) => setNotice(reason.message))
       .finally(() => setBusy(false))
+  }
+  const requestDeleteMovieImage = async (asset: ImageAsset) => {
+    if (!movie || asset.id <= 0) return
+    setScreenshotContext(undefined)
+    setBusy(true)
+    try {
+      const preview = await bridge.previewDeleteImage(asset.id)
+      setImageDeletePreview({ ...preview, assetUrl: asset.url })
+    } catch (reason) {
+      setNotice((reason as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const confirmDeleteMovieImage = async () => {
+    if (!movie || !imageDeletePreview || deletingImage) return
+    setDeletingImage(true)
+    try {
+      const res = await bridge.deleteImage(imageDeletePreview.imageId, imageDeletePreview.confirmationToken)
+      if (heroOverrideUrl && imageDeletePreview.assetUrl && heroOverrideUrl === imageDeletePreview.assetUrl) {
+        setHeroOverrideUrl(undefined)
+      }
+      setImageDeletePreview(undefined)
+      invalidateCoverCrop(movie.id)
+      invalidateMovieImages(movie.id)
+      clearImageMemoryCacheForMovie(movie.id)
+      invalidateMovieDetailCache(movie.id)
+      await loadMovie(movie.id)
+      setNotice(res.message || '图片已删除。')
+    } catch (reason) {
+      setNotice((reason as Error).message)
+    } finally {
+      setDeletingImage(false)
+    }
+  }
+  const uploadMovieGif = async () => {
+    if (!movie || busy) return
+    setBusy(true)
+    try {
+      const result = await chooseAndReplaceMovieImage(movie.id, 'GIF', '.gif')
+      if (!result) return
+      invalidateMovieDetailCache(movie.id)
+      setImageTab('gifs')
+      await loadMovie(movie.id)
+      setNotice(result.message || 'GIF 已上传。')
+    } catch (reason) {
+      setNotice((reason as Error).message)
+    } finally {
+      setBusy(false)
+    }
   }
   const setScreenshotAsDisplay = async (asset: ImageAsset, target: 'wall' | 'detail' | 'both' | 'still' = 'both', confirmed = false) => {
     if (!movie) return
@@ -2122,11 +2199,12 @@ export default function MovieDetailPage() {
   const enterFullscreen = () => {
     if (viewerImageRef.current && !document.fullscreenElement) void viewerImageRef.current.requestFullscreen()
   }
-  const onImageTabChange = (_: unknown, value: 'stills' | 'screenshots' | null) => {
+  const onImageTabChange = (_: unknown, value: 'stills' | 'screenshots' | 'gifs' | null) => {
     if (!value) return
     setImageTab(value)
     if (value === 'stills' && stills.length === 0) setNotice('暂无剧照')
     if (value === 'screenshots' && screenshots.length === 0) setNotice('暂无截图')
+    if (value === 'gifs' && gifs.length === 0) setNotice('暂无 GIF')
   }
   const selectedTagIds = useMemo(() => new Set(selectedTags.map((tag) => tag.id)), [selectedTags])
   useEffect(() => {
@@ -2569,7 +2647,7 @@ export default function MovieDetailPage() {
               )}
             </Box>
           </Tooltip>
-          <DetailImageRail imageTab={imageTab} stillsCount={stills.length} screenshotsCount={screenshots.length} displayedImages={displayedImages} activeImageUrl={displayedHeroImageUrl} defaultHeroUrl={heroImageUrl} onImageTabChange={onImageTabChange} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }} onOpenViewer={(index) => openViewer(displayedImages, index)} onScreenshotContextMenu={(event, asset) => { event.preventDefault(); event.stopPropagation(); setScreenshotContext({ asset, x: event.clientX, y: event.clientY }) }} onSetScreenshotTarget={(asset, target) => void setScreenshotAsDisplay(asset, target)} busy={busy}/>
+          <DetailImageRail imageTab={imageTab} stillsCount={stills.length} screenshotsCount={screenshots.length} gifsCount={gifs.length} displayedImages={displayedImages} activeImageUrl={displayedHeroImageUrl} defaultHeroUrl={heroImageUrl} onImageTabChange={onImageTabChange} onUploadGif={() => void uploadMovieGif()} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }} onOpenViewer={(index) => openViewer(displayedImages, index)} onScreenshotContextMenu={(event, asset) => { event.preventDefault(); event.stopPropagation(); setScreenshotContext({ asset, x: event.clientX, y: event.clientY }) }} onSetScreenshotTarget={(asset, target) => void setScreenshotAsDisplay(asset, target)} busy={busy}/>
         </Stack>
         <Box
           ref={detailInfoRef}
@@ -3241,6 +3319,11 @@ export default function MovieDetailPage() {
                     />
                   </Box>
                 )}
+                {tagSuggestions.length > 0 && (
+                  <Typography variant="caption" color="warning.main" sx={{ fontWeight: 650 }}>
+                    橙色边框为库内智能推荐标签（悬停可查看匹配原因，点击一键勾选）
+                  </Typography>
+                )}
                 {nonRatingGroups.map((group) => <Box key={group.id}>
                   <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: .75 }}>{group.name}</Typography>
                   <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
@@ -3469,14 +3552,48 @@ export default function MovieDetailPage() {
       anchorReference="anchorPosition"
       anchorPosition={screenshotContext ? { top: screenshotContext.y, left: screenshotContext.x } : undefined}
     >
-      <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'wall')}>设为影片墙封面</MenuItem>
-      <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'detail')}>设为详情封面</MenuItem>
-      <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'both')}>同时设为影片墙与详情封面</MenuItem>
-      {screenshotContext?.asset.type === 'Screenshot' && <Divider/>}
-      {screenshotContext?.asset.type === 'Screenshot' && (
-        <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'still')}>设为剧照</MenuItem>
-      )}
+      {screenshotContext?.asset.type !== 'GIF' && [
+        <MenuItem key="wall" onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'wall')}>设为影片墙封面</MenuItem>,
+        <MenuItem key="detail" onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'detail')}>设为详情封面</MenuItem>,
+        <MenuItem key="both" onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'both')}>同时设为影片墙与详情封面</MenuItem>,
+      ]}
+      {screenshotContext?.asset.type === 'Screenshot' && [
+        <Divider key="div-still"/>,
+        <MenuItem key="still" onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'still')}>设为剧照</MenuItem>,
+      ]}
+      {(screenshotContext?.asset.id ?? 0) > 0 && [
+        screenshotContext?.asset.type !== 'GIF' && <Divider key="div-del"/>,
+        <MenuItem key="delete" onClick={() => screenshotContext && void requestDeleteMovieImage(screenshotContext.asset)} sx={{ color: 'error.main' }}>
+          <ListItemIcon sx={{ minWidth: 30, color: 'error.main' }}><DeleteOutlineRoundedIcon fontSize="small"/></ListItemIcon>
+          <ListItemText primary="删除图片"/>
+        </MenuItem>,
+      ]}
     </Menu>
+
+    <Dialog open={Boolean(imageDeletePreview)} onClose={() => { if (!deletingImage) setImageDeletePreview(undefined) }} fullWidth maxWidth="xs">
+      <DialogTitle>确认删除图片</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={1}>
+          <DialogContentText>
+            {`确定删除${imageDeletePreview?.type === 'Screenshot' ? '截图' : imageDeletePreview?.type === 'GIF' ? ' GIF ' : '剧照'}「${imageDeletePreview?.fileName || ''}」吗？`}
+          </DialogContentText>
+          <Typography variant="caption" color="text.secondary">
+            {imageDeletePreview?.fileWillBeDeleted
+              ? '此操作会同时移除磁盘上的受控图片文件，删除后无法恢复。'
+              : '此操作仅移除数据库图片记录，不会删除外部原始文件。'}
+          </Typography>
+          {(imageDeletePreview?.warnings ?? []).map((w, i) => (
+            <Alert key={i} severity="warning" sx={{ py: 0.25 }}>{w}</Alert>
+          ))}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={() => setImageDeletePreview(undefined)} disabled={deletingImage}>取消</Button>
+        <Button variant="contained" color="error" disabled={deletingImage} onClick={() => void confirmDeleteMovieImage()}>
+          {deletingImage ? '删除中…' : '确认删除'}
+        </Button>
+      </DialogActions>
+    </Dialog>
 
     <Menu
       open={Boolean(mediaFileContext)}

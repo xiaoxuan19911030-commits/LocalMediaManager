@@ -1,7 +1,6 @@
 import BlockRoundedIcon from '@mui/icons-material/BlockRounded'
 import BrokenImageRoundedIcon from '@mui/icons-material/BrokenImageRounded'
 import BuildRoundedIcon from '@mui/icons-material/BuildRounded'
-import CameraAltRoundedIcon from '@mui/icons-material/CameraAltRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import DescriptionRoundedIcon from '@mui/icons-material/DescriptionRounded'
@@ -22,7 +21,7 @@ import { serialPoll } from '@/services/serialPoll'
 import { showToast } from '@/services/toast'
 import { scrollMainTo } from '@/utils/mainScroll'
 import { formatTaskStatusLabel } from '@/utils/taskStatusLabel'
-import type { BatchNumberRepairPreview, MetadataRepairPreview, MetadataRepairScanCommand, OrphanResourceSummary, SmartDuplicateBreakdown, SmartImageRepairBreakdown, SmartImageRepairTask, SmartOrganizationCategoryKey, SmartOrganizationIssue, SmartOrganizationReport } from '@/types/media'
+import type { BatchNumberRepairPreview, MetadataRepairPreview, MetadataRepairScanCommand, OrphanResourceSummary, SmartDuplicateBreakdown, SmartImageRepairBreakdown, SmartOrganizationCategoryKey, SmartOrganizationIssue, SmartOrganizationReport } from '@/types/media'
 
 const OrphanResourcePanel = lazy(() => import('@/components/workspace/OrphanResourcePanel'))
 const DuplicateOrganizerView = lazy(() => import('@/pages/OrganizerPage').then(module => ({ default: module.DuplicateOrganizerView })))
@@ -31,14 +30,12 @@ const embeddedFallback = <Box sx={{ display: 'grid', placeItems: 'center', minHe
 type OrganizationViewCategoryKey = SmartOrganizationCategoryKey | 'orphans'
 type OrganizationViewCategory = { key: OrganizationViewCategoryKey; label: string; count: number; stale?: boolean }
 type MetadataSubFilter = 'all' | 'unscraped' | 'partial' | 'un-web-enriched' | 'ignored'
-type ImageSubFilter = 'all' | 'standard' | 'local-shot' | 'no-number'
-
-const repairTerminal = new Set(['Completed', 'CompletedWithErrors', 'CompletedWithWarnings', 'Failed', 'Blocked', 'NoResult', 'Cancelled', 'Skipped'])
-const repairLabel = (status: string) => status === 'Completed' ? '修复成功' : status === 'Pending' || status === 'Retrying' ? '等待修复' : status === 'Paused' ? '已暂停' : status === 'CompletedWithErrors' ? '部分修复' : status === 'Skipped' ? '已跳过' : repairTerminal.has(status) ? '修复失败' : '修复中'
+type ImageSubFilter = 'all' | 'cover-fanart' | 'preview' | 'screenshot' | 'local-shot' | 'un-web-enriched' | 'no-number' | 'ignored'
 
 const isLocalScreenshotIssue = (item: SmartOrganizationIssue) => item.category === 'images' && item.title === '缺少截图或封面'
-const isNoNumberImageIssue = (item: SmartOrganizationIssue) => item.category === 'images' && !isLocalScreenshotIssue(item) && item.detail.includes('未保存番号')
-const isStandardRepairableImageIssue = (item: SmartOrganizationIssue) => item.category === 'images' && !isLocalScreenshotIssue(item) && !isNoNumberImageIssue(item)
+const hasMissingImageField = (item: SmartOrganizationIssue, label: string) => Boolean(item.missingFields?.includes(label))
+const isNoNumberImageIssue = (item: SmartOrganizationIssue) => item.category === 'images' && !isLocalScreenshotIssue(item) && !item.movieCode
+const canAiEnrichImageIssue = (item: SmartOrganizationIssue) => item.category === 'images' && !isLocalScreenshotIssue(item) && Boolean(item.movieCode)
 
 const icons: Record<SmartOrganizationCategoryKey, ReactNode> = {
   duplicates: <ContentCopyRoundedIcon fontSize="small"/>,
@@ -68,14 +65,11 @@ export default function SmartOrganizationPage() {
   const [selectedMeta, setSelectedMeta] = useState<number[]>([])
   const [metadataSubFilter, setMetadataSubFilter] = useState<MetadataSubFilter>('all')
   const [imageSubFilter, setImageSubFilter] = useState<ImageSubFilter>('all')
-  const [repairs, setRepairs] = useState<SmartImageRepairTask[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [syncingMovieId, setSyncingMovieId] = useState<number>()
   const [batchSyncing, setBatchSyncing] = useState(false)
   const [enrichingMovieId, setEnrichingMovieId] = useState<number>()
   const [batchEnriching, setBatchEnriching] = useState(false)
-  const [screenshotMovieId, setScreenshotMovieId] = useState<number>()
-  const [screenshotBackfilling, setScreenshotBackfilling] = useState(false)
   const [health, setHealth] = useState<Awaited<ReturnType<typeof bridge.healthCheckLatest>>>(null)
   const [healthRunning, setHealthRunning] = useState(false)
   const [numberRepairPreview, setNumberRepairPreview] = useState<BatchNumberRepairPreview>()
@@ -87,13 +81,17 @@ export default function SmartOrganizationPage() {
   const [batchIgnoring, setBatchIgnoring] = useState(false)
   const [toolsAnchor, setToolsAnchor] = useState<HTMLElement | null>(null)
   const [duplicateCountsOverride, setDuplicateCountsOverride] = useState<Partial<SmartDuplicateBreakdown>>()
-  const applied = useRef(new Set<number>())
-  const enrichSnapshotsRef = useRef<Map<number, { code: string; fields: string[] }>>(new Map())
-  const [recentEnrichFills, setRecentEnrichFills] = useState<Record<number, string[]>>({})
+  const enrichSnapshotsRef = useRef<Map<string, { movieId: number; category: 'metadata' | 'images'; code: string; fields: string[] }>>(new Map())
+  const [recentEnrichFills, setRecentEnrichFills] = useState<Record<string, string[]>>({})
 
   const switchMetadataSubFilter = useCallback((next: MetadataSubFilter) => {
     setMetadataSubFilter(next)
     setSelectedMeta([])
+  }, [])
+
+  const switchImageSubFilter = useCallback((next: ImageSubFilter) => {
+    setImageSubFilter(next)
+    setSelected([])
   }, [])
 
   useEffect(() => {
@@ -105,61 +103,33 @@ export default function SmartOrganizationPage() {
     setToolsAnchor(null)
   }, [category])
 
-  const applyRepairResults = useCallback((states: SmartImageRepairTask[]) => {
-    const fresh = states.filter(item => item.status === 'Completed' && !applied.current.has(item.taskId))
-    fresh.forEach(item => applied.current.add(item.taskId))
-    const fixed = new Set(fresh.map(item => item.movieId))
-    setData(current => current && ({ ...current,
-      imageRepairBreakdown: fixed.size ? undefined : current.imageRepairBreakdown,
-      categories: current.categories.map(item => item.key === 'images' ? { ...item, count: Math.max(0, item.count - fixed.size) } : item),
-      issues: current.issues.filter(item => item.category !== 'images' || !fixed.has(item.movieId!)).map(item => {
-        const partial = item.category === 'images' && states.find(state => state.movieId === item.movieId && state.status === 'CompletedWithErrors')
-        return partial ? { ...item, title: '图片仍需修复', detail: partial.message || item.detail } : item
-      }),
-    }))
-    if (fixed.size) setSelected(current => current.filter(id => !fixed.has(id)))
-  }, [])
-
-  const activeRepairIds = repairs.filter(item => item.taskId > 0 && !repairTerminal.has(item.status)).map(item => item.taskId).join(',')
-  useEffect(() => {
-    if (!activeRepairIds) return
-    const controller = new AbortController()
-    const stop = serialPoll(async () => {
-      try {
-        const states = await bridge.smartImageRepairStates(activeRepairIds.split(',').map(Number), controller.signal)
-        if (controller.signal.aborted) return
-        setRepairs(current => current.map(item => states.find(state => state.taskId === item.taskId) ?? item))
-        applyRepairResults(states)
-      } catch (reason) { if (!controller.signal.aborted) setError((reason as Error).message) }
-    }, 3000)
-    return () => { controller.abort(); stop() }
-  }, [activeRepairIds, applyRepairResults])
-
-  const repair = async (ids: number[], all = false) => {
+  const repair = async (ids: number[]) => {
+    const uniqueIds = Array.from(new Set(ids.filter(id => id > 0)))
+    if (uniqueIds.length === 0) return
     setSubmitting(true)
     try {
-      const states = await bridge.repairSmartImages(ids, all)
-      setRepairs(states); setSelected([]); applyRepairResults(states)
-      const linked = states.filter(item => item.taskId > 0).length
+      const states = await bridge.repairSmartImages(uniqueIds, false)
+      setSelected(current => current.filter(id => !uniqueIds.includes(id)))
+      const shotCount = states.filter(item => item.taskId > 0 && item.taskType === 'Screenshot').length
+      const syncCount = states.filter(item => item.taskId > 0 && item.taskType !== 'Screenshot').length
+      const linked = shotCount + syncCount
       const skipped = states.length - linked
+      const parts: string[] = []
+      if (shotCount > 0) parts.push(`本地截图 ${shotCount} 项`)
+      if (syncCount > 0) parts.push(`深度补图 ${syncCount} 项`)
+      const msg = linked > 0
+        ? `已加入任务队列：${parts.join('，')}${skipped > 0 ? `（另有 ${skipped} 项跳过或已在队列中）` : ''}。`
+        : (states[0]?.message || `检查 ${states.length} 项：未创建新任务（已跳过或已有任务进行中）。`)
       showToast({
-        message: `本次检查 ${states.length} 部：${linked} 部已创建或复用全站深度图片修复任务，${skipped} 部未入队${skipped ? '（请查看逐部原因）' : ''}。`,
+        message: msg,
         severity: linked > 0 ? 'success' : 'info',
+        ...(linked > 0 ? { actionLabel: '任务中心', onAction: () => navigate('/tasks') } : {}),
       })
-    } catch (reason) { showToast({ message: (reason as Error).message, severity: 'error' }) }
-    finally { setSubmitting(false) }
-  }
-
-  const controlRepairs = async (action: 'pause' | 'resume' | 'cancel') => {
-    setSubmitting(true)
-    try {
-      const ids = repairs.filter(item => item.taskId > 0).map(item => item.taskId)
-      await bridge.controlQueuedImageRepairs(ids, action)
-      const states = await bridge.smartImageRepairStates(ids)
-      setRepairs(current => current.map(item => states.find(state => state.taskId === item.taskId) ?? item))
-      applyRepairResults(states)
-    } catch (reason) { showToast({ message: (reason as Error).message, severity: 'error' }) }
-    finally { setSubmitting(false) }
+    } catch (reason) {
+      showToast({ message: (reason as Error).message, severity: 'error' })
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   const issueLimit = category === 'orphans' || category === 'duplicates' ? 1 : 500
@@ -173,28 +143,31 @@ export default function SmartOrganizationPage() {
     return request.then(result => {
       if (!controller.signal.aborted) {
         setData(result)
-        if (enrichSnapshotsRef.current.size > 0 && (!backendCategory || backendCategory === 'metadata')) {
-          const metaByMovie = new Map<number, string[]>()
+        if (enrichSnapshotsRef.current.size > 0 && (!backendCategory || backendCategory === 'metadata' || backendCategory === 'images')) {
+          const activeByKey = new Map<string, string[]>()
           for (const item of result.issues) {
-            if (item.category === 'metadata' && item.movieId) {
-              metaByMovie.set(item.movieId, item.missingFields ?? [])
+            if ((item.category === 'metadata' || item.category === 'images') && item.movieId) {
+              activeByKey.set(`${item.category}:${item.movieId}`, item.missingFields ?? [])
             }
           }
-          const ignoredSet = new Set(
-            (result.ignoredMetadataIssues ?? [])
-              .map(item => item.movieId)
-              .filter((id): id is number => typeof id === 'number'),
-          )
-          const nextFills: Record<number, string[]> = {}
+          const ignoredKeys = new Set<string>()
+          for (const item of result.ignoredMetadataIssues ?? []) {
+            if (typeof item.movieId === 'number') ignoredKeys.add(`metadata:${item.movieId}`)
+          }
+          for (const item of result.ignoredImageIssues ?? []) {
+            if (typeof item.movieId === 'number') ignoredKeys.add(`images:${item.movieId}`)
+          }
+          const nextFills: Record<string, string[]> = {}
           const clearedCodes: string[] = []
-          for (const [movieId, snapshot] of enrichSnapshotsRef.current.entries()) {
-            if (metaByMovie.has(movieId)) {
-              const nowMissing = new Set((metaByMovie.get(movieId) ?? []).map(f => f.trim()))
+          for (const [key, snapshot] of enrichSnapshotsRef.current.entries()) {
+            if (backendCategory && backendCategory !== snapshot.category) continue
+            if (activeByKey.has(key)) {
+              const nowMissing = new Set((activeByKey.get(key) ?? []).map(f => f.trim()))
               const filled = snapshot.fields.filter(f => !nowMissing.has(f.trim()))
-              if (filled.length > 0) nextFills[movieId] = filled
-            } else if (!ignoredSet.has(movieId) && backendCategory === 'metadata') {
-              clearedCodes.push(snapshot.code || `#${movieId}`)
-              enrichSnapshotsRef.current.delete(movieId)
+              if (filled.length > 0) nextFills[key] = filled
+            } else if (!ignoredKeys.has(key) && backendCategory === snapshot.category) {
+              clearedCodes.push(snapshot.code || `#${snapshot.movieId}`)
+              enrichSnapshotsRef.current.delete(key)
             }
           }
           if (Object.keys(nextFills).length > 0) {
@@ -203,8 +176,8 @@ export default function SmartOrganizationPage() {
           if (clearedCodes.length > 0) {
             showToast({
               message: clearedCodes.length === 1
-                ? `${clearedCodes[0]} 已完成联网补缺并从缺项列表移除。`
-                : `已有 ${clearedCodes.length} 部影片完成联网补缺。`,
+                ? `${clearedCodes[0]} 已完成 AI 补全并从缺项列表移除。`
+                : `已有 ${clearedCodes.length} 部影片完成 AI 补全。`,
               severity: 'success',
             })
           }
@@ -389,27 +362,33 @@ export default function SmartOrganizationPage() {
   }
 
   const showWebEnrichError = (reason: unknown) => {
-    const message = (reason as Error).message || '提交联网补缺任务失败'
-    const needsConfig = /Crawl4AI|密钥|开启|启用/.test(message)
+    const message = (reason as Error).message || '提交 AI 补全任务失败'
+    const needsConfig = /AI|密钥|开启|启用/.test(message)
     showToast({
       message,
       severity: 'error',
-      ...(needsConfig ? { actionLabel: '前往配置', onAction: () => navigate('/settings?category=plugins') } : {}),
+      ...(needsConfig ? { actionLabel: '前往配置', onAction: () => navigate('/settings?section=plugins&plugin=ai') } : {}),
     })
   }
 
-  const webEnrichSingleMovie = async (movieId: number) => {
+  const webEnrichSingleMovie = async (movieId: number, issueCategory: 'metadata' | 'images' = 'metadata') => {
     setEnrichingMovieId(movieId)
-    const targetIssue = data?.issues.find(item => item.category === 'metadata' && item.movieId === movieId)
+    const targetIssue = data?.issues.find(item => item.category === issueCategory && item.movieId === movieId)
     try {
       const result = await bridge.enqueueWebEnrich([movieId], false)
       if (result.count > 0 && targetIssue?.missingFields?.length) {
-        enrichSnapshotsRef.current.set(movieId, {
+        enrichSnapshotsRef.current.set(`${issueCategory}:${movieId}`, {
+          movieId,
+          category: issueCategory,
           code: targetIssue.movieCode || `#${movieId}`,
           fields: [...targetIssue.missingFields],
         })
       }
-      showToast({ message: result.message || `已将影片 #${movieId} 提交联网补缺。`, severity: result.count > 0 ? 'success' : 'info' })
+      showToast({
+        message: result.message || `已将影片 #${movieId} 提交 AI 补全。`,
+        severity: result.count > 0 ? 'success' : 'info',
+        ...(result.count > 0 ? { actionLabel: '任务中心', onAction: () => navigate('/tasks') } : {}),
+      })
     } catch (reason) {
       showWebEnrichError(reason)
     } finally {
@@ -417,22 +396,32 @@ export default function SmartOrganizationPage() {
     }
   }
 
-  const webEnrichSelectedMovies = async () => {
-    if (selectedMeta.length === 0) return
+  const webEnrichMovieIds = async (movieIds: number[], issueCategory: 'metadata' | 'images') => {
+    if (movieIds.length === 0) return
+    const targetIssues = (data?.issues ?? []).filter(item => item.category === issueCategory && item.movieId && movieIds.includes(item.movieId))
+    const eligibleIds = issueCategory === 'images'
+      ? targetIssues.filter(canAiEnrichImageIssue).map(item => item.movieId!)
+      : movieIds
+    if (eligibleIds.length === 0) {
+      showToast({ message: '所选影片均为本地库或无番号，仅支持深度补全截图。', severity: 'info' })
+      return
+    }
     setBatchEnriching(true)
-    const selectedSet = new Set(selectedMeta)
-    const snapshots: Array<[number, { code: string; fields: string[] }]> = (data?.issues ?? [])
-      .filter(item => item.category === 'metadata' && item.movieId && selectedSet.has(item.movieId) && item.missingFields?.length)
-      .map(item => [item.movieId!, { code: item.movieCode || `#${item.movieId}`, fields: [...item.missingFields!] }])
+    const eligibleSet = new Set(eligibleIds)
+    const snapshots: Array<[string, { movieId: number; category: 'metadata' | 'images'; code: string; fields: string[] }]> = targetIssues
+      .filter(item => item.movieId && eligibleSet.has(item.movieId) && item.missingFields?.length)
+      .map(item => [`${issueCategory}:${item.movieId!}`, { movieId: item.movieId!, category: issueCategory, code: item.movieCode || `#${item.movieId}`, fields: [...item.missingFields!] }])
     try {
-      const result = await bridge.enqueueWebEnrich(selectedMeta, true)
+      const result = await bridge.enqueueWebEnrich(eligibleIds, true)
       if (result.count > 0) {
         for (const [id, snap] of snapshots) enrichSnapshotsRef.current.set(id, snap)
       }
-      setSelectedMeta([])
+      if (issueCategory === 'metadata') setSelectedMeta([])
+      else setSelected([])
       showToast({
-        message: result.message || `已将 ${result.count} 部影片加入联网补缺队列。`,
+        message: result.message || `已将 ${result.count} 部影片加入 AI 补全队列。`,
         severity: result.count > 0 ? 'success' : 'info',
+        ...(result.count > 0 ? { actionLabel: '任务中心', onAction: () => navigate('/tasks') } : {}),
       })
     } catch (reason) {
       showWebEnrichError(reason)
@@ -448,6 +437,7 @@ export default function SmartOrganizationPage() {
         ? await bridge.unignoreMetadataIssues(movieIds)
         : await bridge.ignoreMetadataIssues(movieIds)
       setSelectedMeta([])
+      setSelected([])
       showToast({ message: `已撤销上次操作（${result.message}）`, severity: 'info' })
       await load(true)
     } catch (reason) {
@@ -465,6 +455,7 @@ export default function SmartOrganizationPage() {
     try {
       const result = await bridge.ignoreMetadataIssues(uniqueIds)
       setSelectedMeta(current => current.filter(id => !uniqueIds.includes(id)))
+      setSelected(current => current.filter(id => !uniqueIds.includes(id)))
       showToast({
         message: result.message,
         severity: 'success',
@@ -488,6 +479,7 @@ export default function SmartOrganizationPage() {
     try {
       const result = await bridge.unignoreMetadataIssues(uniqueIds)
       setSelectedMeta(current => current.filter(id => !uniqueIds.includes(id)))
+      setSelected(current => current.filter(id => !uniqueIds.includes(id)))
       showToast({
         message: result.message,
         severity: 'success',
@@ -503,30 +495,26 @@ export default function SmartOrganizationPage() {
     }
   }
 
-  const generateSingleScreenshot = async (movieId: number) => {
-    setScreenshotMovieId(movieId)
-    try {
-      const result = await bridge.generateMovieImage(movieId, 'Screenshot', true, true)
-      showToast({ message: result.message || `已为影片 #${movieId} 创建截图任务。`, severity: 'success' })
-    } catch (reason) {
-      showToast({ message: (reason as Error).message, severity: 'error' })
-    } finally {
-      setScreenshotMovieId(undefined)
-    }
-  }
-
   const rawIssues = data?.issues.filter(item => item.category !== 'tasks') ?? []
   const ignoredMetaIssues = data?.ignoredMetadataIssues ?? []
+  const ignoredImageIssues = data?.ignoredImageIssues ?? []
   const metadataUnscrapedCount = useMemo(() => rawIssues.filter(item => item.category === 'metadata' && item.title === '未同步').length, [rawIssues])
   const metadataPartialCount = useMemo(() => rawIssues.filter(item => item.category === 'metadata' && item.title !== '未同步').length, [rawIssues])
   const metadataUnWebEnrichedCount = useMemo(() => rawIssues.filter(item => item.category === 'metadata' && !item.webEnrichStatus).length, [rawIssues])
-  const imageStandardCount = useMemo(() => rawIssues.filter(isStandardRepairableImageIssue).length, [rawIssues])
-  const localMissingShotIds = useMemo(() => rawIssues.filter(item => isLocalScreenshotIssue(item) && item.movieId).map(item => item.movieId!), [rawIssues])
-  const imageNoNumberCount = useMemo(() => rawIssues.filter(isNoNumberImageIssue).length, [rawIssues])
+  const imageIssues = useMemo(() => rawIssues.filter(item => item.category === 'images'), [rawIssues])
+  const imageCoverFanartCount = useMemo(() => imageIssues.filter(item => hasMissingImageField(item, '封面') || hasMissingImageField(item, '背景图') || hasMissingImageField(item, '图片文件丢失')).length, [imageIssues])
+  const imagePreviewCount = useMemo(() => imageIssues.filter(item => hasMissingImageField(item, '剧照 / 预览图')).length, [imageIssues])
+  const imageScreenshotCount = useMemo(() => imageIssues.filter(item => hasMissingImageField(item, '视频截图')).length, [imageIssues])
+  const imageLocalShotCount = useMemo(() => imageIssues.filter(isLocalScreenshotIssue).length, [imageIssues])
+  const imageUnWebEnrichedCount = useMemo(() => imageIssues.filter(item => canAiEnrichImageIssue(item) && !item.webEnrichStatus).length, [imageIssues])
+  const imageNoNumberCount = useMemo(() => imageIssues.filter(isNoNumberImageIssue).length, [imageIssues])
 
   const filteredIssues = useMemo(() => {
     if (category === 'metadata' && metadataSubFilter === 'ignored') {
       return ignoredMetaIssues
+    }
+    if (category === 'images' && imageSubFilter === 'ignored') {
+      return ignoredImageIssues
     }
     return rawIssues.filter(item => {
       if (category === 'metadata') {
@@ -534,41 +522,25 @@ export default function SmartOrganizationPage() {
         if (metadataSubFilter === 'partial' && item.title === '未同步') return false
         if (metadataSubFilter === 'un-web-enriched' && Boolean(item.webEnrichStatus)) return false
       } else if (category === 'images') {
-        if (imageSubFilter === 'standard' && !isStandardRepairableImageIssue(item)) return false
+        if (imageSubFilter === 'cover-fanart' && !(hasMissingImageField(item, '封面') || hasMissingImageField(item, '背景图') || hasMissingImageField(item, '图片文件丢失'))) return false
+        if (imageSubFilter === 'preview' && !hasMissingImageField(item, '剧照 / 预览图')) return false
+        if (imageSubFilter === 'screenshot' && !hasMissingImageField(item, '视频截图')) return false
         if (imageSubFilter === 'local-shot' && !isLocalScreenshotIssue(item)) return false
+        if (imageSubFilter === 'un-web-enriched' && (!canAiEnrichImageIssue(item) || Boolean(item.webEnrichStatus))) return false
         if (imageSubFilter === 'no-number' && !isNoNumberImageIssue(item)) return false
       }
       return true
     })
-  }, [category, ignoredMetaIssues, imageSubFilter, metadataSubFilter, rawIssues])
+  }, [category, ignoredImageIssues, ignoredMetaIssues, imageSubFilter, metadataSubFilter, rawIssues])
 
   const selectableImageIds = useMemo(
-    () => filteredIssues.filter(item => isStandardRepairableImageIssue(item) && item.movieId).map(item => item.movieId!),
+    () => filteredIssues.filter(item => item.category === 'images' && item.movieId).map(item => item.movieId!),
     [filteredIssues],
   )
   const selectableMetaIds = useMemo(
     () => filteredIssues.filter(item => item.category === 'metadata' && item.movieId).map(item => item.movieId!),
     [filteredIssues],
   )
-
-  const runMissingScreenshotBackfill = async () => {
-    setScreenshotBackfilling(true)
-    try {
-      const result = await bridge.backfillSmartScreenshots(localMissingShotIds)
-      showToast({ message: result.message, severity: 'success' })
-    } catch (reason) {
-      showToast({ message: (reason as Error).message, severity: 'error' })
-    } finally {
-      setScreenshotBackfilling(false)
-    }
-  }
-
-  const completed = repairs.filter(item => repairTerminal.has(item.status)).length
-  const repairing = repairs.some(item => !repairTerminal.has(item.status))
-  const repairableStandardCount = data?.imageRepairBreakdown ? data.imageRepairBreakdown.withNumber : imageStandardCount
-  const hasRepairableStandardImages = data?.imageRepairBreakdown
-    ? (data.imageRepairBreakdown.missingPoster + data.imageRepairBreakdown.missingFanart > 0 && data.imageRepairBreakdown.withNumber > 0)
-    : imageStandardCount > 0
 
   return (
     <WorkspacePage
@@ -616,7 +588,7 @@ export default function SmartOrganizationPage() {
                     <HelpTip title={
                       category === 'missing-media'
                         ? '可安全批量移除失效数据库记录（清理前自动备份，保留已评分/已收藏提示与关联审计）。'
-                        : '「资料不完整」仅统计标准库中缺少核心资料且未忽略的影片；「图片异常」标准库检查封面/背景图，普通与文件夹库有有效截图或封面即视为正常。每类列表最多展示前 500 项。'
+                        : '「资料不完整」仅统计标准库中缺少非图片核心资料且未忽略的影片；「图片异常」按启用规则检查封面、背景图、剧照与视频截图，缺少截图时点深度补全会自动发起本地 FFmpeg 截图。每类列表最多展示前 500 项。'
                     }/>
                     {health && health.status !== 'Failed' && (
                       <Typography variant="caption" color="text.secondary">
@@ -628,7 +600,7 @@ export default function SmartOrganizationPage() {
                         <Chip clickable size="small" color={metadataSubFilter === 'all' ? 'primary' : 'default'} variant={metadataSubFilter === 'all' ? 'filled' : 'outlined'} label={`全部 (${metadataUnscrapedCount + metadataPartialCount})`} onClick={() => switchMetadataSubFilter('all')}/>
                         <Chip clickable size="small" color={metadataSubFilter === 'unscraped' ? 'primary' : 'default'} variant={metadataSubFilter === 'unscraped' ? 'filled' : 'outlined'} label={`未同步 (${metadataUnscrapedCount})`} onClick={() => switchMetadataSubFilter('unscraped')}/>
                         <Chip clickable size="small" color={metadataSubFilter === 'partial' ? 'primary' : 'default'} variant={metadataSubFilter === 'partial' ? 'filled' : 'outlined'} label={`缺核心资料 (${metadataPartialCount})`} onClick={() => switchMetadataSubFilter('partial')}/>
-                        <Chip clickable size="small" color={metadataSubFilter === 'un-web-enriched' ? 'primary' : 'default'} variant={metadataSubFilter === 'un-web-enriched' ? 'filled' : 'outlined'} label={`未联网查过 (${metadataUnWebEnrichedCount})`} onClick={() => switchMetadataSubFilter('un-web-enriched')}/>
+                        <Chip clickable size="small" color={metadataSubFilter === 'un-web-enriched' ? 'primary' : 'default'} variant={metadataSubFilter === 'un-web-enriched' ? 'filled' : 'outlined'} label={`未 AI 补全 (${metadataUnWebEnrichedCount})`} onClick={() => switchMetadataSubFilter('un-web-enriched')}/>
                         <Chip
                           clickable
                           size="small"
@@ -642,10 +614,30 @@ export default function SmartOrganizationPage() {
                     )}
                     {category === 'images' && (
                       <>
-                        <Chip clickable size="small" color={imageSubFilter === 'all' ? 'primary' : 'default'} variant={imageSubFilter === 'all' ? 'filled' : 'outlined'} label={`全部 (${imageStandardCount + localMissingShotIds.length + imageNoNumberCount})`} onClick={() => setImageSubFilter('all')}/>
-                        <Chip clickable size="small" color={imageSubFilter === 'standard' ? 'primary' : 'default'} variant={imageSubFilter === 'standard' ? 'filled' : 'outlined'} label={`缺封面/背景 (${imageStandardCount})`} onClick={() => setImageSubFilter('standard')}/>
-                        <Chip clickable size="small" color={imageSubFilter === 'local-shot' ? 'primary' : 'default'} variant={imageSubFilter === 'local-shot' ? 'filled' : 'outlined'} label={`缺本地截图 (${localMissingShotIds.length})`} onClick={() => setImageSubFilter('local-shot')}/>
-                        <Chip clickable size="small" color={imageSubFilter === 'no-number' ? 'primary' : 'default'} variant={imageSubFilter === 'no-number' ? 'filled' : 'outlined'} label={`无番号 (${imageNoNumberCount})`} onClick={() => setImageSubFilter('no-number')}/>
+                        <Chip clickable size="small" color={imageSubFilter === 'all' ? 'primary' : 'default'} variant={imageSubFilter === 'all' ? 'filled' : 'outlined'} label={`全部 (${imageIssues.length})`} onClick={() => switchImageSubFilter('all')}/>
+                        <Chip clickable size="small" color={imageSubFilter === 'cover-fanart' ? 'primary' : 'default'} variant={imageSubFilter === 'cover-fanart' ? 'filled' : 'outlined'} label={`缺封面/背景 (${imageCoverFanartCount})`} onClick={() => switchImageSubFilter('cover-fanart')}/>
+                        {imagePreviewCount > 0 && (
+                          <Chip clickable size="small" color={imageSubFilter === 'preview' ? 'primary' : 'default'} variant={imageSubFilter === 'preview' ? 'filled' : 'outlined'} label={`缺剧照 (${imagePreviewCount})`} onClick={() => switchImageSubFilter('preview')}/>
+                        )}
+                        {imageScreenshotCount > 0 && (
+                          <Chip clickable size="small" color={imageSubFilter === 'screenshot' ? 'primary' : 'default'} variant={imageSubFilter === 'screenshot' ? 'filled' : 'outlined'} label={`缺截图 (${imageScreenshotCount})`} onClick={() => switchImageSubFilter('screenshot')}/>
+                        )}
+                        {imageLocalShotCount > 0 && (
+                          <Chip clickable size="small" color={imageSubFilter === 'local-shot' ? 'primary' : 'default'} variant={imageSubFilter === 'local-shot' ? 'filled' : 'outlined'} label={`本地缺图 (${imageLocalShotCount})`} onClick={() => switchImageSubFilter('local-shot')}/>
+                        )}
+                        <Chip clickable size="small" color={imageSubFilter === 'un-web-enriched' ? 'primary' : 'default'} variant={imageSubFilter === 'un-web-enriched' ? 'filled' : 'outlined'} label={`未 AI 补全 (${imageUnWebEnrichedCount})`} onClick={() => switchImageSubFilter('un-web-enriched')}/>
+                        {imageNoNumberCount > 0 && (
+                          <Chip clickable size="small" color={imageSubFilter === 'no-number' ? 'primary' : 'default'} variant={imageSubFilter === 'no-number' ? 'filled' : 'outlined'} label={`无番号 (${imageNoNumberCount})`} onClick={() => switchImageSubFilter('no-number')}/>
+                        )}
+                        <Chip
+                          clickable
+                          size="small"
+                          color={imageSubFilter === 'ignored' ? 'primary' : 'default'}
+                          variant={imageSubFilter === 'ignored' ? 'filled' : 'outlined'}
+                          label={`已忽略 (${ignoredImageIssues.length})`}
+                          onClick={() => switchImageSubFilter('ignored')}
+                          sx={imageSubFilter === 'ignored' ? undefined : { borderStyle: 'dashed', color: 'text.secondary' }}
+                        />
                       </>
                     )}
                   </Stack>
@@ -662,8 +654,8 @@ export default function SmartOrganizationPage() {
                           <Button variant="outlined" size="small" startIcon={<SyncRoundedIcon/>} disabled={selectedMeta.length === 0 || batchSyncing || batchEnriching || batchIgnoring} onClick={() => void syncSelectedMovies()}>
                             {batchSyncing ? '同步中…' : `深度同步 (${selectedMeta.length})`}
                           </Button>
-                          <Button variant="outlined" size="small" startIcon={<TravelExploreRoundedIcon/>} disabled={selectedMeta.length === 0 || batchEnriching || batchSyncing || batchIgnoring} onClick={() => void webEnrichSelectedMovies()}>
-                            {batchEnriching ? '补缺中…' : `联网补缺 (${selectedMeta.length})`}
+                          <Button variant="outlined" size="small" startIcon={<TravelExploreRoundedIcon/>} disabled={selectedMeta.length === 0 || batchEnriching || batchSyncing || batchIgnoring} onClick={() => void webEnrichMovieIds(selectedMeta, 'metadata')}>
+                            {batchEnriching ? '补全中…' : `AI 补全 (${selectedMeta.length})`}
                           </Button>
                           <Button variant="outlined" color="inherit" size="small" disabled={selectedMeta.length === 0 || batchIgnoring || batchSyncing || batchEnriching} onClick={() => void ignoreMovies(selectedMeta)} sx={{ color: 'text.secondary', borderColor: 'divider' }}>
                             {batchIgnoring ? '忽略中…' : `忽略 (${selectedMeta.length})`}
@@ -676,24 +668,23 @@ export default function SmartOrganizationPage() {
                       )
                     )}
                     {category === 'images' && (
-                      <>
-                        {localMissingShotIds.length > 0 && (
-                          <Button variant="outlined" size="small" startIcon={<CameraAltRoundedIcon/>} disabled={screenshotBackfilling} onClick={() => void runMissingScreenshotBackfill()}>
-                            {screenshotBackfilling ? '创建中…' : `一键补抽缺失截图 (${localMissingShotIds.length})`}
+                      imageSubFilter !== 'ignored' ? (
+                        <>
+                          <Button variant="outlined" size="small" startIcon={<SyncRoundedIcon/>} disabled={selected.length === 0 || submitting || batchEnriching || batchIgnoring} onClick={() => void repair(selected)}>
+                            {submitting ? '排队中…' : `深度补全 (${selected.length})`}
                           </Button>
-                        )}
-                        <Button
-                          variant="outlined"
-                          size="small"
-                          startIcon={<SyncRoundedIcon/>}
-                          disabled={submitting || repairing || (selected.length === 0 && !hasRepairableStandardImages)}
-                          onClick={() => void (selected.length > 0 ? repair(selected) : repair([], true))}
-                        >
-                          {selected.length > 0
-                            ? `修复选中 (${selected.length})`
-                            : (repairableStandardCount > 0 ? `一键深度补全缺图 (${repairableStandardCount})` : '一键深度补全缺图')}
+                          <Button variant="outlined" size="small" startIcon={<TravelExploreRoundedIcon/>} disabled={selected.length === 0 || batchEnriching || submitting || batchIgnoring} onClick={() => void webEnrichMovieIds(selected, 'images')}>
+                            {batchEnriching ? '补全中…' : `AI 补全 (${selected.length})`}
+                          </Button>
+                          <Button variant="outlined" color="inherit" size="small" disabled={selected.length === 0 || batchIgnoring || submitting || batchEnriching} onClick={() => void ignoreMovies(selected)} sx={{ color: 'text.secondary', borderColor: 'divider' }}>
+                            {batchIgnoring ? '忽略中…' : `忽略 (${selected.length})`}
+                          </Button>
+                        </>
+                      ) : (
+                        <Button variant="outlined" size="small" disabled={selected.length === 0 || batchIgnoring} onClick={() => void unignoreMovies(selected)}>
+                          {batchIgnoring ? '恢复中…' : `取消忽略 (${selected.length})`}
                         </Button>
-                      </>
+                      )
                     )}
                     <Button
                       variant="outlined"
@@ -738,24 +729,6 @@ export default function SmartOrganizationPage() {
           </Menu>
 
           {inlineRepairOpen && category === 'images' && <InlineMetadataRepairPanel onClose={() => setInlineRepairOpen(false)}/>}
-          {repairs.length > 0 && repairing && (
-            <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
-              <Stack spacing={0.75}>
-                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
-                  <Typography variant="body2">
-                    图片修复进度 {completed}/{repairs.length} · 成功 {repairs.filter(item => item.status === 'Completed').length} · 部分修复 {repairs.filter(item => item.status === 'CompletedWithErrors').length} · 失败 {repairs.filter(item => repairTerminal.has(item.status) && !['Completed', 'CompletedWithErrors'].includes(item.status)).length}
-                  </Typography>
-                  <Stack direction="row" spacing={0.75}>
-                    <Button size="small" variant="outlined" disabled={submitting || !repairs.some(item => ['Pending', 'Retrying'].includes(item.status))} onClick={() => void controlRepairs('pause')}>暂停</Button>
-                    <Button size="small" variant="outlined" disabled={submitting || !repairs.some(item => item.status === 'Paused')} onClick={() => void controlRepairs('resume')}>继续</Button>
-                    <Button size="small" variant="outlined" disabled={submitting || !repairs.some(item => ['Pending', 'Retrying', 'Paused'].includes(item.status))} onClick={() => void controlRepairs('cancel')}>取消</Button>
-                    <Button size="small" variant="outlined" onClick={() => navigate('/tasks')}>任务中心</Button>
-                  </Stack>
-                </Stack>
-                <LinearProgress variant="determinate" value={completed * 100 / repairs.length}/>
-              </Stack>
-            </Paper>
-          )}
 
           {category === 'orphans' ? (
             <Suspense fallback={embeddedFallback}><OrphanResourcePanel /></Suspense>
@@ -777,18 +750,15 @@ export default function SmartOrganizationPage() {
               onToggleAllMeta={() => setSelectedMeta(current => current.length === selectableMetaIds.length ? [] : selectableMetaIds)}
               onSyncMovie={(id) => void syncSingleMovie(id)}
               syncingMovieId={syncingMovieId}
-              onWebEnrichMovie={(id) => void webEnrichSingleMovie(id)}
+              onWebEnrichMovie={(id) => void webEnrichSingleMovie(id, category === 'images' ? 'images' : 'metadata')}
               enrichingMovieId={enrichingMovieId}
               recentEnrichFills={recentEnrichFills}
-              isIgnoredMetadataView={category === 'metadata' && metadataSubFilter === 'ignored'}
+              isIgnoredView={(category === 'metadata' && metadataSubFilter === 'ignored') || (category === 'images' && imageSubFilter === 'ignored')}
               ignoringMovieId={ignoringMovieId}
               onIgnoreMovie={(id) => void ignoreMovies([id], id)}
               onUnignoreMovie={(id) => void unignoreMovies([id], id)}
-              onScreenshot={(id) => void generateSingleScreenshot(id)}
-              screenshotMovieId={screenshotMovieId}
-              repairs={repairs}
               onRepair={id => void repair([id])}
-              busy={submitting || repairing || batchIgnoring}
+              busy={submitting || batchIgnoring || batchEnriching || batchSyncing}
             />
           )}
         </Stack>
@@ -964,8 +934,17 @@ function CategoryCard({ item, active, onClick, imageBreakdown, duplicateBreakdow
   duplicateBreakdown?: SmartDuplicateBreakdown
 }) {
   const surface = active ? 'action.selected' : 'background.paper'
+  const imageSubParts = imageBreakdown
+    ? [
+        `缺封面 ${imageBreakdown.missingPoster}`,
+        `背景 ${imageBreakdown.missingFanart}`,
+        (imageBreakdown.missingPreview ?? 0) > 0 ? `剧照 ${imageBreakdown.missingPreview}` : '',
+        (imageBreakdown.missingScreenshot ?? 0) > 0 ? `截图 ${imageBreakdown.missingScreenshot}` : '',
+        (imageBreakdown.missingLocalCover ?? 0) > 0 ? `本地 ${imageBreakdown.missingLocalCover}` : '',
+      ].filter(Boolean).join(' · ')
+    : ''
   const subtitle = imageBreakdown
-    ? `缺封面 ${imageBreakdown.missingPoster} · 背景 ${imageBreakdown.missingFanart}`
+    ? imageSubParts
     : duplicateBreakdown
       ? `规则 ${duplicateBreakdown.ruleGroups} · 多文件 ${duplicateBreakdown.multiFileGroups} · 视觉 ${duplicateBreakdown.visualGroups}`
       : item.stale
@@ -989,7 +968,7 @@ function CategoryCard({ item, active, onClick, imageBreakdown, duplicateBreakdow
   )
 
   if (!imageBreakdown) return card
-  const tip = `缺封面 ${imageBreakdown.missingPoster} · 缺背景图 ${imageBreakdown.missingFanart} · 有番号 ${imageBreakdown.withNumber} · 无番号 ${imageBreakdown.noNumber}${(imageBreakdown.missingLocalCover ?? 0) > 0 ? ` · 缺截图 ${imageBreakdown.missingLocalCover}` : ''}`
+  const tip = `${imageSubParts} · 有番号 ${imageBreakdown.withNumber} · 无番号 ${imageBreakdown.noNumber}`
   return <Tooltip title={tip}>{card}</Tooltip>
 }
 
@@ -1011,13 +990,10 @@ function IssueTable({
   onWebEnrichMovie,
   enrichingMovieId,
   recentEnrichFills,
-  isIgnoredMetadataView,
+  isIgnoredView,
   ignoringMovieId,
   onIgnoreMovie,
   onUnignoreMovie,
-  onScreenshot,
-  screenshotMovieId,
-  repairs,
   onRepair,
   busy,
 }: {
@@ -1037,34 +1013,31 @@ function IssueTable({
   syncingMovieId?: number
   onWebEnrichMovie?: (id: number) => void
   enrichingMovieId?: number
-  recentEnrichFills?: Record<number, string[]>
-  isIgnoredMetadataView?: boolean
+  recentEnrichFills?: Record<string, string[]>
+  isIgnoredView?: boolean
   ignoringMovieId?: number
   onIgnoreMovie?: (id: number) => void
   onUnignoreMovie?: (id: number) => void
-  onScreenshot: (id: number) => void
-  screenshotMovieId?: number
-  repairs: SmartImageRepairTask[]
   onRepair: (id: number) => void
   busy: boolean
 }) {
   const [page, setPage] = useState(1)
   const [expandedRows, setExpandedRows] = useState<Set<number>>(() => new Set())
   const pageSize = 50
-  const repairsByMovieId = useMemo(() => new Map(repairs.map(state => [state.movieId, state])), [repairs])
   const selectedImageSet = useMemo(() => new Set(selectedImages), [selectedImages])
   const selectedMetadataSet = useMemo(() => new Set(selectedMetadata), [selectedMetadata])
   const totalPages = Math.max(1, Math.ceil(issues.length / pageSize))
   useEffect(() => { if (page > totalPages) setPage(1) }, [page, totalPages])
 
   if (!issues.length) {
-    return isIgnoredMetadataView
-      ? <EmptyState title="暂无已忽略影片" description="在「全部」或「缺核心资料」中点击“忽略”后，对应影片会收在这里并可随时恢复。"/>
+    return isIgnoredView
+      ? <EmptyState title="暂无已忽略影片" description="在问题列表中点击“忽略”后，对应影片会收在这里并可随时恢复。"/>
       : <EmptyState title="未发现需要处理的问题" description="当前检测范围内没有异常项。"/>
   }
 
   const visible = issues.slice((page - 1) * pageSize, page * pageSize)
   const showCheckboxCol = category === 'metadata' || category === 'images'
+  const showMissingChipsCol = category === 'metadata' || category === 'images'
   const allHeaderChecked = category === 'metadata'
     ? selectableMetaIds.length > 0 && selectedMetadata.length === selectableMetaIds.length
     : selectableImageIds.length > 0 && selectedImages.length === selectableImageIds.length
@@ -1091,17 +1064,15 @@ function IssueTable({
                 </TableCell>
               )}
               <TableCell sx={{ minWidth: 150, width: '16%', fontWeight: 700 }}>番号 / 影片</TableCell>
-              <TableCell sx={{ minWidth: 112, width: '12%', fontWeight: 700 }}>{category === 'images' ? '缺失图片' : '状态'}</TableCell>
-              {category === 'metadata' && <TableCell sx={{ minWidth: 185, width: '24%', fontWeight: 700, display: { xs: 'none', md: 'table-cell' } }}>缺失项</TableCell>}
+              <TableCell sx={{ minWidth: 112, width: '12%', fontWeight: 700 }}>状态</TableCell>
+              {showMissingChipsCol && <TableCell sx={{ minWidth: 185, width: '24%', fontWeight: 700, display: { xs: 'none', md: 'table-cell' } }}>缺失项</TableCell>}
               <TableCell sx={{ minWidth: 180, fontWeight: 700, display: { xs: 'none', sm: 'table-cell' } }}>详情</TableCell>
-              <TableCell align="right" sx={{ whiteSpace: 'nowrap', fontWeight: 700, minWidth: category === 'metadata' ? 236 : 128 }}>操作</TableCell>
+              <TableCell align="right" sx={{ whiteSpace: 'nowrap', fontWeight: 700, minWidth: showMissingChipsCol ? 236 : 128 }}>操作</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
             {visible.map((item, index) => {
-              const repairState = item.category === 'images' && item.movieId ? repairsByMovieId.get(item.movieId) : undefined
-              const canSelectImage = isStandardRepairableImageIssue(item) && Boolean(item.movieId)
-              const isLocalShot = isLocalScreenshotIssue(item) && Boolean(item.movieId)
+              const canSelectImage = item.category === 'images' && Boolean(item.movieId)
               const canSelectMetadata = item.category === 'metadata' && Boolean(item.movieId)
               const checked = canSelectMetadata
                 ? selectedMetadataSet.has(item.movieId!)
@@ -1133,13 +1104,13 @@ function IssueTable({
                   </TableCell>
                   <TableCell>
                     <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
-                      <Chip size="small" color={isIgnoredMetadataView ? 'default' : item.severity === 'error' ? 'error' : 'warning'} variant={isIgnoredMetadataView ? 'outlined' : 'filled'} label={item.title}/>
-                      {item.category === 'metadata' && item.webEnrichStatus && (
+                      <Chip size="small" color={isIgnoredView ? 'default' : item.severity === 'error' ? 'error' : 'warning'} variant={isIgnoredView ? 'outlined' : 'filled'} label={item.title}/>
+                      {(item.category === 'metadata' || item.category === 'images') && item.webEnrichStatus && (
                         <Tooltip
                           title={
                             (item.webEnrichStatus === 'NoResult'
-                              ? '最近一次 Crawl4AI 联网补缺未找到可写入的缺失字段，批量提交时会自动跳过；仍可点单行「联网补缺」重试。'
-                              : '最近一次 Crawl4AI 联网补缺已执行，批量提交时会自动跳过。')
+                              ? '最近一次 AI 补全未找到可写入的缺失字段，批量提交时会自动跳过；仍可点单行「AI 补全」重试。'
+                              : '最近一次 AI 补全已执行，批量提交时会自动跳过。')
                             + (item.webEnrichAttemptedAt ? `（${new Date(item.webEnrichAttemptedAt).toLocaleString()}）` : '')
                           }
                         >
@@ -1147,24 +1118,23 @@ function IssueTable({
                             size="small"
                             variant="outlined"
                             color={item.webEnrichStatus === 'NoResult' ? 'default' : 'info'}
-                            label={item.webEnrichStatus === 'NoResult' ? '已查无新增' : '已联网补缺'}
+                            label={item.webEnrichStatus === 'NoResult' ? '已查无新增' : '已 AI 补全'}
                           />
                         </Tooltip>
                       )}
-                      {repairState && <Chip size="small" variant="outlined" label={repairLabel(repairState.status)}/>}
                     </Stack>
                   </TableCell>
-                  {category === 'metadata' && (() => {
+                  {showMissingChipsCol && (() => {
                     const fields = item.missingFields ?? []
                     const movieKey = item.movieId ?? index
                     const expanded = expandedRows.has(movieKey)
                     const visibleFields = expanded ? fields : fields.slice(0, 4)
-                    const filledNow = item.movieId ? recentEnrichFills?.[item.movieId] : undefined
+                    const filledNow = item.movieId ? recentEnrichFills?.[`${item.category}:${item.movieId}`] : undefined
                     return (
                       <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
                         <Stack direction="row" spacing={0.4} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
                           {filledNow && filledNow.length > 0 && (
-                            <Tooltip title={`本次联网补缺新补入：${filledNow.join('、')}`}>
+                            <Tooltip title={`本次 AI 补全新补入：${filledNow.join('、')}`}>
                               <Chip size="small" color="success" variant="outlined" label={`新补 +${filledNow.length} 项`} sx={{ height: 22, fontSize: '0.72rem' }}/>
                             </Tooltip>
                           )}
@@ -1192,22 +1162,22 @@ function IssueTable({
                     )
                   })()}
                   <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' }, minWidth: 180, maxWidth: 420 }}>
-                    <Tooltip title={repairState?.message || item.detail}>
+                    <Tooltip title={item.detail}>
                       <Typography variant="caption" color="text.secondary" sx={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-                        {repairState?.message || item.detail}
+                        {item.detail}
                       </Typography>
                     </Tooltip>
                   </TableCell>
                   <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                     <Stack direction="row" spacing={0.5} sx={{ justifyContent: 'flex-end', alignItems: 'center', flexWrap: 'nowrap', '& .MuiButton-root': { whiteSpace: 'nowrap', flexShrink: 0 } }}>
-                      {canSelectMetadata && !isIgnoredMetadataView && (
+                      {canSelectMetadata && !isIgnoredView && (
                         <>
                           <Button size="small" variant="outlined" disabled={busy || syncingMovieId === item.movieId || enrichingMovieId === item.movieId} onClick={() => onSyncMovie(item.movieId!)}>
                             {syncingMovieId === item.movieId ? '同步中…' : '同步'}
                           </Button>
                           {onWebEnrichMovie && (
                             <Button size="small" variant="outlined" disabled={busy || enrichingMovieId === item.movieId || syncingMovieId === item.movieId} onClick={() => onWebEnrichMovie(item.movieId!)}>
-                              {enrichingMovieId === item.movieId ? '补缺中…' : '联网补缺'}
+                              {enrichingMovieId === item.movieId ? '补全中…' : 'AI 补全'}
                             </Button>
                           )}
                           {onIgnoreMovie && (
@@ -1217,13 +1187,28 @@ function IssueTable({
                           )}
                         </>
                       )}
-                      {canSelectMetadata && isIgnoredMetadataView && onUnignoreMovie && (
+                      {canSelectImage && !isIgnoredView && (
+                        <>
+                          <Button size="small" variant="outlined" disabled={busy} onClick={() => onRepair(item.movieId!)}>
+                            深度补全
+                          </Button>
+                          {canAiEnrichImageIssue(item) && onWebEnrichMovie && (
+                            <Button size="small" variant="outlined" disabled={busy || enrichingMovieId === item.movieId} onClick={() => onWebEnrichMovie(item.movieId!)}>
+                              {enrichingMovieId === item.movieId ? '补全中…' : 'AI 补全'}
+                            </Button>
+                          )}
+                          {onIgnoreMovie && (
+                            <Button size="small" color="inherit" disabled={busy || ignoringMovieId === item.movieId} onClick={() => onIgnoreMovie(item.movieId!)} sx={{ color: 'text.secondary', minWidth: 0 }}>
+                              忽略
+                            </Button>
+                          )}
+                        </>
+                      )}
+                      {(canSelectMetadata || canSelectImage) && isIgnoredView && onUnignoreMovie && (
                         <Button size="small" variant="outlined" disabled={busy || ignoringMovieId === item.movieId} onClick={() => onUnignoreMovie(item.movieId!)}>
                           取消忽略
                         </Button>
                       )}
-                      {canSelectImage && <Button size="small" variant="outlined" disabled={busy} onClick={() => onRepair(item.movieId!)}>修复</Button>}
-                      {isLocalShot && <Button size="small" variant="outlined" disabled={busy || screenshotMovieId === item.movieId} onClick={() => onScreenshot(item.movieId!)}>{screenshotMovieId === item.movieId ? '生成中…' : '截图'}</Button>}
                       {item.movieId && <Button size="small" onClick={() => onMovie(item.movieId!)} sx={{ minWidth: 0 }}>详情</Button>}
                       {item.taskId && <Button size="small" onClick={onTask}>任务 #{item.taskId}</Button>}
                     </Stack>

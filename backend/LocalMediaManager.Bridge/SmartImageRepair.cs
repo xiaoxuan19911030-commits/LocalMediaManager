@@ -4,7 +4,7 @@ using Microsoft.Data.Sqlite;
 namespace LocalMediaManager.Bridge;
 
 public sealed record ImageRepairCommand(IReadOnlyList<long>? MovieIds = null, bool All = false);
-public sealed record ImageRepairTask(long TaskId, long MovieId, string Status, string? Message);
+public sealed record ImageRepairTask(long TaskId, long MovieId, string Status, string? Message, string? TaskType = null);
 public sealed record ImageRepairControl(IReadOnlyList<long> TaskIds, string Action);
 
 public sealed partial class MetadataSyncExecutor
@@ -39,57 +39,237 @@ public sealed partial class MetadataSyncExecutor
     public async Task<IReadOnlyList<ImageRepairTask>> EnqueueImageRepairAsync(ImageRepairCommand input, CancellationToken token = default)
     {
         if (!input.All && (input.MovieIds is null || input.MovieIds.Count is 0 or > 10000)) throw new ArgumentException("请选择需要修复的影片。");
-        var ids = input.All ? await SmartOrganizationReader.ReadImageIssueIdsAsync(databasePath, token) : input.MovieIds!.Where(id => id > 0).Distinct().ToArray();
+        var ids = input.All
+            ? await SmartOrganizationReader.ReadImageIssueIdsAsync(databasePath, token, includeLocalMissingVisual: imageTasks is not null)
+            : input.MovieIds!.Where(id => id > 0).Distinct().ToArray();
         if (ids.Length > 10000) throw new ArgumentException("单批最多修复10000部影片。");
-        await using var db = await OpenAsync();
-        await using var tx = db.BeginTransaction(deferred: false);
-        bool hasAvailabilityColumn = await SqlitePriority.ColumnExistsAsync(db, "Libraries", "AvailabilityStatus", token, tx);
-        string queuedAt = Now();
-        await using var insert = db.CreateCommand(); insert.Transaction = tx;
-        insert.CommandText = $"""
-            INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId)
-            SELECT 'Sync','Pending','Pending',0,1,0,json_object('MovieId',m.Id,'Trigger','ImageRepair','DeepRetry',json('true'),'Overwrite',json('false'),'TargetFields',json('["Poster","Fanart"]')),$at,$at,m.Id
-            FROM Movies m WHERE m.Id IN (SELECT value FROM json_each($ids))
-            AND NULLIF(TRIM(COALESCE(m.Code,'')),'') IS NOT NULL
-            AND EXISTS(
-                SELECT 1 FROM MediaFiles f LEFT JOIN Libraries l ON l.Id=f.LibraryId
-                 WHERE f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
-                   AND COALESCE(f.ExistsState,'')<>'Missing'
-                   AND (l.Id IS NULL OR (l.IsEnabled=1{(hasAvailabilityColumn ? " AND COALESCE(l.AvailabilityStatus,'Online')='Online'" : string.Empty)}))
-            )
-            AND NOT EXISTS(SELECT 1 FROM Tasks t WHERE t.TaskType='Sync' AND t.CurrentMovieId=m.Id AND t.Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled'))
-            """;
-        insert.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids)); insert.Parameters.AddWithValue("$at", queuedAt);
-        int inserted = await insert.ExecuteNonQueryAsync(token);
-        await tx.CommitAsync(token);
-        if (inserted > 0) TaskQueueWakeup.Signal(TaskQueueWakeup.MetadataSync);
-        // Include an already queued image repair, but never claim an unrelated Sync
-        // task as an image repair. Conflicts are explicit per-movie results.
-        var results = new List<ImageRepairTask>();
-        await using var read = db.CreateCommand();
-        read.CommandText = """
-            SELECT m.Id,t.Id FROM Movies m LEFT JOIN Tasks t ON t.Id=(
-              SELECT MAX(Id) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=m.Id
-                AND json_extract(PayloadJson,'$.Trigger')='ImageRepair'
-                AND (CreatedAt=$at OR Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')))
-            WHERE m.Id IN (SELECT value FROM json_each($ids))
-            """;
-        read.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
-        read.Parameters.AddWithValue("$at", queuedAt);
-        var found = new Dictionary<long, long>();
-        await using (var rows = await read.ExecuteReaderAsync(token)) while (await rows.ReadAsync(token)) if (!rows.IsDBNull(1)) found[rows.GetInt64(0)] = rows.GetInt64(1);
-        var withoutNumber = new HashSet<long>();
-        await using (var query = db.CreateCommand()) {
-            query.CommandText = "SELECT Id FROM Movies WHERE Id IN (SELECT value FROM json_each($ids)) AND NULLIF(TRIM(COALESCE(Code,'')),'') IS NULL";
-            query.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
-            await using var rows = await query.ExecuteReaderAsync(token);
-            while (await rows.ReadAsync(token)) withoutNumber.Add(rows.GetInt64(0));
+        if (ids.Length == 0) return [];
+
+        IReadOnlyList<string> enabledFields;
+        var movieInfo = new Dictionary<long, (bool HasNumber, bool IsLocalOrFolder, bool Online)>(ids.Length);
+        var imageRows = new List<(long MovieId, string ImageType, string FilePath, string SourceProvider)>();
+        bool hasAvailabilityColumn;
+        await using (var db = await OpenAsync()) {
+            hasAvailabilityColumn = await SqlitePriority.ColumnExistsAsync(db, "Libraries", "AvailabilityStatus", token);
+            bool hasFolderColumn = await HasLibraryFolderColumnAsync(db, token);
+            enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(db);
+            string localOrFolderSql = MetadataHealthDefinition.LocalOrFolderOnlyMovie("m", hasFolderColumn);
+            await using (var readMovies = db.CreateCommand()) {
+                readMovies.CommandText = $"""
+                    SELECT m.Id,
+                           COALESCE(NULLIF(TRIM(m.Code),''),''),
+                           CASE WHEN {localOrFolderSql} THEN 1 ELSE 0 END,
+                           CASE WHEN EXISTS(
+                               SELECT 1 FROM MediaFiles f LEFT JOIN Libraries l ON l.Id=f.LibraryId
+                                WHERE f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
+                                  AND COALESCE(f.ExistsState,'')<>'Missing'
+                                  AND (l.Id IS NULL OR (l.IsEnabled=1{(hasAvailabilityColumn ? " AND COALESCE(l.AvailabilityStatus,'Online')='Online'" : string.Empty)}))
+                           ) THEN 1 ELSE 0 END
+                      FROM Movies m
+                     WHERE m.Id IN (SELECT value FROM json_each($ids))
+                    """;
+                readMovies.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
+                await using var reader = await readMovies.ExecuteReaderAsync(token);
+                while (await reader.ReadAsync(token)) {
+                    movieInfo[reader.GetInt64(0)] = (reader.GetString(1).Length > 0, reader.GetInt64(2) == 1, reader.GetInt64(3) == 1);
+                }
+            }
+            await using (var readImages = db.CreateCommand()) {
+                readImages.CommandText = """
+                    SELECT i.MovieId, i.ImageType, i.FilePath, COALESCE(i.SourceProvider,'')
+                      FROM Images i
+                     WHERE i.MovieId IN (SELECT value FROM json_each($ids))
+                       AND trim(COALESCE(i.FilePath,''))<>''
+                       AND i.ImageType IN ('Poster','Fanart','BigPic','Thumbnail','Preview','ExtraPic','Screenshot','GeneratedCard')
+                    """;
+                readImages.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
+                await using var reader = await readImages.ExecuteReaderAsync(token);
+                while (await reader.ReadAsync(token))
+                    imageRows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)));
+            }
         }
-        var states = (await ReadImageRepairStatesAsync(found.Values.ToArray(), token)).ToDictionary(state => state.MovieId);
-        foreach (long id in ids) results.Add(states.GetValueOrDefault(id)
-            ?? (withoutNumber.Contains(id)
-                ? new(0, id, "Skipped", "影片没有番号，已跳过图片修复。")
-                : new(0, id, "Failed", "影片不存在或已有同步任务，请在任务中心核实后重试。")));
+
+        var uniquePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach ((_, _, string filePath, _) in imageRows) if (!string.IsNullOrWhiteSpace(filePath)) uniquePaths.Add(filePath);
+        Dictionary<string, bool> existsMap = MaintenanceReader.CheckPathsBatch(uniquePaths, null, token);
+        var hasPoster = new HashSet<long>();
+        var hasFanart = new HashSet<long>();
+        var hasPreview = new HashSet<long>();
+        var hasScreenshot = new HashSet<long>();
+        var hasAnyLocalVisual = new HashSet<long>();
+        foreach ((long movieId, string imageType, string filePath, string sourceProvider) in imageRows) {
+            if (!existsMap.GetValueOrDefault(filePath)) continue;
+            if (imageType.Equals("GeneratedCard", StringComparison.OrdinalIgnoreCase)) {
+                if (sourceProvider.Equals("ManualDisplay", StringComparison.OrdinalIgnoreCase)
+                    || sourceProvider.Equals("ManualCrop", StringComparison.OrdinalIgnoreCase)
+                    || sourceProvider.Equals("LocalReplace", StringComparison.OrdinalIgnoreCase)) {
+                    hasPoster.Add(movieId);
+                    hasAnyLocalVisual.Add(movieId);
+                }
+                continue;
+            }
+            hasAnyLocalVisual.Add(movieId);
+            if (imageType.Equals("Poster", StringComparison.OrdinalIgnoreCase))
+                hasPoster.Add(movieId);
+            else if (imageType.Equals("Fanart", StringComparison.OrdinalIgnoreCase)
+                || imageType.Equals("BigPic", StringComparison.OrdinalIgnoreCase)
+                || imageType.Equals("Thumbnail", StringComparison.OrdinalIgnoreCase))
+                hasFanart.Add(movieId);
+            else if (imageType.Equals("Preview", StringComparison.OrdinalIgnoreCase)
+                || imageType.Equals("ExtraPic", StringComparison.OrdinalIgnoreCase))
+                hasPreview.Add(movieId);
+            else if (imageType.Equals("Screenshot", StringComparison.OrdinalIgnoreCase))
+                hasScreenshot.Add(movieId);
+        }
+
+        var enabledSet = new HashSet<string>(enabledFields, StringComparer.OrdinalIgnoreCase);
+        bool checkPoster = enabledSet.Contains("poster");
+        bool checkFanart = enabledSet.Contains("fanart");
+        bool checkPreview = enabledSet.Contains("preview");
+        bool checkScreenshot = enabledSet.Contains("screenshot");
+
+        var screenshotOnlyIds = new List<long>();
+        var codelessScreenshotFallback = new HashSet<long>();
+        var scrapeIdsByTargetJson = new Dictionary<string, List<long>>(StringComparer.Ordinal);
+        var scrapeIds = new List<long>();
+        var alsoScreenshotIds = new HashSet<long>();
+        void AddScrapeTarget(string targetJson, long movieId)
+        {
+            if (!scrapeIdsByTargetJson.TryGetValue(targetJson, out List<long>? bucket)) {
+                bucket = [];
+                scrapeIdsByTargetJson[targetJson] = bucket;
+            }
+            bucket.Add(movieId);
+            scrapeIds.Add(movieId);
+        }
+
+        foreach (long id in ids) {
+            if (!movieInfo.TryGetValue(id, out var info) || !info.Online) {
+                AddScrapeTarget("[\"Poster\",\"Fanart\"]", id);
+                continue;
+            }
+            if (info.IsLocalOrFolder) {
+                if (!hasAnyLocalVisual.Contains(id)) {
+                    screenshotOnlyIds.Add(id);
+                } else {
+                    AddScrapeTarget("[\"Poster\",\"Fanart\"]", id);
+                }
+                continue;
+            }
+            bool missPoster = checkPoster && !hasPoster.Contains(id);
+            bool missFanart = checkFanart && !hasFanart.Contains(id);
+            bool missPreview = checkPreview && !hasPreview.Contains(id);
+            bool missScreenshot = checkScreenshot && !hasScreenshot.Contains(id);
+            bool needsScrape = missPoster || missFanart || missPreview;
+
+            if (missScreenshot && !needsScrape) {
+                screenshotOnlyIds.Add(id);
+                continue;
+            }
+            if (!info.HasNumber && missScreenshot && imageTasks is not null) {
+                screenshotOnlyIds.Add(id);
+                codelessScreenshotFallback.Add(id);
+                continue;
+            }
+
+            string targetJson = missPreview && !missPoster && !missFanart
+                ? "[\"Preview\"]"
+                : missPreview
+                    ? "[\"Poster\",\"Fanart\",\"Preview\"]"
+                    : "[\"Poster\",\"Fanart\"]";
+            AddScrapeTarget(targetJson, id);
+            if (info.HasNumber && missScreenshot) alsoScreenshotIds.Add(id);
+        }
+
+        var syncStates = new Dictionary<long, ImageRepairTask>();
+        var withoutNumber = new HashSet<long>();
+        if (scrapeIds.Count > 0) {
+            await using var db = await OpenAsync();
+            await using var tx = db.BeginTransaction(deferred: false);
+            string queuedAt = Now();
+            int inserted = 0;
+            foreach ((string targetJson, List<long> groupIds) in scrapeIdsByTargetJson) {
+                await using var insert = db.CreateCommand();
+                insert.Transaction = tx;
+                insert.CommandText = $"""
+                    INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId)
+                    SELECT 'Sync','Pending','Pending',0,1,0,json_object('MovieId',m.Id,'Trigger','ImageRepair','DeepRetry',json('true'),'Overwrite',json('false'),'TargetFields',json($targets)),$at,$at,m.Id
+                    FROM Movies m WHERE m.Id IN (SELECT value FROM json_each($ids))
+                    AND NULLIF(TRIM(COALESCE(m.Code,'')),'') IS NOT NULL
+                    AND EXISTS(
+                        SELECT 1 FROM MediaFiles f LEFT JOIN Libraries l ON l.Id=f.LibraryId
+                         WHERE f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
+                           AND COALESCE(f.ExistsState,'')<>'Missing'
+                           AND (l.Id IS NULL OR (l.IsEnabled=1{(hasAvailabilityColumn ? " AND COALESCE(l.AvailabilityStatus,'Online')='Online'" : string.Empty)}))
+                    )
+                    AND NOT EXISTS(SELECT 1 FROM Tasks t WHERE t.TaskType='Sync' AND t.CurrentMovieId=m.Id AND t.Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled'))
+                    """;
+                insert.Parameters.AddWithValue("$targets", targetJson);
+                insert.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(groupIds));
+                insert.Parameters.AddWithValue("$at", queuedAt);
+                inserted += await insert.ExecuteNonQueryAsync(token);
+            }
+            await tx.CommitAsync(token);
+            if (inserted > 0) TaskQueueWakeup.Signal(TaskQueueWakeup.MetadataSync);
+
+            // Include an already queued image repair, but never claim an unrelated Sync
+            // task as an image repair. Conflicts are explicit per-movie results.
+            await using var read = db.CreateCommand();
+            read.CommandText = """
+                SELECT m.Id,t.Id FROM Movies m LEFT JOIN Tasks t ON t.Id=(
+                  SELECT MAX(Id) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=m.Id
+                    AND json_extract(PayloadJson,'$.Trigger')='ImageRepair'
+                    AND (CreatedAt=$at OR Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')))
+                WHERE m.Id IN (SELECT value FROM json_each($ids))
+                """;
+            read.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(scrapeIds));
+            read.Parameters.AddWithValue("$at", queuedAt);
+            var found = new Dictionary<long, long>();
+            await using (var rows = await read.ExecuteReaderAsync(token)) while (await rows.ReadAsync(token)) if (!rows.IsDBNull(1)) found[rows.GetInt64(0)] = rows.GetInt64(1);
+            await using (var query = db.CreateCommand()) {
+                query.CommandText = "SELECT Id FROM Movies WHERE Id IN (SELECT value FROM json_each($ids)) AND NULLIF(TRIM(COALESCE(Code,'')),'') IS NULL";
+                query.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(scrapeIds));
+                await using var rows = await query.ExecuteReaderAsync(token);
+                while (await rows.ReadAsync(token)) withoutNumber.Add(rows.GetInt64(0));
+            }
+            foreach (var state in await ReadImageRepairStatesAsync(found.Values.ToArray(), token))
+                syncStates[state.MovieId] = state;
+        }
+
+        IReadOnlyDictionary<long, ImageTaskLaunchResult> shotStates = new Dictionary<long, ImageTaskLaunchResult>();
+        long[] allShotIds = screenshotOnlyIds.Concat(alsoScreenshotIds).Distinct().ToArray();
+        if (allShotIds.Length > 0 && imageTasks is not null) {
+            shotStates = await imageTasks.EnqueueScreenshotBatchAsync(allShotIds, automatic: false, token);
+        }
+
+        var screenshotSet = new HashSet<long>(screenshotOnlyIds);
+        var results = new List<ImageRepairTask>(ids.Length);
+        foreach (long id in ids) {
+            if (screenshotSet.Contains(id)) {
+                if (imageTasks is null) {
+                    results.Add(new(0, id, "Skipped", "当前未启用本地截图任务服务，已跳过。", "Screenshot"));
+                } else if (shotStates.TryGetValue(id, out ImageTaskLaunchResult? shot)) {
+                    string msg = codelessScreenshotFallback.Contains(id)
+                        ? "已发起本地截图任务；缺少番号，未执行封面/背景图同步。"
+                        : shot.Message;
+                    results.Add(new(shot.TaskId, id, shot.Status, msg, "Screenshot"));
+                } else {
+                    results.Add(new(0, id, "Failed", "创建本地截图任务失败。", "Screenshot"));
+                }
+                continue;
+            }
+            if (syncStates.TryGetValue(id, out ImageRepairTask? syncState)) {
+                if (alsoScreenshotIds.Contains(id) && shotStates.TryGetValue(id, out ImageTaskLaunchResult? shot) && shot.TaskId > 0) {
+                    string baseMsg = string.IsNullOrWhiteSpace(syncState.Message) ? "已加入图片修复队列" : syncState.Message;
+                    syncState = syncState with { Message = $"{baseMsg}（已同时加入本地截图任务）" };
+                }
+                results.Add(syncState with { TaskType = "Sync" });
+            } else if (withoutNumber.Contains(id)) {
+                results.Add(new(0, id, "Skipped", "影片没有番号，已跳过图片修复。", "Sync"));
+            } else {
+                results.Add(new(0, id, "Failed", "影片不存在或已有同步任务，请在任务中心核实后重试。", "Sync"));
+            }
+        }
         return results;
     }
 
@@ -98,11 +278,11 @@ public sealed partial class MetadataSyncExecutor
         if (ids.Count > 10000) throw new ArgumentException("任务数量超限。");
         await using var db = await OpenReadOnlyAsync(token);
         await using var read = db.CreateCommand();
-        read.CommandText = "SELECT Id,COALESCE(CurrentMovieId,json_extract(PayloadJson,'$.MovieId')),Status,COALESCE(ErrorMessage,ResultSummary) FROM Tasks WHERE Id IN (SELECT value FROM json_each($ids)) AND TaskType='Sync' AND json_extract(PayloadJson,'$.Trigger')='ImageRepair'";
+        read.CommandText = "SELECT Id,COALESCE(CurrentMovieId,json_extract(PayloadJson,'$.MovieId')),Status,COALESCE(ErrorMessage,ResultSummary),TaskType FROM Tasks WHERE Id IN (SELECT value FROM json_each($ids)) AND TaskType='Sync' AND json_extract(PayloadJson,'$.Trigger')='ImageRepair'";
         read.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
         var states = new List<ImageRepairTask>();
         await using var rows = await read.ExecuteReaderAsync(token);
-        while (await rows.ReadAsync(token)) states.Add(new(rows.GetInt64(0), rows.GetInt64(1), rows.GetString(2), rows.IsDBNull(3) ? null : rows.GetString(3)));
+        while (await rows.ReadAsync(token)) states.Add(new(rows.GetInt64(0), rows.GetInt64(1), rows.GetString(2), rows.IsDBNull(3) ? null : rows.GetString(3), rows.GetString(4)));
         return states;
     }
 
@@ -123,8 +303,9 @@ public sealed partial class MetadataSyncExecutor
             var storage = await pathResolver.GetSettingsAsync(operation);
             var assets = new ImageWorkflowService(databasePath, storage.RootPath, pathResolver);
             await StageAsync(taskId, "Preparing", 10, "检查并恢复已有图片", operation);
+            bool includePreview = await TaskRequestsPreviewAsync(taskId, operation);
             var notes = (await assets.RecoverRepairImagesAsync(movie, operation)).ToList();
-            string[] missing = await assets.MissingRepairImagesAsync(movie.Id, operation);
+            string[] missing = await assets.MissingRepairImagesAsync(movie.Id, operation, includePreview);
             var errors = new List<string>();
             if (missing.Length > 0) {
                 await using var db = await OpenAsync();
@@ -257,12 +438,14 @@ public sealed partial class MetadataSyncExecutor
                     }
                 } else if (localOnly) errors.Add("普通媒体库没有可用的现有图片，不执行番号同步。");
             }
-            var remaining = await assets.MissingRepairImagesAsync(movie.Id, operation);
+            var remaining = await assets.MissingRepairImagesAsync(movie.Id, operation, includePreview);
             await EnsureRunnableAsync(taskId, operation);
             string status = remaining.Length == 0 ? "Completed" : remaining.Length < missing.Length ? "CompletedWithErrors" : "Failed";
             // Local restoration may have repaired one type before the first missing snapshot.
             if (status == "Failed" && notes.Any(note => note.Contains("已恢复"))) status = "CompletedWithErrors";
-            string message = remaining.Length == 0 ? "Poster 和 Fanart 均已正常。" : $"仍缺少 {string.Join("、", remaining)}。{string.Join(" ", notes.Concat(errors))}";
+            string message = remaining.Length == 0
+                ? (includePreview ? "Poster、Fanart 和 Preview 均已正常。" : "Poster 和 Fanart 均已正常。")
+                : $"仍缺少 {string.Join("、", remaining)}。{string.Join(" ", notes.Concat(errors))}";
             await using var finish = await OpenAsync();
             await ExecuteAsync(finish, "UPDATE Tasks SET Status=$status,Stage=$status,Progress=100,CompletedItems=1,ResultSummary=$summary,ErrorMessage=$error,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id",
                 ("$status", status), ("$summary", message), ("$error", status == "Completed" ? null : message), ("$at", Now()), ("$id", taskId));
@@ -281,6 +464,24 @@ public sealed partial class MetadataSyncExecutor
 
     private static Task<bool> HasLibraryFolderColumnAsync(SqliteConnection db, CancellationToken token) =>
         SqlitePriority.ColumnExistsAsync(db, "Libraries", "IsFolder", token);
+
+    private async Task<bool> TaskRequestsPreviewAsync(long taskId, CancellationToken token)
+    {
+        await using var db = await OpenAsync();
+        string? payloadJson = await ScalarTextAsync(db, "SELECT PayloadJson FROM Tasks WHERE Id=$id", ("$id", taskId));
+        if (string.IsNullOrWhiteSpace(payloadJson)) return false;
+        try {
+            using var doc = JsonDocument.Parse(payloadJson);
+            if (doc.RootElement.TryGetProperty("TargetFields", out JsonElement targets) && targets.ValueKind == JsonValueKind.Array) {
+                foreach (JsonElement item in targets.EnumerateArray()) {
+                    string? val = item.GetString();
+                    if (val is not null && val.Equals("Preview", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+        } catch { }
+        return false;
+    }
 
     private static ImageDownloadOptions RepairImageOptions(MetadataProviderContext settings, string source) =>
         ImageDownloadService.OptionsForSource(settings, source);

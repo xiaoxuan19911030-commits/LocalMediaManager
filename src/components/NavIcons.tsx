@@ -183,3 +183,26 @@ export function NavMoreIcon({ size = 20, style }: NavIconProps) {
     </svg>
   )
 }
+
+export function NavAiIcon({ size = 20, style }: NavIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" style={style}>
+      <defs>
+        <linearGradient id="lmm-nav-ai-grad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#3B82F6" />
+          <stop offset="55%" stopColor="#8B5CF6" />
+          <stop offset="100%" stopColor="#EC4899" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M12 2.5l2.2 6.1L20.3 10.8l-6.1 2.2L12 19.1l-2.2-6.1-6.1-2.2 6.1-2.2L12 2.5z"
+        fill="url(#lmm-nav-ai-grad)"
+      />
+      <path
+        d="M18.5 14.7l1 2.8 2.8 1-2.8 1-1 2.8-1-2.8-2.8-1 2.8-1 1-2.8z"
+        fill="url(#lmm-nav-ai-grad)"
+        opacity="0.9"
+      />
+    </svg>
+  )
+}

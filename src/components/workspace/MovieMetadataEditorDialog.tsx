@@ -186,7 +186,7 @@ export function MovieMetadataEditorDialog({
   const [error, setError] = useState('')
   const [statusMessage, setStatusMessage] = useState('')
   const [tab, setTab] = useState<'form' | 'xml'>('form')
-  const [galleryTab, setGalleryTab] = useState<'stills' | 'screenshots'>('stills')
+  const [galleryTab, setGalleryTab] = useState<'stills' | 'screenshots' | 'gifs'>('stills')
 
   const [state, setState] = useState<MovieMetadataEditorState>()
   const [draft, setDraft] = useState<EditorDraft>()
@@ -204,12 +204,13 @@ export function MovieMetadataEditorDialog({
   const [xmlPreview, setXmlPreview] = useState<{ xml: string; baseXml: string; targetPath?: string }>({ xml: '', baseXml: '' })
   const [xmlLoading, setXmlLoading] = useState(false)
   const [lightbox, setLightbox] = useState<{ url: string; caption: string } | null>(null)
-  const [dragTarget, setDragTarget] = useState<'Poster' | 'Fanart' | 'Preview' | 'Screenshot' | null>(null)
+  const [dragTarget, setDragTarget] = useState<'Poster' | 'Fanart' | 'Preview' | 'Screenshot' | 'GIF' | null>(null)
 
   const posterInputRef = useRef<HTMLInputElement>(null)
   const fanartInputRef = useRef<HTMLInputElement>(null)
   const stillsInputRef = useRef<HTMLInputElement>(null)
   const screenshotsInputRef = useRef<HTMLInputElement>(null)
+  const gifInputRef = useRef<HTMLInputElement>(null)
 
   const refreshImages = useCallback(async (targetMovieId: number, notifyParent = false, notice = '') => {
     invalidateCoverCrop(targetMovieId)
@@ -463,9 +464,11 @@ export function MovieMetadataEditorDialog({
     }
   }
 
-  const handleUploadFiles = async (type: 'Poster' | 'Fanart' | 'Preview' | 'Screenshot', files: FileList | File[]) => {
+  const handleUploadFiles = async (type: 'Poster' | 'Fanart' | 'Preview' | 'Screenshot' | 'GIF', files: FileList | File[]) => {
     if (!movieId) return
-    const imageFiles = Array.from(files).filter((f) => f.type.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif)$/i.test(f.name))
+    const imageFiles = Array.from(files).filter((f) => type === 'GIF'
+      ? f.type === 'image/gif' || /\.gif$/i.test(f.name)
+      : f.type.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif)$/i.test(f.name))
     if (imageFiles.length === 0) return
     setBusyAction(`upload-${type}`)
     setError('')
@@ -586,10 +589,11 @@ export function MovieMetadataEditorDialog({
 
   const stills = useMemo(() => imageAssets.filter((a) => a.type === 'Preview' && a.url), [imageAssets])
   const screenshots = useMemo(() => imageAssets.filter((a) => a.type === 'Screenshot' && a.url), [imageAssets])
+  const gifs = useMemo(() => imageAssets.filter((a) => a.type === 'GIF' && a.url), [imageAssets])
 
   const baseXmlLines = useMemo(() => new Set(xmlPreview.baseXml.split('\n')), [xmlPreview.baseXml])
 
-  const dropHandlers = (type: 'Poster' | 'Fanart' | 'Preview' | 'Screenshot') => ({
+  const dropHandlers = (type: 'Poster' | 'Fanart' | 'Preview' | 'Screenshot' | 'GIF') => ({
     onDragOver: (e: DragEvent) => { e.preventDefault(); setDragTarget(type) },
     onDragLeave: () => setDragTarget((prev) => (prev === type ? null : prev)),
     onDrop: (e: DragEvent) => {
@@ -686,7 +690,9 @@ export function MovieMetadataEditorDialog({
       : { label: '用户 NFO', color: 'warning' as const }
     : { label: '无 NFO', color: 'default' as const }
 
-  const galleryAssets = galleryTab === 'stills' ? stills : screenshots
+  const galleryAssets = galleryTab === 'stills' ? stills : galleryTab === 'screenshots' ? screenshots : gifs
+  const galleryAssetType: 'Preview' | 'Screenshot' | 'GIF' = galleryTab === 'stills' ? 'Preview' : galleryTab === 'screenshots' ? 'Screenshot' : 'GIF'
+  const galleryUploadRef = galleryTab === 'stills' ? stillsInputRef : galleryTab === 'screenshots' ? screenshotsInputRef : gifInputRef
 
   return (
     <>
@@ -1183,6 +1189,15 @@ export function MovieMetadataEditorDialog({
                         >
                           截图 ({screenshots.length})
                         </Button>
+                        <Button
+                          size="small"
+                          variant={galleryTab === 'gifs' ? 'contained' : 'text'}
+                          color={galleryTab === 'gifs' ? 'primary' : 'inherit'}
+                          onClick={() => setGalleryTab('gifs')}
+                          sx={{ minHeight: 24, px: 1.25, py: 0, fontSize: '0.75rem' }}
+                        >
+                          GIF ({gifs.length})
+                        </Button>
                       </Stack>
 
                       <Stack direction="row" spacing={0.75}>
@@ -1191,7 +1206,7 @@ export function MovieMetadataEditorDialog({
                           variant="outlined"
                           startIcon={<AddRoundedIcon sx={{ fontSize: 15 }} />}
                           disabled={Boolean(busyAction)}
-                          onClick={() => (galleryTab === 'stills' ? stillsInputRef : screenshotsInputRef).current?.click()}
+                          onClick={() => galleryUploadRef.current?.click()}
                           sx={{ minHeight: 28, px: 1.1, fontSize: '0.75rem' }}
                         >
                           上传
@@ -1200,7 +1215,7 @@ export function MovieMetadataEditorDialog({
                     </Stack>
 
                     <Box
-                      {...dropHandlers(galleryTab === 'stills' ? 'Preview' : 'Screenshot')}
+                      {...dropHandlers(galleryAssetType)}
                       sx={{
                         display: 'flex',
                         alignItems: 'stretch',
@@ -1212,7 +1227,7 @@ export function MovieMetadataEditorDialog({
                         scrollbarWidth: 'thin',
                         '&::-webkit-scrollbar': { height: 6 },
                         '&::-webkit-scrollbar-thumb': { bgcolor: alpha(theme.palette.text.primary, 0.28), borderRadius: 999 },
-                        outline: dragTarget === (galleryTab === 'stills' ? 'Preview' : 'Screenshot')
+                        outline: dragTarget === galleryAssetType
                           ? `2px solid ${theme.palette.primary.main}`
                           : 'none',
                       }}
@@ -1222,7 +1237,7 @@ export function MovieMetadataEditorDialog({
                         return (
                         <Box
                           key={asset.id}
-                          onClick={() => asset.url && setLightbox({ url: asset.url, caption: `${galleryTab === 'stills' ? '剧照' : '截图'} #${asset.id}` })}
+                          onClick={() => asset.url && setLightbox({ url: asset.url, caption: `${galleryTab === 'stills' ? '剧照' : galleryTab === 'screenshots' ? '截图' : 'GIF'} #${asset.id}` })}
                           sx={{
                             position: 'relative',
                             flexShrink: 0,
@@ -1310,7 +1325,7 @@ export function MovieMetadataEditorDialog({
 
                       <Button
                         variant="outlined"
-                        onClick={() => (galleryTab === 'stills' ? stillsInputRef : screenshotsInputRef).current?.click()}
+                        onClick={() => galleryUploadRef.current?.click()}
                         disabled={Boolean(busyAction)}
                         sx={{
                           flexShrink: 0,
@@ -1324,7 +1339,7 @@ export function MovieMetadataEditorDialog({
                         }}
                       >
                         <AddRoundedIcon fontSize="small" />
-                        <Typography variant="caption">添加{galleryTab === 'stills' ? '剧照' : '截图'}</Typography>
+                        <Typography variant="caption">添加{galleryTab === 'stills' ? '剧照' : galleryTab === 'screenshots' ? '截图' : 'GIF'}</Typography>
                       </Button>
                     </Box>
                   </Box>
@@ -1334,6 +1349,7 @@ export function MovieMetadataEditorDialog({
                 <input ref={fanartInputRef} type="file" accept="image/*" hidden onChange={(e) => { if (e.target.files) void handleUploadFiles('Fanart', e.target.files); e.target.value = '' }} />
                 <input ref={stillsInputRef} type="file" accept="image/*" multiple hidden onChange={(e) => { if (e.target.files) void handleUploadFiles('Preview', e.target.files); e.target.value = '' }} />
                 <input ref={screenshotsInputRef} type="file" accept="image/*" multiple hidden onChange={(e) => { if (e.target.files) void handleUploadFiles('Screenshot', e.target.files); e.target.value = '' }} />
+                <input ref={gifInputRef} type="file" accept="image/gif,.gif" multiple hidden onChange={(e) => { if (e.target.files) void handleUploadFiles('GIF', e.target.files); e.target.value = '' }} />
               </Box>
             </Stack>
           ) : (

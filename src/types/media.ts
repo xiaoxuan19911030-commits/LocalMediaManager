@@ -601,7 +601,7 @@ export interface MaintenanceReport {
 export type SmartOrganizationCategoryKey = 'duplicates' | 'missing-media' | 'metadata' | 'images' | 'tasks'
 export interface SmartOrganizationCategory { key: SmartOrganizationCategoryKey; label: string; count: number }
 export interface SmartOrganizationIssue { category: SmartOrganizationCategoryKey; severity: 'error' | 'warning'; title: string; detail: string; movieId?: number; taskId?: number; movieCode?: string | null; movieTitle?: string | null; missingFields?: string[] | null; hasSource?: boolean | null; webEnrichStatus?: string | null; webEnrichAttemptedAt?: string | null }
-export interface SmartImageRepairBreakdown { missingPoster: number; missingFanart: number; noNumber: number; withNumber: number; missingLocalCover?: number }
+export interface SmartImageRepairBreakdown { missingPoster: number; missingFanart: number; noNumber: number; withNumber: number; missingLocalCover?: number; missingPreview?: number; missingScreenshot?: number }
 export interface SmartDuplicateBreakdown { ruleGroups: number; multiFileGroups: number; visualGroups: number }
 export interface SmartOrganizationReport {
   categories: SmartOrganizationCategory[]
@@ -609,6 +609,7 @@ export interface SmartOrganizationReport {
   imageRepairBreakdown?: SmartImageRepairBreakdown
   ignoredMetadataIssues?: SmartOrganizationIssue[]
   duplicateBreakdown?: SmartDuplicateBreakdown
+  ignoredImageIssues?: SmartOrganizationIssue[]
 }
 export interface MetadataHealthIgnoreResult {
   changed: boolean
@@ -771,7 +772,7 @@ export interface OrphanResourceItem { id: number; originalMovieId?: number; kind
 export interface OrphanResourcePage { items: OrphanResourceItem[]; total: number; limit: number; offset: number }
 export interface OrphanCleanPreview { confirmationToken: string; estimatedBytes: number; items: OrphanResourceItem[] }
 export interface OrphanMissingCleanResult { cleaned: number; skipped: number; message: string }
-export interface SmartImageRepairTask { taskId: number; movieId: number; status: string; message?: string }
+export interface SmartImageRepairTask { taskId: number; movieId: number; status: string; message?: string; taskType?: string }
 export interface SmartScreenshotBackfillResult { created: number; skipped: number; taskIds: number[]; message: string }
 
 export interface SidecarImportOptions {

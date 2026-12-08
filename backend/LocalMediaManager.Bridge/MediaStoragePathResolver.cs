@@ -260,7 +260,7 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
             "Fanart" => movieNumber + "-fanart" + suffix + extension,
             "GeneratedCard" => movieNumber + "-wallcrop" + suffix + extension,
             "NFO" => movieNumber + ".nfo",
-            "GIF" => movieNumber + ".gif",
+            "GIF" => movieNumber + suffix + ".gif",
             "Preview" => movieNumber + "-preview-" + Math.Max(1, index ?? 1).ToString("00") + suffix + extension,
             "Screenshot" => movieNumber + "-screenshot-" + Math.Max(1, index ?? 1).ToString("00") + suffix + extension,
             _ => movieNumber + suffix + extension,

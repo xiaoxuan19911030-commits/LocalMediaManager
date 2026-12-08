@@ -11,6 +11,7 @@ import {
   Checkbox,
   Chip,
   CircularProgress,
+  Collapse,
   Dialog,
   DialogActions,
   DialogContent,
@@ -20,7 +21,9 @@ import {
   Link,
   Paper,
   Stack,
+  Switch,
   TextField,
+  Tooltip,
   Typography,
 } from '@mui/material'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -69,22 +72,31 @@ const imageTypeOrder = new Map<string, number>([
 function AiImageCandidateThumb({ candidate }: { candidate: AiImageCandidate }) {
   const [blobUrl, setBlobUrl] = useState('')
   const [failed, setFailed] = useState(false)
+  const [retryNonce, setRetryNonce] = useState(0)
 
   const token = useMemo(() => {
     const m = candidate.previewUrl?.match(/\/candidate-cover\/([a-f0-9]+)$/i)
     return m?.[1] ?? ''
   }, [candidate.previewUrl])
+  const safeSourceUrl = useMemo(() => isSafeHttpUrl(candidate.sourceUrl), [candidate.sourceUrl])
 
   useEffect(() => {
     setBlobUrl('')
+    if (!token) {
+      setFailed(true)
+      return undefined
+    }
     setFailed(false)
-    if (!token) return undefined
     const controller = new AbortController()
     let created = ''
     let cancelled = false
     void bridge.fetchCandidateCoverBlob(token, controller.signal)
       .then((blob) => {
-        if (cancelled || !blob || blob.size === 0) return
+        if (cancelled) return
+        if (!blob || blob.size === 0) {
+          setFailed(true)
+          return
+        }
         created = URL.createObjectURL(blob)
         setBlobUrl(created)
       })
@@ -96,12 +108,28 @@ function AiImageCandidateThumb({ candidate }: { candidate: AiImageCandidate }) {
       controller.abort()
       if (created) URL.revokeObjectURL(created)
     }
-  }, [token])
+  }, [token, retryNonce])
 
   if (!blobUrl || failed) {
     return (
-      <Box sx={{ width: '100%', height: '100%', display: 'grid', placeItems: 'center', bgcolor: 'action.hover', color: 'text.secondary', px: 1, textAlign: 'center' }}>
-        <Typography variant="caption">{failed ? '预览加载失败' : '加载缩略图…'}</Typography>
+      <Box sx={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', bgcolor: 'action.hover', color: 'text.secondary', px: 1, textAlign: 'center', gap: 0.75 }}>
+        <Typography variant="caption" sx={{ lineHeight: 1.35 }}>
+          {failed ? '缩略图预览失败' : '加载缩略图…'}
+        </Typography>
+        {failed && (
+          <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }} onClick={e => e.stopPropagation()}>
+            {token && (
+              <Button size="small" variant="outlined" sx={{ minHeight: 22, px: 1, py: 0, fontSize: '0.7rem' }} onClick={() => setRetryNonce(v => v + 1)}>
+                重试预览
+              </Button>
+            )}
+            {safeSourceUrl && (
+              <Link href={safeSourceUrl} target="_blank" rel="noopener noreferrer" underline="hover" variant="caption" sx={{ fontSize: '0.7rem' }}>
+                源站链接
+              </Link>
+            )}
+          </Stack>
+        )}
       </Box>
     )
   }
@@ -119,11 +147,14 @@ function AiImageCandidateThumb({ candidate }: { candidate: AiImageCandidate }) {
 
 const aiImageKey = (item: Pick<AiImageCandidate, 'type' | 'url'>) => `${item.type}|${item.url}`
 
+type EnrichInnerTab = 'all' | 'fields' | 'images' | 'rename'
+
 export function AiMovieEnrichDialog({
   open,
   movieId,
   movieLabel,
   aiStatus,
+  initialIgnored = false,
   onClose,
   onApplied,
   onOpenSettings,
@@ -132,6 +163,7 @@ export function AiMovieEnrichDialog({
   movieId?: number
   movieLabel: string
   aiStatus?: AiProviderStatus
+  initialIgnored?: boolean
   onClose: () => void
   onApplied: (result: AiMovieEnrichApplyResult) => void
   onOpenSettings: () => void
@@ -147,6 +179,11 @@ export function AiMovieEnrichDialog({
   const [applyRename, setApplyRename] = useState(false)
   const [targetFileName, setTargetFileName] = useState('')
   const [selectedImageKeys, setSelectedImageKeys] = useState<Set<string>>(new Set())
+  const [sourcesOpen, setSourcesOpen] = useState(false)
+  const [notesExpanded, setNotesExpanded] = useState(false)
+  const [emptyFieldsOpen, setEmptyFieldsOpen] = useState(false)
+  const [innerTab, setInnerTab] = useState<EnrichInnerTab>('all')
+  const [ignoreChecked, setIgnoreChecked] = useState(Boolean(initialIgnored))
 
   const configured = Boolean(aiStatus?.configured)
 
@@ -195,10 +232,15 @@ export function AiMovieEnrichDialog({
     if (!open) return
     setPreview(undefined)
     setError('')
+    setSourcesOpen(false)
+    setNotesExpanded(false)
+    setEmptyFieldsOpen(false)
+    setInnerTab('all')
+    setIgnoreChecked(Boolean(initialIgnored))
     if (configured && movieId) {
       void runPreview(false)
     }
-  }, [configured, movieId, open, runPreview])
+  }, [configured, initialIgnored, movieId, open, runPreview])
 
   const toggleField = (key: string) => {
     setSelectedFields(prev => {
@@ -253,35 +295,56 @@ export function AiMovieEnrichDialog({
       .map(img => ({ type: img.type, url: img.url, sourceUrl: img.sourceUrl }))
   }, [preview?.images, selectedImageKeys])
 
-  const hasSelection = selectedFields.size > 0
+  const hasContentSelection = selectedFields.size > 0
     || selectedActors.size > 0
     || selectedTagIds.size > 0
     || selectedImagesPayload.length > 0
     || (applyRename && Boolean(targetFileName.trim()))
+  const ignoreChanged = ignoreChecked !== Boolean(initialIgnored)
+  const hasSelection = hasContentSelection || ignoreChanged
+
+  const selectedCount = selectedFields.size
+    + selectedActors.size
+    + selectedTagIds.size
+    + selectedImagesPayload.length
+    + (applyRename && targetFileName.trim() ? 1 : 0)
 
   const submitApply = async () => {
     if (!movieId || !hasSelection || applying) return
     setApplying(true)
     setError('')
     try {
-      const fieldsPayload = [...selectedFields]
-      if (selectedActors.size > 0 && !fieldsPayload.includes('actors')) {
-        fieldsPayload.push('actors')
+      let applyRes: AiMovieEnrichApplyResult | undefined
+      if (hasContentSelection) {
+        const fieldsPayload = [...selectedFields]
+        if (selectedActors.size > 0 && !fieldsPayload.includes('actors')) {
+          fieldsPayload.push('actors')
+        }
+        const valuesPayload: Record<string, string> = {}
+        for (const key of selectedFields) {
+          if (key in editedValues) valuesPayload[key] = editedValues[key]
+        }
+        applyRes = await bridge.applyMovieAiEnrich(movieId, {
+          selectedFields: fieldsPayload,
+          values: valuesPayload,
+          actors: selectedActors.size > 0 ? [...selectedActors] : undefined,
+          addTagIds: selectedTagIds.size > 0 ? [...selectedTagIds] : undefined,
+          applyRename: applyRename && !preview?.rename?.isReadOnly,
+          targetFileName: applyRename ? targetFileName.trim() : undefined,
+          downloadImages: selectedImagesPayload.length > 0 ? selectedImagesPayload : undefined,
+        })
       }
-      const valuesPayload: Record<string, string> = {}
-      for (const key of selectedFields) {
-        if (key in editedValues) valuesPayload[key] = editedValues[key]
+      if (ignoreChanged) {
+        if (ignoreChecked) await bridge.ignoreMetadataIssues([movieId])
+        else await bridge.unignoreMetadataIssues([movieId])
       }
-      const res = await bridge.applyMovieAiEnrich(movieId, {
-        selectedFields: fieldsPayload,
-        values: valuesPayload,
-        actors: selectedActors.size > 0 ? [...selectedActors] : undefined,
-        addTagIds: selectedTagIds.size > 0 ? [...selectedTagIds] : undefined,
-        applyRename: applyRename && !preview?.rename?.isReadOnly,
-        targetFileName: applyRename ? targetFileName.trim() : undefined,
-        downloadImages: selectedImagesPayload.length > 0 ? selectedImagesPayload : undefined,
-      })
-      onApplied(res)
+      const fallbackMsg = ignoreChecked ? '已将该影片加入忽略名单。' : '已将该影片移出忽略名单。'
+      const combinedRes: AiMovieEnrichApplyResult = applyRes
+        ? (ignoreChanged
+          ? { ...applyRes, changed: true, message: `${applyRes.message}（${ignoreChecked ? '已加入忽略名单' : '已取消忽略'}）` }
+          : applyRes)
+        : { changed: true, appliedFields: [], addedTags: 0, message: fallbackMsg }
+      onApplied(combinedRes)
       onClose()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '应用 AI 补全结果失败。')
@@ -336,75 +399,44 @@ export function AiMovieEnrichDialog({
               </Stack>
             )}
             {error && <Alert severity="error">{error}</Alert>}
-            {preview && !loading && (
-              <>
-                <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
-                  <StatusBadge label={preview.model} tone="info"/>
-                  <StatusBadge label={preview.fromCache ? '缓存命中' : '实时查询'} tone={preview.fromCache ? 'neutral' : 'success'}/>
-                  <Chip size="small" label={`置信度 ${Math.round(preview.confidence * 100)}%`} variant="outlined"/>
-                  <Chip size="small" label={`${preview.elapsedMs} ms`} variant="outlined"/>
-                </Stack>
+            {preview && !loading && (() => {
+              const sortedFields = [...preview.fields].sort((a, b) => Number(b.isMissing) - Number(a.isMissing))
+              const suggestedFields = sortedFields.filter(f => Boolean(f.suggestedValue?.trim()) || Boolean(f.currentValue?.trim()) || selectedFields.has(f.key))
+              const emptyFields = sortedFields.filter(f => !suggestedFields.includes(f))
+              const showFieldsSec = innerTab === 'all' || innerTab === 'fields'
+              const showImagesSec = innerTab === 'all' || innerTab === 'images'
+              const showRenameSec = Boolean(preview.rename) && (innerTab === 'all' || innerTab === 'rename')
+              const longNotes = Boolean(preview.notes && (preview.notes.length > 96 || preview.notes.includes('\n')))
+              const fieldAndTagCount = suggestedFields.length + preview.actors.missingActors.length + preview.tags.length
+              const imageCandCount = preview.images?.length ?? 0
 
-                {preview.notes && <Alert severity="info">{preview.notes}</Alert>}
-
-                {preview.sources.length > 0 && (
-                  <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
-                    <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>参考来源：</Typography>
-                    {preview.sources.map((src, idx) => {
-                      const safeUrl = isSafeHttpUrl(src.url)
-                      if (!safeUrl) return null
-                      return (
-                        <Link
-                          key={`${safeUrl}-${idx}`}
-                          href={safeUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          underline="hover"
-                          variant="caption"
-                          sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.3 }}
-                        >
-                          {src.title || safeUrl}
-                          <OpenInNewRoundedIcon sx={{ fontSize: 12 }}/>
-                        </Link>
-                      )
-                    })}
-                  </Stack>
-                )}
-
-                <Divider/>
-
-                <Stack spacing={1.25}>
-                  <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>资料与中文翻译字段（默认仅勾选缺失项）</Typography>
-                  {preview.fields.map(field => {
-                    const checked = selectedFields.has(field.key)
-                    const currentVal = editedValues[field.key] ?? ''
-                    return (
-                      <Paper key={field.key} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
-                        <Stack spacing={0.75}>
-                          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-                            <FormControlLabel
-                              control={<Checkbox size="small" checked={checked} onChange={() => toggleField(field.key)}/>}
-                              label={<Typography variant="body2" sx={{ fontWeight: 750 }}>{field.label}</Typography>}
-                              sx={{ m: 0 }}
-                            />
-                            <StatusBadge
-                              label={field.isMissing ? '当前缺失' : '已有（谨慎覆盖）'}
-                              tone={field.isMissing ? 'warning' : 'neutral'}
-                            />
-                          </Stack>
-                          {!field.isMissing && field.currentValue && (
-                            <Typography variant="caption" color="text.secondary">
-                              {`现值：${field.currentValue}`}
-                            </Typography>
-                          )}
+              const renderFieldRow = (field: typeof preview.fields[number]) => {
+                const checked = selectedFields.has(field.key)
+                const currentVal = editedValues[field.key] ?? ''
+                return (
+                  <Paper key={field.key} variant="outlined" sx={{ p: 1, borderRadius: 1.75 }}>
+                    <Stack spacing={0.6}>
+                      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
+                        <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 140, flexShrink: 0 }}>
+                          <FormControlLabel
+                            control={<Checkbox size="small" checked={checked} onChange={() => toggleField(field.key)}/>}
+                            label={<Typography variant="body2" sx={{ fontWeight: 750 }}>{field.label}</Typography>}
+                            sx={{ m: 0 }}
+                          />
+                          <Chip
+                            size="small"
+                            label={field.isMissing ? '缺失' : '已有'}
+                            color={field.isMissing ? 'warning' : 'default'}
+                            variant="outlined"
+                            sx={{ height: 20, fontSize: '0.68rem' }}
+                          />
+                        </Stack>
+                        {field.key !== 'description' && (
                           <TextField
                             size="small"
                             fullWidth
-                            multiline={field.key === 'description'}
-                            minRows={field.key === 'description' ? 2 : undefined}
-                            maxRows={field.key === 'description' ? 6 : undefined}
                             value={currentVal}
-                            placeholder={field.suggestedValue ? '' : 'AI 未给出建议，可手工输入后勾选应用'}
+                            placeholder="可手工输入后勾选"
                             onChange={event => {
                               const nextVal = event.target.value
                               setEditedValues(prev => ({ ...prev, [field.key]: nextVal }))
@@ -413,171 +445,372 @@ export function AiMovieEnrichDialog({
                               }
                             }}
                           />
-                        </Stack>
-                      </Paper>
-                    )
-                  })}
-                </Stack>
-
-                <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
-                  <Stack spacing={1}>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>演员补充（默认仅勾选新增演员，保留原有演员）</Typography>
-                    {preview.actors.currentActors.length > 0 && (
-                      <Typography variant="caption" color="text.secondary">
-                        {`已有演员：${preview.actors.currentActors.join('、')}`}
-                      </Typography>
-                    )}
-                    {preview.actors.missingActors.length === 0 ? (
-                      <Typography variant="caption" color="text.secondary">无额外缺失演员建议。</Typography>
-                    ) : (
-                      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
-                        {preview.actors.missingActors.map(actorName => {
-                          const active = selectedActors.has(actorName)
-                          return (
-                            <Chip
-                              key={actorName}
-                              size="small"
-                              clickable
-                              label={actorName}
-                              color={active ? 'primary' : 'default'}
-                              variant={active ? 'filled' : 'outlined'}
-                              onClick={() => toggleActor(actorName)}
-                            />
-                          )
-                        })}
-                      </Box>
-                    )}
-                  </Stack>
-                </Paper>
-
-                <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
-                  <Stack spacing={1}>
-                    <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>A2 现有库标签匹配（仅映射已有标签，不乱造新分类）</Typography>
-                    {preview.tags.length === 0 ? (
-                      <Typography variant="caption" color="text.secondary">未匹配到影片库现有自定义标签。</Typography>
-                    ) : (
-                      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
-                        {preview.tags.map(tag => {
-                          const active = selectedTagIds.has(tag.id)
-                          return (
-                            <Chip
-                              key={tag.id}
-                              size="small"
-                              clickable={!tag.alreadyAssigned}
-                              disabled={tag.alreadyAssigned}
-                              icon={tag.alreadyAssigned ? <CheckCircleRoundedIcon/> : undefined}
-                              label={`${tag.categoryName ? `${tag.categoryName} / ` : ''}${tag.name}${tag.alreadyAssigned ? '（已有）' : ''}`}
-                              color={tag.alreadyAssigned ? 'default' : active ? 'primary' : 'default'}
-                              variant={active || tag.alreadyAssigned ? 'filled' : 'outlined'}
-                              onClick={() => !tag.alreadyAssigned && toggleTag(tag.id)}
-                            />
-                          )
-                        })}
-                      </Box>
-                    )}
-                  </Stack>
-                </Paper>
-
-                <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
-                  <Stack spacing={1}>
-                    <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-                      <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
-                        {`图片补缺候选（来自来源网页 / 公开官方站，不覆盖锁定图 · 已选 ${selectedImagesPayload.length}）`}
-                      </Typography>
-                    </Stack>
-                    {!preview.images || preview.images.length === 0 ? (
-                      <Typography variant="caption" color="text.secondary">
-                        暂未从来源网页或公开官方站提取到可用候选图片。
-                      </Typography>
-                    ) : (
-                      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(144px, 1fr))', gap: 1 }}>
-                        {preview.images.map(img => {
-                          const key = aiImageKey(img)
-                          const checked = selectedImageKeys.has(key)
-                          return (
-                            <Box
-                              key={key}
-                              onClick={() => toggleImage(img)}
-                              sx={{
-                                position: 'relative',
-                                aspectRatio: '16 / 10',
-                                borderRadius: 1.5,
-                                overflow: 'hidden',
-                                cursor: img.isLocked ? 'not-allowed' : 'pointer',
-                                border: 2,
-                                borderColor: checked ? 'primary.main' : 'divider',
-                                opacity: img.isLocked ? 0.55 : 1,
-                              }}
-                            >
-                              <AiImageCandidateThumb candidate={img}/>
-                              <Chip
-                                size="small"
-                                label={checked ? `✓ ${img.label}` : img.label}
-                                color={checked ? 'primary' : 'default'}
-                                sx={{ position: 'absolute', top: 6, left: 6, height: 22, fontSize: '0.7rem', fontWeight: 700 }}
-                              />
-                              <Chip
-                                size="small"
-                                label={img.isLocked ? '已锁定保护' : img.isMissing ? '缺失' : '已有'}
-                                color={img.isLocked ? 'default' : img.isMissing ? 'warning' : 'default'}
-                                sx={{ position: 'absolute', bottom: 6, right: 6, height: 20, fontSize: '0.68rem', fontWeight: 700 }}
-                              />
-                            </Box>
-                          )
-                        })}
-                      </Box>
-                    )}
-                  </Stack>
-                </Paper>
-
-                {preview.rename && (
-                  <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
-                    <Stack spacing={0.75}>
-                      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-                        <FormControlLabel
-                          control={
-                            <Checkbox
-                              size="small"
-                              disabled={preview.rename.isReadOnly}
-                              checked={applyRename}
-                              onChange={(_, checked) => setApplyRename(checked)}
-                            />
-                          }
-                          label={<Typography variant="body2" sx={{ fontWeight: 750 }}>缩短文件名并提交重命名任务（默认不勾选）</Typography>}
-                          sx={{ m: 0 }}
-                        />
-                        {preview.rename.isReadOnly && <StatusBadge label="只读资料库禁止改名" tone="warning"/>}
+                        )}
                       </Stack>
-                      <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
-                        {`当前文件名：${preview.rename.currentFileName}`}
-                      </Typography>
-                      <TextField
-                        size="small"
-                        fullWidth
-                        disabled={preview.rename.isReadOnly}
-                        label="建议新文件名（含扩展名）"
-                        value={targetFileName}
-                        onChange={event => setTargetFileName(event.target.value)}
-                      />
+                      {!field.isMissing && field.currentValue && (
+                        <Typography variant="caption" color="text.secondary" noWrap title={field.currentValue}>
+                          {`现值：${field.currentValue}`}
+                        </Typography>
+                      )}
+                      {field.key === 'description' && (
+                        <TextField
+                          size="small"
+                          fullWidth
+                          multiline
+                          minRows={2}
+                          maxRows={4}
+                          value={currentVal}
+                          placeholder="可手工输入简介后勾选"
+                          onChange={event => {
+                            const nextVal = event.target.value
+                            setEditedValues(prev => ({ ...prev, [field.key]: nextVal }))
+                            if (nextVal.trim() && !selectedFields.has(field.key)) {
+                              setSelectedFields(prev => new Set(prev).add(field.key))
+                            }
+                          }}
+                        />
+                      )}
                     </Stack>
                   </Paper>
-                )}
-              </>
-            )}
+                )
+              }
+
+              return (
+                <>
+                  {/* Compact Metadata Strip + Collapsible Sources */}
+                  <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: 'action.hover' }}>
+                    <Stack spacing={1}>
+                      <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                        <Stack direction="row" spacing={0.65} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                          <Chip size="small" label={preview.model} variant="outlined" sx={{ fontFamily: 'monospace', fontWeight: 700, height: 22 }}/>
+                          <StatusBadge label={preview.fromCache ? '缓存命中' : '实时查询'} tone={preview.fromCache ? 'neutral' : 'success'}/>
+                          <Chip size="small" label={`置信度 ${Math.round(preview.confidence * 100)}%`} color="primary" variant="outlined" sx={{ height: 22 }}/>
+                          <Chip size="small" label={`${(preview.elapsedMs / 1000).toFixed(1)}s`} variant="outlined" sx={{ height: 22 }}/>
+                        </Stack>
+                        {preview.sources.length > 0 && (
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            sx={{ minHeight: 24, px: 1, fontSize: '0.74rem' }}
+                            onClick={() => setSourcesOpen(v => !v)}
+                          >
+                            {`参考来源 (${preview.sources.length}) ${sourcesOpen ? '▴' : '▾'}`}
+                          </Button>
+                        )}
+                      </Stack>
+
+                      <Collapse in={sourcesOpen} unmountOnExit>
+                        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 0.75, pt: 0.5 }}>
+                          {preview.sources.map((src, idx) => {
+                            const safeUrl = isSafeHttpUrl(src.url)
+                            if (!safeUrl) return null
+                            let hostText = src.title || safeUrl
+                            let pathText = ''
+                            try {
+                              const parsed = new URL(safeUrl)
+                              hostText = parsed.hostname
+                              pathText = parsed.pathname + parsed.search
+                            } catch { /* fallback to title/url */ }
+                            return (
+                              <Link
+                                key={`${safeUrl}-${idx}`}
+                                href={safeUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                underline="none"
+                                sx={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: 1,
+                                  px: 1,
+                                  py: 0.5,
+                                  borderRadius: 1.25,
+                                  border: 1,
+                                  borderColor: 'divider',
+                                  bgcolor: 'background.paper',
+                                  color: 'text.primary',
+                                  minWidth: 0,
+                                  '&:hover': { borderColor: 'primary.main' },
+                                }}
+                              >
+                                <Typography variant="caption" noWrap sx={{ fontWeight: 700, minWidth: 0 }}>{hostText}</Typography>
+                                <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0 }}>
+                                  {pathText && <Typography variant="caption" color="text.secondary" noWrap sx={{ maxWidth: 140 }}>{pathText}</Typography>}
+                                  <OpenInNewRoundedIcon sx={{ fontSize: 12, color: 'text.secondary', flexShrink: 0 }}/>
+                                </Stack>
+                              </Link>
+                            )
+                          })}
+                        </Box>
+                      </Collapse>
+
+                      {preview.notes && (
+                        <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 1, px: 1.25, py: 0.75, borderRadius: 1.5, border: 1, borderColor: 'divider', bgcolor: 'background.paper' }}>
+                          <Typography
+                            variant="caption"
+                            color="text.secondary"
+                            sx={notesExpanded ? { flex: 1, lineHeight: 1.5 } : {
+                              flex: 1,
+                              lineHeight: 1.5,
+                              display: '-webkit-box',
+                              WebkitLineClamp: 2,
+                              WebkitBoxOrient: 'vertical',
+                              overflow: 'hidden',
+                            }}
+                          >
+                            {preview.notes}
+                          </Typography>
+                          {longNotes && (
+                            <Button size="small" variant="text" sx={{ minWidth: 0, p: 0, fontSize: '0.74rem', flexShrink: 0 }} onClick={() => setNotesExpanded(v => !v)}>
+                              {notesExpanded ? '收起' : '展开'}
+                            </Button>
+                          )}
+                        </Box>
+                      )}
+                    </Stack>
+                  </Paper>
+
+                  {/* Inner Filter Tabs */}
+                  <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                    {([
+                      { key: 'all', label: '全部（缺项优先）' },
+                      { key: 'fields', label: `资料与标签 (${fieldAndTagCount})` },
+                      { key: 'images', label: `图片补缺 (${imageCandCount})` },
+                      ...(preview.rename ? [{ key: 'rename', label: '文件名缩短' }] : []),
+                    ] as Array<{ key: EnrichInnerTab; label: string }>).map(tab => (
+                      <Chip
+                        key={tab.key}
+                        clickable
+                        size="small"
+                        label={tab.label}
+                        color={innerTab === tab.key ? 'primary' : 'default'}
+                        variant={innerTab === tab.key ? 'filled' : 'outlined'}
+                        onClick={() => setInnerTab(tab.key)}
+                      />
+                    ))}
+                  </Stack>
+
+                  {showFieldsSec && (
+                    <Stack spacing={1.25}>
+                      <Stack spacing={0.75}>
+                        <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>核心资料建议（默认仅勾选缺失字段）</Typography>
+                        {suggestedFields.map(renderFieldRow)}
+                        {emptyFields.length > 0 && (
+                          <Paper variant="outlined" sx={{ p: 1, borderRadius: 1.75, borderStyle: 'dashed' }}>
+                            <Button
+                              size="small"
+                              fullWidth
+                              sx={{ justifyContent: 'space-between', color: 'text.secondary', fontSize: '0.75rem' }}
+                              onClick={() => setEmptyFieldsOpen(v => !v)}
+                            >
+                              <span>{`${emptyFieldsOpen ? '▾' : '▸'} 展开 ${emptyFields.length} 个 AI 未给出建议的字段（${emptyFields.map(f => f.label).join('、')}）`}</span>
+                              <span>{emptyFieldsOpen ? '收起' : '点此手动填'}</span>
+                            </Button>
+                            <Collapse in={emptyFieldsOpen} unmountOnExit>
+                              <Stack spacing={0.75} sx={{ pt: 1 }}>
+                                {emptyFields.map(renderFieldRow)}
+                              </Stack>
+                            </Collapse>
+                          </Paper>
+                        )}
+                      </Stack>
+
+                      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 1.25 }}>
+                        <Paper variant="outlined" sx={{ p: 1.15, borderRadius: 2 }}>
+                          <Stack spacing={0.75}>
+                            <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>演员补充（保留原有演员）</Typography>
+                            {preview.actors.currentActors.length > 0 && (
+                              <Typography variant="caption" color="text.secondary">
+                                {`已有演员：${preview.actors.currentActors.join('、')}`}
+                              </Typography>
+                            )}
+                            {preview.actors.missingActors.length === 0 ? (
+                              <Typography variant="caption" color="text.secondary">无额外缺失演员建议。</Typography>
+                            ) : (
+                              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+                                {preview.actors.missingActors.map(actorName => {
+                                  const active = selectedActors.has(actorName)
+                                  return (
+                                    <Chip
+                                      key={actorName}
+                                      size="small"
+                                      clickable
+                                      label={actorName}
+                                      color={active ? 'primary' : 'default'}
+                                      variant={active ? 'filled' : 'outlined'}
+                                      onClick={() => toggleActor(actorName)}
+                                    />
+                                  )
+                                })}
+                              </Box>
+                            )}
+                          </Stack>
+                        </Paper>
+
+                        <Paper variant="outlined" sx={{ p: 1.15, borderRadius: 2 }}>
+                          <Stack spacing={0.75}>
+                            <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                              <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>现有库标签匹配</Typography>
+                              {preview.tags.length > 0 && (
+                                <Typography variant="caption" color="text.secondary">悬停查看大类</Typography>
+                              )}
+                            </Stack>
+                            {preview.tags.length === 0 ? (
+                              <Typography variant="caption" color="text.secondary">未匹配到影片库现有自定义标签。</Typography>
+                            ) : (
+                              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+                                {preview.tags.map(tag => {
+                                  const active = selectedTagIds.has(tag.id)
+                                  const tagChip = (
+                                    <Chip
+                                      size="small"
+                                      clickable={!tag.alreadyAssigned}
+                                      disabled={tag.alreadyAssigned}
+                                      icon={tag.alreadyAssigned ? <CheckCircleRoundedIcon/> : undefined}
+                                      label={`${tag.name}${tag.alreadyAssigned ? '（已有）' : ''}`}
+                                      color={tag.alreadyAssigned ? 'default' : active ? 'primary' : 'default'}
+                                      variant={active || tag.alreadyAssigned ? 'filled' : 'outlined'}
+                                      onClick={() => !tag.alreadyAssigned && toggleTag(tag.id)}
+                                    />
+                                  )
+                                  return tag.categoryName ? (
+                                    <Tooltip key={tag.id} title={`所属大类：${tag.categoryName}`}>
+                                      <span>{tagChip}</span>
+                                    </Tooltip>
+                                  ) : (
+                                    <Box key={tag.id} component="span">{tagChip}</Box>
+                                  )
+                                })}
+                              </Box>
+                            )}
+                          </Stack>
+                        </Paper>
+                      </Box>
+                    </Stack>
+                  )}
+
+                  {showImagesSec && (
+                    <Paper variant="outlined" sx={{ p: 1.15, borderRadius: 2 }}>
+                      <Stack spacing={1}>
+                        <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
+                          {`图片补缺候选（来自来源网页 / 公开站，不覆盖锁定图 · 已选 ${selectedImagesPayload.length}）`}
+                        </Typography>
+                        {!preview.images || preview.images.length === 0 ? (
+                          <Typography variant="caption" color="text.secondary">
+                            暂未从来源网页或公开官方站提取到可用候选图片。
+                          </Typography>
+                        ) : (
+                          <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 1 }}>
+                            {preview.images.map(img => {
+                              const key = aiImageKey(img)
+                              const checked = selectedImageKeys.has(key)
+                              return (
+                                <Box
+                                  key={key}
+                                  onClick={() => toggleImage(img)}
+                                  sx={{
+                                    position: 'relative',
+                                    aspectRatio: '16 / 10',
+                                    borderRadius: 1.5,
+                                    overflow: 'hidden',
+                                    cursor: img.isLocked ? 'not-allowed' : 'pointer',
+                                    border: 2,
+                                    borderColor: checked ? 'primary.main' : 'divider',
+                                    opacity: img.isLocked ? 0.55 : 1,
+                                  }}
+                                >
+                                  <AiImageCandidateThumb candidate={img}/>
+                                  <Chip
+                                    size="small"
+                                    label={checked ? `✓ ${img.label}` : img.label}
+                                    color={checked ? 'primary' : 'default'}
+                                    sx={{ position: 'absolute', top: 6, left: 6, height: 22, fontSize: '0.7rem', fontWeight: 700 }}
+                                  />
+                                  <Chip
+                                    size="small"
+                                    label={img.isLocked ? '已锁定保护' : img.isMissing ? '缺失' : '已有'}
+                                    color={img.isLocked ? 'default' : img.isMissing ? 'warning' : 'default'}
+                                    sx={{ position: 'absolute', bottom: 6, right: 6, height: 20, fontSize: '0.68rem', fontWeight: 700 }}
+                                  />
+                                </Box>
+                              )
+                            })}
+                          </Box>
+                        )}
+                      </Stack>
+                    </Paper>
+                  )}
+
+                  {showRenameSec && preview.rename && (
+                    <Paper variant="outlined" sx={{ p: 1.15, borderRadius: 2 }}>
+                      <Stack spacing={0.75}>
+                        <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                          <FormControlLabel
+                            control={
+                              <Checkbox
+                                size="small"
+                                disabled={preview.rename.isReadOnly}
+                                checked={applyRename}
+                                onChange={(_, checked) => setApplyRename(checked)}
+                              />
+                            }
+                            label={<Typography variant="body2" sx={{ fontWeight: 750 }}>缩短文件名并提交重命名任务（默认不勾选）</Typography>}
+                            sx={{ m: 0 }}
+                          />
+                          {preview.rename.isReadOnly && <StatusBadge label="只读资料库禁止改名" tone="warning"/>}
+                        </Stack>
+                        <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+                          {`当前文件名：${preview.rename.currentFileName}`}
+                        </Typography>
+                        <TextField
+                          size="small"
+                          fullWidth
+                          disabled={preview.rename.isReadOnly}
+                          label="建议新文件名（含扩展名）"
+                          value={targetFileName}
+                          onChange={event => setTargetFileName(event.target.value)}
+                        />
+                      </Stack>
+                    </Paper>
+                  )}
+                </>
+              )
+            })()}
           </Stack>
         )}
       </DialogContent>
-      <DialogActions>
-        <Button onClick={onClose} disabled={applying}>关闭</Button>
-        {configured && (
-          <Button
-            variant="contained"
-            disabled={loading || applying || !hasSelection}
-            onClick={() => void submitApply()}
-          >
-            {applying ? '保存中…' : '应用所选更改'}
-          </Button>
-        )}
+      <DialogActions sx={{ justifyContent: 'space-between', px: 2.5, py: 1.25, flexWrap: 'wrap', gap: 1 }}>
+        <FormControlLabel
+          sx={{ m: 0, mr: 'auto' }}
+          control={<Switch size="small" color="warning" checked={ignoreChecked} disabled={loading || applying} onChange={(_, checked) => setIgnoreChecked(checked)}/>}
+          label={
+            <Box>
+              <Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.82rem' }}>加入忽略名单</Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', lineHeight: 1.2 }}>
+                无法补全时打开，问题中心不再计入缺项
+              </Typography>
+            </Box>
+          }
+        />
+        <Stack direction="row" spacing={1}>
+          <Button onClick={onClose} disabled={applying}>关闭</Button>
+          {configured && (
+            <Button
+              variant="contained"
+              disabled={loading || applying || !hasSelection}
+              onClick={() => void submitApply()}
+            >
+              {applying
+                ? '保存中…'
+                : selectedCount > 0
+                  ? `应用 ${selectedCount} 项更改`
+                  : ignoreChanged
+                    ? '保存忽略设置'
+                    : '应用所选更改'}
+            </Button>
+          )}
+        </Stack>
       </DialogActions>
     </Dialog>
   )

@@ -10,12 +10,16 @@ public sealed partial class ImageWorkflowService
     {
         await using var owned = borrowed is null ? await OpenAsync(SqliteOpenMode.ReadOnly, token) : null;
         await using var read = (borrowed ?? owned!).CreateCommand(); read.Transaction = tx;
-        read.CommandText = "SELECT Id,ImageType,COALESCE(FilePath,''),IsLocked=1 OR Ownership='User',UpdatedAt FROM Images WHERE MovieId=$id AND ImageType IN ('Poster','Fanart','BigPic','Thumbnail') ORDER BY Id";
+        read.CommandText = "SELECT Id,ImageType,COALESCE(FilePath,''),IsLocked=1 OR Ownership='User',UpdatedAt FROM Images WHERE MovieId=$id AND ImageType IN ('Poster','Fanart','BigPic','Thumbnail','Preview','ExtraPic') ORDER BY Id";
         read.Parameters.AddWithValue("$id", movieId);
         var rows = new List<RepairImageRow>();
         await using var reader = await read.ExecuteReaderAsync(token);
         while (await reader.ReadAsync(token)) rows.Add(new(reader.GetInt64(0),
-            reader.GetString(1) is "BigPic" or "Thumbnail" ? "Fanart" : reader.GetString(1),
+            reader.GetString(1) switch {
+                "BigPic" or "Thumbnail" => "Fanart",
+                "ExtraPic" => "Preview",
+                var other => other,
+            },
             reader.GetString(2), reader.GetBoolean(3), reader.GetString(4)));
         return rows;
     }
@@ -31,11 +35,12 @@ public sealed partial class ImageWorkflowService
         catch (DirectoryNotFoundException) { return false; }
     }
 
-    public async Task<string[]> MissingRepairImagesAsync(long movieId, CancellationToken token)
+    public async Task<string[]> MissingRepairImagesAsync(long movieId, CancellationToken token, bool includePreview = false)
     {
         var rows = await RepairRowsAsync(movieId, token);
+        string[] checkTypes = includePreview ? ["Poster", "Fanart", "Preview"] : ["Poster", "Fanart"];
         var missing = new List<string>();
-        foreach (var type in new[] { "Poster", "Fanart" }) {
+        foreach (string type in checkTypes) {
             bool valid = false;
             foreach (var row in rows.Where(row => row.Type == type))
                 if (await RepairFileValidAsync(row.Path, token)) { valid = true; break; }
@@ -46,17 +51,18 @@ public sealed partial class ImageWorkflowService
 
     public async Task<bool> AttachRepairImageAsync(long movieId, string type, string path, string provider, CancellationToken token)
     {
-        if (type is not ("Poster" or "Fanart")) throw new ArgumentException("仅支持 Poster/Fanart 修复。");
+        string normalizedType = type.Equals("ExtraPic", StringComparison.OrdinalIgnoreCase) ? "Preview" : type;
+        if (normalizedType is not ("Poster" or "Fanart" or "Preview")) throw new ArgumentException("仅支持 Poster/Fanart/Preview 修复。");
         using var permit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [path], token);
-        var before = (await RepairRowsAsync(movieId, token)).Where(row => row.Type == type).ToArray();
+        var before = (await RepairRowsAsync(movieId, token)).Where(row => row.Type == normalizedType).ToArray();
         foreach (var row in before) if (await RepairFileValidAsync(row.Path, token)) return false;
-        if (before.Any(row => row.Protected)) throw new IOException($"{type} 为用户指定或锁定图片，请先核实原图片。");
+        if (before.Any(row => row.Protected)) throw new IOException($"{normalizedType} 为用户指定或锁定图片，请先核实原图片。");
         // All stat/decode/hash work precedes the short SQL-only transaction.
         var validation = await ImageFileValidator.ValidateAsync(path, null, token);
         if (!validation.Valid) throw new IOException(validation.Error ?? "图片不可用。");
         await using var db = await OpenAsync(SqliteOpenMode.ReadWrite, token);
         await using var tx = db.BeginTransaction(deferred: false);
-        var current = (await RepairRowsAsync(movieId, token, db, tx)).Where(row => row.Type == type).ToArray();
+        var current = (await RepairRowsAsync(movieId, token, db, tx)).Where(row => row.Type == normalizedType).ToArray();
         if (!before.SequenceEqual(current)) throw new IOException("图片关联已变化，请重试修复；当前图片未覆盖。");
         await using (var shared = db.CreateCommand()) {
             shared.Transaction = tx;
@@ -64,7 +70,8 @@ public sealed partial class ImageWorkflowService
             shared.Parameters.AddWithValue("$id", movieId); shared.Parameters.AddWithValue("$path", path);
             if (Convert.ToInt64(await shared.ExecuteScalarAsync(token)) > 0) throw new IOException("图片已被其他影片引用，不自动重新关联。");
         }
-        await RegisterImageAsync(db, movieId, type, path, validation, "Provider", false, true, provider, token, tx);
+        bool isPrimary = !normalizedType.Equals("Preview", StringComparison.OrdinalIgnoreCase);
+        await RegisterImageAsync(db, movieId, normalizedType, path, validation, "Provider", false, isPrimary, provider, token, tx);
         await tx.CommitAsync(token);
         await InvalidateMovieCacheAsync(movieId, token);
         return true;

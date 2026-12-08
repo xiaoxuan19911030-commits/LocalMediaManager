@@ -39,8 +39,10 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
 
         ImageValidationResult validation = await ImageFileValidator.ValidateAsync(fullSource, null, cancellationToken);
         if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "图片校验失败。");
+        if (normalized == "GIF" && !string.Equals(validation.ContentType, "image/gif", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("请上传有效的 GIF 动图文件。");
 
-        bool multiAssetType = normalized is "Preview" or "Screenshot";
+        bool multiAssetType = normalized is "Preview" or "Screenshot" or "GIF";
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$movie", cancellationToken, ("$movie", movieId)) == 0)
             throw new KeyNotFoundException("影片不存在。");
@@ -1053,6 +1055,72 @@ public sealed class ImageGenerationTaskService(
             await logs.EnqueueDetachedAsync(taskId, "Info", "截图生成任务已创建（批量筛选）。", cancellationToken);
         return new(created, $"筛选结果 {ids.Count} 部：新建 {created} 项，已有任务 {reused} 项。",
             reused, 0, 0, taskIds.Distinct().ToArray(), []);
+    }
+
+    public async Task<IReadOnlyDictionary<long, ImageTaskLaunchResult>> EnqueueScreenshotBatchAsync(
+        IReadOnlyList<long> movieIds,
+        bool automatic = false,
+        CancellationToken cancellationToken = default)
+    {
+        long[] distinctIds = (movieIds ?? []).Where(id => id > 0).Distinct().ToArray();
+        var results = new Dictionary<long, ImageTaskLaunchResult>(distinctIds.Length);
+        if (distinctIds.Length == 0) return results;
+
+        int created = 0;
+        var createdTaskIds = new List<long>();
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
+        await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+
+        var existingMovies = new HashSet<long>();
+        await using (SqliteCommand checkMovies = connection.CreateCommand()) {
+            checkMovies.Transaction = transaction;
+            checkMovies.CommandText = "SELECT Id FROM Movies WHERE Id IN (SELECT value FROM json_each($ids))";
+            checkMovies.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(distinctIds));
+            await using SqliteDataReader reader = await checkMovies.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken)) existingMovies.Add(reader.GetInt64(0));
+        }
+
+        var existingByMovie = new Dictionary<long, long>(distinctIds.Length);
+        await using (SqliteCommand existing = connection.CreateCommand()) {
+            existing.Transaction = transaction;
+            existing.CommandText = """
+                SELECT CurrentMovieId, MAX(Id) FROM Tasks
+                 WHERE TaskType='Screenshot' AND CurrentMovieId IN (SELECT value FROM json_each($ids))
+                   AND Status NOT IN ('Completed','Failed','Cancelled')
+                 GROUP BY CurrentMovieId
+                """;
+            existing.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(distinctIds));
+            await using SqliteDataReader reader = await existing.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken)) existingByMovie[reader.GetInt64(0)] = reader.GetInt64(1);
+        }
+
+        string label = ImageWorkflowService.Label("Screenshot");
+        foreach (long id in distinctIds) {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!existingMovies.Contains(id)) {
+                results[id] = new(0, "Failed", "Screenshot", "影片不存在。");
+                continue;
+            }
+            if (existingByMovie.TryGetValue(id, out long existingTaskId)) {
+                results[id] = new(existingTaskId, "Pending", "Screenshot", $"{label} 生成任务已在队列中。");
+                continue;
+            }
+            await using var insert = connection.CreateCommand();
+            insert.Transaction = transaction;
+            insert.CommandText = "INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId) VALUES('Screenshot','Pending','Pending',0,1,0,$payload,$at,$at,$movie); SELECT last_insert_rowid();";
+            insert.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(new { MovieId = id, Type = "Screenshot", Force = false, Automatic = automatic }));
+            insert.Parameters.AddWithValue("$at", Now());
+            insert.Parameters.AddWithValue("$movie", id);
+            long taskId = Convert.ToInt64(await insert.ExecuteScalarAsync(cancellationToken));
+            created++;
+            createdTaskIds.Add(taskId);
+            results[id] = new(taskId, "Pending", "Screenshot", $"{label} 任务已进入任务中心。");
+        }
+        await transaction.CommitAsync(cancellationToken);
+        if (created > 0) TaskQueueWakeup.Signal(TaskQueueWakeup.ImageGeneration);
+        foreach (long taskId in createdTaskIds)
+            await logs.EnqueueDetachedAsync(taskId, "Info", $"{label} 生成任务已创建。", cancellationToken);
+        return results;
     }
 
     public async Task<IReadOnlyList<long>> EnqueueMissingScreenshotsBatchAsync(

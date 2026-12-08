@@ -146,8 +146,8 @@ public sealed class FreeWebEnrichClient(
             return;
         }
 
-        // 4. FC2-PPV
-        Match fc2 = Regex.Match(upper, @"^FC2-PPV-0*(\d{4,10})$", RegexOptions.CultureInvariant);
+        // 4. FC2-PPV / FC2-xxx
+        Match fc2 = Regex.Match(upper, @"^FC2(?:[-\s]?PPV)?[-\s]?0*(\d{4,10})(?:-[A-Z0-9]+)?$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
         if (fc2.Success)
         {
             string digits = fc2.Groups[1].Value;
@@ -261,6 +261,8 @@ public sealed class FreeWebEnrichClient(
             && Crawl4AiWebEnrichService.TryGetFc2Digits(normalizedCode, out string fc2Digits))
         {
             await QueryEnginesAsync($"FC2 {fc2Digits}").ConfigureAwait(false);
+            if (Crawl4AiWebEnrichService.RankSearchRows(allRows, normalizedCode, requiredMissing).Length < 3)
+                await QueryEnginesAsync($"FC2-{fc2Digits}").ConfigureAwait(false);
         }
 
         Crawl4AiSearchRow[] ranked = Crawl4AiWebEnrichService.RankSearchRows(allRows, normalizedCode, requiredMissing);
@@ -970,7 +972,7 @@ public sealed class FreeWebEnrichClient(
         string h1 = ExtractTagText(html, "h1") ?? "";
         string headSample = html.Length > 40_000 ? html[..40_000] : html;
         string combined = $"{pageUri} {title} {h1} {CleanHtmlText(headSample)}";
-        if (Crawl4AiWebEnrichService.ContainsCodeToken(combined, normalizedCode))
+        if (Crawl4AiWebEnrichService.ContainsCodeTokenForRow(combined, pageUri.Host, pageUri.AbsoluteUri, normalizedCode))
             return true;
         string compact = normalizedCode.Replace("-", "", StringComparison.OrdinalIgnoreCase);
         return !string.IsNullOrWhiteSpace(compact) && Crawl4AiWebEnrichService.ContainsCodeToken(combined, compact);

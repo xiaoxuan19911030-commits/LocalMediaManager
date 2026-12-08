@@ -133,7 +133,12 @@ public sealed record AiWebEnrichHit(
     Crawl4AiExtractedMovie Data,
     string SourceUrl,
     string Model,
-    double Confidence);
+    double Confidence,
+    IReadOnlyDictionary<string, string>? ImageReferers = null);
+
+public sealed record AiWebEnrichAttemptResult(
+    AiWebEnrichHit? Hit,
+    string? FailureReason = null);
 
 public sealed record AiNumberGuessResult(
     string? Code,
@@ -272,11 +277,15 @@ public sealed class AiMetadataService(
                 : "(无自定义标签)";
             string systemPrompt = """
                 You are an expert Japanese/Asian & international movie metadata cataloger.
-                Search public information when web search is enabled, avoid hallucination, translate titles/summaries into natural Simplified Chinese while keeping originalTitle accurate, map tags ONLY to the exact provided library tag names, and suggest a concise readable shortened filename stem.
+                Search public information when web search is enabled, check Japanese, Simplified Chinese, and Traditional Chinese metadata databases, accessible public mirror sites, wikis, AND community/forum performer-identification threads (especially for amateur/FC2 works).
+                Translate titles/summaries into natural Simplified Chinese while keeping originalTitle accurate, map tags ONLY to the exact provided library tag names, and suggest a concise readable shortened filename stem.
+                Code variants rule:
+                - For FC2 works (e.g. FC2-PPV-1050737), also search variants such as FC2-1050737, "FC2PPV 1050737", and the bare ID together with FC2 context, because community/forum posts frequently omit "-PPV-".
                 Strict anti-fabrication rules:
                 - Never fabricate descriptions, actors, dates, or credits from the filename alone.
                 - NEVER put disclaimers like "未能核实", "无法确认", "仅依据文件名推断" into "title" or "description" — leave any unverified field as "" and explain uncertainty ONLY inside "notes".
                 - Never use generic platform/code prefixes like "FC2" or "FC2-PPV" as "studio" or "series" (for FC2, "studio" must be the actual seller/creator name, otherwise "").
+                - If an actor name or detail comes only from a single community/forum thread, cite that thread URL in "sources", note it concisely inside "notes", and reflect the certainty in "confidence".
                 Return ONLY a single valid JSON object with these exact keys:
                 {
                   "code": "string (standardized code/ID if known or inferred from filename, otherwise empty string)",
@@ -437,7 +446,7 @@ public sealed class AiMetadataService(
                 }
             }
 
-            string? previewToken = coverPreviews?.Register(item.Url, "WebEnrich");
+            string? previewToken = coverPreviews?.Register(item.Url, "WebEnrich", item.SourceUrl);
             string? previewUrl = previewToken is not null ? $"/api/videos/sync/candidate-cover/{previewToken}" : null;
             imageCandidates.Add(new(
                 normType,
@@ -609,29 +618,59 @@ public sealed class AiMetadataService(
         string? fileName,
         string? currentTitle,
         IReadOnlySet<string> missingFields,
+        CancellationToken cancellationToken = default) =>
+        (await TryWebEnrichDetailedAsync(
+            normalizedCode,
+            fileName,
+            currentTitle,
+            missingFields,
+            folderName: null,
+            durationSeconds: 0,
+            includeImages: false,
+            cancellationToken).ConfigureAwait(false)).Hit;
+
+    public async Task<AiWebEnrichAttemptResult> TryWebEnrichDetailedAsync(
+        string normalizedCode,
+        string? fileName,
+        string? currentTitle,
+        IReadOnlySet<string> missingFields,
+        string? folderName = null,
+        int durationSeconds = 0,
+        bool includeImages = true,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(normalizedCode)) return null;
+        if (string.IsNullOrWhiteSpace(normalizedCode))
+            return new(null, "缺少有效标准番号");
         try
         {
             AiProviderSettingsDto cfg = MetadataProviderSettingsService.NormalizeAiProvider(
                 await settingsService.ReadAiProviderAsync().ConfigureAwait(false));
-            if (!IsConfigured(cfg) || !cfg.PreferForWebEnrich) return null;
+            if (!IsConfigured(cfg))
+                return new(null, "AI 服务未启用或未完整配置");
+            if (!cfg.PreferForWebEnrich)
+                return new(null, "未勾选「联网补缺优先使用 AI」");
 
-            string key = $"web-enrich:v1:{normalizedCode}:{cfg.Model}:{cfg.ProtocolMode}:{cfg.EnableWebSearch}";
+            ProviderNetworkSettingsDto network = await settingsService.ReadNetworkAsync().ConfigureAwait(false);
+            string key = $"web-enrich:v2:{normalizedCode}:{cfg.Model}:{cfg.ProtocolMode}:{cfg.EnableWebSearch}";
             CachedWebEnrichPayload? cached = await cache.ReadAsync<CachedWebEnrichPayload>(key, cancellationToken).ConfigureAwait(false);
             if (cached is null)
             {
-                ProviderNetworkSettingsDto network = await settingsService.ReadNetworkAsync().ConfigureAwait(false);
                 string systemPrompt = """
-                    You are a movie metadata lookup assistant. Use web search if enabled and return factual metadata in Simplified Chinese where appropriate.
-                    Do NOT guess or fabricate image URLs; return only verified text metadata.
+                    You are an expert Japanese/Asian & international movie metadata lookup assistant.
+                    When web search is enabled, check Japanese, Simplified Chinese, and Traditional Chinese metadata databases, accessible public mirror sites, wikis, AND community/forum performer-identification threads (especially for amateur/FC2 works).
+                    Return factual metadata in Simplified Chinese where appropriate while preserving originalTitle accurately.
+                    Code variants rule:
+                    - For FC2 works (e.g. FC2-PPV-1050737), also search variants such as FC2-1050737, "FC2PPV 1050737", and the bare ID together with FC2 context, because forum threads frequently omit "-PPV-".
+                    Strict anti-fabrication rules:
+                    - Do NOT guess or fabricate image URLs, descriptions, actors, dates, or credits from the filename alone.
+                    - NEVER put disclaimers like "未能核实" or "无法确认" into "title" or "description" — leave any unverified field as "".
+                    - Never use generic platform/code prefixes like "FC2" or "FC2-PPV" as "studio" or "series" (for FC2, "studio" must be the actual seller/creator name, otherwise "").
                     Reply strictly with a single JSON object:
                     {
                       "code": "string",
-                      "title": "string",
+                      "title": "string (Simplified Chinese title if found or accurately translated)",
                       "originalTitle": "string",
-                      "description": "string",
+                      "description": "string (natural Simplified Chinese summary <= 400 chars, or empty)",
                       "releaseDate": "string (YYYY-MM-DD or empty)",
                       "director": "string",
                       "studio": "string",
@@ -639,14 +678,17 @@ public sealed class AiMetadataService(
                       "actors": ["string"],
                       "genres": ["string"],
                       "confidence": 0.0,
-                      "sourceUrl": "https://..."
+                      "sourceUrl": "https://...",
+                      "sources": [{ "title": "string", "url": "https://..." }]
                     }
                     """;
                 string userPrompt = $$"""
                     Code: {{normalizedCode}}
                     Filename: {{fileName}}
+                    Folder hint: {{folderName}}
+                    Duration seconds: {{durationSeconds}}
                     Current title: {{currentTitle}}
-                    Missing fields: {{string.Join(", ", missingFields)}}
+                    Priority missing fields: {{string.Join(", ", missingFields)}}
                     """;
 
                 AiCallResult call = await client.CompleteJsonAsync(
@@ -657,14 +699,47 @@ public sealed class AiMetadataService(
                     images: null,
                     allowWebSearch: cfg.EnableWebSearch,
                     cancellationToken: cancellationToken).ConfigureAwait(false);
-                if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText)) return null;
+                if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText))
+                    return new(null, SanitizeBriefError(call.ErrorMessage, "AI 未返回有效 JSON"));
 
                 cached = ParseWebEnrichPayload(call.JsonText, call.Citations);
-                if (cached is null) return null;
-                await cache.WriteAsync(key, cached, cancellationToken).ConfigureAwait(false);
+                if (cached is null)
+                    return new(null, "AI 返回内容缺少可解析 JSON");
             }
 
-            if (cached.Confidence < 0.4) return null;
+            if (cached.Confidence < 0.4)
+                return new(null, $"AI 匹配置信度过低（{cached.Confidence:0.00} < 0.40）");
+
+            bool wantImages = includeImages
+                && (missingFields.Contains("Poster")
+                    || missingFields.Contains("Fanart")
+                    || missingFields.Contains("Preview")
+                    || missingFields.Contains("Thumbnail"));
+            IReadOnlyList<CachedImageCandidate> discoveredImages = cached.DiscoveredImages ?? [];
+            if (wantImages && cached.DiscoveredImages is null)
+            {
+                string effectiveCode = CleanSuggestedCode(cached.Code);
+                if (string.IsNullOrWhiteSpace(effectiveCode))
+                    effectiveCode = normalizedCode;
+                List<AiSourceCitation> sourceList = (cached.Sources ?? []).ToList();
+                if (IsPublicHttpUrl(cached.SourceUrl) && sourceList.All(s => !string.Equals(s.Url, cached.SourceUrl, StringComparison.OrdinalIgnoreCase)))
+                    sourceList.Insert(0, new("AI Source", cached.SourceUrl!));
+                discoveredImages = await DiscoverGroundedImagesAsync(effectiveCode, sourceList, network, cancellationToken).ConfigureAwait(false);
+                cached = cached with { DiscoveredImages = discoveredImages };
+            }
+
+            await cache.WriteAsync(key, cached, cancellationToken).ConfigureAwait(false);
+
+            string? posterUrl = discoveredImages.FirstOrDefault(i => i.Type == "Poster")?.Url;
+            string? fanartUrl = discoveredImages.FirstOrDefault(i => i.Type == "Fanart")?.Url;
+            string[] previewUrls = discoveredImages.Where(i => i.Type == "Preview").Select(i => i.Url).ToArray();
+            var imageReferers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (CachedImageCandidate img in discoveredImages)
+            {
+                if (IsPublicHttpUrl(img.Url) && IsPublicHttpUrl(img.SourceUrl))
+                    imageReferers.TryAdd(img.Url, img.SourceUrl);
+            }
+
             var extracted = new Crawl4AiExtractedMovie(
                 Code: CleanSuggestedCode(cached.Code),
                 Title: CleanText(cached.Title),
@@ -678,32 +753,37 @@ public sealed class AiMetadataService(
                 Series: CleanText(cached.Series),
                 Actors: (cached.Actors ?? []).Select(CleanText).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
                 Genres: (cached.Genres ?? []).Select(CleanText).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
-                PosterUrl: null,
-                FanartUrl: null,
-                PreviewUrls: [],
+                PosterUrl: posterUrl,
+                FanartUrl: fanartUrl,
+                PreviewUrls: previewUrls,
                 CostCredits: null,
                 BalanceCredits: null);
 
-            bool hasTextHit = !string.IsNullOrWhiteSpace(extracted.Title)
+            bool hasAnyHit = !string.IsNullOrWhiteSpace(extracted.Title)
+                || !string.IsNullOrWhiteSpace(extracted.OriginalTitle)
                 || !string.IsNullOrWhiteSpace(extracted.Description)
                 || !string.IsNullOrWhiteSpace(extracted.ReleaseDate)
                 || !string.IsNullOrWhiteSpace(extracted.Studio)
                 || !string.IsNullOrWhiteSpace(extracted.Director)
                 || !string.IsNullOrWhiteSpace(extracted.Series)
                 || extracted.Actors.Count > 0
-                || extracted.Genres.Count > 0;
-            if (!hasTextHit) return null;
+                || extracted.Genres.Count > 0
+                || !string.IsNullOrWhiteSpace(extracted.PosterUrl)
+                || !string.IsNullOrWhiteSpace(extracted.FanartUrl)
+                || extracted.PreviewUrls.Count > 0;
+            if (!hasAnyHit)
+                return new(null, "AI 未检索到新增有效文本或图片字段");
 
             string sourceUrl = IsValidHttpUrl(cached.SourceUrl) ? cached.SourceUrl! : $"ai://{cfg.Model}";
-            return new(extracted, sourceUrl, cfg.Model, cached.Confidence);
+            return new(new(extracted, sourceUrl, cfg.Model, cached.Confidence, imageReferers), null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch
+        catch (Exception ex)
         {
-            return null;
+            return new(null, SanitizeBriefError(ex.Message, "AI 请求异常"));
         }
     }
 
@@ -1264,36 +1344,19 @@ public sealed class AiMetadataService(
                 userPrompt,
                 images: null,
                 allowWebSearch: false,
-                timeoutOverrideSeconds: Math.Min(cfg.TimeoutSeconds, 30),
+                timeoutOverrideSeconds: Math.Clamp(cfg.TimeoutSeconds, 30, 90),
                 cancellationToken: cancellationToken).ConfigureAwait(false);
 
             if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText))
             {
-                return new(
-                    trimmed,
-                    trimmed,
-                    null,
-                    "AI 搜索解析暂时不可用，已回退普通关键词搜索。",
-                    [],
-                    UsedAi: false,
-                    FromCache: false,
-                    Model: cfg.Model,
-                    ElapsedMs: call.ElapsedMs);
+                string reason = SanitizeBriefError(call.ErrorMessage, "响应为空");
+                return BuildLocalFallbackSearchResult(trimmed, $"AI 解析暂不可用（{reason}）", cfg.Model, call.ElapsedMs);
             }
 
             CachedNaturalSearchPayload? built = BuildNaturalSearchPayload(call.JsonText, trimmed);
             if (built is null)
             {
-                return new(
-                    trimmed,
-                    trimmed,
-                    null,
-                    "AI 未返回可解析的筛选结构，已使用普通关键词搜索。",
-                    [],
-                    UsedAi: false,
-                    FromCache: false,
-                    Model: cfg.Model,
-                    ElapsedMs: call.ElapsedMs);
+                return BuildLocalFallbackSearchResult(trimmed, "AI 未返回可解析的筛选结构", cfg.Model, call.ElapsedMs);
             }
 
             await cache.WriteAsync(cacheKey, built, cancellationToken).ConfigureAwait(false);
@@ -1312,19 +1375,51 @@ public sealed class AiMetadataService(
         {
             throw;
         }
-        catch
+        catch (Exception ex)
+        {
+            return BuildLocalFallbackSearchResult(trimmed, SanitizeBriefError(ex.Message, "请求异常"), cfg.Model, 0);
+        }
+    }
+
+    private static AiNaturalSearchParseResultDto BuildLocalFallbackSearchResult(
+        string originalQuery,
+        string reason,
+        string? model,
+        long elapsedMs)
+    {
+        SearchCriteria localCriteria = SearchQueryParser.Parse(originalQuery);
+        IReadOnlyList<AiNaturalSearchChipDto> localChips = SearchQueryParser.DescribeParsedChips(localCriteria);
+        if (localChips.Count > 0)
         {
             return new(
-                trimmed,
-                trimmed,
+                originalQuery,
+                originalQuery,
                 null,
-                "AI 搜索解析失败，已回退普通关键词搜索。",
-                [],
+                $"{reason}，已使用本地规则解析出 {localChips.Count} 项条件。",
+                localChips,
                 UsedAi: false,
                 FromCache: false,
-                Model: cfg.Model,
-                ElapsedMs: 0);
+                Model: model,
+                ElapsedMs: elapsedMs);
         }
+        return new(
+            originalQuery,
+            originalQuery,
+            null,
+            $"{reason}，已回退普通关键词搜索。",
+            [],
+            UsedAi: false,
+            FromCache: false,
+            Model: model,
+            ElapsedMs: elapsedMs);
+    }
+
+    private static string SanitizeBriefError(string? raw, string fallback)
+    {
+        string text = CleanText(ProviderSecretRedactor.Redact(raw ?? string.Empty));
+        if (string.IsNullOrWhiteSpace(text)) return fallback;
+        text = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        return text.Length > 80 ? text[..80].TrimEnd() + "…" : text;
     }
 
     private static AiImageInput EncodeImageForVision(string path)
@@ -1883,8 +1978,19 @@ public sealed class AiMetadataService(
         using JsonDocument doc = JsonDocument.Parse(jsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
         JsonElement root = doc.RootElement;
         if (root.ValueKind != JsonValueKind.Object) return null;
+        var combinedSources = new List<AiSourceCitation>(citations);
+        if (root.TryGetProperty("sources", out JsonElement srcEl) && srcEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement item in srcEl.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                    AiProviderClient.AddValidCitation(combinedSources, null, item.GetString());
+                else if (item.ValueKind == JsonValueKind.Object)
+                    AiProviderClient.AddValidCitation(combinedSources, TryGetString(item, "title"), TryGetString(item, "url"));
+            }
+        }
         string? url = ValidateOptionalHttpUrl(TryGetString(root, "sourceUrl"))
-            ?? citations.FirstOrDefault()?.Url;
+            ?? combinedSources.FirstOrDefault()?.Url;
         return new(
             TryGetString(root, "code"),
             TryGetString(root, "title"),
@@ -1897,7 +2003,8 @@ public sealed class AiMetadataService(
             ReadStringArray(root, "actors"),
             ReadStringArray(root, "genres"),
             Math.Clamp(TryGetDouble(root, "confidence"), 0, 1),
-            url);
+            url,
+            combinedSources);
     }
 
     private static CachedActorProfilePayload? ParseActorProfilePayload(string jsonText, IReadOnlyList<AiSourceCitation> citations)
@@ -1932,7 +2039,7 @@ public sealed class AiMetadataService(
         if (freeWebClient is null) return [];
 
         using var budgetCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        budgetCts.CancelAfter(TimeSpan.FromSeconds(12));
+        budgetCts.CancelAfter(TimeSpan.FromSeconds(15));
         CancellationToken imgCt = budgetCts.Token;
 
         var collected = new List<CachedImageCandidate>();
@@ -1980,7 +2087,7 @@ public sealed class AiMetadataService(
         try
         {
             string cleanCode = CleanText(normalizedCode);
-            foreach (AiSourceCitation cite in sources.Where(s => IsPublicHttpUrl(s.Url)).DistinctBy(s => s.Url, StringComparer.OrdinalIgnoreCase).Take(3))
+            foreach (AiSourceCitation cite in sources.Where(s => IsPublicHttpUrl(s.Url)).DistinctBy(s => s.Url, StringComparer.OrdinalIgnoreCase).Take(4))
             {
                 if (imgCt.IsCancellationRequested || collected.Count >= 12) break;
                 try
@@ -2015,7 +2122,7 @@ public sealed class AiMetadataService(
                     hit =>
                     {
                         CollectFromExtracted(hit.Data, hit.SourceUrl);
-                        return Task.FromResult(posterCount > 0 && fanartCount > 0 && previewCount >= 4);
+                        return Task.FromResult(!(posterCount > 0 && fanartCount > 0 && previewCount >= 4));
                     },
                     null,
                     imgCt).ConfigureAwait(false);
@@ -2378,7 +2485,9 @@ public sealed class AiMetadataService(
         IReadOnlyList<string>? Actors,
         IReadOnlyList<string>? Genres,
         double Confidence,
-        string? SourceUrl);
+        string? SourceUrl,
+        IReadOnlyList<AiSourceCitation>? Sources = null,
+        IReadOnlyList<CachedImageCandidate>? DiscoveredImages = null);
 
     private sealed record CachedActorProfilePayload(
         string? MatchedName,

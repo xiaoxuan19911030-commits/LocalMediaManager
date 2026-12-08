@@ -94,7 +94,7 @@ import { serialPoll } from '@/services/serialPoll'
 import { getCachedUpdateCheckResult, LMM_UPDATE_CHECK_EVENT, openExternalUrl, publishUpdateCheckResult } from '@/services/updateCheck'
 import { buildScraperComposeYaml } from '@/utils/scraperComposeTemplate'
 import type { BridgeHealth } from '@/types/media'
-import { DEFAULT_AI_PROVIDER_SETTINGS, type AiProtocolMode, type AiProviderSettings, type AmaneCookieTestStatus, type AmaneRemoteCookieStatus, type AmaneSettings, type AmaneSiteCookies, type AmaneSiteCookieTestItem, type AmaneToolStatus, type AutomationPlanRun, type BackupValidation, type Crawl4AiSettings, type DataBackupSettings, type DataSafetyOverview, type DiagnosticCheck, type FfmpegPluginSettings, type FfmpegToolStatus, type FnosScraperDeployAction, type FnosScraperDeployStatus, type JavBusMirrorBatchTestResult, type JavBusSettings, type JavinizerSettings, type LocalDockerScrapersStatus, type MediaStorageSettings, type MetaTubeSettings, type MovieWallDisplaySettings, type PerformanceDiagnosticsStatus, type PersonDetectionStatus, type PlaybackSettings, type ProviderDiagnosticResult, type ProviderNetworkSettings, type RenameSettings, type RuntimeStorageInfo, type ScanSettings, type ScraperServiceVersion, type ScraperVersionsOverview, type SystemDiagnostic, type SystemSettings, type UnifiedSettings, type UpdateCheckResult } from '@/types/settings'
+import { DEFAULT_AI_PROVIDER_SETTINGS, type AiProtocolMode, type AiProviderSettings, type AmaneCookieTestStatus, type AmaneRemoteCookieStatus, type AmaneSettings, type AmaneSiteCookies, type AmaneSiteCookieTestItem, type AmaneToolStatus, type AutomationPlanRun, type BackupValidation, type DataBackupSettings, type DataSafetyOverview, type DiagnosticCheck, type FfmpegPluginSettings, type FfmpegToolStatus, type FnosScraperDeployAction, type FnosScraperDeployStatus, type JavBusMirrorBatchTestResult, type JavBusSettings, type JavinizerSettings, type LocalDockerScrapersStatus, type MediaStorageSettings, type MetaTubeSettings, type MovieWallDisplaySettings, type PerformanceDiagnosticsStatus, type PersonDetectionStatus, type PlaybackSettings, type ProviderDiagnosticResult, type ProviderNetworkSettings, type RenameSettings, type RuntimeStorageInfo, type ScanSettings, type ScraperServiceVersion, type ScraperVersionsOverview, type SystemDiagnostic, type SystemSettings, type UnifiedSettings, type UpdateCheckResult } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
 import type { MediaDirectoryListing } from '@/types/settings'
 
@@ -109,7 +109,7 @@ const getMobileCategoryMeta = (isDesktop: boolean): Record<Category, { subtitle:
   general: { subtitle: isDesktop ? '浅色深色、影片墙、语言与托盘' : '浅色深色、影片墙与语言', icon: <TuneRoundedIcon fontSize="small"/>, color: '#5856D6' },
   dataServer: { subtitle: '服务器连接方式与局域网模式', icon: <DnsRoundedIcon fontSize="small"/>, color: '#0EA5E9' },
   playback: { subtitle: '播放窗口、快进快退与进度', icon: <PlayCircleOutlineRoundedIcon fontSize="small"/>, color: '#0A84FF' },
-  plugins: { subtitle: 'AI / Amane / MetaTube / Javinizer / Crawl4AI / JavBus / FFmpeg', icon: <ExtensionRoundedIcon fontSize="small"/>, color: '#8B5CF6' },
+  plugins: { subtitle: 'AI / Amane / MetaTube / Javinizer / JavBus / FFmpeg', icon: <ExtensionRoundedIcon fontSize="small"/>, color: '#8B5CF6' },
   mediaStorage: { subtitle: '存储位置、扫描同步与缓存清理', icon: <PermMediaRoundedIcon fontSize="small"/>, color: '#F59E0B' },
   rename: { subtitle: '有番号/无番号命名模板与词表', icon: <DriveFileRenameOutlineRoundedIcon fontSize="small"/>, color: '#10B981' },
   automation: { subtitle: '定时扫描、清理与运行记录', icon: <ScheduleRoundedIcon fontSize="small"/>, color: '#06B6D4' },
@@ -944,7 +944,7 @@ export default function SettingsPage() {
   const activeCategorySection = <>
     {category === 'general' && <GeneralSection system={draft.system} setSystem={(value) => updateDraft('system', value)} mode={draft.appearance.themeMode} setMode={(value) => updateDraft('appearance', { themeMode: value })} movieWallDisplay={normalizeMovieWallDisplay(draft.movieWallDisplay ?? defaultMovieWallDisplay)} setMovieWallDisplay={(value) => updateDraft('movieWallDisplay', normalizeMovieWallDisplay(value))}/>}
     {category === 'dataServer' && canConfigureRuntime && <DataServerSection onRuntimeReady={() => void load()}/>}
-    {category === 'plugins' && <PluginsSection amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3, siteCookies: { javDb: '', javBus: '', javLibrary: '', dmm: '', fc2: '' } }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} javinizer={draft.javinizer ?? { enabled: false, baseUrl: 'http://127.0.0.1:8765/', apiToken: '', timeoutSeconds: 60, downloadImages: true, fillMissingOnly: true }} setJavinizer={(value) => updateDraft('javinizer', value)} crawl4Ai={draft.crawl4Ai ?? { enabled: false, apiKey: '', timeoutSeconds: 45, maxBatchSize: 20, downloadImages: true }} setCrawl4Ai={(value) => updateDraft('crawl4Ai', value)} aiProvider={draft.aiProvider ?? DEFAULT_AI_PROVIDER_SETTINGS} setAiProvider={(value) => updateDraft('aiProvider', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} setNotice={setNotice} onSave={() => saveAll()} onSaveAmane={(nextAmane) => saveAll(false, { amane: nextAmane })} onApplyScraperPreset={(nextAmane, nextMetaTube, nextJavinizer) => saveAll(false, { amane: nextAmane, metaTube: nextMetaTube, ...(nextJavinizer ? { javinizer: nextJavinizer } : {}) })} initialConfigureKey={initialConfigureKey} onInitialConfigureHandled={clearInitialPluginParam}/>}
+    {category === 'plugins' && <PluginsSection amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3, siteCookies: { javDb: '', javBus: '', javLibrary: '', dmm: '', fc2: '' } }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} javinizer={draft.javinizer ?? { enabled: false, baseUrl: 'http://127.0.0.1:8765/', apiToken: '', timeoutSeconds: 60, downloadImages: true, fillMissingOnly: true }} setJavinizer={(value) => updateDraft('javinizer', value)} aiProvider={draft.aiProvider ?? DEFAULT_AI_PROVIDER_SETTINGS} setAiProvider={(value) => updateDraft('aiProvider', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} setNotice={setNotice} onSave={() => saveAll()} onSaveAmane={(nextAmane) => saveAll(false, { amane: nextAmane })} onApplyScraperPreset={(nextAmane, nextMetaTube, nextJavinizer) => saveAll(false, { amane: nextAmane, metaTube: nextMetaTube, ...(nextJavinizer ? { javinizer: nextJavinizer } : {}) })} initialConfigureKey={initialConfigureKey} onInitialConfigureHandled={clearInitialPluginParam}/>}
     {category === 'rename' && <RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/>}
     {category === 'mediaStorage' && <Stack spacing={2}>
       <MediaStorageSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} scan={draft.scan} setScan={(value) => updateDraft('scan', value)} mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} runtimeStorage={runtimeStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/>
@@ -1200,15 +1200,13 @@ function normalizeAmaneCookiesDraft(value?: Partial<AmaneSiteCookies>): AmaneSit
   }
 }
 
-function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, setJavinizer, crawl4Ai, setCrawl4Ai, aiProvider, setAiProvider, providerNetwork, setProviderNetwork, javBus, setJavBus, setNotice, onSave, onSaveAmane, onApplyScraperPreset, initialConfigureKey, onInitialConfigureHandled }: {
+function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, setJavinizer, aiProvider, setAiProvider, providerNetwork, setProviderNetwork, javBus, setJavBus, setNotice, onSave, onSaveAmane, onApplyScraperPreset, initialConfigureKey, onInitialConfigureHandled }: {
   amane: AmaneSettings
   setAmane: (value: AmaneSettings) => void
   metaTube: MetaTubeSettings
   setMetaTube: (value: MetaTubeSettings) => void
   javinizer: JavinizerSettings
   setJavinizer: (value: JavinizerSettings) => void
-  crawl4Ai: Crawl4AiSettings
-  setCrawl4Ai: (value: Crawl4AiSettings) => void
   aiProvider: AiProviderSettings
   setAiProvider: (value: AiProviderSettings) => void
   providerNetwork?: ProviderNetworkSettings
@@ -1264,13 +1262,12 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
   const [fnosProxyUrl, setFnosProxyUrl] = useState('')
   const fnosInitializedRef = useRef(false)
   const fnosAppliedRequestRef = useRef('')
-  const crawl4AiRef = useRef(crawl4Ai)
-  crawl4AiRef.current = crawl4Ai
+  const aiProviderRef = useRef(aiProvider)
+  aiProviderRef.current = aiProvider
   const [scraperVersions, setScraperVersions] = useState<ScraperVersionsOverview>()
   const [amaneWebOpening, setAmaneWebOpening] = useState(false)
   const [showAmaneToken, setShowAmaneToken] = useState(false)
   const [showJavinizerToken, setShowJavinizerToken] = useState(false)
-  const [showCrawl4AiKey, setShowCrawl4AiKey] = useState(false)
   const [showAiKey, setShowAiKey] = useState(false)
   const [aiModels, setAiModels] = useState<string[]>([])
   const [aiModelsLoading, setAiModelsLoading] = useState(false)
@@ -1427,7 +1424,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
   const toDiagnosticItem = useCallback((name: string, result: { success: boolean; provider: string; message: string; elapsedMilliseconds: number }) => ({
     provider: result.provider,
     reachable: result.success,
-    scope: name === 'JavBus' ? 'title / director / series / tags / cover' : name === 'Crawl4AI' ? 'web search / structured enrich / credits' : 'movie data / actors / tags / images',
+    scope: name === 'JavBus' ? 'title / director / series / tags / cover' : name === 'AI' ? 'AI enrich / search / translation' : 'movie data / actors / tags / images',
     recommendation: result.success ? '当前无需处理' : '请检查配置、代理和服务状态',
     message: result.message,
     testedAt: new Date().toISOString(),
@@ -1438,24 +1435,23 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
   const refreshDiagnostics = useCallback(() => {
     setDiagnosticsBusy(true)
     setDiagnosticsError('')
-    const currentCrawl4Ai = crawl4AiRef.current
-    const shouldTestCrawl4Ai = Boolean(currentCrawl4Ai.enabled && currentCrawl4Ai.apiKey.trim())
-    const crawl4AiTask = shouldTestCrawl4Ai
-      ? bridge.testCrawl4Ai(currentCrawl4Ai)
-          .then(result => toDiagnosticItem('Crawl4AI', result))
-          .catch((reason: Error) => toDiagnosticItem('Crawl4AI', {
+    const currentAi = aiProviderRef.current
+    const shouldTestAi = Boolean(currentAi.enabled && currentAi.baseUrl.trim() && currentAi.apiKey.trim() && currentAi.model.trim())
+    const aiTask = shouldTestAi
+      ? bridge.testAiProvider(currentAi)
+          .then(result => toDiagnosticItem('AI', result))
+          .catch((reason: Error) => toDiagnosticItem('AI', {
             success: false,
-            provider: 'Crawl4AI',
-            message: reason.message || '连接 Crawl4AI 失败。',
+            provider: 'AI',
+            message: reason.message || '连接 AI 服务失败。',
             elapsedMilliseconds: 0,
           }))
       : Promise.resolve(undefined)
 
-    Promise.all([bridge.providerDiagnostics(), crawl4AiTask])
-      .then(([results, crawl4AiItem]) => {
-        const merged = crawl4AiItem
-          ? [...results.filter(item => item.provider !== 'Crawl4AI'), crawl4AiItem]
-          : results
+    Promise.all([bridge.providerDiagnostics(), aiTask])
+      .then(([results, aiItem]) => {
+        const filtered = results.filter(item => item.provider !== 'Crawl4AI' && item.provider !== 'AI')
+        const merged = aiItem ? [...filtered, aiItem] : filtered
         setDiagnostics(merged)
         setNotice('网络来源检测已刷新；同步任务只会调用当前可达的来源。')
       })
@@ -1802,7 +1798,6 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
     if (initialConfigureKey === 'Amane') setExpandedPlugin('amane')
     else if (initialConfigureKey === 'MetaTube') setExpandedPlugin('metatube')
     else if (initialConfigureKey === 'Javinizer') setExpandedPlugin('javinizer')
-    else if (initialConfigureKey === 'Crawl4AI') setExpandedPlugin('crawl4ai')
     else if (initialConfigureKey === 'AI') setExpandedPlugin('ai')
     else if (initialConfigureKey === 'JavBus') setExpandedPlugin('javbus')
     else if (initialConfigureKey === 'FFmpeg') {
@@ -2803,7 +2798,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 0.75 }}>
               <FormControlLabel
                 control={<SettingSwitch checked={aiProvider.preferForWebEnrich} onChange={(_, checked) => setAiProvider({ ...aiProvider, preferForWebEnrich: checked })}/>}
-                label="A1 联网补缺优先 AI（回退 Crawl4AI）"
+                label="批量 AI 补全优先使用 AI（回退公开检索）"
               />
               <FormControlLabel
                 control={<SettingSwitch checked={aiProvider.preferForRenameShortening} onChange={(_, checked) => setAiProvider({ ...aiProvider, preferForRenameShortening: checked })}/>}
@@ -2829,66 +2824,6 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
         </PluginRow>
       )
     })()}
-        <PluginRow title="Crawl4AI 联网补缺" description="按需联网搜索提取网页，仅补全缺失字段。" status={crawl4Ai.enabled ? (crawl4Ai.apiKey.trim() ? statusFor('Crawl4AI', true) : '未配置密钥') : '未启用'} tone={crawl4Ai.enabled ? (crawl4Ai.apiKey.trim() ? statusTone(statusFor('Crawl4AI', true)) : 'warning') : 'neutral'} enabled={crawl4Ai.enabled} onEnabledChange={enabled => setCrawl4Ai({ ...crawl4Ai, enabled })} expanded={expandedPlugin === 'crawl4ai'} onToggle={() => setExpandedPlugin(expandedPlugin === 'crawl4ai' ? '' : 'crawl4ai')} onSave={onSave} actions={<Tooltip title="测试连通性并查询剩余积分"><Button size="small" variant="outlined" onClick={() => updateTestResult('Crawl4AI', bridge.testCrawl4Ai(crawl4Ai))}>测试连接</Button></Tooltip>}>
-          <Alert severity="info">
-            每月 1000 免费积分，无需信用卡；套餐默认速率限制：10 次/分钟，每次最多 2 次（并发 2）。仅在手动点击「联网补缺」时按需消耗，自动同步与定时任务不会消耗额度。
-          </Alert>
-          <TextField
-            size="small"
-            fullWidth
-            label="Crawl4AI API 密钥"
-            type={showCrawl4AiKey ? 'text' : 'password'}
-            autoComplete="new-password"
-            helperText="每月 1000 免费积分，无需信用卡；套餐默认速率限制：10 次/分钟，每次最多 2 次（并发 2）。"
-            value={crawl4Ai.apiKey}
-            onChange={event => setCrawl4Ai({ ...crawl4Ai, apiKey: event.target.value, apiKeyUpdateRequested: true })}
-            slotProps={{
-              input: {
-                endAdornment: (
-                  <InputAdornment position="end">
-                    <Tooltip title={showCrawl4AiKey ? '隐藏 API 密钥' : '查看明文'}>
-                      <IconButton
-                        size="small"
-                        aria-label="显示或隐藏 Crawl4AI API 密钥"
-                        onClick={() => setShowCrawl4AiKey(value => !value)}
-                      >
-                        {showCrawl4AiKey ? <VisibilityOffRoundedIcon fontSize="small"/> : <VisibilityRoundedIcon fontSize="small"/>}
-                      </IconButton>
-                    </Tooltip>
-                  </InputAdornment>
-                ),
-              },
-            }}
-          />
-          {crawl4Ai.apiKey && (
-            <Button size="small" variant="text" color="warning" sx={{ alignSelf: 'flex-start' }} onClick={() => setCrawl4Ai({ ...crawl4Ai, apiKey: '', apiKeyUpdateRequested: true })}>
-              清除已保存密钥
-            </Button>
-          )}
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '260px minmax(0, 1fr)' }, gap: 1.5, alignItems: 'start' }}>
-            <TextField
-              size="small"
-              type="number"
-              label="单批最大影片数"
-              helperText="单次批量提交上限（1–50，默认 20），防止误全选耗光 API 额度；批量会自动跳过已查过无新增影片。"
-              value={crawl4Ai.maxBatchSize}
-              slotProps={{ htmlInput: { min: 1, max: 50 } }}
-              onChange={event => {
-                const raw = Number.parseInt(event.target.value, 10)
-                setCrawl4Ai({ ...crawl4Ai, maxBatchSize: Number.isFinite(raw) ? Math.min(50, Math.max(1, raw)) : 20 })
-              }}
-            />
-            <FormControlLabel
-              control={<Switch size="small" checked={crawl4Ai.downloadImages} onChange={(_, checked) => setCrawl4Ai({ ...crawl4Ai, downloadImages: checked })}/>}
-              label="同时下载缺失封面 / 背景图 / 预览图"
-            />
-          </Box>
-          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            <Button size="small" variant="text" startIcon={<OpenInNewRoundedIcon/>} onClick={() => openExternalLink('https://crawl4ai.com/app/#keys')}>获取免费 API 密钥</Button>
-            <Button size="small" variant="text" onClick={() => openExternalLink('https://crawl4ai.com')}>打开 Crawl4AI 官网</Button>
-            <Button size="small" variant="text" onClick={() => openExternalLink('https://github.com/unclecode/crawl4ai')}>打开 Crawl4AI 项目页</Button>
-          </Stack>
-        </PluginRow>
         <PluginRow title="JavBus 在线数据源" description="内置直连：影片标题、导演、系列与封面补充。" status={statusFor('JavBus', Boolean((javBus.baseUrl || 'https://www.javbus.com/').trim()))} tone={statusTone(statusFor('JavBus', Boolean((javBus.baseUrl || 'https://www.javbus.com/').trim())))} enabled={javBus.enabled} onEnabledChange={enabled => setJavBus({ ...javBus, enabled })} expanded={expandedPlugin === 'javbus'} onToggle={() => setExpandedPlugin(expandedPlugin === 'javbus' ? '' : 'javbus')} onSave={onSave} actions={<Button size="small" variant="outlined" onClick={() => updateTestResult('JavBus', bridge.testJavBus(javBus))}>测试搜索</Button>}>
           <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
             <Typography variant="caption" color="text.secondary">内置直连来源，无需额外下载服务或放入插件目录。</Typography>
@@ -3705,7 +3640,7 @@ function MovieWallSection({ value, setValue }: { value: MovieWallDisplaySettings
         <VisualChoiceRow label="海报方向" description="只影响卡片视图；列表视图保持现有布局。" options={orientations.map(option => ({ ...option, label: option.key === 'landscape' ? '横版' : '竖版' }))} value={value.posterOrientation} onChange={posterOrientation => setValue({ ...value, posterOrientation })}/>
       </Box>
       <Stack spacing={1.5}>
-        <VisualChoiceRow label="展示墙图片来源" description="影片墙卡片使用的图片来源。" options={imageSources.map(option => ({ key: option.key, label: option.label }))} value={value.wallImageSource} onChange={wallImageSource => setValue({ ...value, wallImageSource })}/>
+        <VisualChoiceRow label="展示墙图片来源" description="影片墙卡片使用的图片来源。横版卡片推荐使用背景图，竖版卡片推荐使用缩略图。" options={imageSources.map(option => ({ key: option.key, label: option.label }))} value={value.wallImageSource} onChange={wallImageSource => setValue({ ...value, wallImageSource })}/>
         <VisualChoiceRow label="详情页图片来源" description="详情页使用的背景图片来源。" options={imageSources.map(option => ({ key: option.key, label: option.label }))} value={value.detailImageSource} onChange={detailImageSource => setValue({ ...value, detailImageSource })}/>
         <VisualChoiceRow label="封面裁切" description="控制封面图片的裁切位置。" helpHeading="封面裁切说明" helpTip="控制封面图片的对齐裁切位置；「智能」会优先检测并保留人物面部区域，仅在生成墙图与卡片裁切时生效。" options={[{ key: 'AutoFace', label: '智能' }, { key: 'Left', label: '居左' }, { key: 'Center', label: '居中' }, { key: 'Right', label: '居右' }]} value={value.coverCropMode} onChange={coverCropMode => setValue({ ...value, coverCropMode })}/>
       </Stack>

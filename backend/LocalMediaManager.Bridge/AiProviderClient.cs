@@ -33,6 +33,8 @@ public sealed class AiProviderClient(
     private static readonly Regex VersionSegmentSuffix = new(@"/v\d+$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex ThinkBlockPattern = new(@"<think>[\s\S]*?</think>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly ConcurrentDictionary<string, byte> LegacySearchDeprecatedKeys = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, byte> TemperatureUnsupportedKeys = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Regex CodeFencePattern = new(@"```(?:json)?\s*([\s\S]*?)\s*```", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web);
 
     private readonly Func<int, ProviderNetworkSettingsDto?, HttpClient> createClient =
@@ -66,6 +68,13 @@ public sealed class AiProviderClient(
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
         string cleaned = ThinkBlockPattern.Replace(raw, string.Empty).Trim();
+        int unclosedThinkIdx = cleaned.IndexOf("<think>", StringComparison.OrdinalIgnoreCase);
+        if (unclosedThinkIdx >= 0)
+        {
+            string beforeThink = cleaned[..unclosedThinkIdx].Trim();
+            if (!string.IsNullOrWhiteSpace(beforeThink) && TryExtractBraceObject(beforeThink, out string? outsideJson))
+                return outsideJson;
+        }
         if (cleaned.StartsWith("```", StringComparison.Ordinal))
         {
             int firstNewline = cleaned.IndexOf('\n');
@@ -82,6 +91,23 @@ public sealed class AiProviderClient(
         if (TryValidateJsonObject(cleaned, out string? direct))
             return direct;
 
+        foreach (Match fenceMatch in CodeFencePattern.Matches(cleaned))
+        {
+            string inner = fenceMatch.Groups[1].Value.Trim();
+            if (TryValidateJsonObject(inner, out string? fencedJson))
+                return fencedJson;
+            if (TryExtractBraceObject(inner, out string? fencedBrace))
+                return fencedBrace;
+        }
+
+        if (TryExtractBraceObject(cleaned, out string? found))
+            return found;
+        return null;
+    }
+
+    private static bool TryExtractBraceObject(string cleaned, out string? result)
+    {
+        result = null;
         for (int i = 0; i < cleaned.Length; i++)
         {
             if (cleaned[i] != '{') continue;
@@ -108,13 +134,16 @@ public sealed class AiProviderClient(
                     {
                         string candidate = cleaned[i..(j + 1)];
                         if (TryValidateJsonObject(candidate, out string? parsed))
-                            return parsed;
+                        {
+                            result = parsed;
+                            return true;
+                        }
                         break;
                     }
                 }
             }
         }
-        return null;
+        return false;
     }
 
     private static bool TryValidateJsonObject(string candidate, out string? valid)
@@ -281,26 +310,40 @@ public sealed class AiProviderClient(
             bool startDirectResponses = !isResponses && useWebSearch && LegacySearchDeprecatedKeys.ContainsKey(compatKey);
             bool usedResponses = isResponses || startDirectResponses;
 
+            bool includeTemperature = !TemperatureUnsupportedKeys.ContainsKey(compatKey);
+            async Task<(HttpStatusCode StatusCode, bool Ok, string Body)> PostAdaptiveAsync(string targetUrl, bool responsesMode, bool withSearch)
+            {
+                object buildPayload(bool withTemp) => responsesMode
+                    ? BuildResponsesPayload(clean.Model, systemPrompt, userPrompt, images, includeWebSearch: withSearch, includeTemperature: withTemp)
+                    : BuildChatPayload(clean.Model, systemPrompt, userPrompt, images, includeWebSearch: withSearch, includeTemperature: withTemp);
+
+                var res = await PostJsonAsync(http, targetUrl, clean.ApiKey, buildPayload(includeTemperature), cancellationToken).ConfigureAwait(false);
+                if (!res.Ok
+                    && includeTemperature
+                    && res.StatusCode == HttpStatusCode.BadRequest
+                    && res.Body.Contains("temperature", StringComparison.OrdinalIgnoreCase))
+                {
+                    includeTemperature = false;
+                    TemperatureUnsupportedKeys.TryAdd(compatKey, 0);
+                    res = await PostJsonAsync(http, targetUrl, clean.ApiKey, buildPayload(false), cancellationToken).ConfigureAwait(false);
+                }
+                return res;
+            }
+
             (HttpStatusCode StatusCode, bool Ok, string Body) response;
             if (startDirectResponses)
             {
                 string responsesEndpoint = ResolveEndpointUrl(clean.BaseUrl, "responses");
-                object responsesPayload = BuildResponsesPayload(clean.Model, systemPrompt, userPrompt, images, includeWebSearch: true);
-                response = await PostJsonAsync(http, responsesEndpoint, clean.ApiKey, responsesPayload, cancellationToken).ConfigureAwait(false);
+                response = await PostAdaptiveAsync(responsesEndpoint, responsesMode: true, withSearch: true).ConfigureAwait(false);
                 if (!response.Ok)
                 {
                     usedResponses = false;
-                    object fallbackPayload = BuildChatPayload(clean.Model, systemPrompt, userPrompt, images, includeWebSearch: false);
-                    response = await PostJsonAsync(http, endpoint, clean.ApiKey, fallbackPayload, cancellationToken).ConfigureAwait(false);
+                    response = await PostAdaptiveAsync(endpoint, responsesMode: false, withSearch: false).ConfigureAwait(false);
                 }
             }
             else
             {
-                object payload = isResponses
-                    ? BuildResponsesPayload(clean.Model, systemPrompt, userPrompt, images, includeWebSearch: useWebSearch)
-                    : BuildChatPayload(clean.Model, systemPrompt, userPrompt, images, includeWebSearch: useWebSearch);
-
-                response = await PostJsonAsync(http, endpoint, clean.ApiKey, payload, cancellationToken).ConfigureAwait(false);
+                response = await PostAdaptiveAsync(endpoint, responsesMode: isResponses, withSearch: useWebSearch).ConfigureAwait(false);
 
                 // Legacy xAI Chat `search_parameters` was sunset (HTTP 410 Gone); auto-upgrade to
                 // Responses `web_search`, or fall back cleanly without search parameters.
@@ -310,8 +353,7 @@ public sealed class AiProviderClient(
                     {
                         LegacySearchDeprecatedKeys.TryAdd(compatKey, 0);
                         string responsesEndpoint = ResolveEndpointUrl(clean.BaseUrl, "responses");
-                        object responsesPayload = BuildResponsesPayload(clean.Model, systemPrompt, userPrompt, images, includeWebSearch: true);
-                        var responsesTry = await PostJsonAsync(http, responsesEndpoint, clean.ApiKey, responsesPayload, cancellationToken).ConfigureAwait(false);
+                        var responsesTry = await PostAdaptiveAsync(responsesEndpoint, responsesMode: true, withSearch: true).ConfigureAwait(false);
                         if (responsesTry.Ok)
                         {
                             response = responsesTry;
@@ -319,16 +361,12 @@ public sealed class AiProviderClient(
                         }
                         else
                         {
-                            object fallbackPayload = BuildChatPayload(clean.Model, systemPrompt, userPrompt, images, includeWebSearch: false);
-                            response = await PostJsonAsync(http, endpoint, clean.ApiKey, fallbackPayload, cancellationToken).ConfigureAwait(false);
+                            response = await PostAdaptiveAsync(endpoint, responsesMode: false, withSearch: false).ConfigureAwait(false);
                         }
                     }
                     else if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity or HttpStatusCode.Gone)
                     {
-                        object fallbackPayload = isResponses
-                            ? BuildResponsesPayload(clean.Model, systemPrompt, userPrompt, images, includeWebSearch: false)
-                            : BuildChatPayload(clean.Model, systemPrompt, userPrompt, images, includeWebSearch: false);
-                        response = await PostJsonAsync(http, endpoint, clean.ApiKey, fallbackPayload, cancellationToken).ConfigureAwait(false);
+                        response = await PostAdaptiveAsync(endpoint, responsesMode: isResponses, withSearch: false).ConfigureAwait(false);
                     }
                 }
             }
@@ -365,7 +403,8 @@ public sealed class AiProviderClient(
         string systemPrompt,
         string userPrompt,
         IReadOnlyList<AiImageInput>? images,
-        bool includeWebSearch)
+        bool includeWebSearch,
+        bool includeTemperature = true)
     {
         object userContent;
         if (images is { Count: > 0 })
@@ -395,13 +434,14 @@ public sealed class AiProviderClient(
         var payload = new Dictionary<string, object?>
         {
             ["model"] = model,
-            ["temperature"] = 0.2,
             ["messages"] = new object[]
             {
                 new Dictionary<string, object> { ["role"] = "system", ["content"] = systemPrompt },
                 new Dictionary<string, object> { ["role"] = "user", ["content"] = userContent },
             },
         };
+        if (includeTemperature)
+            payload["temperature"] = 0.2;
         if (includeWebSearch)
             payload["search_parameters"] = new Dictionary<string, object> { ["mode"] = "on" };
         return payload;
@@ -412,7 +452,8 @@ public sealed class AiProviderClient(
         string systemPrompt,
         string userPrompt,
         IReadOnlyList<AiImageInput>? images,
-        bool includeWebSearch)
+        bool includeWebSearch,
+        bool includeTemperature = true)
     {
         var content = new List<object>(1 + (images?.Count ?? 0))
         {
@@ -434,12 +475,13 @@ public sealed class AiProviderClient(
         {
             ["model"] = model,
             ["instructions"] = systemPrompt,
-            ["temperature"] = 0.2,
             ["input"] = new object[]
             {
                 new Dictionary<string, object> { ["role"] = "user", ["content"] = content }
             },
         };
+        if (includeTemperature)
+            payload["temperature"] = 0.2;
         if (includeWebSearch)
         {
             payload["tools"] = new object[]
