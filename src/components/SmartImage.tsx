@@ -58,7 +58,7 @@ export async function prefetchSmartImage(src?: string): Promise<void> {
   }
 }
 
-export function SmartImage({ src, alt, fit = 'cover', eager = false, fetchPriority, onError, onLoad, onVisible, bgcolor = 'action.hover', position = '50% 50%' }: { src?: string; alt: string; fit?: 'cover' | 'contain'; eager?: boolean; fetchPriority?: 'high' | 'low' | 'auto'; onError?: () => void; onLoad?: () => void; onVisible?: () => void; bgcolor?: string; position?: string }) {
+export function SmartImage({ src, alt, fit = 'cover', eager = false, fetchPriority, onError, onLoad, onVisible, bgcolor = 'action.hover', position = '50% 50%', animatePosition = false }: { src?: string; alt: string; fit?: 'cover' | 'contain'; eager?: boolean; fetchPriority?: 'high' | 'low' | 'auto'; onError?: () => void; onLoad?: () => void; onVisible?: () => void; bgcolor?: string; position?: string; animatePosition?: boolean }) {
   const normalizedSrc = normalizeWebAssetUrl(src)
   const ref = useRef<HTMLDivElement | null>(null)
   const callbacks = useRef({ onError, onLoad })
@@ -185,7 +185,7 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, fetchPriori
 
   return <Box ref={ref} sx={{ width: '100%', height: '100%', minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'block', bgcolor }}>
     {loaded && (
-      <Box component="img" data-lmm-loaded-image decoding="async" fetchPriority={fetchPriority} src={loaded} alt={alt} sx={{ width: '100%', height: '100%', objectFit: fit, objectPosition: position, transition: 'object-position .2s ease', display: 'block' }}/>
+      <Box component="img" data-lmm-loaded-image decoding="async" fetchPriority={fetchPriority} src={loaded} alt={alt} sx={{ width: '100%', height: '100%', objectFit: fit, objectPosition: position, ...(animatePosition ? { transition: 'object-position .2s ease' } : {}), display: 'block' }}/>
     )}
   </Box>
 }

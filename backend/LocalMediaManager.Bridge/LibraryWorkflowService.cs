@@ -853,7 +853,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         ScanControl control,
         PerformanceStageAggregation scanMetrics)
     {
-        var candidates = new Dictionary<string, long>(PathComparer);
+        var rawCandidates = new Dictionary<string, (long Length, long LastWriteTicks)>(PathComparer);
         var folderErrors = new List<string>();
         if (sourceType == LibrarySourceType.RemoteMount) {
             foreach (ScanFolder folder in folders) {
@@ -862,7 +862,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             }
             if (folderErrors.Count > 0) {
                 await SetLibraryAvailabilityAsync(connection, libraryId, LibraryAvailabilityStatus.Offline, string.Join("；", folderErrors));
-                return (candidates, folderErrors, true);
+                return (new Dictionary<string, long>(PathComparer), folderErrors, true);
             }
         }
         foreach (ScanFolder folder in folders) {
@@ -884,9 +884,9 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                     ReturnSpecialDirectories = false,
                     AttributesToSkip = FileAttributes.System
                 };
-                var enumerable = new FileSystemEnumerable<(string FullPath, long Length)>(
+                var enumerable = new FileSystemEnumerable<(string FullPath, long Length, long LastWriteTicks)>(
                     folder.Path,
-                    (ref FileSystemEntry entry) => (entry.ToFullPath(), entry.Length),
+                    (ref FileSystemEntry entry) => (entry.ToFullPath(), entry.Length, entry.LastWriteTimeUtc.UtcTicks),
                     options) {
                     ShouldRecursePredicate = (ref FileSystemEntry entry) => {
                         ReadOnlySpan<char> name = entry.FileName;
@@ -902,12 +902,12 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                         !entry.IsDirectory && entry.Length >= minimumFileSizeBytes,
                 };
                 using (scanMetrics.Measure("FILE_DISCOVERY"))
-                    foreach ((string file, long length) in enumerable) {
+                    foreach ((string file, long length, long lastWriteTicks) in enumerable) {
                         bool accepted;
                         using (scanMetrics.Measure("FILE_FILTER"))
                             accepted = MediaFileExtensions.IsLibraryVideoFile(file)
                                 && !IsExcluded(folder.Path, file, folder.ExcludePatterns);
-                        if (accepted) candidates[Path.GetFullPath(file)] = length;
+                        if (accepted) rawCandidates[Path.GetFullPath(file)] = (length, lastWriteTicks);
                     }
             } catch (Exception error) {
                 string message = $"扫描来源失败：{folder.Path}；{error.Message}";
@@ -915,6 +915,11 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 await LogAsync(connection, null, taskId, "Error", message);
             }
         }
+        var candidates = new Dictionary<string, long>(rawCandidates.Count, PathComparer);
+        // Import oldest files first so newest files acquire higher Id / ImportedAt and
+        // land on page 1 of the Movie Wall, where Sync & AutoScreenshot also start.
+        foreach (var entry in rawCandidates.OrderBy(item => item.Value.LastWriteTicks).ThenBy(item => item.Key, PathComparer))
+            candidates[entry.Key] = entry.Value.Length;
         if (folderErrors.Count > 0) {
             await SetLibraryAvailabilityAsync(connection, libraryId, LibraryAvailabilityStatus.Offline, string.Join("；", folderErrors));
             if (sourceType == LibrarySourceType.RemoteMount)
@@ -974,8 +979,11 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             if (rawLibraries.Count == 0) throw new InvalidOperationException("当前没有已启用的媒体库。");
 
             bool autoSyncEnabled = metadataSettings is null || (await metadataSettings.ReadMetaTubeAsync()).AutoExecute;
-            bool autoScreenshotAfterLocalImport = ffmpegSettings is not null
-                && (await ffmpegSettings.ReadAsync(control.Cancellation.Token)).AutoScreenshotAfterLocalImport;
+            FfmpegPluginSettingsDto? ffmpeg = ffmpegSettings is not null
+                ? await ffmpegSettings.ReadAsync(control.Cancellation.Token)
+                : null;
+            bool autoScreenshotEnabled = ffmpeg is { Enabled: true, AutoScreenshotAfterLocalImport: true };
+            bool skipExistingScreenshots = ffmpeg?.SkipWhenScreenshotsExist ?? true;
             long minimumFileSizeBytes = await ReadMinimumFileSizeBytesAsync(connection);
 
             var activeLibraries = new List<EnabledLibraryScanMeta>();
@@ -1076,11 +1084,9 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                                     .FirstOrDefault()
                                 : null;
                             precomputedFingerprints.TryGetValue(path, out string? precomputedFingerprint);
-                            bool autoScreenshot = (lib.LibraryType == LibraryType.Local || lib.LibraryType == LibraryType.Folder)
-                                && autoScreenshotAfterLocalImport;
                             ImportOutcome outcome;
                             using (scanMetrics.Measure("MOVIE_IDENTIFICATION"))
-                                outcome = await ImportFileAsync(connection, taskId, lib.Id, path, fileLength, precomputedFingerprint, folderRelativePath, lib.AutoSync, autoScreenshot, lib.LibraryType, lib.SourceType, scanMetrics, normalizedCodeIndex, existingMediaFilesByPath, discoveredNormalizedPaths, control.Cancellation.Token);
+                                outcome = await ImportFileAsync(connection, taskId, lib.Id, path, fileLength, precomputedFingerprint, folderRelativePath, lib.AutoSync, autoScreenshotEnabled, lib.LibraryType, lib.SourceType, scanMetrics, normalizedCodeIndex, existingMediaFilesByPath, discoveredNormalizedPaths, control.Cancellation.Token, skipExistingScreenshots);
                             imported += outcome.Imported ? 1 : 0;
                             skipped += outcome.Imported ? 0 : 1;
                             restored += outcome.RatingRestored ? 1 : 0;
@@ -1207,6 +1213,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 Console.Error.WriteLine($"Scan-all task {taskId} failed and could not persist its error: {persistenceError}");
             }
         } finally {
+            TaskQueueWakeup.Signal(TaskQueueWakeup.ImageGeneration);
             if (lockAcquired) scanLock.Release();
             scanControls.TryRemove(taskId, out _);
             control.Cancellation.Dispose();
@@ -1243,9 +1250,11 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 "SELECT SourceType FROM Libraries WHERE Id=$id", ("$id", libraryId)));
             bool autoSyncEnabled = metadataSettings is null || (await metadataSettings.ReadMetaTubeAsync()).AutoExecute;
             bool autoSync = libraryType == LibraryType.Standard && input.AutoSync && autoSyncEnabled;
-            bool autoScreenshotAfterLocalImport = (libraryType == LibraryType.Local || libraryType == LibraryType.Folder)
-                && ffmpegSettings is not null
-                && (await ffmpegSettings.ReadAsync(control.Cancellation.Token)).AutoScreenshotAfterLocalImport;
+            FfmpegPluginSettingsDto? ffmpeg = ffmpegSettings is not null
+                ? await ffmpegSettings.ReadAsync(control.Cancellation.Token)
+                : null;
+            bool autoScreenshotAfterLocalImport = ffmpeg is { Enabled: true, AutoScreenshotAfterLocalImport: true };
+            bool skipExistingScreenshots = ffmpeg?.SkipWhenScreenshotsExist ?? true;
             await LogAsync(connection, null, taskId, "Info", $"媒体库类型：{libraryType}；来源类型：{sourceType}；元数据自动同步：{autoSync}。");
 
             IReadOnlyList<ScanFolder> folders;
@@ -1332,7 +1341,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                                 : null;
                         precomputedFingerprints.TryGetValue(path, out string? precomputedFingerprint);
                         using (scanMetrics.Measure("MOVIE_IDENTIFICATION"))
-                            outcome = await ImportFileAsync(connection, taskId, libraryId, path, fileLength, precomputedFingerprint, folderRelativePath, autoSync, autoScreenshotAfterLocalImport, libraryType, sourceType, scanMetrics, normalizedCodeIndex, existingMediaFilesByPath, discoveredNormalizedPaths, control.Cancellation.Token);
+                            outcome = await ImportFileAsync(connection, taskId, libraryId, path, fileLength, precomputedFingerprint, folderRelativePath, autoSync, autoScreenshotAfterLocalImport, libraryType, sourceType, scanMetrics, normalizedCodeIndex, existingMediaFilesByPath, discoveredNormalizedPaths, control.Cancellation.Token, skipExistingScreenshots);
                         imported += outcome.Imported ? 1 : 0;
                         skipped += outcome.Imported ? 0 : 1;
                         restored += outcome.RatingRestored ? 1 : 0;
@@ -1437,6 +1446,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 Console.Error.WriteLine($"Scan task {taskId} failed and could not persist its error: {persistenceError}");
             }
         } finally {
+            TaskQueueWakeup.Signal(TaskQueueWakeup.ImageGeneration);
             if (lockAcquired) scanLock.Release();
             scanControls.TryRemove(taskId, out _);
             control.Cancellation.Dispose();
@@ -1483,7 +1493,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         string? precomputedFingerprint, string? folderRelativePath, bool autoSync,
         bool autoScreenshotAfterLocalImport, LibraryType libraryType, LibrarySourceType librarySourceType, PerformanceStageAggregation scanMetrics,
         Dictionary<string, List<long>> normalizedCodeIndex, IReadOnlyDictionary<string, ExistingMediaFile[]> existingMediaFilesByPath,
-        HashSet<string> discoveredNormalizedPaths, CancellationToken cancellationToken)
+        HashSet<string> discoveredNormalizedPaths, CancellationToken cancellationToken, bool skipExistingScreenshots = true)
     {
         string normalized = NormalizePath(path);
         // Unchanged registered files perform zero DB/disk mutations: skip before acquiring MediaMutationGuard
@@ -1781,13 +1791,15 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         {
             try
             {
-                await imageTasks.EnqueueAsync(movieId, "Screenshot", cancellationToken);
-                await LogAsync(connection, null, scanTaskId, "Info", $"普通媒体导入完成，已创建截图任务：MovieId={movieId}。");
+                if (!skipExistingScreenshots || !await imageTasks.HasGeneratedScreenshotsAsync(movieId, cancellationToken)) {
+                    await imageTasks.EnqueueAsync(movieId, "Screenshot", cancellationToken, force: false, automatic: true);
+                    await LogAsync(connection, null, scanTaskId, "Info", $"媒体导入完成，已排队自动截图任务：MovieId={movieId}（将在扫描与元数据同步空闲后执行）。");
+                }
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {
                 // Optional post-import work must never make a successful import fail.
-                await LogAsync(connection, null, scanTaskId, "Warning", $"普通媒体导入完成，但创建自动截图任务失败：{error.Message}");
+                await LogAsync(connection, null, scanTaskId, "Warning", $"媒体导入完成，但创建自动截图任务失败：{error.Message}");
             }
         }
         return new(true, restored);

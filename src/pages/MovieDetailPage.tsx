@@ -1,10 +1,12 @@
 import { useTaskResult } from '@/services/useTaskResult'
+import { dismissSyncFailure, isSyncFailureDismissed, pruneSyncFailureDismissal } from '@/services/syncFailureDismissal'
 import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
 import ArrowDropDownRoundedIcon from '@mui/icons-material/ArrowDropDownRounded'
 import CameraAltRoundedIcon from '@mui/icons-material/CameraAltRounded'
 import CheckRoundedIcon from '@mui/icons-material/CheckRounded'
+import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import DriveFileRenameOutlineRoundedIcon from '@mui/icons-material/DriveFileRenameOutlineRounded'
@@ -1022,6 +1024,7 @@ export default function MovieDetailPage() {
   const syncTargetMovieIdRef = useRef<number | undefined>(undefined)
   const [rescrapeDialogOpen, setRescrapeDialogOpen] = useState(false)
   const [candidateDialogOpen, setCandidateDialogOpen] = useState(false)
+  const [syncFailureDismissTick, setSyncFailureDismissTick] = useState(0)
   const [screenshotTask, setScreenshotTask] = useState<TaskItem>()
   const screenshotTargetMovieIdRef = useRef<number | undefined>(undefined)
   const [error, setError] = useState('')
@@ -1439,6 +1442,11 @@ export default function MovieDetailPage() {
   const heroImageUrl = resolveHeroImageUrl(movie, imageAssets, detailImageSource)
   const displayedHeroImageUrl = heroOverrideUrl ?? heroImageUrl
   useEffect(() => { setPosterFailed(false) }, [displayedHeroImageUrl])
+
+  useEffect(() => {
+    if (movie?.id && !movie.lastSyncFailure)
+      pruneSyncFailureDismissal(movie.id)
+  }, [movie?.id, movie?.lastSyncFailure])
 
   const defaultHeroAsset = useMemo<ImageAsset | undefined>(() => {
     if (!heroImageUrl) return undefined
@@ -2630,13 +2638,26 @@ export default function MovieDetailPage() {
                 </>
               )}
             </Box>
-            {!isNonStandardLibrary && !isSyncing && movie.lastSyncFailure && (
+            {!isNonStandardLibrary && !isSyncing && movie.lastSyncFailure && (syncFailureDismissTick >= 0) && !isSyncFailureDismissed(movie.id, movie.lastSyncFailure) && (
               <Alert
                 severity={movie.lastSyncFailure.category === 'NotFound' ? 'info' : 'warning'}
                 action={
-                  <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
+                  <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0, alignItems: 'center' }}>
                     <Button size="small" color="inherit" onClick={() => setCandidateDialogOpen(true)}>选择候选</Button>
                     <Button size="small" color="inherit" onClick={() => syncMetadata()}>重试</Button>
+                    <IconButton
+                      size="small"
+                      color="inherit"
+                      aria-label="关闭同步失败提示"
+                      title="关闭（仅隐藏本次提示，不删除任务记录）"
+                      onClick={() => {
+                        if (!movie.lastSyncFailure) return
+                        dismissSyncFailure(movie.id, movie.lastSyncFailure)
+                        setSyncFailureDismissTick(tick => tick + 1)
+                      }}
+                    >
+                      <CloseRoundedIcon fontSize="small"/>
+                    </IconButton>
                   </Stack>
                 }
               >

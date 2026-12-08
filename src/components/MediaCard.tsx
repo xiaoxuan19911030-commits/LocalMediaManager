@@ -11,8 +11,8 @@ import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { movieWallGridTemplate } from '@/components/workspace/movieWallGrid'
 import { movieWallPageCapacity } from '@/components/workspace/movieWallPageCapacity'
 import { defaultMovieWallDisplay, movieWallAspectRatio, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
-import type { MediaItem } from '@/types/media'
-import { coverCropForMovie, invalidateCoverCrop, subscribeCoverCropUpdate, type CoverCropBatchScope } from '@/services/coverCropBatch'
+import type { CoverCrop, MediaItem } from '@/types/media'
+import { coverCropForMovie, getCachedCoverCrop, invalidateCoverCrop, subscribeCoverCropUpdate, type CoverCropBatchScope } from '@/services/coverCropBatch'
 import { movieWallDiagnostic } from '@/components/workspace/movieWallDiagnostics'
 import { formatBytes } from '@/utils/format'
 
@@ -106,14 +106,19 @@ export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onP
 const isInteractiveCardControl = (target: EventTarget | null) =>
   Boolean((target as HTMLElement | null)?.closest('button, input, [role="checkbox"], .MuiRating-root, .media-play'))
 
+const formatCoverPosition = (crop?: CoverCrop | null) =>
+  crop ? `${(crop.focusX * 100).toFixed(2)}% ${(crop.focusY * 100).toFixed(2)}%` : '50% 50%'
+
 export const MediaCard = memo(function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onOpen, selected, onSelect, onRatingClick, onContextMenu, coverCropScope }: { item: MediaItem; display?: MovieWallDisplaySettings; onPlay: (item: MediaItem) => void; onOpen?: (item: MediaItem) => void; selected?: boolean; onSelect?: (item: MediaItem, selected: boolean) => void; onRatingClick?: (item: MediaItem, value: number | null) => void; onContextMenu?: (event: MouseEvent, item: MediaItem) => void; coverCropScope?: CoverCropBatchScope }) {
   const { isMobile } = useMobileLayout()
   const [coverFailed, setCoverFailed] = useState(false)
   const [coverUrl, setCoverUrl] = useState(item.coverUrl)
   const [coverFallback, setCoverFallback] = useState(false)
-  const [coverPosition, setCoverPosition] = useState(() => item.coverCrop ? `${(item.coverCrop.focusX * 100).toFixed(2)}% ${(item.coverCrop.focusY * 100).toFixed(2)}%` : '50% 50%')
+  const [coverPosition, setCoverPosition] = useState(() => formatCoverPosition(item.coverCrop ?? getCachedCoverCrop(item.dataId)))
+  const [animateCrop, setAnimateCrop] = useState(false)
   const coverVisible = useRef(false)
   const coverScopeRef = useRef<CoverCropBatchScope | undefined>(coverCropScope)
+  const prevCoverRef = useRef({ id: item.dataId, url: item.coverUrl })
   const pointerDownOnControlRef = useRef(false)
   if (import.meta.env.DEV) console.debug('[MediaCard] Render Start', { id: item.dataId, code: item.code })
   useEffect(() => {
@@ -122,10 +127,20 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
     setCoverUrl(item.coverUrl)
   }, [item.coverUrl])
   useEffect(() => {
-    setCoverPosition(item.coverCrop ? `${(item.coverCrop.focusX * 100).toFixed(2)}% ${(item.coverCrop.focusY * 100).toFixed(2)}%` : '50% 50%')
-  }, [item.coverCrop, item.coverUrl])
-  const resolveCoverFocus = useCallback(() => coverCropForMovie(item.dataId, coverCropScope)
-    .then(crop => setCoverPosition(`${(crop.focusX * 100).toFixed(2)}% ${(crop.focusY * 100).toFixed(2)}%`))
+    const coverChanged = prevCoverRef.current.id === item.dataId && prevCoverRef.current.url !== item.coverUrl
+    prevCoverRef.current = { id: item.dataId, url: item.coverUrl }
+    if (coverChanged && !item.coverCrop) {
+      invalidateCoverCrop(item.dataId)
+      coverVisible.current = false
+    }
+    setAnimateCrop(false)
+    setCoverPosition(formatCoverPosition(item.coverCrop ?? getCachedCoverCrop(item.dataId)))
+  }, [item.coverCrop, item.coverUrl, item.dataId])
+  const resolveCoverFocus = useCallback((animate = false) => coverCropForMovie(item.dataId, coverCropScope)
+    .then(crop => {
+      setAnimateCrop(animate)
+      setCoverPosition(formatCoverPosition(crop))
+    })
     .catch(() => undefined), [coverCropScope, item.dataId])
   const handleCoverVisible = useCallback(() => {
     if (coverScopeRef.current !== coverCropScope) {
@@ -134,19 +149,20 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
     }
     if (coverVisible.current) return
     coverVisible.current = true
-    if (item.coverCrop) return
-    void resolveCoverFocus()
-  }, [coverCropScope, item.coverCrop, resolveCoverFocus])
+    if (item.coverCrop || getCachedCoverCrop(item.dataId)) return
+    void resolveCoverFocus(false)
+  }, [coverCropScope, item.coverCrop, item.dataId, resolveCoverFocus])
   useEffect(() => { coverVisible.current = false }, [coverUrl, item.dataId])
   useEffect(() => {
     return subscribeCoverCropUpdate(item.dataId, (crop) => {
       if (crop) {
-        setCoverPosition(`${(crop.focusX * 100).toFixed(2)}% ${(crop.focusY * 100).toFixed(2)}%`)
+        setAnimateCrop(true)
+        setCoverPosition(formatCoverPosition(crop))
         return
       }
       if (coverVisible.current) {
         invalidateCoverCrop(item.dataId)
-        void resolveCoverFocus()
+        void resolveCoverFocus(true)
       }
     })
   }, [coverCropScope, item.dataId, resolveCoverFocus])
@@ -197,7 +213,7 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
       <Box sx={{ position: 'relative', aspectRatio: movieWallAspectRatio[display.posterOrientation], bgcolor: 'action.hover', overflow: 'hidden' }}>
         {coverUrl && !coverFailed ? (
           <Box className="media-image" sx={{ position: 'absolute', inset: 0, transition: 'transform .38s cubic-bezier(.2,.8,.2,1)' }}>
-            <SmartImage src={coverUrl} alt={primaryText} position={coverPosition} onVisible={handleCoverVisible} onError={handleCoverError}/>
+            <SmartImage src={coverUrl} alt={primaryText} position={coverPosition} animatePosition={animateCrop} onVisible={handleCoverVisible} onError={handleCoverError}/>
           </Box>
         ) : (
           <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 0.75, color: 'text.disabled', px: 1.5, textAlign: 'center', bgcolor: 'action.hover' }}>

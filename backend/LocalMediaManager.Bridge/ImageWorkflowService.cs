@@ -970,7 +970,7 @@ public sealed class ImageGenerationTaskService(
         return new(probed.Count, probed);
     }
 
-    public async Task<ImageTaskLaunchResult> EnqueueAsync(long movieId, string type, CancellationToken cancellationToken = default, bool force = false)
+    public async Task<ImageTaskLaunchResult> EnqueueAsync(long movieId, string type, CancellationToken cancellationToken = default, bool force = false, bool automatic = false)
     {
         string normalized = ImageWorkflowService.NormalizeType(type);
         if (!Types.Contains(normalized)) throw new ArgumentException("该图片类型不支持生成任务。");
@@ -982,7 +982,7 @@ public sealed class ImageGenerationTaskService(
             cancellationToken, ("$type", normalized), ("$movie", movieId));
         if (active > 0) return new(active, "Pending", normalized, $"{ImageWorkflowService.Label(normalized)} 生成任务已在队列中。");
 
-        string payload = JsonSerializer.Serialize(new { MovieId = movieId, Type = normalized, Force = force });
+        string payload = JsonSerializer.Serialize(new { MovieId = movieId, Type = normalized, Force = force, Automatic = automatic });
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = """
             INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId)
@@ -1693,8 +1693,9 @@ public sealed class ImageGenerationTaskService(
             await logs.EnqueueDetachedAsync(taskId, "Info",
                 $"截图结果：时间点={TimeSpan.FromSeconds(candidate.Seconds):hh\\:mm\\:ss}；评分={candidate.Score:0.0}；推荐={candidate == recommended}；文件路径={candidate.Path}", token);
         }
-        await ApplyRecommendedCoverAsync(movieId, recommended.Path, token);
-        await logs.WriteAsync(taskId, "Info", $"截图完成：实际尝试 {actualAttempts} 次，保留 {selected.Count} 张，推荐 {Path.GetFileName(recommended.Path)}。推荐截图已设为影片墙展示图，原海报未覆盖。", token);
+        bool appliedCover = await ApplyRecommendedCoverAsync(movieId, recommended.Path, token);
+        string coverNote = appliedCover ? "推荐截图已设为影片墙展示图，原海报未覆盖。" : "已有正式封面，已保留原封面。";
+        await logs.WriteAsync(taskId, "Info", $"截图完成：实际尝试 {actualAttempts} 次，保留 {selected.Count} 张，推荐 {Path.GetFileName(recommended.Path)}。{coverNote}", token);
         } finally {
             try { if (Directory.Exists(stageRoot)) Directory.Delete(stageRoot, recursive: true); } catch { }
         }
@@ -1998,13 +1999,33 @@ public sealed class ImageGenerationTaskService(
         await logs.WriteAsync(taskId, "Info", summary, token);
     }
 
-    private async Task<long?> ClaimAsync(CancellationToken token)
+    internal async Task<long?> ClaimAsync(CancellationToken token)
     {
+        const string isAutomaticExpr =
+            "CASE WHEN PayloadJson IS NOT NULL AND json_valid(PayloadJson) THEN COALESCE(json_extract(PayloadJson, '$.Automatic'), 0) ELSE 0 END";
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
         string placeholders = string.Join(",", Types.Select((_, index) => $"$t{index}"));
         var parameters = Types.Select((value, index) => ($"$t{index}", (object?)value)).ToList();
-        long id = await ScalarLongAsync(connection, $"SELECT COALESCE(MIN(Id),0) FROM Tasks WHERE TaskType IN ({placeholders}) AND Status='Pending'",
+
+        // Manual image/screenshot tasks run in FIFO order and never wait behind
+        // bulk Scan / SidecarImport / Sync queues.
+        long id = await ScalarLongAsync(connection,
+            $"SELECT COALESCE(MIN(Id),0) FROM Tasks WHERE TaskType IN ({placeholders}) AND Status='Pending' AND {isAutomaticExpr} = 0",
             token, parameters.ToArray());
+        if (id == 0) {
+            long higherPriorityActive = await ScalarLongAsync(connection, """
+                SELECT EXISTS(
+                    SELECT 1 FROM Tasks
+                     WHERE (TaskType='Scan' AND Status IN ('Pending','Preparing','Running','Cancelling'))
+                        OR (TaskType='SidecarImport' AND Status IN ('Pending','Preparing','Running','Retrying'))
+                        OR (TaskType='Sync' AND Status IN ('Pending','Retrying','Preparing','FetchingMetadata','DownloadingImages','WritingMetadata','WritingNfo','Running'))
+                )
+                """, token);
+            if (higherPriorityActive == 1) return null;
+            id = await ScalarLongAsync(connection,
+                $"SELECT COALESCE(MAX(Id),0) FROM Tasks WHERE TaskType IN ({placeholders}) AND Status='Pending' AND {isAutomaticExpr} = 1",
+                token, parameters.ToArray());
+        }
         if (id == 0) return null;
         await ExecuteAsync(connection, "UPDATE Tasks SET Status='Preparing',Stage='Preparing',UpdatedAt=$at WHERE Id=$id AND Status='Pending'",
             token, ("$at", Now()), ("$id", id));

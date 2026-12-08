@@ -294,9 +294,15 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
     [Fact]
     public async Task StandardLibraryUsesRuleEngineAndQueuesOnlyConfidentNumbers()
     {
-        await File.WriteAllBytesAsync(Path.Combine(MediaRoot, "WAAA-448+五星+娇小可爱清纯+小坂七香.mp4"), [1, 2, 3]);
-        await File.WriteAllBytesAsync(Path.Combine(MediaRoot, "SONE454-4K.mp4"), [1, 2, 3]);
-        await File.WriteAllBytesAsync(Path.Combine(MediaRoot, "SONE-454 ABW-001.mp4"), [1, 2, 3]);
+        string waaaPath = Path.Combine(MediaRoot, "WAAA-448+五星+娇小可爱清纯+小坂七香.mp4");
+        string soneConfidentPath = Path.Combine(MediaRoot, "SONE454-4K.mp4");
+        string soneAmbiguousPath = Path.Combine(MediaRoot, "SONE-454 ABW-001.mp4");
+        await File.WriteAllBytesAsync(waaaPath, [1, 2, 3]);
+        await File.WriteAllBytesAsync(soneConfidentPath, [4, 5, 6]);
+        await File.WriteAllBytesAsync(soneAmbiguousPath, [7, 8, 9]);
+        File.SetLastWriteTimeUtc(waaaPath, new DateTime(2026, 1, 1, 0, 0, 1, DateTimeKind.Utc));
+        File.SetLastWriteTimeUtc(soneConfidentPath, new DateTime(2026, 1, 1, 0, 0, 2, DateTimeKind.Utc));
+        File.SetLastWriteTimeUtc(soneAmbiguousPath, new DateTime(2026, 1, 1, 0, 0, 3, DateTimeKind.Utc));
         var extractor = new MovieNumberExtractor(FindMovieNumberRules());
         var extractingService = new LibraryWorkflowService(Database, extractor);
         LibraryMutationResult library = await extractingService.CreateLibraryAsync(new(
@@ -309,9 +315,10 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Movies WHERE Code='WAAA-448'"));
         Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Movies WHERE Code='SONE-454'"));
         Assert.Equal(2, await Scalar(connection, "SELECT COUNT(*) FROM MediaFiles WHERE FileName LIKE 'SONE%'"));
-        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Sync'"));
+        // WAAA-448 and SONE454-4K are confident and queue sync; SONE-454 ABW-001 merges into SONE-454 without queuing a 3rd sync.
+        Assert.Equal(2, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Sync'"));
         Assert.Equal(3, await Scalar(connection, "SELECT COUNT(*) FROM TaskLogs WHERE TaskId=$id AND Message LIKE '影片番号识别：%'", ("$id", scan.TaskId)));
-        Assert.True(File.Exists(Path.Combine(MediaRoot, "WAAA-448+五星+娇小可爱清纯+小坂七香.mp4")));
+        Assert.True(File.Exists(waaaPath));
     }
 
     [Fact]

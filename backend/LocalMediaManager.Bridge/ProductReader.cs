@@ -251,8 +251,10 @@ public static class ProductReader
         var topStudios = await ReadTopEntitiesAsync(connection, "Studios", "MovieStudios", "StudioId");
         var topSeries = await ReadTopEntitiesAsync(connection, "Series", "MovieSeries", "SeriesId");
         var recommendations = await ReadPersonalRecommendationsCoreAsync(connection, databasePath, bridgeUrl, 12);
-        var recentImports = await ReadCardsAsync(connection, bridgeUrl, "m.ImportedAt DESC, m.Id DESC", 8, false, false, token);
-        var recentPlays = await ReadCardsAsync(connection, bridgeUrl, "s.LastPlayedAt DESC, m.Id DESC", 8, true, false, token);
+        string globalCoverCropMode = await ReadCoverCropModeSettingAsync(connection, databasePath);
+        bool hasCoverCropSettings = await TableExistsCachedAsync(connection, databasePath, "MovieCoverCropSettings");
+        var recentImports = await ReadCardsAsync(connection, bridgeUrl, "m.ImportedAt DESC, m.Id DESC", 8, false, false, token, globalCoverCropMode, hasCoverCropSettings);
+        var recentPlays = await ReadCardsAsync(connection, bridgeUrl, "s.LastPlayedAt DESC, m.Id DESC", 8, true, false, token, globalCoverCropMode, hasCoverCropSettings);
         RecordPhase("QUERIES", phaseStarted);
         // File.Exists can block on an unavailable mounted path. Do it only
         // after all SQL reads have completed so the shared connection is not
@@ -756,6 +758,10 @@ public static class ProductReader
         if (matchedIds.Count > 0) {
             IReadOnlyList<string> enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(connection);
             HashSet<long> ignoredMovieIds = await MetadataHealthRules.ReadIgnoredMovieIdsAsync(connection);
+            string globalCoverCropMode = await ReadCoverCropModeSettingAsync(connection, databasePath);
+            bool hasCoverCropSettings = await TableExistsCachedAsync(connection, databasePath, "MovieCoverCropSettings");
+            string coverCropJoin = hasCoverCropSettings ? " LEFT JOIN MovieCoverCropSettings cc ON cc.MovieId=m.Id" : "";
+            string coverCropColumns = hasCoverCropSettings ? "cc.CoverCropMode,cc.CoverFocusX,cc.CoverFocusY,cc.CoverVersion" : "NULL,NULL,NULL,NULL";
             await using var command = connection.CreateCommand();
             command.CommandText = $"""
                 SELECT m.Id,COALESCE(NULLIF(m.Code,''),NULLIF(m.Title,''),CAST(m.Id AS TEXT)),COALESCE(m.Title,''),
@@ -763,16 +769,17 @@ public static class ProductReader
                        COALESCE(m.ReleaseDate,''),COALESCE(m.ImportedAt,m.CreatedAt,''),
                        EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND trim(COALESCE(i.FilePath,''))<>'' AND COALESCE(i.ValidationStatus,'') NOT IN ('Missing','Corrupt','Invalid') AND i.ImageType<>'GIF'),
                        {MetadataColumnsSql(hasDirectors, hasNfoDocuments, allowNetworkAccess: false)},
+                       {coverCropColumns},
                        COALESCE((SELECT MAX(i.Id) FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL),0)
                   FROM Movies m
                   LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
-                  LEFT JOIN UserMovieState s ON s.MovieId=m.Id
+                  LEFT JOIN UserMovieState s ON s.MovieId=m.Id{coverCropJoin}
                  WHERE m.Id IN (SELECT value FROM json_each($matchedIds))
                  GROUP BY m.Id
                 """;
             command.Parameters.AddWithValue("$matchedIds", JsonSerializer.Serialize(matchedIds));
             await using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync()) movies.Add(Card(reader, bridgeUrl, "poster", coverRevisionColumn: 9 + 17, enabledFields: enabledFields, ignoredMovieIds: ignoredMovieIds));
+            while (await reader.ReadAsync()) movies.Add(Card(reader, bridgeUrl, "poster", globalCoverCropMode: globalCoverCropMode, coverRevisionColumn: 9 + 17 + 4, enabledFields: enabledFields, ignoredMovieIds: ignoredMovieIds, coverCropStart: 9 + 17));
             var orderIndex = new Dictionary<long, int>(matchedIds.Count);
             for (int i = 0; i < matchedIds.Count; i++) orderIndex[matchedIds[i]] = i;
             movies.Sort((left, right) => orderIndex[left.DataId].CompareTo(orderIndex[right.DataId]));
@@ -3506,32 +3513,35 @@ public static class ProductReader
             }
         }
 
-        SyncFailureSummary? lastSyncFailure = standardLibrary ? await ReadLastSyncFailureAsync(connection, value.Id) : null;
+        SyncFailureSummary? lastSyncFailure = standardLibrary ? await ReadLastSyncFailureAsync(connection, databasePath, value.Id) : null;
         return new(value.Id,value.Code,value.Title,value.Original,value.Release,value.Duration,value.Description,value.Provider,value.Scraped,value.Status,value.Nfo,value.Imported,value.Updated,value.Favorite,value.Rating,value.RatingSet,value.Plays,value.LastPlayed,value.Position,value.Notes,value.CoverRevision > 0?$"{bridgeUrl}/api/images/{movieId}/primary?source={detailImageSource}&v={value.CoverRevision}":null,
             sourceUrl,metadataStatus!,files,actors,directors,tags,genres,studios,series,recognition,resolvedLibraryType,lastSyncFailure);
     }
 
-    private static async Task<SyncFailureSummary?> ReadLastSyncFailureAsync(SqliteConnection connection, long movieId)
+    private static async Task<SyncFailureSummary?> ReadLastSyncFailureAsync(SqliteConnection connection, string databasePath, long movieId)
     {
+        bool hasDismissals = await TableExistsCachedAsync(connection, databasePath, "TaskHistoryDismissals");
+        string dismissalFilter = hasDismissals ? $" AND {VisibleTaskHistory}" : "";
         await using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT Status, ErrorMessage, COALESCE(CompletedAt, UpdatedAt)
+        command.CommandText = $"""
+            SELECT Id, Status, ErrorMessage, COALESCE(CompletedAt, UpdatedAt)
               FROM Tasks
              WHERE CurrentMovieId=$id
                AND TaskType='Sync'
-               AND Status IN ('Completed','CompletedWithWarnings','CompletedWithErrors','Failed','NoResult','Blocked')
+               AND Status IN ('Completed','CompletedWithWarnings','CompletedWithErrors','Failed','NoResult','Blocked'){dismissalFilter}
              ORDER BY Id DESC
              LIMIT 1
             """;
         command.Parameters.AddWithValue("$id", movieId);
         await using var reader = await command.ExecuteReaderAsync();
         if (!await reader.ReadAsync()) return null;
-        string status = reader.GetString(0);
+        long taskId = reader.GetInt64(0);
+        string status = reader.GetString(1);
         if (status is not ("Failed" or "NoResult" or "Blocked" or "CompletedWithErrors"))
             return null;
-        string? error = Text(reader, 1);
-        string? failedAt = Text(reader, 2);
-        return MetadataSyncFailureCatalog.Classify(status, error, failedAt: failedAt);
+        string? error = Text(reader, 2);
+        string? failedAt = Text(reader, 3);
+        return MetadataSyncFailureCatalog.Classify(status, error, failedAt: failedAt, taskId: taskId);
     }
 
     private static async Task<string?> ReadSourceUrlAsync(SqliteConnection connection, string databasePath, long movieId)
@@ -3763,7 +3773,7 @@ public static class ProductReader
     }
 
     private static async Task<List<MediaCardDto>> ReadCardsAsync(SqliteConnection connection, string bridgeUrl, string orderBy, int limit,
-        bool playedOnly, bool allowNetworkAccess = true, CancellationToken token = default)
+        bool playedOnly, bool allowNetworkAccess = true, CancellationToken token = default, string globalCoverCropMode = "AutoFace", bool hasCoverCropSettings = false)
     {
         string metadataColumns = MetadataColumnsSql(
             await HasDirectorsAsync(connection),
@@ -3773,6 +3783,8 @@ public static class ProductReader
         string displayCover = await TableExistsAsync(connection, "GeneratedCoverInfo")
             ? $"({validCoverImageSql} OR EXISTS(SELECT 1 FROM GeneratedCoverInfo g WHERE g.MovieId=m.Id AND trim(COALESCE(g.GeneratedCoverPath,''))<>''))"
             : validCoverImageSql;
+        string coverCropJoin = hasCoverCropSettings ? " LEFT JOIN MovieCoverCropSettings cc ON cc.MovieId=m.Id" : "";
+        string coverCropColumns = hasCoverCropSettings ? "cc.CoverCropMode,cc.CoverFocusX,cc.CoverFocusY,cc.CoverVersion" : "NULL,NULL,NULL,NULL";
         await using var command=connection.CreateCommand();
         string playedFilter = playedOnly
             ? "COALESCE(s.PlayCount,0)>0 AND s.LastPlayedAt IS NOT NULL AND datetime(s.LastPlayedAt) >= $playedSince"
@@ -3781,15 +3793,16 @@ public static class ProductReader
             SELECT m.Id,COALESCE(NULLIF(m.Code,''),NULLIF(m.Title,''),CAST(m.Id AS TEXT)),COALESCE(m.Title,''),COALESCE(f.FilePath,''),
                    COALESCE(s.UserRating,0),CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5 THEN 1 ELSE 0 END,COALESCE(m.ReleaseDate,''),COALESCE(m.ImportedAt,m.CreatedAt,''),{displayCover},
                    {metadataColumns},
+                   {coverCropColumns},
                    COALESCE((SELECT MAX(i.Id) FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL),0)
-              FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' LEFT JOIN UserMovieState s ON s.MovieId=m.Id
+              FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' LEFT JOIN UserMovieState s ON s.MovieId=m.Id{coverCropJoin}
              WHERE f.ExistsState<>'Missing' AND {playedFilter} ORDER BY {orderBy} LIMIT $limit
             """;
         if (playedOnly) command.Parameters.AddWithValue("$playedSince", DateTimeOffset.UtcNow.AddDays(-30).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
         IReadOnlyList<string> enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(connection, token);
         HashSet<long> ignoredMovieIds = await MetadataHealthRules.ReadIgnoredMovieIdsAsync(connection, token);
         command.Parameters.AddWithValue("$limit",limit);
-        var items=new List<MediaCardDto>(); await using var reader=await command.ExecuteReaderAsync(token); while(await reader.ReadAsync(token)) items.Add(Card(reader,bridgeUrl,"poster", coverRevisionColumn: 9 + 17, enabledFields: enabledFields, ignoredMovieIds: ignoredMovieIds)); return items;
+        var items=new List<MediaCardDto>(); await using var reader=await command.ExecuteReaderAsync(token); while(await reader.ReadAsync(token)) items.Add(Card(reader,bridgeUrl,"poster", globalCoverCropMode: globalCoverCropMode, coverRevisionColumn: 9 + 17 + 4, enabledFields: enabledFields, ignoredMovieIds: ignoredMovieIds, coverCropStart: 9 + 17)); return items;
     }
     private static bool ReferencesAlias(string sql, string alias)
     {
@@ -3953,7 +3966,29 @@ public static class ProductReader
         }
         return new(items, total, limit, offset);
     }
-    private static MediaCardDto Card(SqliteDataReader reader,string bridgeUrl,string imageSource, int aggregateStart = -1, string globalCoverCropMode = "AutoFace", int coverRevisionColumn = -1, IReadOnlyCollection<string>? enabledFields = null, HashSet<long>? ignoredMovieIds = null)
+    private static CoverCropDto? ReadCoverCropFromReader(SqliteDataReader reader, int modeIndex, string globalCoverCropMode)
+    {
+        string? rowMode = reader.IsDBNull(modeIndex) ? null : reader.GetString(modeIndex);
+        if (rowMode is "Left" or "Center" or "Right") {
+            double x = reader.IsDBNull(modeIndex + 1) ? (rowMode == "Left" ? 0 : rowMode == "Right" ? 1 : .5) : reader.GetDouble(modeIndex + 1);
+            double y = reader.IsDBNull(modeIndex + 2) ? .5 : reader.GetDouble(modeIndex + 2);
+            return new(rowMode, x, y, true);
+        }
+        if (globalCoverCropMode is "Left" or "Center" or "Right") {
+            return new(globalCoverCropMode, globalCoverCropMode == "Left" ? 0 : globalCoverCropMode == "Right" ? 1 : .5, .5, false);
+        }
+        if (rowMode is not null) {
+            string? rowVersion = reader.IsDBNull(modeIndex + 3) ? null : reader.GetString(modeIndex + 3);
+            if (!string.Equals(rowMode, "AutoFace", StringComparison.Ordinal) || CoverCropService.IsCurrentAutoFaceVersion(rowVersion)) {
+                double x = reader.IsDBNull(modeIndex + 1) ? .5 : reader.GetDouble(modeIndex + 1);
+                double y = reader.IsDBNull(modeIndex + 2) ? .5 : reader.GetDouble(modeIndex + 2);
+                return new(rowMode, x, y, false);
+            }
+        }
+        return null;
+    }
+
+    private static MediaCardDto Card(SqliteDataReader reader,string bridgeUrl,string imageSource, int aggregateStart = -1, string globalCoverCropMode = "AutoFace", int coverRevisionColumn = -1, IReadOnlyCollection<string>? enabledFields = null, HashSet<long>? ignoredMovieIds = null, int coverCropStart = -1)
     {
         long movieId = reader.GetInt64(0);
         long coverRevision = coverRevisionColumn >= 0 && !reader.IsDBNull(coverRevisionColumn) ? reader.GetInt64(coverRevisionColumn) : 0;
@@ -3961,24 +3996,11 @@ public static class ProductReader
         bool isIgnored = ignoredMovieIds is not null && ignoredMovieIds.Contains(movieId);
         MediaCardDto card = new(movieId,reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetDouble(4),reader.GetInt64(5)==1,reader.GetString(6),reader.GetString(7),reader.GetInt64(8)==1?$"{bridgeUrl}/api/images/{movieId}/primary?variant=thumbnail&source={imageSource}&v={wallVersionTag}":null,MetadataStatusFromReader(reader,9,enabledFields,isIgnored));
         if (aggregateStart >= 0) {
-            CoverCropDto? crop = null;
-            int modeIndex = aggregateStart + 2;
-            string? rowMode = reader.IsDBNull(modeIndex) ? null : reader.GetString(modeIndex);
-            if (rowMode is "Left" or "Center" or "Right") {
-                double x = reader.IsDBNull(modeIndex + 1) ? (rowMode == "Left" ? 0 : rowMode == "Right" ? 1 : .5) : reader.GetDouble(modeIndex + 1);
-                double y = reader.IsDBNull(modeIndex + 2) ? .5 : reader.GetDouble(modeIndex + 2);
-                crop = new(rowMode, x, y, true);
-            } else if (globalCoverCropMode is "Left" or "Center" or "Right") {
-                crop = new(globalCoverCropMode, globalCoverCropMode == "Left" ? 0 : globalCoverCropMode == "Right" ? 1 : .5, .5, false);
-            } else if (rowMode is not null) {
-                string? rowVersion = reader.IsDBNull(modeIndex + 3) ? null : reader.GetString(modeIndex + 3);
-                if (!string.Equals(rowMode, "AutoFace", StringComparison.Ordinal) || CoverCropService.IsCurrentAutoFaceVersion(rowVersion)) {
-                    double x = reader.IsDBNull(modeIndex + 1) ? .5 : reader.GetDouble(modeIndex + 1);
-                    double y = reader.IsDBNull(modeIndex + 2) ? .5 : reader.GetDouble(modeIndex + 2);
-                    crop = new(rowMode, x, y, false);
-                }
-            }
+            CoverCropDto? crop = ReadCoverCropFromReader(reader, aggregateStart + 2, globalCoverCropMode);
             return card with { FileCount = reader.GetInt64(aggregateStart), SegmentCount = reader.GetInt64(aggregateStart + 1), CoverCrop = crop };
+        }
+        if (coverCropStart >= 0) {
+            return card with { CoverCrop = ReadCoverCropFromReader(reader, coverCropStart, globalCoverCropMode) };
         }
         return card;
     }

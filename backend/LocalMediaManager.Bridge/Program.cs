@@ -330,7 +330,8 @@ builder.Services.AddSingleton(serviceProvider => new MetadataSyncExecutor(
     adaptiveConcurrency: serviceProvider.GetRequiredService<AdaptiveMetadataConcurrency>(),
     actorImageImporter: serviceProvider.GetRequiredService<MovieImageImporter>(),
     coverPreviews: serviceProvider.GetRequiredService<CandidateCoverPreviewStore>(),
-    amaneConfigSync: serviceProvider.GetRequiredService<AmaneConfigSyncService>()));
+    amaneConfigSync: serviceProvider.GetRequiredService<AmaneConfigSyncService>(),
+    ffmpegSettings: serviceProvider.GetRequiredService<FfmpegPluginSettingsService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataSyncExecutor>());
 builder.Services.AddSingleton<MetadataSyncAutomationHandler>();
 builder.Services.AddSingleton(serviceProvider => new LibraryScanAutomationHandler(

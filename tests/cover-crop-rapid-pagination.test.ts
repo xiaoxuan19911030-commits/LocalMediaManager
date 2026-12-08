@@ -30,7 +30,14 @@ function harness() {
   }
   const source = readFileSync(resolve(import.meta.dirname, '../src/services/coverCropBatch.ts'), 'utf8')
   const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  const module = { exports: {} as { createCoverCropScope: () => Scope } }
+  const module = {
+    exports: {} as {
+      createCoverCropScope: () => Scope
+      getCachedCoverCrop: (id: number) => CoverCrop | undefined
+      invalidateCoverCrop: (id: number) => void
+      clearCoverCropCache: () => void
+    },
+  }
   const requireBridge = (name: string) => {
     assert.equal(name, '@/services/bridge')
     return { bridge }
@@ -41,7 +48,15 @@ function harness() {
     timers.clear()
     for (const callback of callbacks) callback()
   }
-  return { createScope: module.exports.createCoverCropScope, requests, timers, tick }
+  return {
+    createScope: module.exports.createCoverCropScope,
+    getCachedCoverCrop: module.exports.getCachedCoverCrop,
+    invalidateCoverCrop: module.exports.invalidateCoverCrop,
+    clearCoverCropCache: module.exports.clearCoverCropCache,
+    requests,
+    timers,
+    tick,
+  }
 }
 
 const crop: CoverCrop = { mode: 'AutoFace', focusX: 0.4, focusY: 0.6, manual: false }
@@ -125,4 +140,26 @@ test('new IDs wait for the active batch and server errors reject without replay'
   await assert.rejects(second, /real server failure/)
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(timers.size, 0)
+})
+
+test('getCachedCoverCrop synchronously reads resolved crop after page remount until invalidated', async () => {
+  const { createScope, getCachedCoverCrop, invalidateCoverCrop, clearCoverCropCache, requests, tick } = harness()
+  assert.equal(getCachedCoverCrop(404), undefined)
+  const scope = createScope()
+  const pending = scope.coverCropForMovie(404)
+  tick()
+  requests[0].resolve({ '404': crop })
+  assert.deepEqual(await pending, crop)
+  assert.deepEqual(getCachedCoverCrop(404), crop)
+
+  invalidateCoverCrop(404)
+  assert.equal(getCachedCoverCrop(404), undefined)
+
+  const second = createScope().coverCropForMovie(405)
+  tick()
+  requests[1].resolve({ '405': crop })
+  assert.deepEqual(await second, crop)
+  assert.deepEqual(getCachedCoverCrop(405), crop)
+  clearCoverCropCache()
+  assert.equal(getCachedCoverCrop(405), undefined)
 })

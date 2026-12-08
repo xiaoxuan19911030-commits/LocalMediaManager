@@ -1094,7 +1094,7 @@ function IssueTable({
               <TableCell sx={{ minWidth: 112, width: '12%', fontWeight: 700 }}>{category === 'images' ? '缺失图片' : '状态'}</TableCell>
               {category === 'metadata' && <TableCell sx={{ minWidth: 185, width: '24%', fontWeight: 700, display: { xs: 'none', md: 'table-cell' } }}>缺失项</TableCell>}
               <TableCell sx={{ minWidth: 180, fontWeight: 700, display: { xs: 'none', sm: 'table-cell' } }}>详情</TableCell>
-              <TableCell align="right" sx={{ width: '1%', whiteSpace: 'nowrap', fontWeight: 700 }}>操作</TableCell>
+              <TableCell align="right" sx={{ whiteSpace: 'nowrap', fontWeight: 700, minWidth: category === 'metadata' ? 236 : 128 }}>操作</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
@@ -1198,8 +1198,8 @@ function IssueTable({
                       </Typography>
                     </Tooltip>
                   </TableCell>
-                  <TableCell align="right">
-                    <Stack direction="row" spacing={0.5} sx={{ justifyContent: 'flex-end', flexWrap: 'nowrap' }}>
+                  <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                    <Stack direction="row" spacing={0.5} sx={{ justifyContent: 'flex-end', alignItems: 'center', flexWrap: 'nowrap', '& .MuiButton-root': { whiteSpace: 'nowrap', flexShrink: 0 } }}>
                       {canSelectMetadata && !isIgnoredMetadataView && (
                         <>
                           <Button size="small" variant="outlined" disabled={busy || syncingMovieId === item.movieId || enrichingMovieId === item.movieId} onClick={() => onSyncMovie(item.movieId!)}>

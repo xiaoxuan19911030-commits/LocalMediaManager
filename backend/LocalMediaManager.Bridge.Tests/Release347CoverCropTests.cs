@@ -100,6 +100,73 @@ public sealed class Release347CoverCropTests : IDisposable
     }
 
     [Fact]
+    public async Task ProductReaderInlinesCoverCropAndRevisionOnDashboardAndSearch()
+    {
+        string recentPlayedAt = DateTimeOffset.UtcNow.AddDays(-1).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        await using (var conn = new SqliteConnection($"Data Source={Database}"))
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"""
+                INSERT INTO Libraries(Id, Name, LibraryType, CreatedAt, UpdatedAt)
+                VALUES(1, 'Main', 'Standard', '2026-12-07T08:00:00Z', '2026-12-07T08:00:00Z');
+                INSERT INTO Movies(Id, Code, Title, IsScraped, ScrapeStatus, CreatedAt, UpdatedAt, ImportedAt)
+                VALUES
+                  (1, 'CROP-001', 'Stale V1 AutoFace', 1, 'done', '2026-12-07T08:00:00Z', '2026-12-07T08:00:00Z', '2026-12-07T08:00:00Z'),
+                  (2, 'CROP-002', 'Current V2 AutoFace', 1, 'done', '2026-12-07T08:00:00Z', '2026-12-07T08:00:00Z', '2026-12-07T08:00:00Z'),
+                  (3, 'CROP-003', 'Manual Right', 1, 'done', '2026-12-07T08:00:00Z', '2026-12-07T08:00:00Z', '2026-12-07T08:00:00Z');
+                INSERT INTO MediaFiles(Id, MovieId, LibraryId, FilePath, NormalizedPath, FileName, Extension, FileSize, MediaType, SourceType, IsPrimary, ExistsState, DurationSeconds, LastSeenAt, CreatedAt, UpdatedAt)
+                VALUES
+                  (1, 1, 1, 'C:\lib\CROP-001.mp4', 'c:\lib\crop-001.mp4', 'CROP-001.mp4', '.mp4', 100, 'Video', 'Standard', 1, 'Present', 0, '2026-12-07T08:00:00Z', '2026-12-07T08:00:00Z', '2026-12-07T08:00:00Z'),
+                  (2, 2, 1, 'C:\lib\CROP-002.mp4', 'c:\lib\crop-002.mp4', 'CROP-002.mp4', '.mp4', 100, 'Video', 'Standard', 1, 'Present', 0, '2026-12-07T08:00:00Z', '2026-12-07T08:00:00Z', '2026-12-07T08:00:00Z'),
+                  (3, 3, 1, 'C:\lib\CROP-003.mp4', 'c:\lib\crop-003.mp4', 'CROP-003.mp4', '.mp4', 100, 'Video', 'Standard', 1, 'Present', 0, '2026-12-07T08:00:00Z', '2026-12-07T08:00:00Z', '2026-12-07T08:00:00Z');
+                INSERT INTO Images(Id, MovieId, ImageType, FilePath, SourceProvider, IsPrimary, CreatedAt, UpdatedAt)
+                VALUES
+                  (101, 1, 'Poster', 'C:\lib\crop-001.jpg', 'MetaTube', 1, '2026-12-07T08:00:00Z', '2026-12-07T08:00:00Z'),
+                  (102, 2, 'Poster', 'C:\lib\crop-002.jpg', 'MetaTube', 1, '2026-12-07T08:00:00Z', '2026-12-07T08:00:00Z'),
+                  (103, 3, 'Poster', 'C:\lib\crop-003.jpg', 'MetaTube', 1, '2026-12-07T08:00:00Z', '2026-12-07T08:00:00Z');
+                INSERT INTO UserMovieState(MovieId, PlayCount, LastPlayedAt, UpdatedAt)
+                VALUES
+                  (1, 1, '{recentPlayedAt}', '2026-12-07T08:00:00Z'),
+                  (2, 1, '{recentPlayedAt}', '2026-12-07T08:00:00Z'),
+                  (3, 1, '{recentPlayedAt}', '2026-12-07T08:00:00Z');
+                INSERT INTO MovieCoverCropSettings(MovieId, CoverCropMode, CoverFocusX, CoverFocusY, CoverVersion, UpdatedAt)
+                VALUES
+                  (1, 'AutoFace', 0.5, 0.5, '16190:639000000000000000:2023mar', '2026-12-07T08:00:00Z'),
+                  (2, 'AutoFace', 0.9754, 0.5, '16190:639000000000000000:2023mar:v2', '2026-12-07T08:00:00Z'),
+                  (3, 'Right', 1.0, 0.5, NULL, '2026-12-07T08:00:00Z');
+                """;
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        DashboardDto dashboard = await ProductReader.ReadDashboardAsync(Database, "http://127.0.0.1:47831", null);
+        Assert.Equal(3, dashboard.RecentImports.Count);
+        Assert.Equal(3, dashboard.RecentPlays.Count);
+        foreach (var list in new[] { dashboard.RecentImports, dashboard.RecentPlays }) {
+            MediaCardDto stale = Assert.Single(list, x => x.DataId == 1);
+            MediaCardDto current = Assert.Single(list, x => x.DataId == 2);
+            MediaCardDto manual = Assert.Single(list, x => x.DataId == 3);
+            Assert.Null(stale.CoverCrop);
+            Assert.NotNull(current.CoverCrop);
+            Assert.Equal("AutoFace", current.CoverCrop!.Mode);
+            Assert.Equal(0.9754, current.CoverCrop.FocusX, 4);
+            Assert.Contains("v=wall-v6-102", current.CoverUrl);
+            Assert.NotNull(manual.CoverCrop);
+            Assert.Equal("Right", manual.CoverCrop!.Mode);
+            Assert.True(manual.CoverCrop.Manual);
+            Assert.Contains("v=wall-v6-103", manual.CoverUrl);
+        }
+
+        GlobalSearchDto search = await ProductReader.SearchAsync(Database, "http://127.0.0.1:47831", "CROP-00", 10);
+        Assert.Equal(3, search.Movies.Count);
+        Assert.Null(Assert.Single(search.Movies, x => x.DataId == 1).CoverCrop);
+        MediaCardDto searchedCurrent = Assert.Single(search.Movies, x => x.DataId == 2);
+        Assert.Equal(0.9754, searchedCurrent.CoverCrop!.FocusX, 4);
+        Assert.Contains("v=wall-v6-102", searchedCurrent.CoverUrl);
+        Assert.True(Assert.Single(search.Movies, x => x.DataId == 3).CoverCrop!.Manual);
+    }
+
+    [Fact]
     public async Task MetadataWriteServiceClearsAutoFaceCropOnNewPosterWhileKeepingManual()
     {
         await using (var conn = new SqliteConnection($"Data Source={Database}"))

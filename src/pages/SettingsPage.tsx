@@ -3803,7 +3803,10 @@ function FfmpegSettingsDialog({ open, value, detection, onChange, onClose, onSav
           : <Stack spacing={1}><TextField label="FFmpeg" value={pathBaseName(value.executablePath, '自动检测')} slotProps={{ input: { readOnly: true } }} helperText="默认自动检测；只有需要覆盖时才指定 FFmpeg.exe。"/><Stack direction="row" spacing={1}><Button variant="outlined" onClick={() => void chooseExecutable()}>选择 FFmpeg.exe</Button><Button variant="text" onClick={() => set('executablePath', '')}>恢复自动检测</Button></Stack></Stack>}
         <Divider/><Typography variant="subtitle2">截图</Typography>
         <TextField type="number" label="截图任务并行数量" value={value.parallelCount} onChange={event => set('parallelCount', Number(event.target.value))} slotProps={{ htmlInput: { min: 1, max: 5, step: 1 } }} helperText="默认 1，范围 1–5；FFmpeg 自动管理单个任务的线程。"/>
-        <FormControlLabel control={<SettingSwitch checked={value.autoScreenshotAfterLocalImport} onChange={event => set('autoScreenshotAfterLocalImport', event.target.checked)}/>} label="导入普通 / 文件夹媒体库后自动生成截图"/>
+        <FormControlLabel control={<SettingSwitch checked={value.autoScreenshotAfterLocalImport} onChange={event => set('autoScreenshotAfterLocalImport', event.target.checked)}/>} label="导入媒体库后自动生成截图"/>
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: -1.25, ml: 0.5 }}>
+          覆盖全部媒体库（含标准库）；大批量导入时自动排在扫描与元数据同步之后执行，不覆盖正式海报。
+        </Typography>
         <FormControlLabel control={<SettingSwitch checked={value.skipWhenScreenshotsExist} onChange={event => set('skipWhenScreenshotsExist', event.target.checked)}/>} label="已有截图时跳过"/>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2,minmax(0,1fr))' }, gap: 1.5 }}>
           <TextField type="number" label="候选截图数量" value={value.candidateCount} onChange={event => set('candidateCount', Number(event.target.value) || 10)} slotProps={{ htmlInput: { min: 10, max: 100, step: 1 } }} helperText="默认 30 张，支持 10-100。"/>

@@ -1010,7 +1010,8 @@ public sealed partial class MetadataSyncExecutor(
     AdaptiveMetadataConcurrency? adaptiveConcurrency = null,
     MovieImageImporter? actorImageImporter = null,
     CandidateCoverPreviewStore? coverPreviews = null,
-    AmaneConfigSyncService? amaneConfigSync = null) : BackgroundService
+    AmaneConfigSyncService? amaneConfigSync = null,
+    FfmpegPluginSettingsService? ffmpegSettings = null) : BackgroundService
 {
     private readonly IHttpClientFactory? httpClientFactory = httpClients;
     // The worker pool is only the upper bound for whole movie workflows. Actual
@@ -1041,6 +1042,7 @@ public sealed partial class MetadataSyncExecutor(
             catch (Exception error) { Console.Error.WriteLine($"Amane deep-sync startup restore skipped: {error}"); }
         }
         var running = new List<Task>();
+        bool hadActiveSync = false;
         while (!stoppingToken.IsCancellationRequested) {
             try {
                 await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
@@ -1070,7 +1072,12 @@ public sealed partial class MetadataSyncExecutor(
                     waveSettings ??= await ReadProviderContextAsync(stoppingToken);
                     running.Add(RunClaimedAsync(taskId.Value, waveSettings, stoppingToken));
                 }
+                if (running.Count > 0) hadActiveSync = true;
                 if (running.Count == 0) {
+                    if (hadActiveSync) {
+                        hadActiveSync = false;
+                        TaskQueueWakeup.Signal(TaskQueueWakeup.ImageGeneration);
+                    }
                     if (amaneConfigSync is not null)
                         await amaneConfigSync.RestorePendingSnapshotIfAnyAsync(stoppingToken);
                     await TaskQueueWakeup.WaitAsync(TaskQueueWakeup.MetadataSync, wakeVersion, TimeSpan.FromSeconds(3), stoppingToken);
@@ -1893,6 +1900,7 @@ public sealed partial class MetadataSyncExecutor(
             SmartOrganizationReader.Invalidate(databasePath);
             await CompleteAsync(taskId, summary, partialFailures, cancellationToken);
             await SelectCoverFallbackAsync(movie.Id, automatic, cancellationToken);
+            await EnqueueAutoScreenshotAfterSyncAsync(movie.Id, automatic, cancellationToken);
             if (automatic && autoSyncFailures is not null)
                 await autoSyncFailures.RecordSuccessfulAutomaticSyncAsync(movie.Id, cancellationToken);
         } catch (OperationCanceledException) {
@@ -1902,18 +1910,21 @@ public sealed partial class MetadataSyncExecutor(
             await SafeDeleteAsync(createdPaths);
             await FinishWithoutWriteAsync(taskId, "Blocked", "同步被 Provider 可用性检查阻断", error.Message);
             await SelectCoverFallbackAsync(movieId, automatic, CancellationToken.None);
+            await EnqueueAutoScreenshotAfterSyncAsync(movieId, automatic, CancellationToken.None);
             if (automatic && movieId > 0 && autoSyncFailures is not null && IsInvalidNumberFailure(error))
                 await autoSyncFailures.RecordResourceFailureAsync(movieId, "InvalidNumber", error.Message, cancellationToken);
         } catch (MetadataNoResultException error) {
             await SafeDeleteAsync(createdPaths);
             await FinishWithoutWriteAsync(taskId, "NoResult", "Provider 没有返回匹配结果", error.Message);
             await SelectCoverFallbackAsync(movieId, automatic, CancellationToken.None);
+            await EnqueueAutoScreenshotAfterSyncAsync(movieId, automatic, CancellationToken.None);
             if (automatic && movieId > 0 && autoSyncFailures is not null && error.StableResourceFailure)
                 await autoSyncFailures.RecordResourceFailureAsync(movieId, "ProviderNoResult", error.Message, cancellationToken);
         } catch (Exception error) {
             await SafeDeleteAsync(createdPaths);
             await FailAsync(taskId, error);
             await SelectCoverFallbackAsync(movieId, automatic, CancellationToken.None);
+            await EnqueueAutoScreenshotAfterSyncAsync(movieId, automatic, CancellationToken.None);
         } finally { deletePermit?.Dispose(); }
     }
 
@@ -2019,6 +2030,26 @@ public sealed partial class MetadataSyncExecutor(
         }
     }
 
+    private async Task EnqueueAutoScreenshotAfterSyncAsync(long movieId, bool automaticScanImport, CancellationToken token)
+    {
+        if (!automaticScanImport || movieId <= 0 || imageTasks is null || ffmpegSettings is null)
+            return;
+        try
+        {
+            FfmpegPluginSettingsDto ffmpeg = await ffmpegSettings.ReadAsync(token);
+            if (!ffmpeg.Enabled || !ffmpeg.AutoScreenshotAfterLocalImport)
+                return;
+            if (ffmpeg.SkipWhenScreenshotsExist && await imageTasks.HasGeneratedScreenshotsAsync(movieId, token))
+                return;
+            await imageTasks.EnqueueAsync(movieId, "Screenshot", token, force: false, automatic: true);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"Could not enqueue post-sync auto screenshot for MovieId={movieId}: {error.Message}");
+        }
+    }
+
     private async Task RecoverInterruptedAsync(CancellationToken token) {
         await using var connection = await OpenAsync();
         var interrupted = new List<long>();
@@ -2032,16 +2063,17 @@ public sealed partial class MetadataSyncExecutor(
             await logs.WriteAsync(id,"Warning","上次异常中断，任务已恢复到可重试队列。",token);
         }
     }
-    private async Task<long?> ClaimAsync(CancellationToken token) {
+    internal async Task<long?> ClaimAsync(CancellationToken token) {
         (long Id, string? CreatedAt, string? PreviousStartedAt)? claimed = await SqliteBusyRetry.ExecuteAsync(async ct => {
             await using var connection = await OpenAsync();
             await using var tx = await connection.BeginTransactionAsync(ct);
-            // Two index-seek lookups beat ORDER BY CASE Status ... across thousands of Pending tasks.
+            // Reverse Id order syncs the newest imports (page 1 of the Movie Wall)
+            // first during bulk import and lets manual sync clicks jump ahead.
             long id = await ScalarLongAsync(connection,
-                "SELECT COALESCE((SELECT Id FROM Tasks WHERE TaskType='Sync' AND Status='Retrying' ORDER BY Id LIMIT 1),0)", tx);
+                "SELECT COALESCE((SELECT Id FROM Tasks WHERE TaskType='Sync' AND Status='Retrying' ORDER BY Id DESC LIMIT 1),0)", tx);
             if (id == 0)
                 id = await ScalarLongAsync(connection,
-                    "SELECT COALESCE((SELECT Id FROM Tasks WHERE TaskType='Sync' AND Status='Pending' ORDER BY Id LIMIT 1),0)", tx);
+                    "SELECT COALESCE((SELECT Id FROM Tasks WHERE TaskType='Sync' AND Status='Pending' ORDER BY Id DESC LIMIT 1),0)", tx);
             if (id == 0) { await tx.RollbackAsync(ct); return ((long, string?, string?)?)null; }
 
             string? createdAt;

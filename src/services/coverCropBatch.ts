@@ -19,6 +19,10 @@ export function clearCoverCropCache() {
   resolved.clear()
 }
 
+export function getCachedCoverCrop(movieId: number): CoverCrop | undefined {
+  return resolved.get(movieId)
+}
+
 export function invalidateCoverCropForMovie(movieId: number) {
   resolved.delete(movieId)
 }

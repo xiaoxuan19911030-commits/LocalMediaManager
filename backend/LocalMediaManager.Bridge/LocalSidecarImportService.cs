@@ -489,6 +489,7 @@ public sealed class LocalSidecarImportService(
                 finally {
                     cancellations.TryRemove(taskId.Value, out _);
                     taskPlans.TryRemove(taskId.Value, out _);
+                    TaskQueueWakeup.Signal(TaskQueueWakeup.ImageGeneration);
                 }
             } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception error) {

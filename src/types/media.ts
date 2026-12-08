@@ -238,6 +238,7 @@ export interface SyncFailureSummary {
   advice: string
   detail?: string
   failedAt?: string
+  taskId?: number
 }
 
 export interface SuggestedMovieCode {
