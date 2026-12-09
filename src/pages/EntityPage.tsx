@@ -103,10 +103,10 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
   const [autoTagPromptOpen, setAutoTagPromptOpen] = useState(false)
   const loadSeqRef = useRef(0)
 
-  const load = useCallback((bypassCache = false) => {
+  const load = useCallback((bypassCache = false, showLoading = true) => {
     const seq = ++loadSeqRef.current
     if (bypassCache) invalidateBridgeCache('/api/tags/groups')
-    setLoading(true)
+    if (showLoading) setLoading(true)
     setError('')
     bridge.tagGroups()
       .then((groups) => {
@@ -241,7 +241,7 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
           tags: category.tags.map(tag => tag.id === editItem?.id ? { ...tag, name: value } : tag),
         })))
       } else {
-        load(true)
+        load(true, false)
       }
     }).catch((reason: Error) => showToast({ message: reason.message, severity: 'error' }))
   }
@@ -352,7 +352,7 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
           onAction: result.auditId ? () => {
             void bridge.rollbackOperation(result.auditId!).then((r) => {
               showToast({ message: r.message, severity: 'info' })
-              load(true)
+              load(true, false)
             }).catch((e: Error) => showToast({ message: e.message, severity: 'error' }))
           } : undefined,
         })
@@ -401,7 +401,7 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
         invalidateBridgeCache('/api/tags/groups')
         setAutoTagPromptOpen(false)
         showToast({ message: result.message, severity: 'success' })
-        load(true)
+        load(true, false)
       })
       .catch((reason: Error) => {
         setAutoTagPromptOpen(false)
@@ -850,13 +850,13 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const [customTagState, setCustomTagState] = useState({ suffixBackfilling: false, mergeMode: false, selectedCount: 0 })
 
   const loadSeqRef = useRef(0)
-  const load = useCallback(() => {
+  const load = useCallback((showLoading = true) => {
     if (customTagMode) {
       customTagsRef.current?.refresh()
       return
     }
     const seq = ++loadSeqRef.current
-    setLoading(true)
+    if (showLoading) setLoading(true)
     setError('')
     bridge.entities(type, query, sort, pageSize, (page - 1) * pageSize, actorMode && libraryId ? libraryId : undefined, actorMode && actorCategoryId ? actorCategoryId : undefined, Boolean(favoriteEntityType && favoriteOnly))
       .then((result) => { if (seq !== loadSeqRef.current) return; if (actorMode) void prefetchActorImageTickets(result.items.map(item => item.id)); setItems(result.items); setTotal(result.total) })
@@ -956,7 +956,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
     bridge.applyActorRepair(actorRepair.confirmationToken).then((result) => {
       showToast({ message: result.message, severity: 'success' })
       setActorRepair(undefined)
-      load()
+      load(false)
     }).catch((reason: Error) => showToast({ message: reason.message, severity: 'error' }))
   }
   const completeActorProfiles = () => {
@@ -1023,7 +1023,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
         setEmptyCleanOpen(false)
         setEmptyCleanPreview(null)
         showToast({ message: res.message, severity: 'success' })
-        load()
+        load(false)
       })
       .catch((reason: Error) => setEmptyCleanError(reason.message))
       .finally(() => setEmptyCleanBusy(false))

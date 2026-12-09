@@ -20,6 +20,7 @@ public sealed record ImageDeleteCommand(string ConfirmationToken);
 public sealed record ImageTaskLaunchResult(long TaskId, string Status, string Type, string Message);
 public sealed record SmartScreenshotBackfillCommand(IReadOnlyList<long>? MovieIds = null, int? MaxCount = null);
 public sealed record SmartScreenshotBackfillResult(int Created, int Skipped, IReadOnlyList<long> TaskIds, string Message);
+public sealed record VideoGifCaptureCommand(double StartSeconds, double DurationSeconds = 3.0);
 
 public sealed partial class ImageWorkflowService(string databasePath, string imageRoot, MediaStoragePathResolver pathResolver, ResourceAccessTicketService? tickets = null)
 {
@@ -1005,6 +1006,68 @@ public sealed class ImageGenerationTaskService(
         await logs.WriteAsync(id, "Info", $"{ImageWorkflowService.Label(normalized)} 生成任务已创建。", cancellationToken);
         TaskQueueWakeup.Signal(TaskQueueWakeup.ImageGeneration);
         return new(id, "Pending", normalized, $"{ImageWorkflowService.Label(normalized)} 任务已进入任务中心。");
+    }
+
+    public async Task<ImageMutationResult> CaptureGifClipAsync(
+        long movieId,
+        double startSeconds,
+        double durationSeconds = 3.0,
+        CancellationToken token = default)
+    {
+        if (movieId <= 0)
+            throw new ArgumentException("无效的影片 ID。");
+
+        double dur = Math.Clamp(double.IsFinite(durationSeconds) ? durationSeconds : 3.0, 1.0, 8.0);
+        double start = Math.Max(0, double.IsFinite(startSeconds) ? startSeconds : 0);
+
+        await using (SqliteConnection checkConn = await OpenAsync(SqliteOpenMode.ReadOnly, token)) {
+            if (await ScalarLongAsync(checkConn, "SELECT COUNT(*) FROM Movies WHERE Id=$movie", token, ("$movie", movieId)) == 0)
+                throw new KeyNotFoundException("影片不存在。");
+        }
+
+        string? videoPath = await ReadPrimaryVideoAsync(movieId, token);
+        if (string.IsNullOrWhiteSpace(videoPath) || !File.Exists(videoPath))
+            throw new FileNotFoundException("影片文件不存在，无法制作 GIF。", videoPath);
+
+        FfmpegPluginSettingsDto settings = await pluginSettings.ReadAsync(token);
+        FfmpegLookupResult lookup = !string.IsNullOrWhiteSpace(settings.ExecutablePath) && File.Exists(settings.ExecutablePath)
+            ? new(true, settings.ExecutablePath, "Configured", "使用插件设置中的 FFmpeg。")
+            : ffmpegLocator.Locate();
+        if (!lookup.Found || string.IsNullOrWhiteSpace(lookup.Path))
+            throw new FileNotFoundException("未找到可用的 FFmpeg，请先到「设置 → 截图与媒体处理」配置或安装 FFmpeg。");
+
+        string ffmpeg = lookup.Path;
+        string? ffprobe = LocateProbe(ffmpeg, ffmpegLocator.LocateProbe());
+        TimeSpan? duration = await ProbeDurationAsync(ffprobe, videoPath, token);
+        if (duration is { TotalSeconds: > 0 } && start > Math.Max(0, duration.Value.TotalSeconds - 0.5)) {
+            start = Math.Max(0, duration.Value.TotalSeconds - Math.Min(dur, duration.Value.TotalSeconds));
+        }
+
+        string stagedPath = Path.Combine(Path.GetTempPath(), $"lmm-player-gif-{movieId}-{Guid.NewGuid():N}.gif");
+        try {
+            string seekText = start.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            string durText = dur.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+            string threads = settings.EffectiveThreadsPerProcess.ToString();
+            string[] args = [
+                "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                "-threads", threads,
+                "-ss", seekText,
+                "-t", durText,
+                "-i", videoPath,
+                "-an", "-sn", "-dn",
+                "-vf", "fps=12,scale=480:-2:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3",
+                stagedPath,
+            ];
+            // Render GIF to local temp storage before registering so NAS/SQLite never contend.
+            await RunProcessAsync(ffmpeg, args, TimeSpan.FromSeconds(45), token);
+            if (!File.Exists(stagedPath) || new FileInfo(stagedPath).Length == 0)
+                throw new InvalidOperationException("FFmpeg 未能生成有效的 GIF 动图文件。");
+
+            await images.ReplaceAsync(movieId, "GIF", stagedPath, token, allowOverwriteLocked: true);
+            return new(true, $"已从当前位置制作 {dur:0.#} 秒 GIF 并加入详情页。");
+        } finally {
+            TryDelete(stagedPath);
+        }
     }
 
     public async Task<FilteredMovieSyncResult> EnqueueFilteredScreenshotsAsync(FilteredMovieSyncCommand command, CancellationToken cancellationToken = default)

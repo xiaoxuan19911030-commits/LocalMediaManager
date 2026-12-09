@@ -187,7 +187,7 @@ export default function FolderCollectionPage() {
     }
   }, [refresh])
 
-  const load = useCallback(() => {
+  const load = useCallback((showLoading = true) => {
     if (!numericLibraryId || !folderPath) {
       setError('缺少有效的文件夹合集路径。')
       setLoading(false)
@@ -200,7 +200,7 @@ export default function FolderCollectionPage() {
     const controller = new AbortController()
     loadAbortRef.current = controller
     const seq = ++loadSeqRef.current
-    setLoading(true)
+    if (showLoading) setLoading(true)
     setError('')
     bridge.folderCollectionDetail(numericLibraryId, folderPath, {
       subfolder: activeSubfolder || undefined,
@@ -228,7 +228,15 @@ export default function FolderCollectionPage() {
   }, [activeSubfolder, effectivePageSize, folderPath, imageStatus, numericLibraryId, page, query, ratingFilter, sort])
 
   useEffect(() => { setSubfoldersExpanded(false) }, [folderPath, numericLibraryId])
-  useEffect(() => { load() }, [load, reloadSignal])
+  useEffect(() => { load(true) }, [load])
+  const mountedReloadRef = useRef(false)
+  useEffect(() => {
+    if (!mountedReloadRef.current) {
+      mountedReloadRef.current = true
+      return
+    }
+    if (reloadSignal > 0) load(false)
+  }, [reloadSignal, load])
   useEffect(() => () => { loadAbortRef.current?.abort(); cancelPendingCoverCrops(coverCropScopeRef.current) }, [])
 
   const movieActions = useMovieActions({
@@ -269,7 +277,7 @@ export default function FolderCollectionPage() {
       })
       .catch((reason: Error) => {
         setNotice(reason.message)
-        load()
+        load(false)
       })
   }, [load])
 

@@ -234,7 +234,7 @@ public sealed class FreeWebEnrichClient(
 
                     anyEngineReachable = true;
                     Collect(parser(html));
-                    if (Crawl4AiWebEnrichService.RankSearchRows(allRows, normalizedCode, requiredMissing).Length >= 6)
+                    if (Crawl4AiWebEnrichService.RankSearchRows(allRows, normalizedCode, requiredMissing).Length >= 12)
                         break;
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -252,17 +252,19 @@ public sealed class FreeWebEnrichClient(
         bool firstRoundReachable = await QueryEnginesAsync(primaryQuery).ConfigureAwait(false);
         if (!firstRoundReachable && allRows.Count == 0)
             return new([], null, null, null);
-        if (Crawl4AiWebEnrichService.RankSearchRows(allRows, normalizedCode, requiredMissing).Length < 3
+        if (Crawl4AiWebEnrichService.RankSearchRows(allRows, normalizedCode, requiredMissing).Length < 6
             && !primaryQuery.Equals(normalizedCode, StringComparison.OrdinalIgnoreCase))
         {
             await QueryEnginesAsync(normalizedCode).ConfigureAwait(false);
         }
-        if (Crawl4AiWebEnrichService.RankSearchRows(allRows, normalizedCode, requiredMissing).Length < 3
+        if (Crawl4AiWebEnrichService.RankSearchRows(allRows, normalizedCode, requiredMissing).Length < 6
             && Crawl4AiWebEnrichService.TryGetFc2Digits(normalizedCode, out string fc2Digits))
         {
             await QueryEnginesAsync($"FC2 {fc2Digits}").ConfigureAwait(false);
-            if (Crawl4AiWebEnrichService.RankSearchRows(allRows, normalizedCode, requiredMissing).Length < 3)
+            if (Crawl4AiWebEnrichService.RankSearchRows(allRows, normalizedCode, requiredMissing).Length < 6)
                 await QueryEnginesAsync($"FC2-{fc2Digits}").ConfigureAwait(false);
+            if (Crawl4AiWebEnrichService.RankSearchRows(allRows, normalizedCode, requiredMissing).Length < 6)
+                await QueryEnginesAsync($"FC2PPV {fc2Digits}").ConfigureAwait(false);
         }
 
         Crawl4AiSearchRow[] ranked = Crawl4AiWebEnrichService.RankSearchRows(allRows, normalizedCode, requiredMissing);

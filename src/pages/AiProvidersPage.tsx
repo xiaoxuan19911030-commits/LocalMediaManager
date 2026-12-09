@@ -8,7 +8,8 @@ import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded'
 import TranslateRoundedIcon from '@mui/icons-material/TranslateRounded'
 import { Alert, Box, Button, Card, CardActionArea, CardContent, Chip, CircularProgress, Divider, Paper, Stack, Typography } from '@mui/material'
 import { useCallback, useEffect, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
+import { AiProviderConfigDialog } from '@/components/workspace/AiProviderConfigDialog'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage } from '@/components/workspace/Workspace'
 import { bridge, LMM_DATA_CHANGED_EVENT } from '@/services/bridge'
@@ -41,20 +42,22 @@ const reservedSlots = [
 
 export default function AiProvidersPage() {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const [status, setStatus] = useState<AiProviderStatus>()
   const [aiSettings, setAiSettings] = useState<AiProviderSettings>()
   const [recentTasks, setRecentTasks] = useState<TaskItem[]>([])
   const [pendingMetaCount, setPendingMetaCount] = useState<number>()
   const [loading, setLoading] = useState(true)
   const [testing, setTesting] = useState(false)
+  const [configOpen, setConfigOpen] = useState(false)
   const [error, setError] = useState('')
 
-  const loadHub = useCallback(() => {
-    setLoading(true)
+  const loadHub = useCallback((showLoading = true) => {
+    if (showLoading) setLoading(true)
     setError('')
     Promise.all([
       bridge.aiProviderStatus(),
-      bridge.allSettings().catch(() => undefined),
+      bridge.allSettings(true).catch(() => undefined),
       bridge.tasksPage(6, 0, 'all', 'WebEnrich').catch(() => ({ items: [] as TaskItem[], total: 0 })),
       bridge.smartOrganization('metadata', 1).catch(() => undefined),
     ])
@@ -65,13 +68,15 @@ export default function AiProvidersPage() {
         const metaCategory = smartOrg?.categories.find(item => item.key === 'metadata')
         if (metaCategory) setPendingMetaCount(metaCategory.count)
       })
-      .catch((reason: Error) => setError(reason.message || '读取 AI 中心状态失败。'))
-      .finally(() => setLoading(false))
+      .catch((reason: Error) => setError(reason.message || '读取 AI 智能助手状态失败。'))
+      .finally(() => {
+        if (showLoading) setLoading(false)
+      })
   }, [])
 
   useEffect(() => {
-    loadHub()
-    const onUpdated = () => loadHub()
+    loadHub(true)
+    const onUpdated = () => loadHub(false)
     window.addEventListener('lmm:settings-updated', onUpdated)
     window.addEventListener(LMM_DATA_CHANGED_EVENT, onUpdated)
     return () => {
@@ -80,17 +85,25 @@ export default function AiProvidersPage() {
     }
   }, [loadHub])
 
+  useEffect(() => {
+    if (searchParams.get('configure') !== '1') return
+    setConfigOpen(true)
+    const next = new URLSearchParams(searchParams)
+    next.delete('configure')
+    setSearchParams(next, { replace: true })
+  }, [searchParams, setSearchParams])
+
   const configured = Boolean(status?.configured)
   const enabled = Boolean(status?.enabled)
-  const goToSettings = () => navigate('/settings?section=plugins&plugin=ai')
+  const openConfig = () => setConfigOpen(true)
 
   const testConnection = async () => {
     if (!configured || !aiSettings) {
       showToast({
-        message: '请先在「设置 → 插件中心 → AI 智能增强」完整填写并开启 AI 服务。',
+        message: '请先在「AI 智能助手 → 配置 AI 服务」完整填写并开启 AI 服务。',
         severity: 'warning',
-        actionLabel: '前往配置',
-        onAction: goToSettings,
+        actionLabel: '配置 AI',
+        onAction: openConfig,
       })
       return
     }
@@ -112,7 +125,7 @@ export default function AiProvidersPage() {
     {
       key: 'enrich',
       title: '缺失资料 AI 补全',
-      description: '在问题中心批量勾选任意数量影片发起 AI 文本与图片补全。',
+      description: '在问题中心批量勾选任意数量影片发起 AI 文本与图片补全。会消耗 Token，建议在普通同步和深度同步无效时使用。',
       icon: <TranslateRoundedIcon fontSize="small"/>,
       badge: typeof pendingMetaCount === 'number' && pendingMetaCount > 0 ? `${pendingMetaCount} 部待补` : undefined,
       actionText: '前往问题中心发起',
@@ -146,8 +159,8 @@ export default function AiProvidersPage() {
 
   return (
     <WorkspacePage
-      title="AI 中心"
-      description="统一管理智能增强能力、查看 AI 补全动态并直达各功能入口；接口密钥与模型配置统一在设置中心保存。"
+      title="AI 智能助手"
+      description="统一配置 AI 接口与模型、管理智能增强能力、查看 AI 补全动态并直达各功能入口。"
       primaryActions={[
         {
           key: 'test',
@@ -162,7 +175,7 @@ export default function AiProvidersPage() {
           label: '配置 AI 服务',
           icon: <SettingsRoundedIcon/>,
           variant: 'contained',
-          onClick: goToSettings,
+          onClick: openConfig,
         },
       ]}
     >
@@ -196,7 +209,7 @@ export default function AiProvidersPage() {
           <Alert
             severity="warning"
             action={
-              <Button size="small" variant="contained" color="warning" onClick={goToSettings} sx={{ whiteSpace: 'nowrap' }}>
+              <Button size="small" variant="contained" color="warning" onClick={openConfig} sx={{ whiteSpace: 'nowrap' }}>
                 前往填写 API
               </Button>
             }
@@ -205,7 +218,7 @@ export default function AiProvidersPage() {
               {enabled ? 'AI 服务已开启，但配置尚未填写完整' : '尚未配置 AI 服务密钥'}
             </Typography>
             <Typography variant="caption" component="div" color="text.secondary">
-              本地自然语言基础筛选可免 AI 秒搜；前往「设置 → 插件中心 → AI 智能增强」填写 Base URL、API Key 与模型后即可解锁联网补全、补图、识图与演员查重。
+              本地自然语言基础筛选可免 AI 秒搜；点击右上角「配置 AI 服务」填写 Base URL、API Key 与模型后即可解锁联网补全、补图、识图与演员查重。
             </Typography>
           </Alert>
         )}
@@ -309,6 +322,15 @@ export default function AiProvidersPage() {
           </Box>
         </Stack>
       </Stack>
+      <AiProviderConfigDialog
+        open={configOpen}
+        initialSettings={aiSettings}
+        onClose={() => setConfigOpen(false)}
+        onSaved={(merged) => {
+          setAiSettings(merged.aiProvider)
+          loadHub(false)
+        }}
+      />
     </WorkspacePage>
   )
 }

@@ -36,7 +36,26 @@ public sealed record OrganizerItem(
     long? DetectedActorId = null,
     string? DetectedActorName = null,
     bool NeedsManualAttention = false,
-    bool IsAutoNumbered = false);
+    bool IsAutoNumbered = false,
+    bool AiRecommended = false,
+    bool AiShortenEligible = false);
+
+public sealed record OrganizerAiShortenCommand(
+    OrganizerPlanCommand Plan,
+    IReadOnlyList<long>? MediaFileIds = null);
+
+public sealed record OrganizerAiShortenItemDto(
+    long MediaFileId,
+    long MovieId,
+    string DestinationPath,
+    string? SuggestedCleanTitle,
+    string? Reason,
+    bool AiRecommended,
+    bool FromCache);
+
+public sealed record OrganizerAiShortenResponse(
+    IReadOnlyList<OrganizerAiShortenItemDto> Items,
+    long ElapsedMs);
 
 public sealed record OrganizerPreview(
     long TaskId,
@@ -157,7 +176,9 @@ public sealed class FileOrganizerService(
                     item.DetectedActorName,
                     item.NeedsManualAttention,
                     plan.ClearDirtyCodeByFileId is not null && plan.ClearDirtyCodeByFileId.GetValueOrDefault(item.MediaFileId),
-                    item.IsAutoNumbered)),
+                    item.IsAutoNumbered,
+                    item.AiRecommended,
+                    item.AiShortenEligible)),
             plan.Warnings.ToArray(),
             SyncCleanTitles: false,
             LinkDetectedActors: false,
@@ -195,6 +216,139 @@ public sealed class FileOrganizerService(
         }
         await logs.WriteAsync(taskId, "Info", "文件整理 Dry Run 已完成；尚未修改任何文件路径。", cancellationToken);
         return await PreviewAsync(taskId, cancellationToken);
+    }
+
+    public async Task<OrganizerAiShortenResponse> EnrichAiShortenAsync(
+        OrganizerAiShortenCommand input,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(input.Plan);
+        if (aiService is null || !await aiService.IsShortenEnabledAsync(cancellationToken).ConfigureAwait(false))
+            return new([], 0);
+
+        long[] requestedMovieIds = (input.Plan.MovieIds ?? []).Where(id => id > 0).Distinct().Order().ToArray();
+        if (requestedMovieIds.Length == 0)
+            return new([], 0);
+
+        var filterFileIds = input.MediaFileIds is { Count: > 0 }
+            ? input.MediaFileIds.Where(id => id > 0).Distinct().Take(20).ToHashSet()
+            : null;
+
+        if (filterFileIds is { Count: > 0 })
+        {
+            await using SqliteConnection lookupConn = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken).ConfigureAwait(false);
+            await using SqliteCommand q = lookupConn.CreateCommand();
+            q.CommandText = "SELECT DISTINCT MovieId FROM MediaFiles WHERE Id IN (SELECT value FROM json_each($ids))";
+            q.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(filterFileIds.ToArray()));
+            var matchedMovies = new HashSet<long>();
+            await using SqliteDataReader r = await q.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (!r.IsDBNull(0)) matchedMovies.Add(r.GetInt64(0));
+            }
+            requestedMovieIds = requestedMovieIds.Where(id => matchedMovies.Contains(id)).ToArray();
+            if (requestedMovieIds.Length == 0)
+                return new([], 0);
+        }
+
+        RenameSettingsDto savedSettings = await ReadRenameSettingsBestEffortAsync(cancellationToken).ConfigureAwait(false);
+        string template = string.IsNullOrWhiteSpace(input.Plan.FileNameTemplate)
+            ? savedSettings.Template
+            : input.Plan.FileNameTemplate.Trim();
+        ValidateTemplate(template);
+
+        string uncodedTemplate = string.IsNullOrWhiteSpace(input.Plan.UncodedTemplate)
+            ? (input.Plan.UseRenameSettings ? savedSettings.UncodedTemplate : template)
+            : input.Plan.UncodedTemplate.Trim();
+        ValidateTemplate(uncodedTemplate);
+
+        string infoSep = NormalizeSeparator(input.Plan.InformationSeparator ?? (input.Plan.UseRenameSettings ? savedSettings.InformationSeparator : " - "));
+        string listSep = NormalizeSeparator(input.Plan.ListSeparator ?? (input.Plan.UseRenameSettings ? savedSettings.ListSeparator : " - "));
+        bool trimTitle = input.Plan.TrimTitle ?? (input.Plan.UseRenameSettings ? savedSettings.TrimTitle : true);
+        bool skipUncoded = input.Plan.SkipUncodedMovies ?? (input.Plan.UseRenameSettings && savedSettings.SkipUncodedMovies);
+        bool useUncodedCleaning = input.Plan.UseRenameSettings || !string.IsNullOrWhiteSpace(input.Plan.UncodedTemplate);
+        string? destination = string.IsNullOrWhiteSpace(input.Plan.DestinationDirectory)
+            ? null : Path.GetFullPath(input.Plan.DestinationDirectory.Trim());
+
+        BuildPlanResult initialPlan;
+        await using (SqliteConnection readConnection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken).ConfigureAwait(false))
+        {
+            initialPlan = await BuildItemsAsync(
+                readConnection,
+                requestedMovieIds,
+                template,
+                uncodedTemplate,
+                destination,
+                infoSep,
+                listSep,
+                trimTitle,
+                skipUncoded,
+                useUncodedCleaning,
+                savedSettings,
+                customFileNames: null,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        var candidates = (initialPlan.ShortenInputs ?? [])
+            .Where(s => filterFileIds is null || filterFileIds.Contains(s.MediaFileId))
+            .Take(20)
+            .ToArray();
+        if (candidates.Length == 0)
+            return new([], 0);
+
+        AiMetadataService.AiShortenStemBatchResult batchResult = await aiService.TryShortenStemsBatchAsync(
+            candidates,
+            savedSettings.MaxTitleWidth,
+            cancellationToken).ConfigureAwait(false);
+        if (batchResult.Stems.Count == 0)
+            return new([], batchResult.ElapsedMs);
+
+        long[] hitMovieIds = initialPlan.Items
+            .Where(item => batchResult.Stems.ContainsKey(item.MediaFileId))
+            .Select(item => item.MovieId)
+            .Distinct()
+            .Order()
+            .ToArray();
+        if (hitMovieIds.Length == 0)
+            return new([], batchResult.ElapsedMs);
+
+        BuildPlanResult refreshedPlan;
+        await using (SqliteConnection readConnection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken).ConfigureAwait(false))
+        {
+            refreshedPlan = await BuildItemsAsync(
+                readConnection,
+                hitMovieIds,
+                template,
+                uncodedTemplate,
+                destination,
+                infoSep,
+                listSep,
+                trimTitle,
+                skipUncoded,
+                useUncodedCleaning,
+                savedSettings,
+                customFileNames: null,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        var updatedItems = new List<OrganizerAiShortenItemDto>();
+        foreach (OrganizerItem item in refreshedPlan.Items)
+        {
+            if (!batchResult.Stems.TryGetValue(item.MediaFileId, out AiShortenStemResult? stemRes))
+                continue;
+            if (!item.AiRecommended)
+                continue;
+            updatedItems.Add(new(
+                item.MediaFileId,
+                item.MovieId,
+                item.DestinationPath,
+                item.SuggestedCleanTitle,
+                item.Reason,
+                item.AiRecommended,
+                stemRes.FromCache));
+        }
+        return new(updatedItems, batchResult.ElapsedMs);
     }
 
     public async Task<OrganizerPreview> PreviewAsync(long taskId, CancellationToken cancellationToken = default)
@@ -261,7 +415,9 @@ public sealed class FileOrganizerService(
                 meta?.DetectedActorId,
                 meta?.DetectedActorName,
                 meta?.NeedsManualAttention ?? false,
-                meta?.IsAutoNumbered ?? false));
+                meta?.IsAutoNumbered ?? false,
+                meta?.AiRecommended ?? false,
+                meta?.AiShortenEligible ?? false));
         }
 
         string token = PreviewToken(taskId, items);
@@ -1047,8 +1203,8 @@ public sealed class FileOrganizerService(
         int skippedReadOnly = 0;
         int recoveredOriginalTitleCount = 0;
         bool anyManualAttention = false;
-        int uncachedAiShortenCalls = 0;
-        const int maxUncachedAiShortenPerPreview = 20;
+        bool canUseAiShorten = aiService is not null && await aiService.IsShortenEnabledAsync(token);
+        var shortenInputs = new List<AiMetadataService.AiShortenStemBatchInput>();
 
         foreach (long movieId in movieIds) {
             if (!movieValues.TryGetValue(movieId, out RenameValues? values)) continue;
@@ -1265,6 +1421,8 @@ public sealed class FileOrganizerService(
 
                     UncodedCleanResult clean;
                     bool recoveredFromHistory = false;
+                    bool itemAiRecommended = false;
+                    bool itemAiShortenEligible = false;
                     string currentFileStem = Path.GetFileNameWithoutExtension(file.Path).Trim();
                     if (movieGibberishClean is not null) {
                         clean = movieGibberishClean;
@@ -1358,28 +1516,31 @@ public sealed class FileOrganizerService(
                                 foreach (var kvp in cleanContext.BatchNumberCounters)
                                     batchNumberCounters[kvp.Key] = kvp.Value;
                             }
-                            if (aiService is not null
+                            if (canUseAiShorten
                                 && settings.MaxTitleWidth > 0
                                 && !clean.IsGibberish
                                 && !currentHasAutoNumber
                                 && (clean.Reason.Contains("柔和截断", StringComparison.Ordinal)
                                     || UncodedTitleCleaner.DisplayWidth(inputStem) > settings.MaxTitleWidth)) {
                                 string shortenSource = inputStem.Length >= clean.CleanStem.Length ? inputStem : clean.CleanStem;
-                                AiShortenStemResult? aiShorten = await aiService.TryShortenStemAsync(
+                                AiShortenStemResult? aiShorten = await aiService!.TryShortenStemAsync(
                                     shortenSource,
                                     dirtyCodeTrimmed,
                                     values.Title,
                                     settings.MaxTitleWidth,
                                     token,
-                                    allowRemoteCall: uncachedAiShortenCalls < maxUncachedAiShortenPerPreview);
+                                    allowRemoteCall: false);
                                 if (aiShorten is not null) {
-                                    if (!aiShorten.FromCache) uncachedAiShortenCalls++;
-                                    string aiWidthSummary = $"AI 语义缩短(≤{Math.Max(1, settings.MaxTitleWidth / 2)}字)";
+                                    itemAiRecommended = true;
+                                    string aiWidthSummary = $"AI 推荐命名(≤{Math.Max(1, settings.MaxTitleWidth / 2)}字)";
                                     clean = clean with {
                                         CleanStem = aiShorten.Stem,
                                         CleanTitleForDb = aiShorten.Stem,
                                         Reason = string.IsNullOrWhiteSpace(clean.Reason) ? aiWidthSummary : $"{clean.Reason}；{aiWidthSummary}",
                                     };
+                                } else {
+                                    itemAiShortenEligible = true;
+                                    shortenInputs.Add(new(file.Id, shortenSource, dirtyCodeTrimmed, values.Title));
                                 }
                             }
                         }
@@ -1490,7 +1651,10 @@ public sealed class FileOrganizerService(
                         clean.DetectedActorName,
                         clean.NeedsManualAttention,
                         clearDirtyCode,
-                        clean.IsGibberish));
+                        clean.IsGibberish,
+                        false,
+                        itemAiRecommended,
+                        itemAiShortenEligible));
                 }
             }
 
@@ -1575,7 +1739,9 @@ public sealed class FileOrganizerService(
                 draft.DetectedActorId,
                 draft.DetectedActorName,
                 draft.NeedsManualAttention,
-                draft.IsAutoNumbered));
+                draft.IsAutoNumbered,
+                draft.AiRecommended,
+                draft.AiShortenEligible));
         }
 
         var warnings = new List<string>();
@@ -1593,7 +1759,7 @@ public sealed class FileOrganizerService(
         var clearDirtyCodeByFileId = drafts
             .Where(d => d.ClearDirtyCode)
             .ToDictionary(d => d.FileId, d => true);
-        return new(items, warnings, clearDirtyCodeByFileId.Count > 0 ? clearDirtyCodeByFileId : null, alreadyRenamedCount);
+        return new(items, warnings, clearDirtyCodeByFileId.Count > 0 ? clearDirtyCodeByFileId : null, alreadyRenamedCount, shortenInputs);
     }
 
     internal const int MaxIndividualActorsInFileName = 5;
@@ -2532,13 +2698,16 @@ public sealed class FileOrganizerService(
         bool NeedsManualAttention,
         bool ClearDirtyCode = false,
         bool IsAutoNumbered = false,
-        bool IsSameEditionCollision = false);
+        bool IsSameEditionCollision = false,
+        bool AiRecommended = false,
+        bool AiShortenEligible = false);
 
     private sealed record BuildPlanResult(
         IReadOnlyList<OrganizerItem> Items,
         IReadOnlyList<string> Warnings,
         IReadOnlyDictionary<long, bool>? ClearDirtyCodeByFileId = null,
-        int AlreadyRenamedCount = 0);
+        int AlreadyRenamedCount = 0,
+        IReadOnlyList<AiMetadataService.AiShortenStemBatchInput>? ShortenInputs = null);
 
     private sealed record OrganizerItemMeta(
         string RuleKind,
@@ -2548,7 +2717,9 @@ public sealed class FileOrganizerService(
         string? DetectedActorName,
         bool NeedsManualAttention,
         bool ClearDirtyCode = false,
-        bool IsAutoNumbered = false);
+        bool IsAutoNumbered = false,
+        bool AiRecommended = false,
+        bool AiShortenEligible = false);
 
     private sealed record OrganizerTaskPayload(
         long[]? MovieIds = null,

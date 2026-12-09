@@ -367,7 +367,7 @@ export default function SmartOrganizationPage() {
     showToast({
       message,
       severity: 'error',
-      ...(needsConfig ? { actionLabel: '前往配置', onAction: () => navigate('/settings?section=plugins&plugin=ai') } : {}),
+      ...(needsConfig ? { actionLabel: '前往配置', onAction: () => navigate('/ai-providers?configure=1') } : {}),
     })
   }
 

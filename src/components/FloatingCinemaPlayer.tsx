@@ -2,6 +2,7 @@ import CameraAltRoundedIcon from '@mui/icons-material/CameraAltRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import FullscreenExitRoundedIcon from '@mui/icons-material/FullscreenExitRounded'
 import FullscreenRoundedIcon from '@mui/icons-material/FullscreenRounded'
+import GifBoxRoundedIcon from '@mui/icons-material/GifBoxRounded'
 import HighQualityRoundedIcon from '@mui/icons-material/HighQualityRounded'
 import LocalMoviesRoundedIcon from '@mui/icons-material/LocalMoviesRounded'
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
@@ -29,6 +30,7 @@ import type { PlaybackSettings } from '@/types/settings'
 import { copyTextToClipboard } from '@/utils/clipboard'
 
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
+const GIF_DURATIONS = [3, 5, 8] as const
 const SUBTITLE_ENABLED_KEY = 'lmm.subtitleEnabled.v1'
 export const MIN_PLAYER_WIDTH = 360
 export const MIN_PLAYER_HEIGHT = 240
@@ -213,6 +215,9 @@ export function FloatingCinemaPlayer({
   const [hud, setHud] = useState<{ text: string; percent?: number; visible: boolean }>({ text: '', visible: false })
   const [flashTick, setFlashTick] = useState(0)
   const [capturingShot, setCapturingShot] = useState(false)
+  const [capturingGif, setCapturingGif] = useState(false)
+  const [gifDuration, setGifDuration] = useState<3 | 5 | 8>(3)
+  const [gifMenuOpen, setGifMenuOpen] = useState(false)
   const [shotToast, setShotToast] = useState<{ previewUrl: string; visible: boolean }>({ previewUrl: '', visible: false })
 
   const idleTimerRef = useRef<number | undefined>(undefined)
@@ -583,6 +588,7 @@ export function FloatingCinemaPlayer({
     if (!speedMenuOpen && !subtitleMenuOpen && !externalMenuOpen) return
     const closeMenus = () => {
       setSpeedMenuOpen(false)
+      setGifMenuOpen(false)
       setSubtitleMenuOpen(false)
       setExternalMenuOpen(false)
     }
@@ -790,7 +796,29 @@ export function FloatingCinemaPlayer({
     } finally {
       setCapturingShot(false)
     }
-  }, [bumpIdle, capturingShot, playback.movieId, showHud])
+  }, [bumpIdle, capturingShot, compatSeek.start, isLegacyCompat, playback.movieId, showHud])
+
+  const captureGif = useCallback(async (requestedDuration = gifDuration) => {
+    const video = videoRef.current
+    if (!video || capturingGif) return
+    const startSeconds = Math.max(0, (isLegacyCompat ? compatSeek.start : 0) + (video.currentTime || 0))
+    setGifMenuOpen(false)
+    setCapturingGif(true)
+    showHud(`正在从当前位置制作 ${requestedDuration}s GIF…`)
+    try {
+      await bridge.captureMovieGif(playback.movieId, startSeconds, requestedDuration)
+      invalidateMovieImages(playback.movieId)
+      clearImageMemoryCacheForMovie(playback.movieId)
+      window.dispatchEvent(new CustomEvent('lmm:movie-images-updated', { detail: { movieId: playback.movieId, type: 'GIF' } }))
+      showHud(`已制作 ${requestedDuration}s GIF 并加入详情页`)
+      bumpIdle()
+    } catch (reason) {
+      const msg = reason instanceof Error ? reason.message : String(reason)
+      showHud(`制作 GIF 失败：${msg}`)
+    } finally {
+      setCapturingGif(false)
+    }
+  }, [bumpIdle, capturingGif, compatSeek.start, gifDuration, isLegacyCompat, playback.movieId, showHud])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1927,6 +1955,107 @@ export function FloatingCinemaPlayer({
               )}
               {!compactBar && <span>截图</span>}
             </ButtonBase>
+
+            <Box sx={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+              <ButtonBase
+                disabled={capturingGif}
+                title={`从当前位置制作 ${gifDuration}s GIF 并加入详情页`}
+                aria-label="制作GIF"
+                onClick={() => void captureGif()}
+                sx={{
+                  height: 28,
+                  pl: compactBar ? 0.55 : 0.75,
+                  pr: compactBar ? 0.4 : 0.55,
+                  gap: 0.45,
+                  borderRadius: '7px 0 0 7px',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  color: 'rgba(255,255,255,0.95)',
+                  textShadow: '0 1px 3px rgba(0,0,0,0.65)',
+                  '&:hover': { bgcolor: 'rgba(46, 134, 255, 0.34)', color: '#fff' },
+                }}
+              >
+                {capturingGif ? (
+                  <CircularProgress size={14} color="inherit" />
+                ) : (
+                  <GifBoxRoundedIcon sx={{ fontSize: 17 }} />
+                )}
+                {!compactBar && <span>GIF</span>}
+              </ButtonBase>
+              <ButtonBase
+                disabled={capturingGif}
+                title="选择 GIF 时长"
+                aria-label="选择 GIF 时长"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setSpeedMenuOpen(false)
+                  setSubtitleMenuOpen(false)
+                  setExternalMenuOpen(false)
+                  setGifMenuOpen(open => !open)
+                }}
+                sx={{
+                  height: 28,
+                  px: 0.4,
+                  borderRadius: '0 7px 7px 0',
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  color: 'rgba(255,255,255,0.78)',
+                  textShadow: '0 1px 3px rgba(0,0,0,0.65)',
+                  '&:hover': { bgcolor: 'rgba(255,255,255,0.18)', color: '#fff' },
+                }}
+              >
+                {`${gifDuration}s`}
+              </ButtonBase>
+
+              {gifMenuOpen && (
+                <Box
+                  onClick={(e) => e.stopPropagation()}
+                  sx={{
+                    position: 'absolute',
+                    bottom: 34,
+                    right: 0,
+                    zIndex: 12,
+                    p: 0.5,
+                    borderRadius: '9px',
+                    bgcolor: 'rgba(14, 19, 30, 0.92)',
+                    backdropFilter: 'blur(14px)',
+                    border: '1px solid rgba(255,255,255,0.16)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    minWidth: 96,
+                    boxShadow: '0 12px 28px rgba(0,0,0,0.45)',
+                  }}
+                >
+                  {GIF_DURATIONS.map(sec => {
+                    const active = gifDuration === sec
+                    return (
+                      <ButtonBase
+                        key={sec}
+                        onClick={() => {
+                          setGifDuration(sec)
+                          setGifMenuOpen(false)
+                          bumpIdle()
+                        }}
+                        sx={{
+                          px: 1.25,
+                          py: 0.65,
+                          borderRadius: '6px',
+                          fontSize: 12,
+                          fontWeight: 700,
+                          justifyContent: 'space-between',
+                          color: active ? '#fff' : 'rgba(255,255,255,0.88)',
+                          bgcolor: active ? '#2e86ff' : 'transparent',
+                          '&:hover': active ? {} : { bgcolor: 'rgba(255,255,255,0.14)' },
+                        }}
+                      >
+                        <span>{`${sec} 秒`}</span>
+                        {active && <Typography component="span" sx={{ fontSize: 10.5, opacity: 0.9 }}>默认</Typography>}
+                      </ButtonBase>
+                    )
+                  })}
+                </Box>
+              )}
+            </Box>
 
             <ButtonBase
               title={isCompatOrTranscode

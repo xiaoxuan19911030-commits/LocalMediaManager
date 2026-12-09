@@ -467,6 +467,30 @@ export interface ActorRecommendation {
 }
 export interface ActorRecommendationAdoptItem { name: string; alias?: string; categoryId?: number; linkMatchedMovies: boolean; movieIds?: number[]; originalName?: string }
 export interface ActorRecommendationAdoptResult { createdCount: number; promotedCount: number; linkedRelations: number; message: string; mergedCount?: number }
+export interface AiActorRecommendationItemInput {
+  key: string
+  name: string
+  source: string
+  movieCount: number
+  sampleTitles: string[]
+  existingActorId?: number
+}
+export interface AiActorRecommendationDecision {
+  key: string
+  keep: boolean
+  suggestedName?: string | null
+  suggestedAliases: string[]
+  confidence: number
+  reason: string
+}
+export interface AiActorRecommendationFilterResult {
+  model: string
+  totalCount: number
+  keptCount: number
+  excludedCount: number
+  decisions: AiActorRecommendationDecision[]
+  elapsedMs: number
+}
 export interface ActorDuplicateGroup { groupKey: string; suggestedTargetName: string; reason: string; highConfidence: boolean; actors: CustomActorOption[] }
 export interface ActorLinkMatchedResult { actorId: number; linkedCount: number; totalMovies: number; message: string }
 export interface ActorLinkAllMatchedResult { scannedActors: number; updatedActors: number; linkedRelations: number; message: string }
@@ -758,6 +782,21 @@ export interface OrganizerItem {
   detectedActorName?: string
   needsManualAttention?: boolean
   isAutoNumbered?: boolean
+  aiRecommended?: boolean
+  aiShortenEligible?: boolean
+}
+export interface OrganizerAiShortenItemDto {
+  mediaFileId: number
+  movieId: number
+  destinationPath: string
+  suggestedCleanTitle?: string
+  reason?: string
+  aiRecommended: boolean
+  fromCache: boolean
+}
+export interface OrganizerAiShortenResponse {
+  items: OrganizerAiShortenItemDto[]
+  elapsedMs: number
 }
 export interface OrganizerPreview { taskId: number; status: string; confirmationToken: string; items: OrganizerItem[]; warnings: string[]; validItems: number; conflictItems: number; alreadyRenamedCount?: number }
 export interface OrganizerLaunchResult { taskId: number; status: string; totalItems: number; message: string }

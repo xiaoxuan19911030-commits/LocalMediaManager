@@ -108,14 +108,37 @@ export function RenamePreviewDialog({
   const [codedCollapsed, setCodedCollapsed] = useState(false)
   const [editingId, setEditingId] = useState<number | null>(null)
   const [editingDraft, setEditingDraft] = useState('')
+  const [aiRecommendedIds, setAiRecommendedIds] = useState<Set<number>>(new Set())
+  const [aiEnrichProgress, setAiEnrichProgress] = useState<{
+    running: boolean
+    done: number
+    total: number
+    applied: number
+    stopped: boolean
+  }>({ running: false, done: 0, total: 0, applied: 0, stopped: false })
   const editingInputRef = useRef<HTMLInputElement>(null)
   const sessionInitializedRef = useRef(false)
+  const editedNamesRef = useRef(editedNames)
+  editedNamesRef.current = editedNames
+  const initialDraftsRef = useRef(initialDrafts)
+  initialDraftsRef.current = initialDrafts
+  const editingIdRef = useRef(editingId)
+  editingIdRef.current = editingId
+  const aiAbortRef = useRef<AbortController | null>(null)
   const previewTrackerRef = useRef(
     createRenamePreviewTaskTracker((taskId) => {
       void bridge.deleteTask(taskId).catch(() => undefined)
     }),
   )
   useVisiblePathMappings()
+
+  const stopAiShorten = () => {
+    if (aiAbortRef.current) {
+      aiAbortRef.current.abort()
+      aiAbortRef.current = null
+    }
+    setAiEnrichProgress((prev) => (prev.running ? { ...prev, running: false, stopped: true } : prev))
+  }
 
   const activeSeparator = renameSettings?.informationSeparator || '+'
   const effectiveCodedTemplate = (template ?? renameSettings?.template ?? '{VID}+{Label}+{ActorNames}').trim()
@@ -124,16 +147,22 @@ export function RenamePreviewDialog({
 
   useEffect(() => {
     return () => {
+      aiAbortRef.current?.abort()
+      aiAbortRef.current = null
       previewTrackerRef.current.resetSession()
     }
   }, [])
 
   useEffect(() => {
     if (!open) {
+      aiAbortRef.current?.abort()
+      aiAbortRef.current = null
       previewTrackerRef.current.resetSession()
       sessionInitializedRef.current = false
       setEditedNames({})
       setInitialDrafts({})
+      setAiRecommendedIds(new Set())
+      setAiEnrichProgress({ running: false, done: 0, total: 0, applied: 0, stopped: false })
       setSelectedLearnKeys(new Set())
       setLocalError('')
       setSubmitting(false)
@@ -186,7 +215,100 @@ export function RenamePreviewDialog({
       })
     }
     setLocalError('')
+    setAiRecommendedIds(new Set(preview.items.filter((item) => item.aiRecommended).map((item) => item.mediaFileId)))
   }, [open, preview?.taskId])
+
+  useEffect(() => {
+    if (!open || !preview || loading) return
+    const eligibleIds = preview.items
+      .filter((item) => item.aiShortenEligible && !item.aiRecommended)
+      .map((item) => item.mediaFileId)
+    if (eligibleIds.length === 0) {
+      setAiEnrichProgress((prev) => (prev.running ? { running: false, done: 0, total: 0, applied: 0, stopped: false } : prev))
+      return
+    }
+
+    aiAbortRef.current?.abort()
+    const controller = new AbortController()
+    aiAbortRef.current = controller
+    const dest = mode === 'batch' && kind === 'move' ? destination : undefined
+    const effectiveRename = renameSettings
+      ? { ...renameSettings, template: effectiveCodedTemplate, uncodedTemplate: effectiveUncodedTemplate }
+      : undefined
+
+    const runAsync = async () => {
+      const total = eligibleIds.length
+      let done = 0
+      let applied = 0
+      setAiEnrichProgress({ running: true, done: 0, total, applied: 0, stopped: false })
+      for (let i = 0; i < eligibleIds.length; i += 15) {
+        if (controller.signal.aborted) break
+        const chunkIds = eligibleIds.slice(i, i + 15)
+        try {
+          const response = await bridge.organizerAiShorten(
+            movieIds,
+            effectiveCodedTemplate,
+            dest,
+            effectiveRename,
+            {
+              useRenameSettings: true,
+              uncodedTemplate: effectiveUncodedTemplate,
+              skipUncodedMovies: effectiveSkipUncoded,
+            },
+            chunkIds,
+            controller.signal,
+          )
+          if (controller.signal.aborted) break
+          const hits = (response.items ?? []).filter((entry) => entry.aiRecommended && entry.destinationPath)
+          if (hits.length > 0) {
+            const updates: Record<number, string> = {}
+            const hitIds: number[] = []
+            for (const entry of hits) {
+              const id = entry.mediaFileId
+              if (editingIdRef.current === id) continue
+              const prevInitial = initialDraftsRef.current[id]
+              const prevEdited = editedNamesRef.current[id]
+              if (prevInitial !== undefined && prevEdited !== undefined && prevEdited.trim() !== prevInitial.trim()) {
+                continue
+              }
+              const nextBaseName = pathBaseName(entry.destinationPath)
+              if (!nextBaseName) continue
+              updates[id] = nextBaseName
+              hitIds.push(id)
+            }
+            if (hitIds.length > 0) {
+              applied += hitIds.length
+              setEditedNames((prev) => ({ ...prev, ...updates }))
+              setInitialDrafts((prev) => ({ ...prev, ...updates }))
+              setAiRecommendedIds((prev) => {
+                const next = new Set(prev)
+                for (const id of hitIds) next.add(id)
+                return next
+              })
+            }
+          }
+          done += chunkIds.length
+          setAiEnrichProgress({ running: true, done, total, applied, stopped: false })
+        } catch {
+          if (controller.signal.aborted) break
+          done += chunkIds.length
+          setAiEnrichProgress({ running: true, done, total, applied, stopped: false })
+        }
+      }
+      if (!controller.signal.aborted) {
+        setAiEnrichProgress({ running: false, done: total, total, applied, stopped: false })
+        if (aiAbortRef.current === controller) aiAbortRef.current = null
+      }
+    }
+
+    void runAsync()
+    return () => {
+      controller.abort()
+      if (aiAbortRef.current === controller) aiAbortRef.current = null
+    }
+    // Only kick off background AI shortening once per preview task when dialog is open & ready.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, preview?.taskId, loading])
 
   useEffect(() => {
     if (editingId === null) return
@@ -334,6 +456,7 @@ export function RenamePreviewDialog({
 
   const handleApplyRules = () => {
     if (submitting || loading || busy || movieIds.length === 0) return
+    stopAiShorten()
     const nextCoded = draftCodedTemplate.trim() || effectiveCodedTemplate
     const nextUncoded = draftUncodedTemplate.trim() || effectiveUncodedTemplate
     onTemplateChange?.(nextCoded)
@@ -352,6 +475,7 @@ export function RenamePreviewDialog({
 
   const handleRevalidate = () => {
     if (!preview || submitting || loading || busy) return
+    stopAiShorten()
     setSubmitting(true)
     setLocalError('')
     void runValidation(preview)
@@ -361,6 +485,7 @@ export function RenamePreviewDialog({
 
   const handleConfirm = async () => {
     if (submitting || loading || busy) return
+    stopAiShorten()
     setSubmitting(true)
     setLocalError('')
     try {
@@ -696,6 +821,9 @@ export function RenamePreviewDialog({
               )}
               {item.needsManualAttention && !isModified && !unchanged && <Box component="span" sx={softBadgeSx('warning')}>建议微调</Box>}
               {item.detectedActorName && <Box component="span" sx={softBadgeSx('success')}>识别演员：{item.detectedActorName}</Box>}
+              {(item.aiRecommended || aiRecommendedIds.has(item.mediaFileId)) && !isModified && (
+                <Box component="span" sx={softBadgeSx('primary')}>AI 推荐命名</Box>
+              )}
               {isModified && <Box component="span" sx={softBadgeSx('primary')}>{itemDirty ? '已修改（待校验）' : '已手动定制'}</Box>}
             </Stack>
           </Stack>
@@ -983,6 +1111,38 @@ export function RenamePreviewDialog({
                     <Alert severity="info">
                       已自动跳过 {alreadyRenamedCount} 项已符合当前规则的文件（无需重复重命名），下方仅展示需要改名的文件。
                     </Alert>
+                  </Box>
+                )}
+
+                {(aiEnrichProgress.running || aiEnrichProgress.applied > 0) && (
+                  <Box
+                    sx={{
+                      px: 2,
+                      py: 0.75,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 1,
+                      bgcolor: alpha(theme.palette.primary.main, 0.06),
+                      borderBottom: 1,
+                      borderColor: 'divider',
+                    }}
+                  >
+                    <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0 }}>
+                      {aiEnrichProgress.running && <CircularProgress size={14} />}
+                      <Typography variant="caption" color="text.secondary">
+                        {aiEnrichProgress.running
+                          ? `正在后台获取 AI 推荐命名（${aiEnrichProgress.done}/${aiEnrichProgress.total}，已更新 ${aiEnrichProgress.applied} 项）…`
+                          : aiEnrichProgress.stopped
+                            ? `已停止后台 AI 命名，已应用 ${aiEnrichProgress.applied} 项 AI 推荐命名。`
+                            : `AI 已优化 ${aiEnrichProgress.applied} 项无番号片名（其余按本地规则命名）。`}
+                      </Typography>
+                    </Stack>
+                    {aiEnrichProgress.running && (
+                      <Button size="small" variant="text" onClick={stopAiShorten} sx={{ flexShrink: 0, minWidth: 0 }}>
+                        停止
+                      </Button>
+                    )}
                   </Box>
                 )}
 

@@ -4,7 +4,7 @@ import { selectLocalSaveLocation, writeLocalDownload } from '@/services/desktopF
 import { readSuccessfulJson } from '@/services/bridgeResponse'
 import { configurePerformanceEventSink, performanceDiagnosticsEnabled, performanceOperationHeaders, recordPerformanceEvent, type PerformanceEvent } from '@/services/performanceDiagnostics'
 import { createAbortableResponseCache, isSingleMovieUserStatePath, isUserStateOrPlaybackPath } from '@/services/bridgeRequestPolicy'
-import type { ActorAvatarRefreshResult, ActorCategory, ActorDetail, ActorDuplicateGroup, ActorLinkAllMatchedResult, ActorLinkMatchedResult, ActorMergeResult, ActorProfileCandidate, ActorProfileCompleteLaunchResult, ActorProfilePreview, ActorRecommendation, ActorRecommendationAdoptItem, ActorRecommendationAdoptResult, ActorRepairPreview, AdvancedSearchFilters, AllEntitiesPageResult, ApplyMetadataCandidateCommand, BridgeHealth, ClearSuspectPartIndexResult, CoverCrop, DashboardResponse, DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateResults, EmptyActorCleanCommand, EmptyActorCleanPreview, EmptyActorCleanResult, EntityFavoriteResult, EntityPageResult, FavoriteEntityType, FilteredMovieSyncPreview, FilteredMovieSyncResult, GlobalSearchResult, ImageAsset, ImageCacheCleanupResult, ImageCachePreview, ImageCacheRebuildLaunchResult, ImageDisplaySelectionResult, ImageMutationResult, ImageTaskLaunchResult, ImpactPreview, LibraryDeletePreview, LibraryInput, LibraryMissingCleanupPreview, LibraryMissingCleanupResult, LibraryMutationResult, MaintenanceReport, MediaItem, MediaLibrary, MediaPageResult, MetadataCandidateSearchResult, MetadataOverview, MetadataRepairLaunchResult, MetadataRepairPreview, MetadataRepairScanCommand, MovieDetail, MovieMetadataEditorSaveCommand, MovieMetadataEditorSaveResult, MovieMetadataEditorState, MovieMetadataFilenameParseResult, MovieMetadataNfoImportDraft, MovieMetadataNfoPreview, MovieNumberUpdateResult, MultiFileDuplicateResults, MultiFileVisualVerifyResult, MutationResult, NeighborResult, NfoMutationResult, NfoPreview, OrganizerLaunchResult, OrganizerLearnRule, OrganizerPreview, PlatformOpenResult, PlaybackRecordCommand, PlaybackSource, RandomMovieResult, RenameKeptDuplicateCommand, RenameKeptDuplicateResult, SafeDeleteLaunchResult, SafeDeletePreview, SafeDeletePreviewCommand, ScanLaunchResult, SeekPreviewInfo, ServerInfo, SmartOrganizationCategoryKey, SmartOrganizationReport, TaskCleanupResult, TaskItem, TaskLogItem, TaskMutationResult, VideoSubtitleList, VisualDuplicateStatus } from '@/types/media'
+import type { ActorAvatarRefreshResult, ActorCategory, ActorDetail, ActorDuplicateGroup, ActorLinkAllMatchedResult, ActorLinkMatchedResult, ActorMergeResult, ActorProfileCandidate, ActorProfileCompleteLaunchResult, ActorProfilePreview, ActorRecommendation, ActorRecommendationAdoptItem, ActorRecommendationAdoptResult, ActorRepairPreview, AdvancedSearchFilters, AiActorRecommendationFilterResult, AiActorRecommendationItemInput, AllEntitiesPageResult, ApplyMetadataCandidateCommand, BridgeHealth, ClearSuspectPartIndexResult, CoverCrop, DashboardResponse, DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateResults, EmptyActorCleanCommand, EmptyActorCleanPreview, EmptyActorCleanResult, EntityFavoriteResult, EntityPageResult, FavoriteEntityType, FilteredMovieSyncPreview, FilteredMovieSyncResult, GlobalSearchResult, ImageAsset, ImageCacheCleanupResult, ImageCachePreview, ImageCacheRebuildLaunchResult, ImageDisplaySelectionResult, ImageMutationResult, ImageTaskLaunchResult, ImpactPreview, LibraryDeletePreview, LibraryInput, LibraryMissingCleanupPreview, LibraryMissingCleanupResult, LibraryMutationResult, MaintenanceReport, MediaItem, MediaLibrary, MediaPageResult, MetadataCandidateSearchResult, MetadataOverview, MetadataRepairLaunchResult, MetadataRepairPreview, MetadataRepairScanCommand, MovieDetail, MovieMetadataEditorSaveCommand, MovieMetadataEditorSaveResult, MovieMetadataEditorState, MovieMetadataFilenameParseResult, MovieMetadataNfoImportDraft, MovieMetadataNfoPreview, MovieNumberUpdateResult, MultiFileDuplicateResults, MultiFileVisualVerifyResult, MutationResult, NeighborResult, NfoMutationResult, NfoPreview, OrganizerAiShortenResponse, OrganizerLaunchResult, OrganizerLearnRule, OrganizerPreview, PlatformOpenResult, PlaybackRecordCommand, PlaybackSource, RandomMovieResult, RenameKeptDuplicateCommand, RenameKeptDuplicateResult, SafeDeleteLaunchResult, SafeDeletePreview, SafeDeletePreviewCommand, ScanLaunchResult, SeekPreviewInfo, ServerInfo, SmartOrganizationCategoryKey, SmartOrganizationReport, TaskCleanupResult, TaskItem, TaskLogItem, TaskMutationResult, VideoSubtitleList, VisualDuplicateStatus } from '@/types/media'
 import type { SyncBatchLaunchResult, SyncBatchProgress } from '@/types/media'
 import type {
   AiActorDuplicateSuggestionResult,
@@ -355,7 +355,13 @@ export const bridge = {
   createMovieGroup: (movieIds: number[], canonicalMovieId?: number) => request<{ message: string; groupId: number }>('/api/movie-groups', { method: 'POST', body: JSON.stringify({ movieIds, canonicalMovieId }) }),
   addMovieGroupMembers: (groupId: number, movieIds: number[], canonicalMovieId?: number) => request<{ message: string; groupId: number }>(`/api/movie-groups/${groupId}/members`, { method: 'POST', body: JSON.stringify({ movieIds, canonicalMovieId }) }),
   removeMovieGroupMember: (groupId: number, movieId: number) => request<{ message: string }>(`/api/movie-groups/${groupId}/members/${movieId}`, { method: 'DELETE' }),
-  allSettings: () => cachedGet('/api/settings/all', 30_000, () => request<UnifiedSettings>('/api/settings/all')),
+  allSettings: (bypassCache = false) => {
+    if (bypassCache) {
+      invalidateBridgeCache('/api/settings/all')
+      return request<UnifiedSettings>('/api/settings/all')
+    }
+    return cachedGet('/api/settings/all', 30_000, () => request<UnifiedSettings>('/api/settings/all'))
+  },
   defaultSettings: () => request<UnifiedSettings>('/api/settings/defaults'),
   saveAllSettings: (value: UnifiedSettings, createMissingMediaStorageRoot = false) => request<UnifiedSettingsSaveResult>(`/api/settings/all?${new URLSearchParams({ createMissingMediaStorageRoot: String(createMissingMediaStorageRoot) })}`, { method: 'PUT', body: JSON.stringify(value) }),
   saveMetadataHealthRules: (enabledFields: string[]) => request<import('@/types/settings').MetadataHealthSettings>('/api/settings/metadata-health/rules', { method: 'PUT', body: JSON.stringify({ enabledFields }) }),
@@ -405,10 +411,10 @@ export const bridge = {
   previewMovieAiEnrich: (movieId: number, force = false) => request<AiMovieEnrichPreview>(`/api/videos/${movieId}/ai/enrich-preview?force=${force}`, { method: 'POST' }, true, 310_000),
   applyMovieAiEnrich: (movieId: number, command: AiMovieEnrichApplyCommand) => request<AiMovieEnrichApplyResult>(`/api/videos/${movieId}/ai/enrich-apply`, { method: 'POST', body: JSON.stringify(command) }, true, 180_000),
   visionLookupMovieCode: (movieId: number, imageIds: number[]) => request<AiVisionLookupResult>(`/api/videos/${movieId}/ai/vision-lookup`, { method: 'POST', body: JSON.stringify({ imageIds }) }, true, 310_000),
-  suggestAiActorDuplicates: (query?: string, limit = 100) => {
-    const qs = new URLSearchParams({ limit: String(limit) })
+  suggestAiActorDuplicates: (query?: string, limit = 100, offset = 0, signal?: AbortSignal) => {
+    const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) })
     if (query?.trim()) qs.set('query', query.trim())
-    return request<AiActorDuplicateSuggestionResult>(`/api/actors/ai/suggest-duplicates?${qs}`, { method: 'POST' }, true, 120_000)
+    return request<AiActorDuplicateSuggestionResult>(`/api/actors/ai/suggest-duplicates?${qs}`, { method: 'POST' }, true, 120_000, signal, false)
   },
   parseAiSearch: (query: string) => request<AiNaturalSearchParseResult>('/api/search/ai-parse', { method: 'POST', body: JSON.stringify({ query }) }, true, 45_000),
   testMetaTube: (value: MetaTubeSettings) => request<ProviderConnectionResult>('/api/settings/providers/metatube/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
@@ -438,6 +444,7 @@ export const bridge = {
   assetImageTickets: (ids: number[]) => request<Record<string, { token?: string; expiresAt?: string }>>('/api/resources/asset/image-tickets', { method: 'POST', body: JSON.stringify({ ids }) }, true, bridgeRequestTimeoutMs, undefined, false),
   replaceMovieImage: (movieId: number, type: string, path: string) => request<ImageMutationResult>(`/api/videos/${movieId}/images/${encodeURIComponent(type)}/replace`, { method: 'POST', body: JSON.stringify({ path }) }),
   uploadMovieImage: (movieId: number, type: string, file: Blob, fileName: string, force = false) => { const form = new FormData(); form.append('file', file, fileName); return request<ImageMutationResult>(`/api/videos/${movieId}/images/${encodeURIComponent(type)}/upload${force ? '?force=true' : ''}`, { method: 'POST', body: form }, true, 120_000) },
+  captureMovieGif: (movieId: number, startSeconds: number, durationSeconds = 3) => request<ImageMutationResult>(`/api/videos/${movieId}/images/gif/capture`, { method: 'POST', body: JSON.stringify({ startSeconds, durationSeconds }) }, true, 60_000),
   previewDeleteImage: (imageId: number) => request<{ imageId: number; type: string; fileName: string; path?: string; fileWillBeDeleted: boolean; confirmationToken: string; warnings: string[] }>(`/api/image-assets/${imageId}/delete-preview`),
   deleteImage: (imageId: number, confirmationToken: string) => request<ImageMutationResult>(`/api/image-assets/${imageId}/delete`, { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
   movieMetadataEditor: (movieId: number, signal?: AbortSignal) => request<MovieMetadataEditorState>(`/api/videos/${movieId}/metadata-editor`, undefined, true, bridgeRequestTimeoutMs, signal),
@@ -486,6 +493,35 @@ export const bridge = {
       skipUncodedMovies: options?.skipUncodedMovies,
     }),
   }, true, movieIds.length > 200 ? 180_000 : 60_000),
+  organizerAiShorten: (
+    movieIds: number[],
+    fileNameTemplate: string,
+    destinationDirectory?: string,
+    rename?: RenameSettings,
+    options?: {
+      useRenameSettings?: boolean
+      uncodedTemplate?: string
+      skipUncodedMovies?: boolean
+    },
+    mediaFileIds?: number[],
+    signal?: AbortSignal,
+  ) => request<OrganizerAiShortenResponse>('/api/organizer/ai-shorten', {
+    method: 'POST',
+    body: JSON.stringify({
+      plan: {
+        movieIds,
+        fileNameTemplate,
+        destinationDirectory: destinationDirectory || null,
+        informationSeparator: rename?.informationSeparator,
+        listSeparator: rename?.listSeparator,
+        trimTitle: rename?.trimTitle,
+        uncodedTemplate: options?.uncodedTemplate,
+        useRenameSettings: options?.useRenameSettings ?? false,
+        skipUncodedMovies: options?.skipUncodedMovies,
+      },
+      mediaFileIds,
+    }),
+  }, true, 120_000, signal, false),
   executeOrganizer: (
     taskId: number,
     confirmationToken: string,
@@ -859,6 +895,7 @@ export const bridge = {
   adoptActorRecommendations: (items: ActorRecommendationAdoptItem[]) => request<ActorRecommendationAdoptResult>('/api/actors/recommendations/adopt', { method: 'POST', body: JSON.stringify({ items }) }),
   ignoreActorRecommendations: (names: string[]) => request<MutationResult>('/api/actors/recommendations/ignore', { method: 'POST', body: JSON.stringify({ names }) }),
   clearIgnoredActorRecommendations: () => request<MutationResult>('/api/actors/recommendations/ignore', { method: 'DELETE' }),
+  aiFilterActorRecommendations: (items: AiActorRecommendationItemInput[], signal?: AbortSignal) => request<AiActorRecommendationFilterResult>('/api/actors/recommendations/ai-filter', { method: 'POST', body: JSON.stringify({ items }) }, true, 120_000, signal, false),
   setMovieActors: (movieId: number, actorIds: number[]) => request<MutationResult>(`/api/videos/${movieId}/actors`, { method: 'PUT', body: JSON.stringify({ actorIds }) }),
   setPrimaryMediaFile: (movieId: number, mediaFileId: number) => request<MutationResult>(`/api/videos/${movieId}/media-files/${mediaFileId}/primary`, { method: 'PUT' }),
   personalRecommendations: (limit = 12, excludeIds: number[] = []) => {

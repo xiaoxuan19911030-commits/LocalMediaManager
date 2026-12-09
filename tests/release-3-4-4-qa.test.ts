@@ -26,12 +26,14 @@ test('Release 3.4.4 QA round fixes are wired across Settings, SmartOrganization,
 
   // #3 & #4: refreshDiagnostics tests AI provider instead of removed Crawl4AI
   assert.match(settings, /refreshDiagnostics[\s\S]*bridge\.testAiProvider/)
-  assert.match(settings, />测试连接<\/Button>/)
-  assert.doesNotMatch(settings, /测试连接 \/ 查余额/)
+  const aiDialog = read('src/components/workspace/AiProviderConfigDialog.tsx')
+  assert.match(aiDialog, /'测试连接'/)
+  assert.doesNotMatch(aiDialog, /测试连接 \/ 查余额/)
 
-  // #5: Crawl4AI UI removed, AI enrich flag retained + Problem Center '未 AI 补全' + eligibleIds batch call
+  // #5: Crawl4AI UI removed, AI enrich flag retained in AiProviderConfigDialog + Problem Center '未 AI 补全' + eligibleIds batch call
   assert.doesNotMatch(settings, /testCrawl4Ai/)
-  assert.match(settings, /preferForWebEnrich/)
+  assert.doesNotMatch(settings, /preferForWebEnrich/)
+  assert.match(aiDialog, /preferForWebEnrich/)
   assert.match(smartOrg, /未 AI 补全/)
   assert.match(smartOrg, /enqueueWebEnrich\(eligibleIds,\s*true\)/)
   assert.match(smartOrg, /enqueueWebEnrich\(\[movieId\],\s*false\)/)

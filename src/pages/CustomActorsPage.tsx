@@ -16,6 +16,7 @@ import {
   Checkbox,
   Chip,
   CircularProgress,
+  Collapse,
   Dialog,
   DialogActions,
   DialogContent,
@@ -42,7 +43,7 @@ import { bridge } from '@/services/bridge'
 import { actorAvatarUrl, prefetchActorImageTickets } from '@/services/imageResources'
 import { showToast } from '@/services/toast'
 import { getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
-import type { ActorDuplicateGroup, ActorRecommendation, CustomActorOption } from '@/types/media'
+import type { ActorDuplicateGroup, ActorRecommendation, AiActorRecommendationDecision, CustomActorOption } from '@/types/media'
 import type { AiActorDuplicateGroupSuggestion, AiActorDuplicateSuggestionResult, AiProviderStatus } from '@/types/settings'
 
 const CUSTOM_ACTORS_BROWSE_KEY = 'lmm:custom-actors-browse-state'
@@ -69,6 +70,7 @@ const cleanAliasesForDisplay = (name?: string, alias?: string) => {
 }
 const recKey = (item: ActorRecommendation) => item.existingActorId ? `existing:${item.existingActorId}` : `cand:${item.name}`
 const aiDupGroupKey = (group: AiActorDuplicateGroupSuggestion) => `${group.recommendedPrimaryId}:${group.actors.map(a => a.actorId).join(',')}`
+const aiDupMemberSignature = (group: AiActorDuplicateGroupSuggestion) => [...group.actors].map(a => a.actorId).sort((a, b) => a - b).join(',')
 
 export default function CustomActorsPage() {
   const navigate = useNavigate()
@@ -116,6 +118,8 @@ export default function CustomActorsPage() {
   const [aiDupError, setAiDupError] = useState('')
   const [aiDupResult, setAiDupResult] = useState<AiActorDuplicateSuggestionResult>()
   const [aiDupTargetNames, setAiDupTargetNames] = useState<Record<string, string>>({})
+  const [aiDupProgress, setAiDupProgress] = useState<{ inspected: number; total: number } | null>(null)
+  const aiDupAbortRef = useRef<AbortController | null>(null)
 
   // Safe delete dialog state
   const [deletePreview, setDeletePreview] = useState<{ actor: CustomActorOption; token: string; count: number } | null>(null)
@@ -134,11 +138,17 @@ export default function CustomActorsPage() {
   const [recAliasByKey, setRecAliasByKey] = useState<Record<string, string>>({})
   const [recLinkMovies, setRecLinkMovies] = useState(true)
   const [recBusy, setRecBusy] = useState(false)
+  const [recAiBusy, setRecAiBusy] = useState(false)
+  const [recAiError, setRecAiError] = useState('')
+  const [recAiDecisions, setRecAiDecisions] = useState<Record<string, AiActorRecommendationDecision>>({})
+  const [recAiMeta, setRecAiMeta] = useState<{ model: string; keptCount: number; excludedCount: number; elapsedMs: number } | null>(null)
+  const [recAiShowExcluded, setRecAiShowExcluded] = useState(false)
+  const recAiAbortRef = useRef<AbortController | null>(null)
 
   const loadSeqRef = useRef(0)
-  const load = useCallback(() => {
+  const load = useCallback((showLoading = true) => {
     const seq = ++loadSeqRef.current
-    setLoading(true)
+    if (showLoading) setLoading(true)
     setError('')
     Promise.all([
       bridge.actorGroups(),
@@ -163,8 +173,12 @@ export default function CustomActorsPage() {
   }, [])
 
   useEffect(() => {
-    load()
-    return () => { loadSeqRef.current += 1 }
+    load(true)
+    return () => {
+      loadSeqRef.current += 1
+      aiDupAbortRef.current?.abort()
+      recAiAbortRef.current?.abort()
+    }
   }, [load])
 
   const filteredActors = useMemo(() => {
@@ -273,7 +287,7 @@ export default function CustomActorsPage() {
       }
       setEditActor(null)
       setCreating(false)
-      load()
+      load(false)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '保存失败。')
     } finally {
@@ -287,7 +301,7 @@ export default function CustomActorsPage() {
     try {
       const result = await bridge.linkActorMatchedMovies(actor.id)
       setSnack(result.message)
-      if (result.linkedCount > 0) load()
+      if (result.linkedCount > 0) load(false)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '扫描关联失败。')
     } finally {
@@ -301,7 +315,7 @@ export default function CustomActorsPage() {
     try {
       const result = await bridge.linkAllCustomActorsMatchedMovies()
       setNotice(result.message)
-      if (result.linkedRelations > 0) load()
+      if (result.linkedRelations > 0) load(false)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '批量关联失败。')
     } finally {
@@ -354,7 +368,7 @@ export default function CustomActorsPage() {
       setNotice(result.message)
       setMergeOpen(false)
       setBatchActorIds([])
-      load()
+      load(false)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '合并失败。')
     } finally {
@@ -374,10 +388,14 @@ export default function CustomActorsPage() {
   }
 
   const openDuplicates = () => {
+    aiDupAbortRef.current?.abort()
+    aiDupAbortRef.current = null
     setDupOpen(true)
     setDupLoading(true)
+    setAiDupBusy(false)
     setAiDupError('')
     setAiDupResult(undefined)
+    setAiDupProgress(null)
     setAiDupTargetNames({})
     bridge.aiProviderStatus().then(setAiStatus).catch(() => undefined)
     bridge.actorDuplicates()
@@ -389,21 +407,75 @@ export default function CustomActorsPage() {
       .finally(() => setDupLoading(false))
   }
 
+  const stopAiDuplicateScan = () => {
+    aiDupAbortRef.current?.abort()
+    aiDupAbortRef.current = null
+    setAiDupBusy(false)
+  }
+
   const runAiDuplicateScan = async () => {
     if (aiDupBusy) return
+    aiDupAbortRef.current?.abort()
+    const controller = new AbortController()
+    aiDupAbortRef.current = controller
     setAiDupBusy(true)
     setAiDupError('')
+    setAiDupResult(undefined)
+    setAiDupTargetNames({})
+    setAiDupProgress({ inspected: 0, total: actors.length })
+
+    const seenSignatures = new Set<string>()
+    const mergedGroups: AiActorDuplicateGroupSuggestion[] = []
+    let inspectedTotal = 0
+    let totalElapsed = 0
+    let modelName = ''
+    let totalActors = actors.length
+    let offset = 0
+
     try {
-      const res = await bridge.suggestAiActorDuplicates(undefined, 100)
-      setAiDupResult(res)
-      const names: Record<string, string> = {}
-      res.groups.forEach((group) => {
-        names[aiDupGroupKey(group)] = group.targetName || group.actors[0]?.name || ''
-      })
-      setAiDupTargetNames(names)
+      while (!controller.signal.aborted) {
+        const res = await bridge.suggestAiActorDuplicates(undefined, 100, offset, controller.signal)
+        if (controller.signal.aborted) break
+        modelName = res.model || modelName
+        inspectedTotal += res.inspectedActors
+        totalElapsed += res.elapsedMs
+        totalActors = res.totalActors && res.totalActors > 0 ? res.totalActors : Math.max(totalActors, inspectedTotal)
+
+        for (const group of res.groups) {
+          const sig = aiDupMemberSignature(group)
+          if (!sig || seenSignatures.has(sig)) continue
+          seenSignatures.add(sig)
+          mergedGroups.push(group)
+        }
+
+        setAiDupProgress({ inspected: inspectedTotal, total: totalActors })
+        setAiDupResult({
+          model: modelName,
+          inspectedActors: inspectedTotal,
+          totalActors,
+          groups: [...mergedGroups],
+          elapsedMs: totalElapsed,
+          hasMore: res.hasMore,
+        })
+        setAiDupTargetNames((prev) => {
+          const next = { ...prev }
+          for (const group of mergedGroups) {
+            const key = aiDupGroupKey(group)
+            if (!next[key]) next[key] = group.targetName || group.actors[0]?.name || ''
+          }
+          return next
+        })
+
+        const nextOffset = res.nextOffset ?? (offset + res.inspectedActors)
+        if (!res.hasMore || res.inspectedActors === 0 || nextOffset <= offset) break
+        offset = nextOffset
+      }
     } catch (reason) {
-      setAiDupError(reason instanceof Error ? reason.message : 'AI 识别马甲/别名重复失败。')
+      if (!controller.signal.aborted) {
+        setAiDupError(reason instanceof Error ? reason.message : 'AI 识别马甲/别名重复失败。')
+      }
     } finally {
+      if (aiDupAbortRef.current === controller) aiDupAbortRef.current = null
       setAiDupBusy(false)
     }
   }
@@ -421,7 +493,7 @@ export default function CustomActorsPage() {
       const refreshed = await bridge.actorDuplicates().catch(() => [] as ActorDuplicateGroup[])
       setDuplicateGroups(refreshed)
       initDuplicateDialogState(refreshed)
-      load()
+      load(false)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '合并 AI 建议重复演员失败。')
     } finally {
@@ -445,7 +517,7 @@ export default function CustomActorsPage() {
       setDuplicateGroups(refreshed)
       initDuplicateDialogState(refreshed)
       if (refreshed.length === 0) setDupOpen(false)
-      load()
+      load(false)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '合并重复演员失败。')
     } finally {
@@ -466,9 +538,17 @@ export default function CustomActorsPage() {
   }
 
   const openRecommendations = () => {
+    recAiAbortRef.current?.abort()
+    recAiAbortRef.current = null
     setRecOpen(true)
     setRecLoading(true)
+    setRecAiBusy(false)
+    setRecAiError('')
+    setRecAiDecisions({})
+    setRecAiMeta(null)
+    setRecAiShowExcluded(false)
     setRecSelected(new Set())
+    bridge.aiProviderStatus().then(setAiStatus).catch(() => undefined)
     bridge.actorRecommendations(undefined, 120)
       .then((list) => {
         setRecommendations(list)
@@ -476,6 +556,127 @@ export default function CustomActorsPage() {
       })
       .catch((reason: Error) => setError(reason.message))
       .finally(() => setRecLoading(false))
+  }
+
+  const runRecAiFilter = async () => {
+    if (recAiBusy || recommendations.length === 0) return
+    recAiAbortRef.current?.abort()
+    const controller = new AbortController()
+    recAiAbortRef.current = controller
+    setRecAiBusy(true)
+    setRecAiError('')
+    try {
+      const payload = recommendations.map((item) => ({
+        key: recKey(item),
+        name: item.name,
+        source: item.source,
+        movieCount: item.movieCount,
+        sampleTitles: item.sampleTitles.slice(0, 4),
+        existingActorId: item.existingActorId,
+      }))
+      const res = await bridge.aiFilterActorRecommendations(payload, controller.signal)
+      if (controller.signal.aborted) return
+
+      const decisionMap: Record<string, AiActorRecommendationDecision> = {}
+      for (const decision of res.decisions) {
+        decisionMap[decision.key] = decision
+      }
+      setRecAiDecisions(decisionMap)
+      setRecAiMeta({
+        model: res.model,
+        keptCount: res.keptCount,
+        excludedCount: res.excludedCount,
+        elapsedMs: res.elapsedMs,
+      })
+      setRecAiShowExcluded(false)
+
+      setRecNameByKey((prev) => {
+        const next = { ...prev }
+        for (const item of recommendations) {
+          if (item.existingActorId) continue
+          const key = recKey(item)
+          const decision = decisionMap[key]
+          if (!decision?.keep || !decision.suggestedName?.trim()) continue
+          const currentVal = (prev[key] ?? item.name).trim()
+          if (currentVal === item.name.trim()) {
+            next[key] = decision.suggestedName.trim()
+          }
+        }
+        return next
+      })
+
+      setRecAliasByKey((prev) => {
+        const next = { ...prev }
+        for (const item of recommendations) {
+          const key = recKey(item)
+          const decision = decisionMap[key]
+          if (!decision?.keep || !decision.suggestedAliases?.length) continue
+          const existingParts = (prev[key] ?? '')
+            .split(/[,，/／]/)
+            .map(s => s.trim())
+            .filter(Boolean)
+          const targetNameLower = (decision.suggestedName?.trim() || item.name).toLocaleLowerCase()
+          const merged = [...existingParts]
+          const seen = new Set(merged.map(s => s.toLocaleLowerCase()))
+          for (const alias of decision.suggestedAliases) {
+            const clean = alias.trim()
+            if (!clean || clean.toLocaleLowerCase() === targetNameLower || seen.has(clean.toLocaleLowerCase())) continue
+            seen.add(clean.toLocaleLowerCase())
+            merged.push(clean)
+          }
+          if (merged.length > existingParts.length) {
+            next[key] = merged.join(', ')
+          }
+        }
+        return next
+      })
+
+      setRecSelected((prev) => {
+        const next = new Set(prev)
+        for (const [key, decision] of Object.entries(decisionMap)) {
+          if (!decision.keep) next.delete(key)
+        }
+        return next
+      })
+    } catch (reason) {
+      if (!controller.signal.aborted) {
+        setRecAiError(reason instanceof Error ? reason.message : 'AI 识别去噪失败。')
+      }
+    } finally {
+      if (recAiAbortRef.current === controller) recAiAbortRef.current = null
+      setRecAiBusy(false)
+    }
+  }
+
+  const ignoreExcludedRecommendations = async (targets: ActorRecommendation[]) => {
+    if (!targets.length || recBusy) return
+    setRecBusy(true)
+    try {
+      await bridge.ignoreActorRecommendations(targets.map(t => t.name))
+      const targetKeys = new Set(targets.map(recKey))
+      setRecommendations(prev => prev.filter(item => !targetKeys.has(recKey(item))))
+      setRecSelected((prev) => {
+        const next = new Set(prev)
+        for (const k of targetKeys) next.delete(k)
+        return next
+      })
+      setNotice(`已批量忽略 ${targets.length} 条 AI 排除的无用线索。`)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '批量忽略失败。')
+    } finally {
+      setRecBusy(false)
+    }
+  }
+
+  const restoreExcludedRecommendation = (key: string) => {
+    setRecAiDecisions((prev) => {
+      const current = prev[key]
+      if (!current) return prev
+      return {
+        ...prev,
+        [key]: { ...current, keep: true, reason: '已手动恢复到候选列表' },
+      }
+    })
   }
 
   const filteredRecommendations = useMemo(() => {
@@ -491,6 +692,17 @@ export default function CustomActorsPage() {
         || item.sampleTitles.some(t => t.toLocaleLowerCase().includes(q))
     })
   }, [recNameByKey, recSearch, recSourceFilter, recommendations])
+
+  const { keptRecommendations, excludedRecommendations } = useMemo(() => {
+    const kept: ActorRecommendation[] = []
+    const excluded: ActorRecommendation[] = []
+    for (const item of filteredRecommendations) {
+      const decision = recAiDecisions[recKey(item)]
+      if (decision && !decision.keep) excluded.push(item)
+      else kept.push(item)
+    }
+    return { keptRecommendations: kept, excludedRecommendations: excluded }
+  }, [filteredRecommendations, recAiDecisions])
 
   const adoptItems = async (targets: ActorRecommendation[]) => {
     if (!targets.length || recBusy) return
@@ -517,7 +729,7 @@ export default function CustomActorsPage() {
         for (const k of adoptedKeys) next.delete(k)
         return next
       })
-      load()
+      load(false)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '添加失败。')
     } finally {
@@ -541,7 +753,12 @@ export default function CustomActorsPage() {
   }
 
   const clearIgnoredRecommendations = () => {
-    setRecLoading(true)
+    recAiAbortRef.current?.abort()
+    recAiAbortRef.current = null
+    setRecBusy(true)
+    setRecAiDecisions({})
+    setRecAiMeta(null)
+    setRecAiError('')
     bridge.clearIgnoredActorRecommendations()
       .then(() => bridge.actorRecommendations(undefined, 120))
       .then((list) => {
@@ -550,7 +767,7 @@ export default function CustomActorsPage() {
         setNotice('已恢复全部已忽略的候选演员。')
       })
       .catch((reason: Error) => setError(reason.message))
-      .finally(() => setRecLoading(false))
+      .finally(() => setRecBusy(false))
   }
 
   return (
@@ -782,7 +999,16 @@ export default function CustomActorsPage() {
       </Dialog>
 
       {/* Smart Duplicate Cleanup Dialog */}
-      <Dialog open={dupOpen} onClose={() => !dupBusy && setDupOpen(false)} fullWidth maxWidth="md">
+      <Dialog
+        open={dupOpen}
+        onClose={() => {
+          if (dupBusy) return
+          stopAiDuplicateScan()
+          setDupOpen(false)
+        }}
+        fullWidth
+        maxWidth="md"
+      >
         <DialogTitle>整理疑似重复演员</DialogTitle>
         <DialogContent dividers>
           <Stack spacing={1.5}>
@@ -880,8 +1106,13 @@ export default function CustomActorsPage() {
                 </Stack>
                 <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
                   {!aiStatus?.configured && (
-                    <Button size="small" variant="text" onClick={() => { setDupOpen(false); navigate('/settings?section=plugins&plugin=ai') }}>
+                    <Button size="small" variant="text" onClick={() => { stopAiDuplicateScan(); setDupOpen(false); navigate('/ai-providers?configure=1') }}>
                       前往配置 AI
+                    </Button>
+                  )}
+                  {aiDupBusy && (
+                    <Button size="small" color="inherit" variant="text" onClick={stopAiDuplicateScan}>
+                      停止
                     </Button>
                   )}
                   <Button
@@ -891,7 +1122,11 @@ export default function CustomActorsPage() {
                     disabled={aiDupBusy || dupBusy || !aiStatus?.configured}
                     onClick={() => void runAiDuplicateScan()}
                   >
-                    {aiDupBusy ? 'AI 识别中…' : 'AI 识别马甲/别名重复'}
+                    {aiDupBusy
+                      ? (aiDupProgress && aiDupProgress.total > 0
+                        ? `AI 全库分批识别中 (${aiDupProgress.inspected}/${aiDupProgress.total})…`
+                        : 'AI 全库识别中…')
+                      : 'AI 全库识别马甲/别名重复'}
                   </Button>
                 </Stack>
               </Stack>
@@ -899,12 +1134,22 @@ export default function CustomActorsPage() {
               {aiDupResult && (
                 <Stack spacing={1}>
                   <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-                    <StatusBadge tone="info" label={aiDupResult.model}/>
-                    <Chip size="small" variant="outlined" label={`已检视 ${aiDupResult.inspectedActors} 位演员`}/>
+                    {aiDupResult.model && <StatusBadge tone="info" label={aiDupResult.model}/>}
+                    <Chip
+                      size="small"
+                      variant="outlined"
+                      label={aiDupResult.totalActors && aiDupResult.totalActors > aiDupResult.inspectedActors
+                        ? `已检视 ${aiDupResult.inspectedActors} / ${aiDupResult.totalActors} 位演员`
+                        : `已检视 ${aiDupResult.inspectedActors} 位演员`}
+                    />
                     <Chip size="small" variant="outlined" label={`${aiDupResult.elapsedMs} ms`}/>
                   </Stack>
                   {aiDupResult.groups.length === 0 ? (
-                    <Alert severity="success">AI 未发现额外可合并的中/日/英马甲或同人重复组。</Alert>
+                    aiDupBusy ? (
+                      <Alert severity="info">正在继续分批检视剩余演员，暂未发现可合并重复组…</Alert>
+                    ) : (
+                      <Alert severity="success">AI 未发现额外可合并的中/日/英马甲或同人重复组。</Alert>
+                    )
                   ) : (
                     <Stack spacing={1} sx={{ maxHeight: '35vh', overflowY: 'auto', pr: 0.5 }}>
                       {aiDupResult.groups.map((group) => {
@@ -960,7 +1205,7 @@ export default function CustomActorsPage() {
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button disabled={dupBusy} onClick={() => setDupOpen(false)}>关闭</Button>
+          <Button disabled={dupBusy} onClick={() => { stopAiDuplicateScan(); setDupOpen(false) }}>关闭</Button>
           <Button
             variant="contained"
             disabled={dupBusy || dupSelectedKeys.size === 0}
@@ -1013,7 +1258,18 @@ export default function CustomActorsPage() {
       </Dialog>
 
       {/* In-DB Smart Recommendations Dialog */}
-      <Dialog open={recOpen} onClose={() => !recBusy && setRecOpen(false)} fullWidth maxWidth="md">
+      <Dialog
+        open={recOpen}
+        onClose={() => {
+          if (recBusy) return
+          recAiAbortRef.current?.abort()
+          recAiAbortRef.current = null
+          setRecAiBusy(false)
+          setRecOpen(false)
+        }}
+        fullWidth
+        maxWidth="md"
+      >
         <DialogTitle>库内识别推荐演员（支持直接改主名与别名防重归并）</DialogTitle>
         <DialogContent dividers>
           <Stack spacing={1.5}>
@@ -1039,25 +1295,72 @@ export default function CustomActorsPage() {
                 <MenuItem value="title_bracket">标题主角识别</MenuItem>
                 <MenuItem value="western_pattern">欧美片名识别</MenuItem>
               </TextField>
-              <Button size="small" variant="outlined" onClick={() => setRecSelected(new Set(filteredRecommendations.map(recKey)))} sx={{ flexShrink: 0 }}>
+              <Button size="small" variant="outlined" onClick={() => setRecSelected(new Set(keptRecommendations.map(recKey)))} sx={{ flexShrink: 0 }}>
                 全选当前
               </Button>
-              <Button size="small" variant="text" onClick={clearIgnoredRecommendations} sx={{ flexShrink: 0 }}>
+              <Button size="small" variant="text" disabled={recBusy} onClick={clearIgnoredRecommendations} sx={{ flexShrink: 0 }}>
                 恢复已忽略
               </Button>
             </Stack>
 
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+              <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={recAiBusy ? <CircularProgress size={14}/> : <AutoAwesomeRoundedIcon/>}
+                  disabled={recLoading || recBusy || recAiBusy || recommendations.length === 0 || !aiStatus?.configured}
+                  onClick={() => void runRecAiFilter()}
+                >
+                  {recAiBusy ? 'AI 识别去噪中…' : 'AI 识别去噪'}
+                </Button>
+                {recAiBusy && (
+                  <Button
+                    size="small"
+                    color="inherit"
+                    variant="text"
+                    onClick={() => {
+                      recAiAbortRef.current?.abort()
+                      recAiAbortRef.current = null
+                      setRecAiBusy(false)
+                    }}
+                  >
+                    停止
+                  </Button>
+                )}
+                {!aiStatus?.configured && (
+                  <Button size="small" variant="text" onClick={() => { setRecOpen(false); navigate('/ai-providers?configure=1') }}>
+                    前往配置 AI
+                  </Button>
+                )}
+                {recAiMeta && (
+                  <Typography variant="caption" color="text.secondary">
+                    {recAiMeta.model} · 保留 {keptRecommendations.length} 条 · 已过滤 {excludedRecommendations.length} 条无用线索 · {recAiMeta.elapsedMs} ms
+                  </Typography>
+                )}
+              </Stack>
+              <Typography variant="caption" color="text.secondary">
+                可排除剧情标题、画质/字幕标签与无意义编号，并尝试从示例片名提取真实演员名
+              </Typography>
+            </Stack>
+            {recAiError && <Alert severity="error">{recAiError}</Alert>}
+
             {recLoading ? (
               <Typography variant="body2" color="text.secondary" sx={{ py: 3, textAlign: 'center' }}>正在从本地数据库扫描无番号影片线索…</Typography>
-            ) : filteredRecommendations.length === 0 ? (
+            ) : keptRecommendations.length === 0 && excludedRecommendations.length === 0 ? (
               <Alert severity="info">没有更多匹配的未建档候选演员。</Alert>
             ) : (
-              <Stack spacing={1} sx={{ maxHeight: '52vh', overflowY: 'auto', pr: 0.5 }}>
-                {filteredRecommendations.map((item) => {
+              <Stack spacing={1} sx={{ maxHeight: '52vh', overflowY: 'auto', pr: 0.5, pt: 1 }}>
+                {keptRecommendations.length === 0 && (
+                  <Alert severity="info">当前筛选下已无保留候选（下方可展开查看或恢复 AI 已排除的线索）。</Alert>
+                )}
+                {keptRecommendations.map((item) => {
                   const key = recKey(item)
                   const checked = recSelected.has(key)
                   const nameValue = recNameByKey[key] ?? item.name
                   const aliasValue = recAliasByKey[key] ?? ''
+                  const aiDecision = recAiDecisions[key]
+                  const aiExtracted = Boolean(aiDecision?.suggestedName && aiDecision.suggestedName.trim() !== item.name.trim())
                   return (
                     <Paper key={key} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
                       <Stack spacing={0.75}>
@@ -1079,6 +1382,13 @@ export default function CustomActorsPage() {
                               <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
                                 <StatusBadge tone={item.existingActorId ? 'success' : 'info'} label={item.existingActorId ? '归并到已有演员' : item.sourceLabel} />
                                 <StatusBadge tone="neutral" label={`${item.movieCount} 部待关联`} />
+                                {aiExtracted && aiDecision && (
+                                  <Tooltip title={aiDecision.reason}>
+                                    <span>
+                                      <StatusBadge tone="info" label="AI 提取自示例" />
+                                    </span>
+                                  </Tooltip>
+                                )}
                               </Stack>
                             }
                             sx={{ flex: 1, m: 0 }}
@@ -1119,6 +1429,63 @@ export default function CustomActorsPage() {
                     </Paper>
                   )
                 })}
+
+                {excludedRecommendations.length > 0 && (
+                  <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: 'action.hover' }}>
+                    <Stack spacing={1}>
+                      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
+                        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+                          AI 已排除 {excludedRecommendations.length} 条无用线索（剧情片名 / 标签 / 无意义编号）
+                        </Typography>
+                        <Stack direction="row" spacing={0.75}>
+                          <Button size="small" variant="text" onClick={() => setRecAiShowExcluded(v => !v)}>
+                            {recAiShowExcluded ? '收起查看' : '展开查看'}
+                          </Button>
+                          <Button
+                            size="small"
+                            color="warning"
+                            variant="outlined"
+                            disabled={recBusy}
+                            onClick={() => void ignoreExcludedRecommendations(excludedRecommendations)}
+                          >
+                            一键忽略已排除项
+                          </Button>
+                        </Stack>
+                      </Stack>
+                      <Collapse in={recAiShowExcluded}>
+                        <Stack spacing={0.75}>
+                          {excludedRecommendations.map((item) => {
+                            const key = recKey(item)
+                            const decision = recAiDecisions[key]
+                            return (
+                              <Paper key={key} variant="outlined" sx={{ p: 1, borderRadius: 1.5, bgcolor: 'background.paper' }}>
+                                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
+                                  <Box sx={{ minWidth: 0, flex: 1 }}>
+                                    <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                                      <Typography variant="body2" sx={{ fontWeight: 600 }}>{item.name}</Typography>
+                                      <StatusBadge tone="warning" label={`${item.movieCount} 部`} />
+                                      {decision?.reason && (
+                                        <Typography variant="caption" color="text.secondary">{decision.reason}</Typography>
+                                      )}
+                                    </Stack>
+                                    {item.sampleTitles.length > 0 && (
+                                      <Typography variant="caption" color="text.secondary" noWrap title={item.sampleTitles.join('\n')}>
+                                        示例：{item.sampleTitles.slice(0, 2).join(' ｜ ')}
+                                      </Typography>
+                                    )}
+                                  </Box>
+                                  <Button size="small" variant="text" onClick={() => restoreExcludedRecommendation(key)} sx={{ flexShrink: 0 }}>
+                                    恢复到候选
+                                  </Button>
+                                </Stack>
+                              </Paper>
+                            )
+                          })}
+                        </Stack>
+                      </Collapse>
+                    </Stack>
+                  </Paper>
+                )}
               </Stack>
             )}
 
@@ -1129,7 +1496,17 @@ export default function CustomActorsPage() {
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button disabled={recBusy} onClick={() => setRecOpen(false)}>关闭</Button>
+          <Button
+            disabled={recBusy}
+            onClick={() => {
+              recAiAbortRef.current?.abort()
+              recAiAbortRef.current = null
+              setRecAiBusy(false)
+              setRecOpen(false)
+            }}
+          >
+            关闭
+          </Button>
           <Button
             variant="contained"
             disabled={recBusy || recSelected.size === 0}

@@ -882,14 +882,14 @@ public sealed class Crawl4AiWebEnrichService(
         if (aiService is not null && !hasAi)
         {
             if (!aiCfg.Enabled)
-                throw new ArgumentException("请先在「设置 → 插件中心 → AI 智能增强」开启 AI 服务后再发起 AI 补全。");
-            throw new ArgumentException("请先在「设置 → 插件中心 → AI 智能增强」完整配置 Base URL、API Key 与模型名称后再发起 AI 补全。");
+                throw new ArgumentException("请先在「AI 智能助手 → 配置 AI 服务」开启 AI 服务后再发起 AI 补全。");
+            throw new ArgumentException("请先在「AI 智能助手 → 配置 AI 服务」完整配置 Base URL、API Key 与模型名称后再发起 AI 补全。");
         }
         if (aiService is null && freeClient is null)
         {
             Crawl4AiSettingsDto cfg = await settingsService.ReadCrawl4AiAsync().ConfigureAwait(false);
             if (!cfg.Enabled || string.IsNullOrWhiteSpace(cfg.ApiKey))
-                throw new ArgumentException("请先在「设置 → 插件中心 → AI 智能增强」配置并启用 AI 服务后再发起 AI 补全。");
+                throw new ArgumentException("请先在「AI 智能助手 → 配置 AI 服务」配置并启用 AI 服务后再发起 AI 补全。");
         }
 
         long[] cleanIds = (movieIds ?? []).Where(id => id > 0).Distinct().ToArray();
@@ -1236,7 +1236,7 @@ public sealed class Crawl4AiWebEnrichService(
 
             string searchQuery = BuildSearchQuery(normalizedCode, requiredMissing);
             await logs.WriteAsync(taskId, "Info",
-                $"开始 AI 补全：{normalizedCode}，待补字段：{FormatFieldLabels(requiredMissing)}，搜索词：{searchQuery}（模式：{(hasAi ? $"AI 优先（{aiCfg.Model}）+ 公开直连与检索兜底" : "公开直连与检索")}）。",
+                $"开始 AI 补全：{normalizedCode}，待补字段：{FormatFieldLabels(requiredMissing)}，搜索词：{searchQuery}（模式：{(hasAi ? $"公开直连与检索优先 → 未补齐字段由 AI（{aiCfg.Model}）深度补全" : "公开直连与检索")}）。",
                 ct).ConfigureAwait(false);
             await UpdateStageAsync(taskId, "FetchingMetadata", 20, ct).ConfigureAwait(false);
 
@@ -1244,77 +1244,15 @@ public sealed class Crawl4AiWebEnrichService(
             var totalRequiredHits = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var accumulator = new WebEnrichAccumulator();
             bool usedSnippetActors = false;
+            bool usedAiResult = false;
             int transientErrors = 0;
             int successfulPages = 0;
             Exception? lastTransientError = null;
             string? aiFailureReason = null;
+            IReadOnlyList<Crawl4AiSearchRow> publicRowsForEvidence = [];
+            var pageHintsForEvidence = new List<string>();
 
-            // Tier 0: Configured AI Provider (text + grounded image discovery)
-            if (hasAi)
-            {
-                await logs.WriteAsync(taskId, "Info", $"【第 0 层 · AI 优先（{aiCfg.Model}）】开始尝试联网检索文本与图片…", ct).ConfigureAwait(false);
-                string? folderHint = Path.GetFileName(Path.GetDirectoryName(movie.PrimaryFile ?? "") ?? "");
-                AiWebEnrichAttemptResult aiAttempt = await aiService!.TryWebEnrichDetailedAsync(
-                    normalizedCode,
-                    movie.PrimaryFile,
-                    movie.Title,
-                    remainingRequired,
-                    folderName: folderHint,
-                    durationSeconds: movie.DurationSeconds,
-                    includeImages: true,
-                    ct).ConfigureAwait(false);
-                if (aiAttempt.Hit is { } aiHit)
-                {
-                    successfulPages++;
-                    if (aiHit.ImageReferers is not null)
-                    {
-                        foreach (KeyValuePair<string, string> pair in aiHit.ImageReferers)
-                            accumulator.ImageReferers.TryAdd(pair.Key, pair.Value);
-                    }
-                    List<string> aiHits = MergeExtractedPage(
-                        movie,
-                        remainingRequired,
-                        allMissing,
-                        includeImages: true,
-                        aiHit.Data,
-                        aiHit.SourceUrl,
-                        accumulator,
-                        retainOpportunisticFields: true);
-                    if (aiHits.Count > 0)
-                    {
-                        foreach (string hit in aiHits)
-                        {
-                            totalRequiredHits.Add(hit);
-                            remainingRequired.Remove(hit);
-                        }
-                        await logs.WriteAsync(
-                            taskId,
-                            "Info",
-                            $"【第 0 层 · AI 优先（{aiHit.Model}）】命中：{FormatFieldLabels(aiHits)}（{aiHit.SourceUrl}）。",
-                            ct).ConfigureAwait(false);
-                    }
-                    else if (accumulator.HasAnyField)
-                    {
-                        await logs.WriteAsync(
-                            taskId,
-                            "Info",
-                            $"【第 0 层 · AI 优先（{aiHit.Model}）】已暂存其他空缺字段（{string.Join("、", accumulator.CollectedFieldLabels())}），当前仍缺失：{FormatFieldLabels(remainingRequired)}，继续排查公开来源…",
-                            ct).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        aiFailureReason = "AI 未命中新增缺失字段";
-                        await logs.WriteAsync(taskId, "Info", $"【第 0 层 · AI 优先】{aiFailureReason}，继续回退免费直连与公开检索。", ct).ConfigureAwait(false);
-                    }
-                }
-                else
-                {
-                    aiFailureReason = aiAttempt.FailureReason ?? "AI 未命中可用字段";
-                    await logs.WriteAsync(taskId, "Info", $"【第 0 层 · AI 优先】{aiFailureReason}，继续回退免费直连与公开检索。", ct).ConfigureAwait(false);
-                }
-            }
-
-            // Tier 1: Zero-credit official sites / public JSON APIs
+            // Tier 1: Zero-credit official sites / public JSON APIs (0 Token)
             if (freeClient is not null && remainingRequired.Count > 0)
             {
                 await freeClient.TryDirectLookupAsync(
@@ -1342,7 +1280,7 @@ public sealed class Crawl4AiWebEnrichService(
                             await logs.WriteAsync(
                                 taskId,
                                 "Info",
-                                $"【第 1 层 · 免费直连（{directHit.SiteName}）】命中：{FormatFieldLabels(hits)}（{directHit.SourceUrl}，未消耗 Crawl4AI 积分）。",
+                                $"【第 1 层 · 免费直连（{directHit.SiteName}）】命中：{FormatFieldLabels(hits)}（{directHit.SourceUrl}，0 Token）。",
                                 ct).ConfigureAwait(false);
                         }
                         return remainingRequired.Count > 0;
@@ -1351,7 +1289,7 @@ public sealed class Crawl4AiWebEnrichService(
                     ct).ConfigureAwait(false);
             }
 
-            // Tier 2: Free multi-engine public search + static HTML / JSON-LD scraping
+            // Tier 2: Free multi-engine public search + static HTML / JSON-LD scraping (0 Token)
             if (freeClient is not null && remainingRequired.Count > 0)
             {
                 Crawl4AiSearchResult publicSearch = await freeClient.SearchPublicWebAsync(
@@ -1364,6 +1302,7 @@ public sealed class Crawl4AiWebEnrichService(
 
                 if (publicSearch.Rows.Count > 0)
                 {
+                    publicRowsForEvidence = publicSearch.Rows;
                     await logs.WriteAsync(taskId, "Info", $"【第 2 层 · 公开搜索】筛选出 {publicSearch.Rows.Count} 个干净候选页（已屏蔽垃圾域名）。", ct).ConfigureAwait(false);
                     if (remainingRequired.Contains("Actors"))
                     {
@@ -1382,8 +1321,8 @@ public sealed class Crawl4AiWebEnrichService(
                         }
                     }
 
-                    const int maxFreeValidPages = 6;
-                    const int maxFreeTotalAttempts = 12;
+                    const int maxFreeValidPages = 10;
+                    const int maxFreeTotalAttempts = 18;
                     int freeValidInspected = 0;
                     foreach (Crawl4AiSearchRow[] batch in publicSearch.Rows.Take(maxFreeTotalAttempts).Chunk(3))
                     {
@@ -1423,6 +1362,12 @@ public sealed class Crawl4AiWebEnrichService(
                                 continue;
                             }
 
+                            if (!string.IsNullOrWhiteSpace(outcome.Data.Title) || !string.IsNullOrWhiteSpace(outcome.Data.Description) || outcome.Data.Actors.Count > 0)
+                            {
+                                pageHintsForEvidence.Add(
+                                    $"{candidate.Url} | title={outcome.Data.Title} | studio={outcome.Data.Studio} | actors={string.Join(",", outcome.Data.Actors)} | desc={TruncateText(outcome.Data.Description, 180)}");
+                            }
+
                             List<string> pageHits = MergeExtractedPage(
                                 movie,
                                 remainingRequired,
@@ -1453,6 +1398,79 @@ public sealed class Crawl4AiWebEnrichService(
                 }
             }
 
+            // Tier 3 & 4: Configured AI Provider (Round 1 with web evidence + Round 2 targeted deep dive)
+            if (hasAi && remainingRequired.Count > 0)
+            {
+                string? webEvidence = BuildWebEvidenceBlock(publicRowsForEvidence, pageHintsForEvidence);
+                await logs.WriteAsync(
+                    taskId,
+                    "Info",
+                    $"【第 3 层 · AI 深度补全（{aiCfg.Model}）】仍缺失 {FormatFieldLabels(remainingRequired)}，开始联网与证据提炼{(string.IsNullOrWhiteSpace(webEvidence) ? "" : "（已附公开搜索证据）")}…",
+                    ct).ConfigureAwait(false);
+                string? folderHint = Path.GetFileName(Path.GetDirectoryName(movie.PrimaryFile ?? "") ?? "");
+                AiWebEnrichAttemptResult aiAttempt = await aiService!.TryWebEnrichDetailedAsync(
+                    normalizedCode,
+                    movie.PrimaryFile,
+                    movie.Title,
+                    remainingRequired,
+                    folderName: folderHint,
+                    durationSeconds: movie.DurationSeconds,
+                    includeImages: true,
+                    webEvidence: webEvidence,
+                    allowRound2DeepDive: true,
+                    cancellationToken: ct).ConfigureAwait(false);
+                if (aiAttempt.Hit is { } aiHit)
+                {
+                    successfulPages++;
+                    usedAiResult = true;
+                    if (aiHit.ImageReferers is not null)
+                    {
+                        foreach (KeyValuePair<string, string> pair in aiHit.ImageReferers)
+                            accumulator.ImageReferers.TryAdd(pair.Key, pair.Value);
+                    }
+                    List<string> aiHits = MergeExtractedPage(
+                        movie,
+                        remainingRequired,
+                        allMissing,
+                        includeImages: true,
+                        aiHit.Data,
+                        aiHit.SourceUrl,
+                        accumulator,
+                        retainOpportunisticFields: true);
+                    if (aiHits.Count > 0)
+                    {
+                        foreach (string hit in aiHits)
+                        {
+                            totalRequiredHits.Add(hit);
+                            remainingRequired.Remove(hit);
+                        }
+                        await logs.WriteAsync(
+                            taskId,
+                            "Info",
+                            $"【第 3/4 层 · AI 深度补全（{aiHit.Model}）】命中：{FormatFieldLabels(aiHits)}（{aiHit.SourceUrl}）。",
+                            ct).ConfigureAwait(false);
+                    }
+                    else if (accumulator.HasAnyField)
+                    {
+                        await logs.WriteAsync(
+                            taskId,
+                            "Info",
+                            $"【第 3/4 层 · AI 深度补全（{aiHit.Model}）】已暂存其他空缺字段（{string.Join("、", accumulator.CollectedFieldLabels())}），仍缺失：{FormatFieldLabels(remainingRequired)}。",
+                            ct).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        aiFailureReason = "AI 未命中新增缺失字段";
+                        await logs.WriteAsync(taskId, "Info", $"【第 3/4 层 · AI 深度补全】{aiFailureReason}。", ct).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    aiFailureReason = aiAttempt.FailureReason ?? "AI 未命中可用字段";
+                    await logs.WriteAsync(taskId, "Info", $"【第 3/4 层 · AI 深度补全】{aiFailureReason}。", ct).ConfigureAwait(false);
+                }
+            }
+
             if (totalRequiredHits.Count == 0 && !accumulator.HasAnyField)
             {
                 if (transientErrors > 0 && successfulPages == 0 && lastTransientError is not null)
@@ -1467,7 +1485,7 @@ public sealed class Crawl4AiWebEnrichService(
                 return;
             }
 
-            string enrichProvider = hasAi ? "AI" : "WebEnrich";
+            string enrichProvider = usedAiResult ? "AI" : "WebEnrich";
             ProviderMetadata? filtered = accumulator.ToProviderMetadata(movie, requiredMissing, allMissing, includeImages: true, normalizedCode, enrichProvider);
             if (filtered is null || !ProviderMetadataEvidence.HasUsefulMetadata(filtered))
             {
@@ -1720,7 +1738,7 @@ public sealed class Crawl4AiWebEnrichService(
         return $"{prefix}{string.Join("、", items)}";
     }
 
-    private static bool HostsRelated(string hostA, string hostB)
+    internal static bool HostsRelated(string hostA, string hostB)
     {
         if (hostA.Equals(hostB, StringComparison.OrdinalIgnoreCase))
             return true;
@@ -1734,6 +1752,40 @@ public sealed class Crawl4AiWebEnrichService(
                 return true;
         }
         return false;
+    }
+
+    internal static string? BuildWebEvidenceBlock(IReadOnlyList<Crawl4AiSearchRow> rows, IReadOnlyList<string>? pageHints = null)
+    {
+        if ((rows is null || rows.Count == 0) && (pageHints is null || pageHints.Count == 0))
+            return null;
+        var sb = new System.Text.StringBuilder();
+        if (rows is { Count: > 0 })
+        {
+            foreach (Crawl4AiSearchRow row in rows.Take(8))
+            {
+                string line = $"- [{row.Source}] {TruncateText(row.Title, 110)} | {row.Url} | {TruncateText(row.Snippet, 220)}";
+                if (sb.Length + line.Length > 2800) break;
+                sb.AppendLine(line);
+            }
+        }
+        if (pageHints is { Count: > 0 })
+        {
+            foreach (string hint in pageHints.Take(4))
+            {
+                string line = $"- [page] {TruncateText(hint, 320)}";
+                if (sb.Length + line.Length > 3200) break;
+                sb.AppendLine(line);
+            }
+        }
+        string text = sb.ToString().Trim();
+        return text.Length > 0 ? text : null;
+    }
+
+    private static string TruncateText(string? raw, int maxLen)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        string single = Regex.Replace(raw, @"\s+", " ").Trim();
+        return single.Length <= maxLen ? single : single[..maxLen] + "…";
     }
 
     internal static string FieldLabel(string field) => field switch

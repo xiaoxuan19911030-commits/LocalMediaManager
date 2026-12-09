@@ -9,10 +9,11 @@ function read(relPath: string) {
   return fs.readFileSync(path.join(repoRoot, relPath), 'utf8')
 }
 
-test('AppShell exposes AI 中心 sidebar entry while hiding legacy AI Provider label', () => {
+test('AppShell exposes AI 智能助手 sidebar entry while hiding legacy AI Provider and AI 中心 labels', () => {
   const appShell = read('src/layouts/AppShell.tsx')
   assert.doesNotMatch(appShell, /['"]AI Provider['"]/)
-  assert.match(appShell, /['"]AI 中心['"],\s*['"]\/ai-providers['"]/)
+  assert.doesNotMatch(appShell, /['"]AI 中心['"]/)
+  assert.match(appShell, /['"]AI 智能助手['"],\s*['"]\/ai-providers['"]/)
   assert.match(appShell, /NavAiIcon/)
   const router = read('src/app/router.tsx')
   assert.match(router, /folder-collection\/:libraryId/)

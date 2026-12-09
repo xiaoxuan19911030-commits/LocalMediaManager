@@ -31,7 +31,7 @@ function clampPlayerRect(rect: PlayerWindowRect) { const minWidth=Math.min(360,M
 
 type NavItem = readonly [string,string,ReactNode]
 const primary:NavItem[]=[['首页','/',<NavHomeIcon/>],['影片墙','/media',<NavMoviesIcon/>],['媒体库','/libraries',<NavLibrariesIcon/>],['演员','/actors',<NavActorsIcon/>],['标签','/tags',<NavTagsIcon/>],['收藏','/favorites',<NavFavoritesIcon/>],['最近播放','/history',<NavHistoryIcon/>]]
-const visibleUtility:NavItem[]=[['AI 中心','/ai-providers',<NavAiIcon/>],['任务中心','/tasks',<NavTasksIcon/>],['设置','/settings',<NavSettingsIcon/>]]
+const visibleUtility:NavItem[]=[['AI 智能助手','/ai-providers',<NavAiIcon/>],['任务中心','/tasks',<NavTasksIcon/>],['设置','/settings',<NavSettingsIcon/>]]
 
 export default function AppShell(){
   const isMobile=useMediaQuery('(max-width:899.95px), (pointer: coarse) and (max-height:540px), (orientation: landscape) and (max-height:500px) and (max-width:1024px)');const isMobileLandscape=useMediaQuery('(orientation: landscape) and (max-height:540px) and (max-width:1024px)');const[mobileDrawerOpen,setMobileDrawerOpen]=useState(false)

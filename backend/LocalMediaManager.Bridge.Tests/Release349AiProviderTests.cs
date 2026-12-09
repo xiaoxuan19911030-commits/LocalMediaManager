@@ -316,9 +316,7 @@ public sealed class Release349AiProviderTests : IDisposable
         AiTagSuggestionDto tagSuggestion = Assert.Single(preview.Tags);
         Assert.Equal(validTagId, tagSuggestion.Id);
         Assert.Equal("丝袜", tagSuggestion.Name);
-        Assert.NotNull(preview.Rename);
-        Assert.Equal("ABC-123 精简片名.mp4", preview.Rename!.SuggestedFileName);
-        Assert.False(preview.Rename.DefaultSelected);
+        Assert.Null(preview.Rename);
 
         // Apply only missing description + originalTitle + valid tag, leaving existing title untouched
         AiMovieEnrichApplyResultDto applied = await service.ApplyMovieEnrichAsync(
@@ -603,7 +601,7 @@ public sealed class Release349AiProviderTests : IDisposable
         Assert.Equal(1, launched.Count);
         await enrich.ProcessSingleTaskAsync(launched.TaskIds[0], CancellationToken.None);
 
-        Assert.Equal(0, freeCalls);
+        Assert.True(freeCalls > 0);
         Assert.Equal(0, crawlCalls);
 
         await using (var conn = new SqliteConnection($"Data Source={Database}"))

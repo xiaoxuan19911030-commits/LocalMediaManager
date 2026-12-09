@@ -633,6 +633,10 @@ export interface AiActorDuplicateSuggestionResult {
   inspectedActors: number
   groups: AiActorDuplicateGroupSuggestion[]
   elapsedMs: number
+  totalActors?: number
+  offset?: number
+  nextOffset?: number
+  hasMore?: boolean
 }
 
 export interface AiNaturalSearchChip {

@@ -34,6 +34,7 @@ import {
   Autocomplete,
   Box,
   Button,
+  ButtonBase,
   Chip,
   CircularProgress,
   Collapse,
@@ -87,6 +88,9 @@ import { scrollMainTo } from '@/utils/mainScroll'
 import type { ActorRecommendation, AdvancedSearchFilters, FavoriteEntityType, ImageAsset, MovieDetail, NamedItem, OrganizerLaunchResult, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion, TaskItem, VideoSubtitleTrack } from '@/types/media'
 import type { AiProviderStatus, RenameSettings } from '@/types/settings'
 import type { MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
+
+const RATING_TAG_NAMES = new Set(['一星', '二星', '三星', '四星', '五星'])
+const RATING_TAG_BY_SCORE: Record<number, string> = { 1: '一星', 2: '二星', 3: '三星', 4: '四星', 5: '五星' }
 
 const date = (value?: string) => value?.slice(0, 10) || '未知'
 const formatDuration = (seconds: number) => {
@@ -478,7 +482,7 @@ function DetailActorRail({ actors, onOpen, onEdit, onToggleFavorite, onContextMe
   </Box>
 }
 
-function DetailImageRail({ imageTab, stillsCount, screenshotsCount, gifsCount, displayedImages, activeImageUrl, defaultHeroUrl, onImageTabChange, onUploadGif, onSelect, onOpenViewer, onScreenshotContextMenu, onSetScreenshotTarget, busy }: {
+function DetailImageRail({ imageTab, stillsCount, screenshotsCount, gifsCount, displayedImages, activeImageUrl, defaultHeroUrl, onImageTabChange, onUploadForTab, onSelect, onOpenViewer, onScreenshotContextMenu, onSetScreenshotTarget, busy }: {
   imageTab: 'stills' | 'screenshots' | 'gifs'
   stillsCount: number
   screenshotsCount: number
@@ -487,7 +491,7 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, gifsCount, d
   activeImageUrl?: string
   defaultHeroUrl?: string
   onImageTabChange: (_: unknown, value: 'stills' | 'screenshots' | 'gifs' | null) => void
-  onUploadGif?: () => void
+  onUploadForTab?: (tab: 'stills' | 'screenshots' | 'gifs') => void
   onSelect: (asset: ImageAsset) => void
   onOpenViewer: (index: number) => void
   onScreenshotContextMenu?: (event: ReactMouseEvent<HTMLElement>, asset: ImageAsset) => void
@@ -590,20 +594,8 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, gifsCount, d
         >
           <ToggleButton value="stills">{`剧照 (${stillsCount})`}</ToggleButton>
           <ToggleButton value="screenshots">{`截图 (${screenshotsCount})`}</ToggleButton>
-          {gifsCount > 0 && <ToggleButton value="gifs">{`GIF (${gifsCount})`}</ToggleButton>}
+          <ToggleButton value="gifs">{`GIF (${gifsCount})`}</ToggleButton>
         </ToggleButtonGroup>
-        {onUploadGif && (
-          <Button
-            size="small"
-            variant="outlined"
-            startIcon={<AddRoundedIcon sx={{ fontSize: 15 }}/>}
-            disabled={busy}
-            onClick={onUploadGif}
-            sx={{ minHeight: { xs: 26, md: 31 }, px: 1.25, py: 0.25, fontSize: '0.75rem', whiteSpace: 'nowrap' }}
-          >
-            上传 GIF
-          </Button>
-        )}
       </Stack>
       {(imageTab === 'screenshots' || imageTab === 'stills' || imageTab === 'gifs') && displayedImages.length > 0 && (
         <Typography variant="caption" color="text.secondary" sx={{ display: { xs: 'none', md: 'block' } }}>
@@ -747,9 +739,42 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, gifsCount, d
           </Stack>
         )}
       </Box>
-      }) : <Box sx={{ width: '100%', minHeight: { xs: 82, md: 180 }, display: 'grid', placeItems: 'center', border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'action.hover' }}>
-        <Typography color="text.secondary">{imageTab === 'stills' ? '暂无剧照' : imageTab === 'screenshots' ? '暂无截图' : '暂无 GIF'}</Typography>
-      </Box>}
+      }) : (
+        <Box sx={{ flex: 1, minWidth: 0, minHeight: { xs: 78, md: 180 }, display: 'grid', placeItems: 'center', border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'action.hover' }}>
+          <Typography color="text.secondary">{imageTab === 'stills' ? '暂无剧照' : imageTab === 'screenshots' ? '暂无截图' : '暂无 GIF'}</Typography>
+        </Box>
+      )}
+      {onUploadForTab && (
+        <Tooltip title={imageTab === 'stills' ? '上传剧照' : imageTab === 'screenshots' ? '上传截图' : '上传 GIF'} placement="top" arrow>
+          <ButtonBase
+            disabled={busy}
+            aria-label={imageTab === 'stills' ? '上传剧照' : imageTab === 'screenshots' ? '上传截图' : '上传 GIF'}
+            onClick={() => onUploadForTab(imageTab)}
+            sx={{
+              flex: { xs: '0 0 92px', md: '0 0 132px' },
+              height: { xs: 78, md: 180 },
+              border: '1.5px dashed',
+              borderColor: 'divider',
+              borderRadius: 1,
+              bgcolor: 'action.hover',
+              color: 'text.secondary',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 0.5,
+              transition: 'border-color .15s ease, color .15s ease, background-color .15s ease',
+              '&:hover': { borderColor: 'primary.main', color: 'primary.main', bgcolor: (theme) => alpha(theme.palette.primary.main, 0.08) },
+              '&.Mui-disabled': { opacity: 0.5 },
+            }}
+          >
+            <AddRoundedIcon sx={{ fontSize: { xs: 24, md: 30 } }}/>
+            <Typography variant="caption" sx={{ fontWeight: 700, fontSize: { xs: '0.68rem', md: '0.75rem' } }}>
+              {imageTab === 'stills' ? '上传剧照' : imageTab === 'screenshots' ? '上传截图' : '上传 GIF'}
+            </Typography>
+          </ButtonBase>
+        </Tooltip>
+      )}
     </Box>
     {scrollMetrics.canScroll && (
       <Box
@@ -1090,10 +1115,14 @@ export default function MovieDetailPage() {
   const ratingSaveSequence = useRef(0)
 
   const [tagDialog, setTagDialog] = useState(false)
+  const tagDialogRef = useRef(tagDialog)
+  tagDialogRef.current = tagDialog
   useVisiblePathMappings()
   const [tagDialogLayout, setTagDialogLayout] = useState<{ top: number; left: number; width: number; height: number }>()
   const detailInfoRef = useRef<HTMLDivElement | null>(null)
   const [tagGroups, setTagGroups] = useState<TagCategory[]>([])
+  const tagGroupsRef = useRef<TagCategory[]>(tagGroups)
+  tagGroupsRef.current = tagGroups
   const [tagSuggestions, setTagSuggestions] = useState<TagSuggestion[]>([])
   const [selectedTags, setSelectedTags] = useState<NamedItem[]>([])
   const [inlineTagGroupId, setInlineTagGroupId] = useState<number | null>(null)
@@ -1755,16 +1784,40 @@ export default function MovieDetailPage() {
     if (!movie) return
     const targetMovieId = movie.id
     const sequence = ++ratingSaveSequence.current
-    const updatedMovie = { ...movie, userRating: value ?? 0, userRatingSet: value !== null }
-    setMovie(current => current ? { ...current, userRating: value ?? 0, userRatingSet: value !== null } : current)
+    const patchRatingTags = (tags: NamedItem[]) => {
+      const stripped = (tags ?? []).filter(item => !RATING_TAG_NAMES.has(item.name))
+      if (value === null) return stripped
+      const targetName = RATING_TAG_BY_SCORE[value]
+      const matched = targetName
+        ? tagGroupsRef.current.flatMap(g => g.tags).find(t => t.isRating && t.name === targetName)
+        : undefined
+      if (!matched) return stripped
+      return [{ id: matched.id, name: matched.name, isRating: true }, ...stripped]
+    }
+    const nextTags = patchRatingTags(movie.tags ?? [])
+    const updatedMovie = { ...movie, userRating: value ?? 0, userRatingSet: value !== null, tags: nextTags }
+    setMovie(current => current ? { ...current, userRating: value ?? 0, userRatingSet: value !== null, tags: patchRatingTags(current.tags ?? []) } : current)
     const cached = readMovieDetailCache(targetMovieId)
     if (cached) writeMovieDetailCache(targetMovieId, updatedMovie, cached.imageAssets)
     ratingSaveChain.current = ratingSaveChain.current.catch(() => undefined).then(() => bridge.setUserState(targetMovieId, value === null ? { clearRating: true } : { rating: value }))
     void ratingSaveChain.current.then(() => {
-      if (ratingSaveSequence.current === sequence) {
-        window.dispatchEvent(new CustomEvent('lmm:user-state-updated', { detail: { movieId: targetMovieId, rating: value ?? 0 } }))
-        setNotice(value === null ? '已清除收藏评分并取消收藏' : `已评 ${value} 星并加入「我的收藏」`)
-      }
+      if (ratingSaveSequence.current !== sequence) return
+      window.dispatchEvent(new CustomEvent('lmm:user-state-updated', { detail: { movieId: targetMovieId, rating: value ?? 0 } }))
+      setNotice(value === null ? '已清除收藏评分并取消收藏' : `已评 ${value} 星并加入「我的收藏」`)
+      invalidateMovieDetailCache(targetMovieId)
+      void bridge.movie(targetMovieId)
+        .then((fresh) => {
+          if (movieRef.current?.id !== targetMovieId || ratingSaveSequence.current !== sequence) return
+          const currentCached = readMovieDetailCache(targetMovieId)
+          writeMovieDetailCache(targetMovieId, fresh, currentCached?.imageAssets ?? imageAssets)
+          setMovie(fresh)
+          if (tagDialogRef.current) {
+            const ratingIdSet = new Set(tagGroupsRef.current.flatMap(g => g.tags.filter(t => t.isRating).map(t => t.id)))
+            const freshRatingTags = (fresh.tags ?? []).filter(t => ratingIdSet.has(t.id) || RATING_TAG_NAMES.has(t.name))
+            setSelectedTags(prev => [...prev.filter(t => !ratingIdSet.has(t.id) && !RATING_TAG_NAMES.has(t.name)), ...freshRatingTags])
+          }
+        })
+        .catch(() => undefined)
     }).catch((reason: Error) => {
       if (ratingSaveSequence.current !== sequence) return
       invalidateMovieDetailCache(targetMovieId)
@@ -1862,16 +1915,20 @@ export default function MovieDetailPage() {
       setDeletingImage(false)
     }
   }
-  const uploadMovieGif = async () => {
+  const uploadMovieGalleryAsset = async (tab: 'stills' | 'screenshots' | 'gifs') => {
     if (!movie || busy) return
+    const imageType = tab === 'stills' ? 'Preview' : tab === 'screenshots' ? 'Screenshot' : 'GIF'
+    const accept = tab === 'gifs' ? '.gif' : '.jpg,.jpeg,.png,.webp'
+    const fallbackMsg = tab === 'stills' ? '剧照已上传。' : tab === 'screenshots' ? '截图已上传。' : 'GIF 已上传。'
     setBusy(true)
     try {
-      const result = await chooseAndReplaceMovieImage(movie.id, 'GIF', '.gif')
+      const result = await chooseAndReplaceMovieImage(movie.id, imageType, accept)
       if (!result) return
       invalidateMovieDetailCache(movie.id)
-      setImageTab('gifs')
+      lastTabMovieId.current = movie.id
+      setImageTab(tab)
       await loadMovie(movie.id)
-      setNotice(result.message || 'GIF 已上传。')
+      setNotice(result.message || fallbackMsg)
     } catch (reason) {
       setNotice((reason as Error).message)
     } finally {
@@ -2045,11 +2102,25 @@ export default function MovieDetailPage() {
   }
   const openTags = () => {
     if (!movie) return
+    const targetMovieId = movie.id
     setSelectedTags(movie.tags ?? [])
     setInlineTagGroupId(null)
     setTagDialog(true)
     bridge.tagGroups().then((groups) => {
       setTagGroups(groups)
+      const latestMovie = movieRef.current
+      if (latestMovie && latestMovie.id === targetMovieId) {
+        const ratingTags = groups.flatMap(g => g.tags.filter(t => t.isRating))
+        const ratingIdSet = new Set(ratingTags.map(t => t.id))
+        const targetRatingName = latestMovie.userRatingSet ? RATING_TAG_BY_SCORE[latestMovie.userRating] : undefined
+        const matchedRatingTag = targetRatingName ? ratingTags.find(t => t.name === targetRatingName) : undefined
+        setSelectedTags(prev => {
+          const withoutRating = prev.filter(t => !ratingIdSet.has(t.id) && !RATING_TAG_NAMES.has(t.name))
+          return matchedRatingTag
+            ? [{ id: matchedRatingTag.id, name: matchedRatingTag.name, isRating: true }, ...withoutRating]
+            : withoutRating
+        })
+      }
     }).catch((reason: Error) => setNotice(reason.message))
     bridge.tagSuggestions(movie.id).then(setTagSuggestions).catch(() => setTagSuggestions([]))
   }
@@ -2201,10 +2272,8 @@ export default function MovieDetailPage() {
   }
   const onImageTabChange = (_: unknown, value: 'stills' | 'screenshots' | 'gifs' | null) => {
     if (!value) return
+    if (movie?.id) lastTabMovieId.current = movie.id
     setImageTab(value)
-    if (value === 'stills' && stills.length === 0) setNotice('暂无剧照')
-    if (value === 'screenshots' && screenshots.length === 0) setNotice('暂无截图')
-    if (value === 'gifs' && gifs.length === 0) setNotice('暂无 GIF')
   }
   const selectedTagIds = useMemo(() => new Set(selectedTags.map((tag) => tag.id)), [selectedTags])
   useEffect(() => {
@@ -2647,7 +2716,7 @@ export default function MovieDetailPage() {
               )}
             </Box>
           </Tooltip>
-          <DetailImageRail imageTab={imageTab} stillsCount={stills.length} screenshotsCount={screenshots.length} gifsCount={gifs.length} displayedImages={displayedImages} activeImageUrl={displayedHeroImageUrl} defaultHeroUrl={heroImageUrl} onImageTabChange={onImageTabChange} onUploadGif={() => void uploadMovieGif()} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }} onOpenViewer={(index) => openViewer(displayedImages, index)} onScreenshotContextMenu={(event, asset) => { event.preventDefault(); event.stopPropagation(); setScreenshotContext({ asset, x: event.clientX, y: event.clientY }) }} onSetScreenshotTarget={(asset, target) => void setScreenshotAsDisplay(asset, target)} busy={busy}/>
+          <DetailImageRail imageTab={imageTab} stillsCount={stills.length} screenshotsCount={screenshots.length} gifsCount={gifs.length} displayedImages={displayedImages} activeImageUrl={displayedHeroImageUrl} defaultHeroUrl={heroImageUrl} onImageTabChange={onImageTabChange} onUploadForTab={(tab) => void uploadMovieGalleryAsset(tab)} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }} onOpenViewer={(index) => openViewer(displayedImages, index)} onScreenshotContextMenu={(event, asset) => { event.preventDefault(); event.stopPropagation(); setScreenshotContext({ asset, x: event.clientX, y: event.clientY }) }} onSetScreenshotTarget={(asset, target) => void setScreenshotAsDisplay(asset, target)} busy={busy}/>
         </Stack>
         <Box
           ref={detailInfoRef}
@@ -3533,11 +3602,7 @@ export default function MovieDetailPage() {
         anchorOrigin={isMobile ? { vertical: 'bottom', horizontal: 'right' } : { vertical: 'top', horizontal: 'left' }}
         transformOrigin={isMobile ? { vertical: 'top', horizontal: 'right' } : { vertical: 'bottom', horizontal: 'left' }}
       >
-        <MenuItem onClick={() => syncMetadata()}>自动多源同步（补缺）</MenuItem>
-        <MenuItem onClick={() => syncMetadata('Amane')}>仅使用 Amane 同步</MenuItem>
-        <MenuItem onClick={() => syncMetadata('MetaTube')}>仅使用 MetaTube 同步</MenuItem>
-        <MenuItem onClick={() => syncMetadata('Javinizer')}>仅使用 Javinizer 同步</MenuItem>
-        <MenuItem onClick={() => syncMetadata('JavBus')}>仅使用 JavBus 同步</MenuItem>
+        <MenuItem onClick={() => syncMetadata()}>自动多源同步</MenuItem>
         <MenuItem onClick={() => { setSyncMenuAnchor(null); setCandidateDialogOpen(true) }}>选择候选匹配…</MenuItem>
         <MenuItem onClick={() => { setSyncMenuAnchor(null); setAiEnrichOpen(true) }}>AI 智能补全与翻译…</MenuItem>
         <MenuItem onClick={() => { setSyncMenuAnchor(null); setAiVisionOpen(true) }}>AI 视觉识图查番号…</MenuItem>
@@ -3643,7 +3708,7 @@ export default function MovieDetailPage() {
     </Dialog>
 
     <Dialog open={Boolean(currentViewer)} onClose={() => setViewerItems([])} maxWidth="lg" fullWidth>
-      <DialogTitle>{imageTab === 'stills' ? '剧照' : '截图'} {viewerItems.length ? `${viewerIndex + 1} / ${viewerItems.length}` : ''}</DialogTitle>
+      <DialogTitle>{imageTab === 'stills' ? '剧照' : imageTab === 'screenshots' ? '截图' : 'GIF'} {viewerItems.length ? `${viewerIndex + 1} / ${viewerItems.length}` : ''}</DialogTitle>
       <DialogContent ref={viewerContentRef} sx={{ position: 'relative', height: '72vh', display: 'grid', placeItems: 'center', overflow: 'auto', bgcolor: 'background.default' }}>
         {currentViewerImage.url && (
           <Box component="img" ref={viewerImageRef} src={currentViewerImage.url} alt={currentViewer?.type} decoding="async" onError={() => { void currentViewerImage.retryOnce() }} onDoubleClick={enterFullscreen} sx={{ maxWidth: zoom === 1 ? '100%' : 'none', maxHeight: zoom === 1 ? '100%' : 'none', transform: `scale(${zoom})`, transformOrigin: 'center', transition: 'transform .12s ease' }}/>
@@ -3744,19 +3809,21 @@ export default function MovieDetailPage() {
       movieLabel={movie?.code || movie?.title || `影片 ${movie?.id ?? ''}`}
       aiStatus={aiStatus}
       onClose={() => setAiEnrichOpen(false)}
-      onOpenSettings={() => navigate('/settings?section=plugins&plugin=ai')}
+      onOpenSettings={() => navigate('/ai-providers?configure=1')}
+      onOpenMetadataEditor={() => setMetadataEditorOpen(true)}
       onApplied={async (result) => {
-        if (movie) {
-          invalidateCoverCrop(movie.id)
+        const targetId = movie?.id
+        if (targetId) {
+          invalidateCoverCrop(targetId)
           if ((result.downloadedImages ?? 0) > 0) {
-            invalidateMovieImages(movie.id)
-            clearImageMemoryCacheForMovie(movie.id)
+            invalidateMovieImages(targetId)
+            clearImageMemoryCacheForMovie(targetId)
             setHeroOverrideUrl(undefined)
           }
-          invalidateMovieDetailCache(movie.id)
-          await loadMovie(movie.id)
+          invalidateMovieDetailCache(targetId)
+          await loadMovie(targetId, ++loadSeq.current, { bypassCache: true })
           if ((result.downloadedImages ?? 0) > 0) {
-            window.dispatchEvent(new CustomEvent('lmm:cover-display-updated', { detail: movie.id }))
+            window.dispatchEvent(new CustomEvent('lmm:cover-display-updated', { detail: targetId }))
           }
         }
         setNotice(result.message)
@@ -3769,7 +3836,7 @@ export default function MovieDetailPage() {
       imageAssets={imageAssets}
       aiStatus={aiStatus}
       onClose={() => setAiVisionOpen(false)}
-      onOpenSettings={() => navigate('/settings?section=plugins&plugin=ai')}
+      onOpenSettings={() => navigate('/ai-providers?configure=1')}
       onAdoptCode={async (code, alsoSync) => {
         if (!movie) return
         const targetId = movie.id

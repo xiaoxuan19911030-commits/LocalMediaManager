@@ -127,6 +127,37 @@ public sealed record AiActorDuplicateSuggestionResultDto(
     string Model,
     int InspectedActors,
     IReadOnlyList<AiActorDuplicateGroupSuggestionDto> Groups,
+    long ElapsedMs,
+    int TotalActors = 0,
+    int Offset = 0,
+    int NextOffset = 0,
+    bool HasMore = false);
+
+public sealed record AiActorRecommendationItemInput(
+    string Key,
+    string Name,
+    string Source,
+    int MovieCount,
+    IReadOnlyList<string> SampleTitles,
+    long? ExistingActorId = null);
+
+public sealed record AiActorRecommendationFilterCommand(
+    IReadOnlyList<AiActorRecommendationItemInput> Items);
+
+public sealed record AiActorRecommendationDecisionDto(
+    string Key,
+    bool Keep,
+    string? SuggestedName,
+    IReadOnlyList<string> SuggestedAliases,
+    double Confidence,
+    string Reason);
+
+public sealed record AiActorRecommendationFilterResultDto(
+    string Model,
+    int TotalCount,
+    int KeptCount,
+    int ExcludedCount,
+    IReadOnlyList<AiActorRecommendationDecisionDto> Decisions,
     long ElapsedMs);
 
 public sealed record AiWebEnrichHit(
@@ -238,9 +269,9 @@ public sealed class AiMetadataService(
         AiProviderSettingsDto cfg = MetadataProviderSettingsService.NormalizeAiProvider(
             await settingsService.ReadAiProviderAsync().ConfigureAwait(false));
         if (!cfg.Enabled)
-            throw new ArgumentException("请先在「设置 → 插件中心 → AI 智能增强」开启 AI Provider。");
+            throw new ArgumentException("请先在「AI 智能助手 → 配置 AI 服务」开启 AI Provider。");
         if (string.IsNullOrWhiteSpace(cfg.BaseUrl) || string.IsNullOrWhiteSpace(cfg.ApiKey) || string.IsNullOrWhiteSpace(cfg.Model))
-            throw new ArgumentException("请先在「设置 → 插件中心 → AI 智能增强」完整配置 Base URL、API Key 与模型名称。");
+            throw new ArgumentException("请先在「AI 智能助手 → 配置 AI 服务」完整配置 Base URL、API Key 与模型名称。");
         ProviderNetworkSettingsDto network = await settingsService.ReadNetworkAsync().ConfigureAwait(false);
         return (cfg, network);
     }
@@ -259,6 +290,12 @@ public sealed class AiMetadataService(
 
         string tagInventoryKey = string.Join("|", availableTags.Select(t => $"{t.Id}:{t.Name}"));
         string cacheKey = $"movie-enrich:v3:{movieId}:{snapshot.Code}:{snapshot.PrimaryFileName}:{cfg.Model}:{cfg.ProtocolMode}:{cfg.EnableWebSearch}:{maxTitleWidth}:{AiResultCache.Hash(tagInventoryKey)}";
+        string normalizedCode = JavBusCode.Normalize(snapshot.Code);
+        if (string.IsNullOrWhiteSpace(normalizedCode) && !string.IsNullOrWhiteSpace(snapshot.Code))
+            normalizedCode = snapshot.Code.Trim().ToUpperInvariant();
+        string? sharedKey = string.IsNullOrWhiteSpace(normalizedCode)
+            ? null
+            : SharedEnrichCacheKey(normalizedCode, cfg);
 
         CachedMovieEnrichPayload? payload = null;
         bool fromCache = false;
@@ -267,18 +304,53 @@ public sealed class AiMetadataService(
         {
             payload = await cache.ReadAsync<CachedMovieEnrichPayload>(cacheKey, cancellationToken).ConfigureAwait(false);
             if (payload is not null)
+            {
                 fromCache = true;
+            }
+            else if (sharedKey is not null)
+            {
+                CachedSharedEnrichFact? sharedFact = await cache.ReadAsync<CachedSharedEnrichFact>(sharedKey, cancellationToken).ConfigureAwait(false);
+                if (sharedFact is not null)
+                {
+                    var availableSet = new HashSet<string>(availableTags.Select(t => t.Name.Trim()), StringComparer.OrdinalIgnoreCase);
+                    string[] matchedFromGenres = (sharedFact.Genres ?? [])
+                        .Where(g => availableSet.Contains(g.Trim()))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                    payload = new(
+                        sharedFact.Code,
+                        sharedFact.Title,
+                        sharedFact.OriginalTitle,
+                        sharedFact.ReleaseDate,
+                        sharedFact.Studio,
+                        sharedFact.Director,
+                        sharedFact.Series,
+                        sharedFact.Description,
+                        sharedFact.Actors ?? [],
+                        matchedFromGenres,
+                        SuggestedShortStem: null,
+                        sharedFact.Confidence,
+                        string.IsNullOrWhiteSpace(sharedFact.Notes) ? "复用批量 AI 补全结果（0 额外 Token）" : sharedFact.Notes,
+                        sharedFact.Sources ?? [],
+                        sharedFact.DiscoveredImages);
+                    fromCache = true;
+                }
+            }
         }
 
         if (payload is null)
         {
+            FreeEvidenceGatherResult freeEvidence = freeWebClient is not null && !string.IsNullOrWhiteSpace(normalizedCode)
+                ? await GatherFreeWebEvidenceAsync(normalizedCode, network, cancellationToken).ConfigureAwait(false)
+                : new(null, null, []);
+
             string tagListPrompt = availableTags.Count > 0
                 ? string.Join(", ", availableTags.Select(t => $"{t.CategoryName}/{t.Name}"))
                 : "(无自定义标签)";
             string systemPrompt = """
                 You are an expert Japanese/Asian & international movie metadata cataloger.
                 Search public information when web search is enabled, check Japanese, Simplified Chinese, and Traditional Chinese metadata databases, accessible public mirror sites, wikis, AND community/forum performer-identification threads (especially for amateur/FC2 works).
-                Translate titles/summaries into natural Simplified Chinese while keeping originalTitle accurate, map tags ONLY to the exact provided library tag names, and suggest a concise readable shortened filename stem.
+                Translate titles/summaries into natural Simplified Chinese while keeping originalTitle accurate, and map tags ONLY to the exact provided library tag names.
                 Code variants rule:
                 - For FC2 works (e.g. FC2-PPV-1050737), also search variants such as FC2-1050737, "FC2PPV 1050737", and the bare ID together with FC2 context, because community/forum posts frequently omit "-PPV-".
                 Strict anti-fabrication rules:
@@ -298,12 +370,14 @@ public sealed class AiMetadataService(
                   "description": "string (natural Simplified Chinese summary, <= 400 chars)",
                   "actors": ["string"],
                   "suggestedTags": ["exact tag name from provided list"],
-                  "suggestedShortStem": "string (concise clean filename stem without file extension, keeping movie code if present, stripping ad/website noise)",
                   "confidence": 0.0,
                   "notes": "string (short Chinese explanation of match certainty or uncertainty)",
                   "sources": [{ "title": "string", "url": "https://..." }]
                 }
                 """;
+            string evidenceSection = string.IsNullOrWhiteSpace(freeEvidence.WebEvidence)
+                ? string.Empty
+                : $"\n\nPublic search snippets & page hints gathered locally (verify facts and use valid URLs):\n{freeEvidence.WebEvidence}";
             string userPrompt = $$"""
                 Movie info in local library:
                 - Current code: {{snapshot.Code}}
@@ -312,10 +386,9 @@ public sealed class AiMetadataService(
                 - Folder hint: {{snapshot.FolderName}}
                 - Duration seconds: {{snapshot.DurationSeconds}}
                 - Existing actors: {{string.Join(", ", snapshot.Actors)}}
-                - Max filename display width (half-width units, 1 CJK char = 2 units): {{(maxTitleWidth > 0 ? maxTitleWidth : 40)}}
 
                 Allowed existing library tags (MUST choose suggestedTags strictly from the tag name after '/'):
-                {{tagListPrompt}}
+                {{tagListPrompt}}{{evidenceSection}}
                 """;
 
             AiCallResult call = await client.CompleteJsonAsync(
@@ -332,6 +405,39 @@ public sealed class AiMetadataService(
                 throw new InvalidOperationException(call.ErrorMessage ?? "AI 补全请求失败。");
 
             CachedMovieEnrichPayload parsedPayload = ParseMovieEnrichPayload(call.JsonText, call.Citations);
+
+            List<string> missingAfterRound1 = MissingMovieCoreFields(parsedPayload, snapshot);
+            if (missingAfterRound1.Count > 0 && ShouldRunRound2MovieEnrich(parsedPayload, freeEvidence))
+            {
+                string round2Prompt = $$"""
+                    First-pass search for movie code "{{(string.IsNullOrWhiteSpace(normalizedCode) ? snapshot.Code : normalizedCode)}}" still left these core fields empty: {{string.Join(", ", missingAfterRound1)}}.
+                    Known clues so far:
+                    - Title: {{parsedPayload.Title}}
+                    - Original title: {{parsedPayload.OriginalTitle}}
+                    - Studio/Seller: {{parsedPayload.Studio}}
+                    - Filename: {{snapshot.PrimaryFileName}}
+                    Do a deeper targeted search focusing ONLY on the missing fields (check Japanese databases, mirror pages, and community/forum performer threads using code variants and original title).
+                    Return ONLY the same JSON schema with any newly verified values (leave unverified fields empty).
+                    """;
+                AiCallResult round2Call = await client.CompleteJsonAsync(
+                    cfg,
+                    network,
+                    systemPrompt,
+                    round2Prompt,
+                    images: null,
+                    allowWebSearch: cfg.EnableWebSearch,
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                elapsedMs += round2Call.ElapsedMs;
+                if (round2Call.Success && !string.IsNullOrWhiteSpace(round2Call.JsonText))
+                {
+                    CachedMovieEnrichPayload round2Parsed = ParseMovieEnrichPayload(round2Call.JsonText, round2Call.Citations);
+                    parsedPayload = MergeMovieEnrichPayloads(parsedPayload, round2Parsed);
+                }
+            }
+
+            if (freeEvidence.Fallback is not null || freeEvidence.Citations.Count > 0)
+                parsedPayload = MergeFreeFallbackIntoMovieEnrich(parsedPayload, freeEvidence.Fallback, freeEvidence.Citations);
+
             string effectiveCodeForImages = CleanSuggestedCode(parsedPayload.Code);
             if (string.IsNullOrWhiteSpace(effectiveCodeForImages))
                 effectiveCodeForImages = snapshot.Code;
@@ -340,8 +446,27 @@ public sealed class AiMetadataService(
                 parsedPayload.Sources ?? [],
                 network,
                 cancellationToken).ConfigureAwait(false);
-            payload = parsedPayload with { DiscoveredImages = discoveredImages };
+            payload = parsedPayload with { SuggestedShortStem = null, DiscoveredImages = discoveredImages };
             await cache.WriteAsync(cacheKey, payload, cancellationToken).ConfigureAwait(false);
+            if (sharedKey is not null)
+            {
+                await cache.WriteAsync(sharedKey, new CachedSharedEnrichFact(
+                    CleanSuggestedCode(payload.Code),
+                    CleanText(payload.Title),
+                    CleanText(payload.OriginalTitle),
+                    CleanText(payload.Description),
+                    NormalizeIsoDate(payload.ReleaseDate),
+                    CleanText(payload.Director),
+                    CleanText(payload.Studio),
+                    CleanText(payload.Series),
+                    payload.Actors ?? [],
+                    [],
+                    Math.Clamp(payload.Confidence, 0, 1),
+                    CleanText(payload.Notes),
+                    payload.Sources?.FirstOrDefault()?.Url,
+                    payload.Sources ?? [],
+                    discoveredImages), cancellationToken).ConfigureAwait(false);
+            }
         }
 
         bool allowDefaultSelect = Math.Clamp(payload.Confidence, 0, 1) >= 0.55;
@@ -388,25 +513,6 @@ public sealed class AiMetadataService(
         }
 
         AiRenameSuggestionDto? renameSuggestion = null;
-        if (snapshot.PrimaryMediaFileId.HasValue && !string.IsNullOrWhiteSpace(snapshot.PrimaryFileName))
-        {
-            string ext = Path.GetExtension(snapshot.PrimaryFileName);
-            string sanitizedStem = SanitizeAiStem(payload.SuggestedShortStem, ext);
-            if (!string.IsNullOrWhiteSpace(sanitizedStem))
-            {
-                string safeTargetFileName = UncodedTitleCleaner.ClampUtf8Bytes(sanitizedStem, ext, 240);
-                if (!string.IsNullOrWhiteSpace(safeTargetFileName)
-                    && !string.Equals(safeTargetFileName, snapshot.PrimaryFileName, StringComparison.OrdinalIgnoreCase))
-                {
-                    renameSuggestion = new(
-                        snapshot.PrimaryMediaFileId,
-                        snapshot.PrimaryFileName,
-                        safeTargetFileName,
-                        snapshot.IsReadOnly,
-                        DefaultSelected: false);
-                }
-            }
-        }
 
         MovieImageHealthSnapshot imgState = await LoadMovieImageHealthSnapshotAsync(movieId, cancellationToken).ConfigureAwait(false);
         var imageCandidates = new List<AiImageCandidateDto>();
@@ -609,7 +715,9 @@ public sealed class AiMetadataService(
         if (downloadedImages > 0) parts.Add($"下载 {downloadedImages} 张图片");
         if (failedImages > 0) parts.Add($"{failedImages} 张图片下载失败");
         if (renameTaskId.HasValue) parts.Add($"已提交重命名任务 #{renameTaskId.Value}");
-        string msg = parts.Count > 0 ? $"AI 补全应用完成：{string.Join("，", parts)}。" : "未选择需要应用的更改。";
+        string msg = parts.Count > 0
+            ? $"AI 补全应用{(downloadedImages == 0 && failedImages > 0 && appliedFields.Count == 0 && addedTags == 0 ? "异常" : "完成")}：{string.Join("，", parts)}。"
+            : "未选择需要应用的更改。";
         return new(changed, appliedFields, addedTags, renameTaskId, msg, downloadedImages, failedImages);
     }
 
@@ -637,7 +745,9 @@ public sealed class AiMetadataService(
         string? folderName = null,
         int durationSeconds = 0,
         bool includeImages = true,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? webEvidence = null,
+        bool allowRound2DeepDive = true)
     {
         if (string.IsNullOrWhiteSpace(normalizedCode))
             return new(null, "缺少有效标准番号");
@@ -648,11 +758,34 @@ public sealed class AiMetadataService(
             if (!IsConfigured(cfg))
                 return new(null, "AI 服务未启用或未完整配置");
             if (!cfg.PreferForWebEnrich)
-                return new(null, "未勾选「联网补缺优先使用 AI」");
+                return new(null, "未勾选「批量补全在公开检索未补齐时启用 AI 深度补全」");
 
             ProviderNetworkSettingsDto network = await settingsService.ReadNetworkAsync().ConfigureAwait(false);
             string key = $"web-enrich:v2:{normalizedCode}:{cfg.Model}:{cfg.ProtocolMode}:{cfg.EnableWebSearch}";
+            string sharedKey = SharedEnrichCacheKey(normalizedCode, cfg);
             CachedWebEnrichPayload? cached = await cache.ReadAsync<CachedWebEnrichPayload>(key, cancellationToken).ConfigureAwait(false);
+            if (cached is null)
+            {
+                CachedSharedEnrichFact? shared = await cache.ReadAsync<CachedSharedEnrichFact>(sharedKey, cancellationToken).ConfigureAwait(false);
+                if (shared is not null)
+                {
+                    cached = new(
+                        shared.Code,
+                        shared.Title,
+                        shared.OriginalTitle,
+                        shared.Description,
+                        shared.ReleaseDate,
+                        shared.Director,
+                        shared.Studio,
+                        shared.Series,
+                        shared.Actors,
+                        shared.Genres,
+                        shared.Confidence,
+                        shared.SourceUrl,
+                        shared.Sources,
+                        shared.DiscoveredImages);
+                }
+            }
             if (cached is null)
             {
                 string systemPrompt = """
@@ -682,13 +815,16 @@ public sealed class AiMetadataService(
                       "sources": [{ "title": "string", "url": "https://..." }]
                     }
                     """;
+                string evidenceBlock = string.IsNullOrWhiteSpace(webEvidence)
+                    ? string.Empty
+                    : $"\nWeb snippets & page hints gathered from public search (verify and extract factual fields):\n{webEvidence}";
                 string userPrompt = $$"""
                     Code: {{normalizedCode}}
                     Filename: {{fileName}}
                     Folder hint: {{folderName}}
                     Duration seconds: {{durationSeconds}}
                     Current title: {{currentTitle}}
-                    Priority missing fields: {{string.Join(", ", missingFields)}}
+                    Priority missing fields: {{string.Join(", ", missingFields)}}{{evidenceBlock}}
                     """;
 
                 AiCallResult call = await client.CompleteJsonAsync(
@@ -705,6 +841,38 @@ public sealed class AiMetadataService(
                 cached = ParseWebEnrichPayload(call.JsonText, call.Citations);
                 if (cached is null)
                     return new(null, "AI 返回内容缺少可解析 JSON");
+
+                if (allowRound2DeepDive)
+                {
+                    List<string> missingCore = MissingWebEnrichCoreFields(cached, missingFields);
+                    if (missingCore.Count > 0 && ShouldRunRound2WebEnrich(cached, webEvidence))
+                    {
+                        string round2UserPrompt = $$"""
+                            First-pass search for "{{normalizedCode}}" still missed required fields: {{string.Join(", ", missingCore)}}.
+                            Known clues so far:
+                            - Title: {{cached.Title}}
+                            - Original title: {{cached.OriginalTitle}}
+                            - Studio/Seller: {{cached.Studio}}
+                            - Filename: {{fileName}}
+                            Run a deeper targeted lookup for ONLY these remaining missing fields using code variants, original title, and community/forum performer-identification threads.
+                            Reply with the exact same JSON schema containing any newly verified values.
+                            """;
+                        AiCallResult round2Call = await client.CompleteJsonAsync(
+                            cfg,
+                            network,
+                            systemPrompt,
+                            round2UserPrompt,
+                            images: null,
+                            allowWebSearch: cfg.EnableWebSearch,
+                            cancellationToken: cancellationToken).ConfigureAwait(false);
+                        if (round2Call.Success && !string.IsNullOrWhiteSpace(round2Call.JsonText))
+                        {
+                            CachedWebEnrichPayload? round2Parsed = ParseWebEnrichPayload(round2Call.JsonText, round2Call.Citations);
+                            if (round2Parsed is not null)
+                                cached = MergeWebEnrichPayloads(cached, round2Parsed);
+                        }
+                    }
+                }
             }
 
             if (cached.Confidence < 0.4)
@@ -729,6 +897,22 @@ public sealed class AiMetadataService(
             }
 
             await cache.WriteAsync(key, cached, cancellationToken).ConfigureAwait(false);
+            await cache.WriteAsync(sharedKey, new CachedSharedEnrichFact(
+                CleanSuggestedCode(cached.Code),
+                CleanText(cached.Title),
+                CleanText(cached.OriginalTitle),
+                CleanText(cached.Description),
+                NormalizeIsoDate(cached.ReleaseDate),
+                CleanText(cached.Director),
+                CleanText(cached.Studio),
+                CleanText(cached.Series),
+                cached.Actors ?? [],
+                cached.Genres ?? [],
+                cached.Confidence,
+                null,
+                cached.SourceUrl,
+                cached.Sources ?? [],
+                cached.DiscoveredImages), cancellationToken).ConfigureAwait(false);
 
             string? posterUrl = discoveredImages.FirstOrDefault(i => i.Type == "Poster")?.Url;
             string? fanartUrl = discoveredImages.FirstOrDefault(i => i.Type == "Fanart")?.Url;
@@ -785,6 +969,125 @@ public sealed class AiMetadataService(
         {
             return new(null, SanitizeBriefError(ex.Message, "AI 请求异常"));
         }
+    }
+
+    public async Task<bool> IsShortenEnabledAsync(CancellationToken cancellationToken = default)
+    {
+        AiProviderSettingsDto cfg = MetadataProviderSettingsService.NormalizeAiProvider(
+            await settingsService.ReadAiProviderAsync().ConfigureAwait(false));
+        return IsConfigured(cfg) && cfg.PreferForRenameShortening;
+    }
+
+    public sealed record AiShortenStemBatchInput(long MediaFileId, string InputStem, string? Code, string? Title);
+    public sealed record AiShortenStemBatchResult(IReadOnlyDictionary<long, AiShortenStemResult> Stems, long ElapsedMs);
+
+    public async Task<AiShortenStemBatchResult> TryShortenStemsBatchAsync(
+        IReadOnlyList<AiShortenStemBatchInput> inputs,
+        int maxTitleWidth,
+        CancellationToken cancellationToken = default)
+    {
+        var results = new Dictionary<long, AiShortenStemResult>();
+        if (inputs is null || inputs.Count == 0)
+            return new(results, 0);
+
+        AiProviderSettingsDto cfg = MetadataProviderSettingsService.NormalizeAiProvider(
+            await settingsService.ReadAiProviderAsync().ConfigureAwait(false));
+        if (!IsConfigured(cfg) || !cfg.PreferForRenameShortening)
+            return new(results, 0);
+
+        int effectiveWidth = maxTitleWidth > 0 ? maxTitleWidth : 40;
+        var uncached = new List<AiShortenStemBatchInput>();
+        foreach (AiShortenStemBatchInput item in inputs)
+        {
+            if (item.MediaFileId <= 0 || string.IsNullOrWhiteSpace(item.InputStem)) continue;
+            string key = $"shorten-stem:v1:{item.InputStem}:{item.Code}:{effectiveWidth}:{cfg.Model}";
+            CachedShortenPayload? cached = await cache.ReadAsync<CachedShortenPayload>(key, cancellationToken).ConfigureAwait(false);
+            if (cached is not null && !string.IsNullOrWhiteSpace(cached.Stem))
+                results[item.MediaFileId] = new(cached.Stem, FromCache: true);
+            else
+                uncached.Add(item);
+        }
+
+        if (uncached.Count == 0)
+            return new(results, 0);
+
+        ProviderNetworkSettingsDto network = await settingsService.ReadNetworkAsync().ConfigureAwait(false);
+        string systemPrompt = """
+            You shorten messy uncoded/short-video filename stems cleanly while keeping meaningful subject and readability. Remove website/ad prefixes and redundant filler.
+            Do NOT add star ratings or extra tags (the organizer appends tags/ratings separately).
+            Reply strictly with valid JSON:
+            {"items":[{"id":1,"shortStem":"..."}]}
+            Never include a file extension or path slashes.
+            """;
+
+        long totalElapsed = 0;
+        var chunks = uncached.Chunk(15).ToArray();
+        await Parallel.ForEachAsync(chunks, new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = cancellationToken }, async (chunk, ct) =>
+        {
+            string lines = string.Join("\n", chunk.Select(item =>
+                $"- id={item.MediaFileId} | stem={item.InputStem} | code={item.Code ?? ""} | title={item.Title ?? ""}"));
+            string userPrompt = $$"""
+                Max display width (1 CJK char = 2, 1 ASCII char = 1): {{effectiveWidth}}
+                Items:
+                {{lines}}
+                """;
+            try
+            {
+                AiCallResult call = await client.CompleteJsonAsync(
+                    cfg,
+                    network,
+                    systemPrompt,
+                    userPrompt,
+                    images: null,
+                    allowWebSearch: false,
+                    timeoutOverrideSeconds: Math.Clamp(cfg.TimeoutSeconds, 15, 30),
+                    cancellationToken: ct).ConfigureAwait(false);
+                Interlocked.Add(ref totalElapsed, call.ElapsedMs);
+                if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText)) return;
+
+                using JsonDocument doc = JsonDocument.Parse(call.JsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
+                if (!doc.RootElement.TryGetProperty("items", out JsonElement itemsEl) || itemsEl.ValueKind != JsonValueKind.Array)
+                    return;
+
+                var byId = chunk.ToDictionary(x => x.MediaFileId);
+                foreach (JsonElement entry in itemsEl.EnumerateArray())
+                {
+                    if (entry.ValueKind != JsonValueKind.Object) continue;
+                    if (!entry.TryGetProperty("id", out JsonElement idEl)) continue;
+                    long id = 0;
+                    bool parsedId = idEl.ValueKind == JsonValueKind.Number
+                        ? idEl.TryGetInt64(out id)
+                        : idEl.ValueKind == JsonValueKind.String && long.TryParse(idEl.GetString(), out id);
+                    if (!parsedId) continue;
+                    if (!byId.TryGetValue(id, out AiShortenStemBatchInput? input)) continue;
+                    string? rawStem = TryGetString(entry, "shortStem");
+                    string cleanStem = SanitizeAiStem(rawStem, null);
+                    if (string.IsNullOrWhiteSpace(cleanStem)
+                        || cleanStem.Contains('/')
+                        || cleanStem.Contains('\\')
+                        || cleanStem.Length > input.InputStem.Length + 4)
+                    {
+                        continue;
+                    }
+                    string key = $"shorten-stem:v1:{input.InputStem}:{input.Code}:{effectiveWidth}:{cfg.Model}";
+                    await cache.WriteAsync(key, new CachedShortenPayload(cleanStem), ct).ConfigureAwait(false);
+                    lock (results)
+                    {
+                        results[id] = new(cleanStem, FromCache: false);
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                // Keep partial batch results when a chunk fails.
+            }
+        }).ConfigureAwait(false);
+
+        return new(results, totalElapsed);
     }
 
     public async Task<AiShortenStemResult?> TryShortenStemAsync(
@@ -930,7 +1233,7 @@ public sealed class AiMetadataService(
 
         (AiProviderSettingsDto cfg, ProviderNetworkSettingsDto network) = await ReadRequiredSettingsAsync().ConfigureAwait(false);
         if (!cfg.AllowVisionLookup)
-            throw new ArgumentException("未开启「允许视觉查番号（发送本地图片给 AI）」开关，请先在「设置 → 插件中心 → AI 智能增强」开启。");
+            throw new ArgumentException("未开启「允许视觉查番号（发送本地图片给 AI）」开关，请先在「AI 智能助手 → 配置 AI 服务」开启。");
 
         (string fileName, int durationSeconds, int width, int height, List<string> paths) =
             await LoadMovieVisionInputsAsync(movieId, distinctIds, cancellationToken).ConfigureAwait(false);
@@ -1101,13 +1404,19 @@ public sealed class AiMetadataService(
     public async Task<AiActorDuplicateSuggestionResultDto> SuggestActorDuplicatesAsync(
         string? query = null,
         int limit = 100,
+        int offset = 0,
         CancellationToken cancellationToken = default)
     {
         (AiProviderSettingsDto cfg, ProviderNetworkSettingsDto network) = await ReadRequiredSettingsAsync().ConfigureAwait(false);
         int boundedLimit = Math.Clamp(limit, 20, 200);
-        List<AiActorDuplicateItemDto> actors = await LoadActorsForDuplicateScanAsync(query, boundedLimit, cancellationToken).ConfigureAwait(false);
+        List<AiActorDuplicateItemDto> allActors = await LoadAllActorsForDuplicateScanAsync(query, cancellationToken).ConfigureAwait(false);
+        List<AiActorDuplicateItemDto> orderedActors = ClusterActorsForDuplicateScan(allActors);
+        int safeOffset = Math.Clamp(offset, 0, orderedActors.Count);
+        List<AiActorDuplicateItemDto> actors = orderedActors.Skip(safeOffset).Take(boundedLimit).ToList();
+        int nextOffset = Math.Min(orderedActors.Count, safeOffset + actors.Count);
+        bool hasMore = nextOffset < orderedActors.Count;
         if (actors.Count < 2)
-            return new(cfg.Model, actors.Count, [], 0);
+            return new(cfg.Model, actors.Count, [], 0, orderedActors.Count, safeOffset, nextOffset, hasMore);
 
         var actorById = actors.ToDictionary(a => a.ActorId);
         string actorLines = string.Join("\n", actors.Select(a =>
@@ -1186,7 +1495,122 @@ public sealed class AiMetadataService(
             }
         }
 
-        return new(cfg.Model, actors.Count, resultGroups, call.ElapsedMs);
+        return new(cfg.Model, actors.Count, resultGroups, call.ElapsedMs, orderedActors.Count, safeOffset, nextOffset, hasMore);
+    }
+
+    public async Task<AiActorRecommendationFilterResultDto> FilterActorRecommendationsAsync(
+        AiActorRecommendationFilterCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        (AiProviderSettingsDto cfg, ProviderNetworkSettingsDto network) = await ReadRequiredSettingsAsync().ConfigureAwait(false);
+        AiActorRecommendationItemInput[] validItems = (command.Items ?? [])
+            .Where(item => !string.IsNullOrWhiteSpace(item.Key) && !string.IsNullOrWhiteSpace(item.Name))
+            .GroupBy(item => item.Key.Trim(), StringComparer.Ordinal)
+            .Select(group => group.First())
+            .Take(200)
+            .ToArray();
+        if (validItems.Length == 0)
+            return new(cfg.Model, 0, 0, 0, [], 0);
+
+        string systemPrompt = """
+            You are filtering candidate actor clues automatically extracted from local video filenames/folders in a personal media manager.
+            For each item, decide whether it represents a REAL performer / creator / model / actress / anchor handle, or non-performer noise.
+            Rules:
+            1. Set keep=false for series/storyline/episode titles (e.g. "漂亮干姐姐1-10", "女友帮我操闺蜜1-7", "同学聚会"), generic genres/tags/statuses (e.g. "完全顔出し", "無修正", "中文字幕", "素人", "国产网红", "合集"), resolution/count/format codes (e.g. "1080P", "4K", "29V"), website domains (e.g. "U6A6.COM"), or obvious junk words.
+            2. IMPORTANT: If the extracted candidate "name" is noise (e.g. "29V" or a site/tag token) BUT "sampleTitles" clearly contain a real creator/performer handle or name shared across samples (e.g. "[U6A6.COM]-最新国产网红-little_sula_05" -> "little_sula"), set keep=true and put that cleaned performer name/handle in "suggestedName" (without trailing episode numbers like "_05"), and briefly explain in Chinese!
+            3. If "existingActorId" is present, normally keep=true unless clearly junk.
+            4. Keep valid performer/creator names, stage names, or real-looking handles. Do NOT invent names unsupported by "name" or "sampleTitles".
+            Reply strictly with valid JSON:
+            {
+              "decisions": [
+                {
+                  "key": "exact input key",
+                  "keep": true,
+                  "suggestedName": "optional cleaned performer name or empty string",
+                  "suggestedAliases": ["optional alias"],
+                  "confidence": 0.9,
+                  "reason": "short Chinese reason"
+                }
+              ]
+            }
+            """;
+
+        var decisionByKey = new Dictionary<string, AiActorRecommendationDecisionDto>(StringComparer.Ordinal);
+        long totalElapsedMs = 0;
+        foreach (AiActorRecommendationItemInput[] chunk in validItems.Chunk(50))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string payloadLines = string.Join("\n", chunk.Select(item =>
+            {
+                string samples = string.Join(" | ", (item.SampleTitles ?? [])
+                    .Where(t => !string.IsNullOrWhiteSpace(t))
+                    .Take(4)
+                    .Select(t => { string s = t.Trim(); return s.Length > 120 ? s[..120] : s; }));
+                return $"- key={item.Key.Trim()} | name={item.Name.Trim()} | source={item.Source} | movies={item.MovieCount} | existingActorId={(item.ExistingActorId?.ToString() ?? "")} | samples={samples}";
+            }));
+
+            AiCallResult call = await client.CompleteJsonAsync(
+                cfg,
+                network,
+                systemPrompt,
+                $"Candidate clues:\n{payloadLines}",
+                images: null,
+                allowWebSearch: false,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+            totalElapsedMs += call.ElapsedMs;
+            if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText))
+                throw new InvalidOperationException(call.ErrorMessage ?? "AI 候选演员去噪分析失败。");
+
+            using JsonDocument doc = JsonDocument.Parse(call.JsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
+            if (doc.RootElement.TryGetProperty("decisions", out JsonElement decEl) && decEl.ValueKind == JsonValueKind.Array)
+            {
+                var chunkKeySet = chunk.Select(i => i.Key.Trim()).ToHashSet(StringComparer.Ordinal);
+                foreach (JsonElement el in decEl.EnumerateArray())
+                {
+                    if (el.ValueKind != JsonValueKind.Object) continue;
+                    string key = CleanText(TryGetString(el, "key"));
+                    if (string.IsNullOrWhiteSpace(key) || !chunkKeySet.Contains(key)) continue;
+                    bool keep = !el.TryGetProperty("keep", out JsonElement keepEl) || keepEl.ValueKind != JsonValueKind.False;
+                    string? suggestedName = NullIfEmpty(CleanText(TryGetString(el, "suggestedName")));
+                    string[] suggestedAliases = ReadStringArray(el, "suggestedAliases")
+                        .Select(CleanText)
+                        .Where(a => !string.IsNullOrWhiteSpace(a))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                    double confidence = Math.Clamp(TryGetDouble(el, "confidence"), 0, 1);
+                    if (confidence == 0) confidence = 0.85;
+                    string reason = CleanText(TryGetString(el, "reason"));
+                    if (string.IsNullOrWhiteSpace(reason))
+                        reason = keep ? "AI 判定为有效演员/创作者线索" : "AI 判定为非演员描述或编号噪声";
+                    decisionByKey[key] = new(key, keep, suggestedName, suggestedAliases, confidence, reason);
+                }
+            }
+        }
+
+        var orderedDecisions = new List<AiActorRecommendationDecisionDto>(validItems.Length);
+        foreach (AiActorRecommendationItemInput item in validItems)
+        {
+            string key = item.Key.Trim();
+            if (decisionByKey.TryGetValue(key, out AiActorRecommendationDecisionDto? existing))
+            {
+                orderedDecisions.Add(existing);
+            }
+            else
+            {
+                orderedDecisions.Add(new(
+                    key,
+                    Keep: true,
+                    SuggestedName: null,
+                    SuggestedAliases: [],
+                    Confidence: 0.5,
+                    Reason: item.ExistingActorId is > 0 ? "已匹配库内演员" : "AI 未明确排除，建议人工确认"));
+            }
+        }
+
+        int keptCount = orderedDecisions.Count(d => d.Keep);
+        int excludedCount = orderedDecisions.Count - keptCount;
+        return new(cfg.Model, orderedDecisions.Count, keptCount, excludedCount, orderedDecisions, totalElapsedMs);
     }
 
     public async Task<AiCandidatePickResult?> TryPickBestCandidateIndexAsync(
@@ -1481,7 +1905,7 @@ public sealed class AiMetadataService(
         await r.DisposeAsync().ConfigureAwait(false);
 
         string studio = await ReadFirstScalarTextAsync(conn,
-            "SELECT e.Name FROM Studios e JOIN MovieStudios r ON r.StudioId=e.Id WHERE r.MovieId=$id ORDER BY r.Id LIMIT 1", movieId, ct).ConfigureAwait(false) ?? "";
+            "SELECT e.Name FROM Studios e JOIN MovieStudios r ON r.StudioId=e.Id WHERE r.MovieId=$id ORDER BY CASE WHEN r.RelationType='Studio' THEN 0 ELSE 1 END, e.Name LIMIT 1", movieId, ct).ConfigureAwait(false) ?? "";
         string director = await ReadFirstScalarTextAsync(conn,
             "SELECT e.Name FROM Directors e JOIN MovieDirectors r ON r.DirectorId=e.Id WHERE r.MovieId=$id ORDER BY e.Name LIMIT 1", movieId, ct).ConfigureAwait(false) ?? "";
         string series = await ReadFirstScalarTextAsync(conn,
@@ -1673,7 +2097,7 @@ public sealed class AiMetadataService(
         return (fileName, duration, width, height, paths);
     }
 
-    private async Task<List<AiActorDuplicateItemDto>> LoadActorsForDuplicateScanAsync(string? query, int limit, CancellationToken ct)
+    private async Task<List<AiActorDuplicateItemDto>> LoadAllActorsForDuplicateScanAsync(string? query, CancellationToken ct)
     {
         var list = new List<AiActorDuplicateItemDto>();
         await using var conn = await OpenReadOnlyAsync(ct).ConfigureAwait(false);
@@ -1688,17 +2112,109 @@ public sealed class AiMetadataService(
               {filter}
              GROUP BY a.Id, a.Name, a.Alias
              ORDER BY MovieCount DESC, a.Name
-             LIMIT $limit
             """;
         if (!string.IsNullOrWhiteSpace(query))
             cmd.Parameters.AddWithValue("$like", $"%{query.Trim()}%");
-        cmd.Parameters.AddWithValue("$limit", limit);
         await using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
             list.Add(new(r.GetInt64(0), r.GetString(1).Trim(), r.IsDBNull(2) ? null : r.GetString(2).Trim(), r.GetInt64(3)));
         }
         return list;
+    }
+
+    private static List<AiActorDuplicateItemDto> ClusterActorsForDuplicateScan(IReadOnlyList<AiActorDuplicateItemDto> actors)
+    {
+        if (actors.Count <= 2)
+            return actors.ToList();
+
+        int n = actors.Count;
+        int[] parent = Enumerable.Range(0, n).ToArray();
+        int Find(int x)
+        {
+            while (parent[x] != x)
+            {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        }
+        void Union(int a, int b)
+        {
+            int ra = Find(a);
+            int rb = Find(b);
+            if (ra != rb) parent[rb] = ra;
+        }
+
+        var tokenOwner = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < n; i++)
+        {
+            AiActorDuplicateItemDto actor = actors[i];
+            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void CollectKeys(string? raw)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) return;
+                foreach (string part in raw.Split([',', '，', '/', '|', '、', '(', ')', '（', '）'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    string norm = new string(part.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
+                    if (norm.Length >= 2)
+                    {
+                        keys.Add($"eq:{norm}");
+                        // 2-char prefix helps group CJK variants sharing a surname/kanji stem.
+                        if (norm[0] > 127)
+                            keys.Add($"p2:{norm[..2]}");
+                        else if (norm.Length >= 3)
+                            keys.Add($"p3:{norm[..3]}");
+                    }
+                    foreach (string word in part.Split([' ', '-', '_', '.'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        string wNorm = new string(word.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
+                        if (wNorm.Length >= 3) keys.Add($"w:{wNorm}");
+                    }
+                }
+            }
+
+            CollectKeys(actor.Name);
+            CollectKeys(actor.Alias);
+            foreach (string key in keys)
+            {
+                if (tokenOwner.TryGetValue(key, out int existing))
+                    Union(existing, i);
+                else
+                    tokenOwner[key] = i;
+            }
+        }
+
+        var clusters = new Dictionary<int, List<AiActorDuplicateItemDto>>();
+        for (int i = 0; i < n; i++)
+        {
+            int root = Find(i);
+            if (!clusters.TryGetValue(root, out List<AiActorDuplicateItemDto>? list))
+            {
+                list = [];
+                clusters[root] = list;
+            }
+            list.Add(actors[i]);
+        }
+
+        var ordered = new List<AiActorDuplicateItemDto>(n);
+        foreach (List<AiActorDuplicateItemDto> group in clusters.Values
+            .Where(g => g.Count > 1)
+            .OrderByDescending(g => g.Max(a => a.MovieCount))
+            .ThenByDescending(g => g.Count)
+            .ThenBy(g => g[0].Name, StringComparer.OrdinalIgnoreCase))
+        {
+            ordered.AddRange(group.OrderByDescending(a => a.MovieCount).ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase));
+        }
+
+        foreach (List<AiActorDuplicateItemDto> single in clusters.Values
+            .Where(g => g.Count == 1)
+            .OrderBy(g => g[0].Name, StringComparer.OrdinalIgnoreCase))
+        {
+            ordered.Add(single[0]);
+        }
+
+        return ordered;
     }
 
     private async Task<SqliteConnection> OpenReadOnlyAsync(CancellationToken ct)
@@ -2039,7 +2555,7 @@ public sealed class AiMetadataService(
         if (freeWebClient is null) return [];
 
         using var budgetCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        budgetCts.CancelAfter(TimeSpan.FromSeconds(15));
+        budgetCts.CancelAfter(TimeSpan.FromSeconds(25));
         CancellationToken imgCt = budgetCts.Token;
 
         var collected = new List<CachedImageCandidate>();
@@ -2087,26 +2603,39 @@ public sealed class AiMetadataService(
         try
         {
             string cleanCode = CleanText(normalizedCode);
-            foreach (AiSourceCitation cite in sources.Where(s => IsPublicHttpUrl(s.Url)).DistinctBy(s => s.Url, StringComparer.OrdinalIgnoreCase).Take(4))
+            AiSourceCitation[] distinctCitations = sources
+                .Where(s => IsPublicHttpUrl(s.Url))
+                .DistinctBy(s => s.Url, StringComparer.OrdinalIgnoreCase)
+                .Take(8)
+                .ToArray();
+            foreach (AiSourceCitation[] batch in distinctCitations.Chunk(3))
             {
                 if (imgCt.IsCancellationRequested || collected.Count >= 12) break;
-                try
+                FreeHtmlPageOutcome?[] batchOutcomes = await Task.WhenAll(batch.Select(async cite =>
                 {
-                    FreeHtmlPageOutcome outcome = await freeWebClient.FetchAndParseHtmlPageAsync(
-                        cite.Url,
-                        cleanCode,
-                        network,
-                        imgCt).ConfigureAwait(false);
-                    if (outcome.Status == FreeHtmlPageStatus.Ok && outcome.Data is not null)
-                        CollectFromExtracted(outcome.Data, cite.Url);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    try
+                    {
+                        return await freeWebClient.FetchAndParseHtmlPageAsync(
+                            cite.Url,
+                            cleanCode,
+                            network,
+                            imgCt).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch
+                    {
+                        return (FreeHtmlPageOutcome?)null;
+                    }
+                })).ConfigureAwait(false);
+
+                for (int i = 0; i < batch.Length; i++)
                 {
-                    throw;
-                }
-                catch
-                {
-                    // Single source page failure must not fail AI enrich preview.
+                    FreeHtmlPageOutcome? outcome = batchOutcomes[i];
+                    if (outcome is not null && outcome.Status == FreeHtmlPageStatus.Ok && outcome.Data is not null)
+                        CollectFromExtracted(outcome.Data, batch[i].Url);
                 }
             }
 
@@ -2126,6 +2655,46 @@ public sealed class AiMetadataService(
                     },
                     null,
                     imgCt).ConfigureAwait(false);
+            }
+
+            if (!string.IsNullOrWhiteSpace(cleanCode)
+                && !imgCt.IsCancellationRequested
+                && (posterCount == 0 || fanartCount == 0 || previewCount < 4))
+            {
+                var wanted = new HashSet<string>(["Poster", "Fanart", "Preview"], StringComparer.OrdinalIgnoreCase);
+                Crawl4AiSearchResult searchRes = await freeWebClient.SearchPublicWebAsync(
+                    cleanCode,
+                    cleanCode,
+                    wanted,
+                    network,
+                    null,
+                    imgCt).ConfigureAwait(false);
+                foreach (Crawl4AiSearchRow[] batch in searchRes.Rows.Take(6).Chunk(3))
+                {
+                    if (imgCt.IsCancellationRequested || (posterCount > 0 && fanartCount > 0 && previewCount >= 4))
+                        break;
+                    FreeHtmlPageOutcome?[] outcomes = await Task.WhenAll(batch.Select(async row =>
+                    {
+                        try
+                        {
+                            return await freeWebClient.FetchAndParseHtmlPageAsync(row.Url, cleanCode, network, imgCt).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch
+                        {
+                            return (FreeHtmlPageOutcome?)null;
+                        }
+                    })).ConfigureAwait(false);
+                    for (int i = 0; i < batch.Length; i++)
+                    {
+                        FreeHtmlPageOutcome? outcome = outcomes[i];
+                        if (outcome is not null && outcome.Status == FreeHtmlPageStatus.Ok && outcome.Data is not null)
+                            CollectFromExtracted(outcome.Data, batch[i].Url);
+                    }
+                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -2250,20 +2819,14 @@ public sealed class AiMetadataService(
         int timeoutSeconds = Math.Clamp(ctx.AiProvider.TimeoutSeconds, 15, 60);
         var storageMovie = new MediaStorageMovie(movieId, code, title);
 
-        ImageDownloadBatchResult batch = await imageDownload.DownloadBatchAsync(
-            pathResolver,
-            storageMovie,
-            filtered,
-            timeoutSeconds,
-            overwriteExisting: false,
-            ct,
-            options: baseOptions,
-            optionsForImage: img =>
+        ImageDownloadOptions ResolveOptionsForImage(MetadataImage img)
+        {
+            if (refererByUrl.TryGetValue(img.Url, out string? srcPage)
+                && Uri.TryCreate(srcPage, UriKind.Absolute, out Uri? refUri)
+                && Uri.TryCreate(img.Url, UriKind.Absolute, out Uri? imgUri))
             {
-                if (refererByUrl.TryGetValue(img.Url, out string? srcPage)
-                    && Uri.TryCreate(srcPage, UriKind.Absolute, out Uri? refUri)
-                    && Uri.TryCreate(img.Url, UriKind.Absolute, out Uri? imgUri)
-                    && refUri.Host.Equals(imgUri.Host, StringComparison.OrdinalIgnoreCase))
+                Uri? knownRef = ImageDownloadService.RefererFor(imgUri, baseOptions);
+                if (Crawl4AiWebEnrichService.HostsRelated(refUri.Host, imgUri.Host) || knownRef is null)
                 {
                     return baseOptions with
                     {
@@ -2271,14 +2834,61 @@ public sealed class AiMetadataService(
                         Referer = $"{refUri.Scheme}://{refUri.Host}/",
                     };
                 }
-                return baseOptions;
-            },
-            network: ctx.NetworkSettings).ConfigureAwait(false);
+            }
+            return baseOptions;
+        }
 
-        if (batch.Images.Count == 0)
-            return (0, batch.Failures.Count);
+        MetadataImage[] replaceTargets = filtered.Where(i => i.Type is "Poster" or "Fanart").ToArray();
+        MetadataImage[] previewTargets = filtered.Where(i => i.Type is not ("Poster" or "Fanart")).ToArray();
 
-        string[] createdPaths = batch.Images.Where(i => i.Created).Select(i => i.Path).ToArray();
+        var downloadedImages = new List<SavedImage>();
+        var downloadFailures = new List<ImageDownloadFailure>();
+
+        if (replaceTargets.Length > 0)
+        {
+            ImageDownloadBatchResult replaceBatch = await imageDownload.DownloadBatchAsync(
+                pathResolver,
+                storageMovie,
+                replaceTargets,
+                timeoutSeconds,
+                overwriteExisting: true,
+                ct,
+                options: baseOptions,
+                optionsForImage: ResolveOptionsForImage,
+                network: ctx.NetworkSettings).ConfigureAwait(false);
+            downloadedImages.AddRange(replaceBatch.Images);
+            downloadFailures.AddRange(replaceBatch.Failures);
+        }
+
+        if (previewTargets.Length > 0)
+        {
+            ImageDownloadOptions previewBaseOptions = imgState.PreviewCount > 0
+                ? baseOptions with { UniqueSuffix = $"ai-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}" }
+                : baseOptions;
+            ImageDownloadBatchResult previewBatch = await imageDownload.DownloadBatchAsync(
+                pathResolver,
+                storageMovie,
+                previewTargets,
+                timeoutSeconds,
+                overwriteExisting: false,
+                ct,
+                options: previewBaseOptions,
+                optionsForImage: img =>
+                {
+                    ImageDownloadOptions resolved = ResolveOptionsForImage(img);
+                    return previewBaseOptions.UniqueSuffix is not null && resolved.UniqueSuffix is null
+                        ? resolved with { UniqueSuffix = previewBaseOptions.UniqueSuffix }
+                        : resolved;
+                },
+                network: ctx.NetworkSettings).ConfigureAwait(false);
+            downloadedImages.AddRange(previewBatch.Images);
+            downloadFailures.AddRange(previewBatch.Failures);
+        }
+
+        if (downloadedImages.Count == 0)
+            return (0, downloadFailures.Count);
+
+        string[] createdPaths = downloadedImages.Where(i => i.Created).Select(i => i.Path).ToArray();
         using IDisposable permit = await MediaMutationGuard.EnterAsync(databasePath, movieId, createdPaths, ct).ConfigureAwait(false);
 
         await using var conn = new SqliteConnection(new SqliteConnectionStringBuilder
@@ -2295,7 +2905,7 @@ public sealed class AiMetadataService(
         bool coverChanged = false;
         int registered = 0;
 
-        foreach (SavedImage image in batch.Images)
+        foreach (SavedImage image in downloadedImages)
         {
             if (image.Type is "Poster" or "Fanart")
             {
@@ -2327,38 +2937,91 @@ public sealed class AiMetadataService(
                 }
             }
 
-            await using var insCmd = conn.CreateCommand();
-            insCmd.Transaction = tx;
-            insCmd.CommandText = """
-                INSERT INTO Images(MovieId,ActorId,ImageType,FilePath,SourceUrl,Width,Height,FileSize,FileHash,
-                    IsPrimary,SourceProvider,DownloadedAt,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ContentType,ValidationStatus,ValidatedAt)
-                SELECT $movie,NULL,$type,$path,$url,$width,$height,$size,$hash,$primary,$provider,$at,$at,$at,
-                    $ownership,0,$derived,$content,'Valid',$at
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM Images
-                     WHERE MovieId=$movie AND ActorId IS NULL AND ImageType=$type
-                       AND lower(FilePath)=lower($path))
-                """;
-            insCmd.Parameters.AddWithValue("$movie", movieId);
-            insCmd.Parameters.AddWithValue("$type", image.Type);
-            insCmd.Parameters.AddWithValue("$path", image.Path);
-            insCmd.Parameters.AddWithValue("$url", image.SourceUrl);
-            insCmd.Parameters.AddWithValue("$width", image.Width);
-            insCmd.Parameters.AddWithValue("$height", image.Height);
-            insCmd.Parameters.AddWithValue("$size", image.Size);
-            insCmd.Parameters.AddWithValue("$hash", (object?)image.FileHash ?? DBNull.Value);
-            insCmd.Parameters.AddWithValue("$primary", image.Type == "Poster" && lockedPrimaryPoster == 0 ? 1 : 0);
-            insCmd.Parameters.AddWithValue("$provider", image.SourceProvider ?? "AiWebEnrich");
-            insCmd.Parameters.AddWithValue("$ownership", image.Ownership);
-            insCmd.Parameters.AddWithValue("$derived", image.IsDerived ? 1 : 0);
-            insCmd.Parameters.AddWithValue("$content", (object?)image.ContentType ?? DBNull.Value);
-            insCmd.Parameters.AddWithValue("$at", now);
-            registered += await insCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            int isPrimaryValue = image.Type == "Poster" && lockedPrimaryPoster == 0 ? 1 : 0;
+            int updatedRows = 0;
+            await using (var updCmd = conn.CreateCommand())
+            {
+                updCmd.Transaction = tx;
+                updCmd.CommandText = """
+                    UPDATE Images
+                       SET SourceUrl=$url,
+                           Width=$width,
+                           Height=$height,
+                           FileSize=$size,
+                           FileHash=$hash,
+                           IsPrimary=$primary,
+                           SourceProvider=$provider,
+                           DownloadedAt=$at,
+                           UpdatedAt=$at,
+                           Ownership=$ownership,
+                           IsDerived=$derived,
+                           ContentType=$content,
+                           ValidationStatus='Valid',
+                           ValidatedAt=$at
+                     WHERE MovieId=$movie
+                       AND ActorId IS NULL
+                       AND ImageType=$type
+                       AND lower(FilePath)=lower($path)
+                       AND COALESCE(IsLocked,0)=0
+                       AND COALESCE(Ownership,'')<>'User'
+                    """;
+                updCmd.Parameters.AddWithValue("$movie", movieId);
+                updCmd.Parameters.AddWithValue("$type", image.Type);
+                updCmd.Parameters.AddWithValue("$path", image.Path);
+                updCmd.Parameters.AddWithValue("$url", image.SourceUrl);
+                updCmd.Parameters.AddWithValue("$width", image.Width);
+                updCmd.Parameters.AddWithValue("$height", image.Height);
+                updCmd.Parameters.AddWithValue("$size", image.Size);
+                updCmd.Parameters.AddWithValue("$hash", (object?)image.FileHash ?? DBNull.Value);
+                updCmd.Parameters.AddWithValue("$primary", isPrimaryValue);
+                updCmd.Parameters.AddWithValue("$provider", image.SourceProvider ?? "AiWebEnrich");
+                updCmd.Parameters.AddWithValue("$ownership", image.Ownership);
+                updCmd.Parameters.AddWithValue("$derived", image.IsDerived ? 1 : 0);
+                updCmd.Parameters.AddWithValue("$content", (object?)image.ContentType ?? DBNull.Value);
+                updCmd.Parameters.AddWithValue("$at", now);
+                updatedRows = await updCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+
+            if (updatedRows > 0)
+            {
+                registered += updatedRows;
+            }
+            else
+            {
+                await using var insCmd = conn.CreateCommand();
+                insCmd.Transaction = tx;
+                insCmd.CommandText = """
+                    INSERT INTO Images(MovieId,ActorId,ImageType,FilePath,SourceUrl,Width,Height,FileSize,FileHash,
+                        IsPrimary,SourceProvider,DownloadedAt,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ContentType,ValidationStatus,ValidatedAt)
+                    SELECT $movie,NULL,$type,$path,$url,$width,$height,$size,$hash,$primary,$provider,$at,$at,$at,
+                        $ownership,0,$derived,$content,'Valid',$at
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM Images
+                         WHERE MovieId=$movie AND ActorId IS NULL AND ImageType=$type
+                           AND lower(FilePath)=lower($path))
+                    """;
+                insCmd.Parameters.AddWithValue("$movie", movieId);
+                insCmd.Parameters.AddWithValue("$type", image.Type);
+                insCmd.Parameters.AddWithValue("$path", image.Path);
+                insCmd.Parameters.AddWithValue("$url", image.SourceUrl);
+                insCmd.Parameters.AddWithValue("$width", image.Width);
+                insCmd.Parameters.AddWithValue("$height", image.Height);
+                insCmd.Parameters.AddWithValue("$size", image.Size);
+                insCmd.Parameters.AddWithValue("$hash", (object?)image.FileHash ?? DBNull.Value);
+                insCmd.Parameters.AddWithValue("$primary", isPrimaryValue);
+                insCmd.Parameters.AddWithValue("$provider", image.SourceProvider ?? "AiWebEnrich");
+                insCmd.Parameters.AddWithValue("$ownership", image.Ownership);
+                insCmd.Parameters.AddWithValue("$derived", image.IsDerived ? 1 : 0);
+                insCmd.Parameters.AddWithValue("$content", (object?)image.ContentType ?? DBNull.Value);
+                insCmd.Parameters.AddWithValue("$at", now);
+                registered += await insCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
 
             if (image.Type is "Poster" or "Fanart")
                 coverChanged = true;
         }
 
+        var staleCachePaths = new List<string>();
         if (coverChanged)
         {
             await using var tblCmd = conn.CreateCommand();
@@ -2372,16 +3035,54 @@ public sealed class AiMetadataService(
                 delCrop.Parameters.AddWithValue("$m", movieId);
                 await delCrop.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
+
+            await using var cacheTblCmd = conn.CreateCommand();
+            cacheTblCmd.Transaction = tx;
+            cacheTblCmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='ImageCacheEntries'";
+            if (Convert.ToInt64(await cacheTblCmd.ExecuteScalarAsync(ct).ConfigureAwait(false)) > 0)
+            {
+                await using (var qCache = conn.CreateCommand())
+                {
+                    qCache.Transaction = tx;
+                    qCache.CommandText = "SELECT CachePath FROM ImageCacheEntries WHERE MovieId=$m";
+                    qCache.Parameters.AddWithValue("$m", movieId);
+                    await using var rCache = await qCache.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                    while (await rCache.ReadAsync(ct).ConfigureAwait(false))
+                    {
+                        if (!rCache.IsDBNull(0)) staleCachePaths.Add(rCache.GetString(0));
+                    }
+                }
+                await using (var delCache = conn.CreateCommand())
+                {
+                    delCache.Transaction = tx;
+                    delCache.CommandText = "DELETE FROM ImageCacheEntries WHERE MovieId=$m";
+                    delCache.Parameters.AddWithValue("$m", movieId);
+                    await delCache.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+            }
         }
 
         await tx.CommitAsync(ct).ConfigureAwait(false);
-        if (registered > 0 || batch.Images.Any(i => i.Created))
+        foreach (string cachePath in staleCachePaths)
+        {
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(cachePath)
+                    && cachePath.Contains(".lmm-cache", StringComparison.OrdinalIgnoreCase)
+                    && File.Exists(cachePath))
+                {
+                    File.Delete(cachePath);
+                }
+            }
+            catch { }
+        }
+        if (registered > 0 || downloadedImages.Any(i => i.Created))
         {
             LibraryCacheVersion.BumpMetadata(databasePath);
             SmartOrganizationReader.Invalidate(databasePath);
         }
 
-        return (Math.Max(registered, batch.Images.Count(i => i.Created)), batch.Failures.Count);
+        return (Math.Max(registered, downloadedImages.Count(i => i.Created)), downloadFailures.Count);
     }
 
     private static bool IsPublicHttpUrl(string? raw)
@@ -2455,6 +3156,286 @@ public sealed class AiMetadataService(
         IReadOnlyList<long> AssignedTagIds);
 
     private sealed record CachedImageCandidate(string Type, string Url, string SourceUrl);
+
+    private sealed record FreeEvidenceGatherResult(
+        Crawl4AiExtractedMovie? Fallback,
+        string? WebEvidence,
+        List<AiSourceCitation> Citations);
+
+    private static string SharedEnrichCacheKey(string normalizedCode, AiProviderSettingsDto cfg) =>
+        $"shared-enrich:v1:{normalizedCode}:{cfg.Model}:{cfg.ProtocolMode}:{cfg.EnableWebSearch}";
+
+    private async Task<FreeEvidenceGatherResult> GatherFreeWebEvidenceAsync(
+        string normalizedCode,
+        ProviderNetworkSettingsDto network,
+        CancellationToken cancellationToken)
+    {
+        if (freeWebClient is null || string.IsNullOrWhiteSpace(normalizedCode))
+            return new(null, null, []);
+
+        using var gatherCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        gatherCts.CancelAfter(TimeSpan.FromSeconds(12));
+        CancellationToken ct = gatherCts.Token;
+
+        var wanted = new HashSet<string>(["Title", "Description", "ReleaseDate", "Studio", "Director", "Series", "Actors"], StringComparer.OrdinalIgnoreCase);
+        Crawl4AiExtractedMovie? fallback = null;
+        var citations = new List<AiSourceCitation>();
+        var pageHints = new List<string>();
+
+        static Crawl4AiExtractedMovie MergeExtracted(Crawl4AiExtractedMovie? first, Crawl4AiExtractedMovie next)
+        {
+            if (first is null) return next;
+            return first with
+            {
+                Code = string.IsNullOrWhiteSpace(first.Code) ? next.Code : first.Code,
+                Title = string.IsNullOrWhiteSpace(first.Title) ? next.Title : first.Title,
+                OriginalTitle = string.IsNullOrWhiteSpace(first.OriginalTitle) ? next.OriginalTitle : first.OriginalTitle,
+                Description = string.IsNullOrWhiteSpace(first.Description) ? next.Description : first.Description,
+                ReleaseDate = string.IsNullOrWhiteSpace(first.ReleaseDate) ? next.ReleaseDate : first.ReleaseDate,
+                Director = string.IsNullOrWhiteSpace(first.Director) ? next.Director : first.Director,
+                Studio = string.IsNullOrWhiteSpace(first.Studio) ? next.Studio : first.Studio,
+                Publisher = string.IsNullOrWhiteSpace(first.Publisher) ? next.Publisher : first.Publisher,
+                Series = string.IsNullOrWhiteSpace(first.Series) ? next.Series : first.Series,
+                Actors = first.Actors.Count > 0 ? first.Actors : next.Actors,
+                Genres = first.Genres.Count > 0 ? first.Genres : next.Genres,
+            };
+        }
+
+        IReadOnlyList<Crawl4AiSearchRow> rankedRows = [];
+        try
+        {
+            await freeWebClient.TryDirectLookupAsync(
+                normalizedCode,
+                wanted,
+                network,
+                hit =>
+                {
+                    fallback = MergeExtracted(fallback, hit.Data);
+                    AiProviderClient.AddValidCitation(citations, hit.SiteName, hit.SourceUrl);
+                    return Task.FromResult(
+                        string.IsNullOrWhiteSpace(fallback?.Title)
+                        || string.IsNullOrWhiteSpace(fallback?.Description)
+                        || string.IsNullOrWhiteSpace(fallback?.Studio)
+                        || (fallback?.Actors.Count ?? 0) == 0);
+                },
+                null,
+                ct).ConfigureAwait(false);
+
+            if (!ct.IsCancellationRequested
+                && (fallback is null
+                    || string.IsNullOrWhiteSpace(fallback.Title)
+                    || string.IsNullOrWhiteSpace(fallback.Description)
+                    || string.IsNullOrWhiteSpace(fallback.Studio)
+                    || fallback.Actors.Count == 0))
+            {
+                Crawl4AiSearchResult searchRes = await freeWebClient.SearchPublicWebAsync(
+                    normalizedCode,
+                    normalizedCode,
+                    wanted,
+                    network,
+                    null,
+                    ct).ConfigureAwait(false);
+                rankedRows = searchRes.Rows;
+                foreach (Crawl4AiSearchRow row in rankedRows.Take(4))
+                    AiProviderClient.AddValidCitation(citations, row.Title, row.Url);
+
+                foreach (Crawl4AiSearchRow[] batch in rankedRows.Take(6).Chunk(3))
+                {
+                    if (ct.IsCancellationRequested) break;
+                    FreeHtmlPageOutcome?[] outcomes = await Task.WhenAll(batch.Select(async row =>
+                    {
+                        try
+                        {
+                            return await freeWebClient.FetchAndParseHtmlPageAsync(row.Url, normalizedCode, network, ct).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch
+                        {
+                            return (FreeHtmlPageOutcome?)null;
+                        }
+                    })).ConfigureAwait(false);
+                    for (int i = 0; i < batch.Length; i++)
+                    {
+                        FreeHtmlPageOutcome? outcome = outcomes[i];
+                        if (outcome is { Status: FreeHtmlPageStatus.Ok, Data: { } pageData })
+                        {
+                            fallback = MergeExtracted(fallback, pageData);
+                            AiProviderClient.AddValidCitation(citations, batch[i].Title, batch[i].Url);
+                            pageHints.Add($"{batch[i].Url} | title={pageData.Title} | studio={pageData.Studio} | actors={string.Join(",", pageData.Actors)}");
+                        }
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            // Bounded free gatherer must never fail AI preview.
+        }
+
+        string? evidence = Crawl4AiWebEnrichService.BuildWebEvidenceBlock(rankedRows, pageHints);
+        return new(fallback, evidence, citations);
+    }
+
+    private static List<string> MissingMovieCoreFields(CachedMovieEnrichPayload p, MovieSnapshot snapshot)
+    {
+        var missing = new List<string>();
+        if (string.IsNullOrWhiteSpace(snapshot.Title) && string.IsNullOrWhiteSpace(p.Title)) missing.Add("title");
+        if (string.IsNullOrWhiteSpace(snapshot.OriginalTitle) && string.IsNullOrWhiteSpace(p.OriginalTitle)) missing.Add("originalTitle");
+        if (string.IsNullOrWhiteSpace(snapshot.ReleaseDate) && string.IsNullOrWhiteSpace(NormalizeIsoDate(p.ReleaseDate))) missing.Add("releaseDate");
+        if (string.IsNullOrWhiteSpace(snapshot.Studio) && string.IsNullOrWhiteSpace(p.Studio)) missing.Add("studio");
+        if (string.IsNullOrWhiteSpace(snapshot.Description) && string.IsNullOrWhiteSpace(p.Description)) missing.Add("description");
+        if (snapshot.Actors.Count == 0 && (p.Actors?.Count ?? 0) == 0) missing.Add("actors");
+        if ((p.Sources?.Count ?? 0) == 0) missing.Add("sources");
+        return missing;
+    }
+
+    private static bool ShouldRunRound2MovieEnrich(CachedMovieEnrichPayload p, FreeEvidenceGatherResult freeEvidence) =>
+        p.Confidence >= 0.25
+        || !string.IsNullOrWhiteSpace(p.Title)
+        || !string.IsNullOrWhiteSpace(p.OriginalTitle)
+        || (p.Sources?.Count ?? 0) > 0
+        || !string.IsNullOrWhiteSpace(freeEvidence.WebEvidence);
+
+    private static CachedMovieEnrichPayload MergeMovieEnrichPayloads(CachedMovieEnrichPayload first, CachedMovieEnrichPayload second)
+    {
+        var citations = new List<AiSourceCitation>(first.Sources ?? []);
+        foreach (AiSourceCitation cite in second.Sources ?? [])
+            AiProviderClient.AddValidCitation(citations, cite.Title, cite.Url);
+        string[] actors = (first.Actors ?? []).Concat(second.Actors ?? [])
+            .Select(CleanText)
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        string[] tags = (first.SuggestedTags ?? []).Concat(second.SuggestedTags ?? [])
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        return first with
+        {
+            Code = string.IsNullOrWhiteSpace(first.Code) ? second.Code : first.Code,
+            Title = string.IsNullOrWhiteSpace(first.Title) ? second.Title : first.Title,
+            OriginalTitle = string.IsNullOrWhiteSpace(first.OriginalTitle) ? second.OriginalTitle : first.OriginalTitle,
+            ReleaseDate = string.IsNullOrWhiteSpace(NormalizeIsoDate(first.ReleaseDate)) ? second.ReleaseDate : first.ReleaseDate,
+            Studio = string.IsNullOrWhiteSpace(first.Studio) ? second.Studio : first.Studio,
+            Director = string.IsNullOrWhiteSpace(first.Director) ? second.Director : first.Director,
+            Series = string.IsNullOrWhiteSpace(first.Series) ? second.Series : first.Series,
+            Description = string.IsNullOrWhiteSpace(first.Description) ? second.Description : first.Description,
+            Actors = actors,
+            SuggestedTags = tags,
+            Confidence = Math.Max(first.Confidence, second.Confidence),
+            Notes = string.IsNullOrWhiteSpace(first.Notes) ? second.Notes : first.Notes,
+            Sources = AiProviderClient.DedupeCitations(citations),
+        };
+    }
+
+    private static CachedMovieEnrichPayload MergeFreeFallbackIntoMovieEnrich(
+        CachedMovieEnrichPayload current,
+        Crawl4AiExtractedMovie? fallback,
+        IReadOnlyList<AiSourceCitation> freeCitations)
+    {
+        var citations = new List<AiSourceCitation>(current.Sources ?? []);
+        foreach (AiSourceCitation cite in freeCitations)
+            AiProviderClient.AddValidCitation(citations, cite.Title, cite.Url);
+        if (fallback is null)
+            return current with { Sources = AiProviderClient.DedupeCitations(citations) };
+        string[] actors = (current.Actors?.Count ?? 0) > 0
+            ? current.Actors!.ToArray()
+            : (fallback.Actors ?? []).Where(a => !string.IsNullOrWhiteSpace(a)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return current with
+        {
+            Code = string.IsNullOrWhiteSpace(current.Code) ? fallback.Code : current.Code,
+            Title = string.IsNullOrWhiteSpace(current.Title) ? fallback.Title : current.Title,
+            OriginalTitle = string.IsNullOrWhiteSpace(current.OriginalTitle) ? fallback.OriginalTitle : current.OriginalTitle,
+            ReleaseDate = string.IsNullOrWhiteSpace(NormalizeIsoDate(current.ReleaseDate)) ? fallback.ReleaseDate : current.ReleaseDate,
+            Studio = string.IsNullOrWhiteSpace(current.Studio) ? (fallback.Studio ?? fallback.Publisher) : current.Studio,
+            Director = string.IsNullOrWhiteSpace(current.Director) ? fallback.Director : current.Director,
+            Series = string.IsNullOrWhiteSpace(current.Series) ? fallback.Series : current.Series,
+            Description = string.IsNullOrWhiteSpace(current.Description) ? fallback.Description : current.Description,
+            Actors = actors,
+            Sources = AiProviderClient.DedupeCitations(citations),
+        };
+    }
+
+    private static List<string> MissingWebEnrichCoreFields(CachedWebEnrichPayload p, IReadOnlySet<string> requested)
+    {
+        var missing = new List<string>();
+        if (requested.Contains("Title") && string.IsNullOrWhiteSpace(p.Title)) missing.Add("title");
+        if (requested.Contains("Description") && string.IsNullOrWhiteSpace(p.Description)) missing.Add("description");
+        if (requested.Contains("ReleaseDate") && string.IsNullOrWhiteSpace(NormalizeIsoDate(p.ReleaseDate))) missing.Add("releaseDate");
+        if (requested.Contains("Studio") && string.IsNullOrWhiteSpace(p.Studio)) missing.Add("studio");
+        if (requested.Contains("Actors") && (p.Actors?.Count ?? 0) == 0) missing.Add("actors");
+        if ((requested.Contains("Poster") || requested.Contains("Fanart") || requested.Contains("Preview"))
+            && string.IsNullOrWhiteSpace(p.SourceUrl)
+            && (p.Sources?.Count ?? 0) == 0)
+        {
+            missing.Add("sourceUrl/sources");
+        }
+        return missing;
+    }
+
+    private static bool ShouldRunRound2WebEnrich(CachedWebEnrichPayload p, string? webEvidence) =>
+        p.Confidence >= 0.25
+        || !string.IsNullOrWhiteSpace(p.Title)
+        || !string.IsNullOrWhiteSpace(p.OriginalTitle)
+        || (p.Sources?.Count ?? 0) > 0
+        || !string.IsNullOrWhiteSpace(webEvidence);
+
+    private static CachedWebEnrichPayload MergeWebEnrichPayloads(CachedWebEnrichPayload first, CachedWebEnrichPayload second)
+    {
+        var citations = new List<AiSourceCitation>(first.Sources ?? []);
+        foreach (AiSourceCitation cite in second.Sources ?? [])
+            AiProviderClient.AddValidCitation(citations, cite.Title, cite.Url);
+        string[] actors = (first.Actors ?? []).Concat(second.Actors ?? [])
+            .Select(CleanText)
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        string[] genres = (first.Genres ?? []).Concat(second.Genres ?? [])
+            .Select(CleanText)
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        return first with
+        {
+            Code = string.IsNullOrWhiteSpace(first.Code) ? second.Code : first.Code,
+            Title = string.IsNullOrWhiteSpace(first.Title) ? second.Title : first.Title,
+            OriginalTitle = string.IsNullOrWhiteSpace(first.OriginalTitle) ? second.OriginalTitle : first.OriginalTitle,
+            Description = string.IsNullOrWhiteSpace(first.Description) ? second.Description : first.Description,
+            ReleaseDate = string.IsNullOrWhiteSpace(NormalizeIsoDate(first.ReleaseDate)) ? second.ReleaseDate : first.ReleaseDate,
+            Director = string.IsNullOrWhiteSpace(first.Director) ? second.Director : first.Director,
+            Studio = string.IsNullOrWhiteSpace(first.Studio) ? second.Studio : first.Studio,
+            Series = string.IsNullOrWhiteSpace(first.Series) ? second.Series : first.Series,
+            Actors = actors,
+            Genres = genres,
+            Confidence = Math.Max(first.Confidence, second.Confidence),
+            SourceUrl = IsValidHttpUrl(first.SourceUrl) ? first.SourceUrl : second.SourceUrl,
+            Sources = AiProviderClient.DedupeCitations(citations),
+        };
+    }
+
+    private sealed record CachedSharedEnrichFact(
+        string? Code,
+        string? Title,
+        string? OriginalTitle,
+        string? Description,
+        string? ReleaseDate,
+        string? Director,
+        string? Studio,
+        string? Series,
+        IReadOnlyList<string>? Actors,
+        IReadOnlyList<string>? Genres,
+        double Confidence,
+        string? Notes,
+        string? SourceUrl,
+        IReadOnlyList<AiSourceCitation>? Sources = null,
+        IReadOnlyList<CachedImageCandidate>? DiscoveredImages = null);
 
     private sealed record CachedMovieEnrichPayload(
         string? Code,

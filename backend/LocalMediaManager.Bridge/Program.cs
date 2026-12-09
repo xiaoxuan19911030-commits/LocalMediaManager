@@ -1147,6 +1147,8 @@ app.MapPost("/api/videos/{movieId:long}/images/{imageType}/upload", async (long 
 }).DisableAntiforgery();
 app.MapPost("/api/videos/{movieId:long}/images/{imageType}/generate", async (long movieId, string imageType, bool? force, ImageGenerationTaskService service, CancellationToken token) =>
     Results.Ok(await service.EnqueueAsync(movieId, imageType, token, force ?? false)));
+app.MapPost("/api/videos/{movieId:long}/images/gif/capture", async (long movieId, VideoGifCaptureCommand command, ImageGenerationTaskService service, CancellationToken token) =>
+    Results.Ok(await service.CaptureGifClipAsync(movieId, command.StartSeconds, command.DurationSeconds, token)));
 app.MapGet("/api/image-assets/{imageId:long}/delete-preview", async (long imageId, ImageWorkflowService service, CancellationToken token) =>
     Results.Ok(await service.PreviewDeleteAsync(imageId, token)));
 app.MapPost("/api/image-assets/{imageId:long}/delete", async (long imageId, ImageDeleteCommand command, ImageWorkflowService service, CancellationToken token) =>
@@ -1491,8 +1493,8 @@ app.MapPut("/api/actors/{actorId:long}/category", async (long actorId, ActorCate
     Results.Ok(await catalog.AssignCategoryAsync(actorId, command)));
 app.MapGet("/api/actors/duplicates", async (ActorCatalogService catalog) =>
     Results.Ok(await catalog.ReadDuplicateGroupsAsync(bridgeUrl)));
-app.MapPost("/api/actors/ai/suggest-duplicates", async (string? query, int? limit, AiMetadataService ai, CancellationToken token) =>
-    Results.Ok(await ai.SuggestActorDuplicatesAsync(query, limit ?? 100, token)));
+app.MapPost("/api/actors/ai/suggest-duplicates", async (string? query, int? limit, int? offset, AiMetadataService ai, CancellationToken token) =>
+    Results.Ok(await ai.SuggestActorDuplicatesAsync(query, limit ?? 100, offset ?? 0, token)));
 app.MapPost("/api/actors/{actorId:long}/link-matched", async (long actorId, ActorCatalogService catalog) =>
     Results.Ok(await catalog.LinkMatchedMoviesAsync(actorId)));
 app.MapPost("/api/actors/link-matched-all", async (ActorCatalogService catalog) =>
@@ -1515,6 +1517,8 @@ app.MapPost("/api/actors/recommendations/ignore", async (ActorRecommendationIgno
     Results.Ok(await catalog.IgnoreRecommendationsAsync(command)));
 app.MapDelete("/api/actors/recommendations/ignore", async (ActorCatalogService catalog) =>
     Results.Ok(await catalog.ClearIgnoredRecommendationsAsync()));
+app.MapPost("/api/actors/recommendations/ai-filter", async (AiActorRecommendationFilterCommand command, AiMetadataService ai, CancellationToken token) =>
+    Results.Ok(await ai.FilterActorRecommendationsAsync(command, token)));
 app.MapPut("/api/videos/{movieId:long}/actors", async (long movieId, MovieActorsCommand command, ProductWriter writer) =>
     Results.Ok(await writer.SetMovieActorsAsync(movieId, command)));
 app.MapPut("/api/videos/{movieId:long}/media-files/{mediaFileId:long}/primary", async (long movieId, long mediaFileId, ProductWriter writer) =>
@@ -1612,6 +1616,8 @@ app.MapPut("/api/settings/playback/preferences", async (PlaybackSettingsDto comm
 
 app.MapPost("/api/organizer/dry-run", async (OrganizerPlanCommand command, FileOrganizerService organizer, CancellationToken token) =>
     Results.Ok(await organizer.DryRunAsync(command, token)));
+app.MapPost("/api/organizer/ai-shorten", async (OrganizerAiShortenCommand command, FileOrganizerService organizer, CancellationToken token) =>
+    Results.Ok(await organizer.EnrichAiShortenAsync(command, token)));
 app.MapGet("/api/organizer/{taskId:long}/preview", async (long taskId, FileOrganizerService organizer, CancellationToken token) =>
     Results.Ok(await organizer.PreviewAsync(taskId, token)));
 app.MapPost("/api/organizer/{taskId:long}/execute", async (long taskId, OrganizerExecuteCommand command, FileOrganizerService organizer, CancellationToken token) =>
