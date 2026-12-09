@@ -466,15 +466,28 @@ public sealed class Release349AiProviderTests : IDisposable
             id3 = await AddActor("橋本ありな");
         }
 
-        var handler = new MockHandler((_, _, _) => JsonResponse($$"""
-            {
-              "choices": [{
-                "message": {
-                  "content": "{\"groups\":[{\"actorIds\":[{{id1}},{{id2}},999999],\"recommendedPrimaryId\":{{id1}},\"targetName\":\"三上悠亜\",\"confidence\":0.96,\"reason\":\"日英同人译名\"},{\"actorIds\":[{{id3}}],\"recommendedPrimaryId\":{{id3}},\"targetName\":\"橋本ありな\",\"confidence\":0.95,\"reason\":\"单条应被过滤\"}]}"
+        var handler = new MockHandler((_, _, body) =>
+        {
+            if (body?.Contains("Verify online", StringComparison.Ordinal) == true)
+                return JsonResponse($$"""
+                    {
+                      "choices": [{
+                        "message": {
+                          "content": "{\"verified\":true,\"confidence\":0.99,\"recommendedPrimaryId\":{{id1}},\"targetName\":\"三上悠亜\",\"reason\":\"官方资料确认同一人\"}"
+                        }
+                      }]
+                    }
+                    """);
+            return JsonResponse($$"""
+                {
+                  "choices": [{
+                    "message": {
+                      "content": "{\"groups\":[{\"actorIds\":[{{id1}},{{id2}},999999],\"recommendedPrimaryId\":{{id1}},\"targetName\":\"三上悠亜\",\"confidence\":0.96,\"reason\":\"日英同人译名\"},{\"actorIds\":[{{id3}}],\"recommendedPrimaryId\":{{id3}},\"targetName\":\"橋本ありな\",\"confidence\":0.95,\"reason\":\"单条应被过滤\"}]}"
+                    }
+                  }]
                 }
-              }]
-            }
-            """));
+                """);
+        });
 
         var service = new AiMetadataService(Database, new MetadataProviderSettingsService(Database),
             new AiProviderClient((_, _) => new HttpClient(handler, false)), new AiResultCache(root));

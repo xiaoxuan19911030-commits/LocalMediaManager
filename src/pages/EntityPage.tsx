@@ -12,10 +12,12 @@ import LinkRoundedIcon from '@mui/icons-material/LinkRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import MergeTypeRoundedIcon from '@mui/icons-material/MergeTypeRounded'
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
+import PortraitRoundedIcon from '@mui/icons-material/PortraitRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SettingsSuggestRoundedIcon from '@mui/icons-material/SettingsSuggestRounded'
 import StarBorderRoundedIcon from '@mui/icons-material/StarBorderRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
+import ViewModuleRoundedIcon from '@mui/icons-material/ViewModuleRounded'
 import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
 import { alpha, useTheme } from '@mui/material/styles'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -858,7 +860,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const [customTagState, setCustomTagState] = useState({ suffixBackfilling: false, mergeMode: false, selectedCount: 0 })
   const customActorMode = actorMode && actorCategoryId === -1 && !favoriteOnly
   const customActorsRef = useRef<CustomActorsBoardHandle>(null)
-  const [customActorState, setCustomActorState] = useState<CustomActorsBoardState>({ linkingAll: false, actorsCount: 0, selectedCount: 0, loading: false, error: '' })
+  const [customActorState, setCustomActorState] = useState<CustomActorsBoardState>({ linkingAll: false, actorsCount: 0, mergeMode: false, selectedCount: 0, loading: false, error: '' })
   const [actorCardStyle, setActorCardStyle] = useState<ActorCardStyle>(() => {
     try { return window.localStorage.getItem('lmm:actor-card-style') === 'overlay' ? 'overlay' : 'below' }
     catch { return 'below' }
@@ -1149,15 +1151,17 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
           flexWrap: 'nowrap',
           flex: '0 0 auto',
           '& .MuiToggleButtonGroup-grouped': {
-            whiteSpace: 'nowrap',
-            px: 1,
+            px: 0.9,
             height: { xs: 30, md: 36 },
-            fontSize: '0.78rem',
           },
         }}
       >
-        <ToggleButton value="below" title="满宽大图 + 下方文字">标准卡</ToggleButton>
-        <ToggleButton value="overlay" title="满卡人像 + 底部悬浮文字">沉浸卡</ToggleButton>
+        <ToggleButton value="below" aria-label="标准卡（满宽大图 + 下方文字）" title="标准卡（满宽大图 + 下方文字）">
+          <ViewModuleRoundedIcon fontSize="small"/>
+        </ToggleButton>
+        <ToggleButton value="overlay" aria-label="沉浸卡（满卡人像 + 悬浮文字）" title="沉浸卡（满卡人像 + 悬浮文字）">
+          <PortraitRoundedIcon fontSize="small"/>
+        </ToggleButton>
       </ToggleButtonGroup>
     )}
   </Box>
@@ -1174,7 +1178,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
         { key: 'create-custom-actor', label: '新建演员', icon: <AddRoundedIcon/>, variant: 'outlined', onClick: () => customActorsRef.current?.openCreate() },
         { key: 'recommend-actors', label: '库内识别推荐', icon: <AutoAwesomeRoundedIcon/>, variant: 'outlined', onClick: () => customActorsRef.current?.openRecommendations() },
         { key: 'link-all-custom', label: customActorState.linkingAll ? '批量关联中…' : '补全关联', icon: <LinkRoundedIcon/>, variant: 'outlined', disabled: customActorState.linkingAll || customActorState.actorsCount === 0, onClick: () => customActorsRef.current?.linkAll() },
-        { key: 'merge-custom', label: customActorState.selectedCount >= 2 ? `合并已选 (${customActorState.selectedCount})` : '合并已选', icon: <GroupsRoundedIcon/>, variant: 'outlined', disabled: customActorState.selectedCount < 2, onClick: () => customActorsRef.current?.openMerge() },
+        { key: 'merge-custom', label: customActorState.mergeMode ? (customActorState.selectedCount >= 2 ? `合并已选 (${customActorState.selectedCount})` : '退出合并') : '合并演员', icon: <GroupsRoundedIcon/>, variant: customActorState.mergeMode && customActorState.selectedCount >= 2 ? 'contained' : 'outlined', disabled: !customActorState.mergeMode && customActorState.actorsCount < 2, onClick: () => customActorsRef.current?.toggleMergeMode() },
       ]
       : [
         { key: 'duplicates', label: duplicateGroupCount > 0 ? `整理重复 (${duplicateGroupCount})` : '整理重复', icon: <AutoFixHighRoundedIcon/>, variant: 'outlined', onClick: () => setDuplicatesOpen(true) },
@@ -1264,20 +1268,13 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
                 <Box
                   sx={{
                     position: 'absolute',
-                    inset: 0,
-                    background: 'linear-gradient(to top, rgba(0,0,0,0.84) 0%, rgba(0,0,0,0.42) 36%, rgba(0,0,0,0) 68%)',
-                    pointerEvents: 'none',
-                  }}
-                />
-                <Box
-                  sx={{
-                    position: 'absolute',
                     left: 0,
                     right: 0,
                     bottom: 0,
-                    px: { xs: 0.75, md: 1.25 },
-                    pb: { xs: 0.65, md: 1.05 },
-                    pt: 2,
+                    px: { xs: 0.75, md: 1.05 },
+                    py: { xs: 0.45, md: 0.6 },
+                    pr: { xs: 0.75, md: 4.5 },
+                    background: 'linear-gradient(to right, rgba(15,23,42,0.62) 0%, rgba(15,23,42,0.34) 55%, rgba(15,23,42,0) 92%)',
                     textAlign: 'left',
                     pointerEvents: 'none',
                   }}
@@ -1287,7 +1284,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
                     title={readable(item.name)}
                     sx={{
                       fontWeight: 800,
-                      fontSize: { xs: '0.75rem', md: '0.92rem' },
+                      fontSize: { xs: '0.75rem', md: '0.88rem' },
                       lineHeight: 1.25,
                       color: '#fff',
                       textShadow: '0 1px 2px rgba(0,0,0,0.65)',
@@ -1300,10 +1297,10 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
                     noWrap
                     sx={{
                       display: 'block',
-                      fontSize: { xs: '0.64rem', md: '0.72rem' },
+                      fontSize: { xs: '0.64rem', md: '0.7rem' },
                       lineHeight: 1.25,
-                      mt: 0.15,
-                      color: 'rgba(255,255,255,0.84)',
+                      mt: 0.1,
+                      color: 'rgba(255,255,255,0.88)',
                       textShadow: '0 1px 2px rgba(0,0,0,0.6)',
                     }}
                   >
@@ -1367,8 +1364,8 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
               sx={theme => ({
                 display: { xs: 'none', md: 'inline-flex' },
                 position: 'absolute',
-                top: 6,
-                left: 6,
+                bottom: 6,
+                right: 6,
                 zIndex: 2,
                 width: 26,
                 height: 26,

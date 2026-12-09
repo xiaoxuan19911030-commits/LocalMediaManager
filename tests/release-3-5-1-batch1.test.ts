@@ -52,7 +52,8 @@ test('Release 3.5.1 Batch 1 UI & Bridge contracts are wired cleanly', () => {
   // #10, #11, #15, #16: No-flash reloads, full-library actor dup pagination & AI recommendation denoising
   const actorDuplicatesDialog = read('src/components/workspace/ActorDuplicatesDialog.tsx')
   assert.match(customActors, /showLoading = true/)
-  assert.match(actorDuplicatesDialog, /suggestAiActorDuplicates\(undefined, 100, offset/)
+  assert.match(actorDuplicatesDialog, /startAiActorDuplicateScan/)
+  assert.match(actorDuplicatesDialog, /getLatestAiActorDuplicates/)
   assert.match(customActors, /aiFilterActorRecommendations/)
   assert.match(customActors, /AI 已排除/)
   assert.match(program, /\/api\/actors\/recommendations\/ai-filter/)

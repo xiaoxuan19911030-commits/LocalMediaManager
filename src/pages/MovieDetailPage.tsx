@@ -3168,7 +3168,6 @@ export default function MovieDetailPage() {
             size="small"
             startIcon={<MoreVertRoundedIcon/>}
             onClick={(event) => setDetailMoreAnchor(event.currentTarget)}
-            sx={{ ml: 'auto' }}
           >
             更多操作
           </Button>

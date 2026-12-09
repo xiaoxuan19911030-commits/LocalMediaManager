@@ -302,6 +302,11 @@ builder.Services.AddSingleton(serviceProvider => new ActorProfileCompleteTaskSer
     serviceProvider.GetRequiredService<ActorProfileProviderService>(),
     serviceProvider.GetRequiredService<TaskLogService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<ActorProfileCompleteTaskService>());
+builder.Services.AddSingleton(serviceProvider => new AiActorDuplicateTaskService(
+    databasePath,
+    serviceProvider.GetRequiredService<AiMetadataService>(),
+    serviceProvider.GetRequiredService<TaskLogService>()));
+builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<AiActorDuplicateTaskService>());
 builder.Services.AddSingleton(serviceProvider => new ProviderDiagnosticsService(
     serviceProvider.GetRequiredService<MetadataProviderSettingsService>(),
     serviceProvider.GetRequiredService<MetaTubeProvider>(),
@@ -443,7 +448,8 @@ builder.Services.AddSingleton(serviceProvider => new TaskCommandService(database
     serviceProvider.GetRequiredService<LocalSidecarImportService>(),
     serviceProvider.GetRequiredService<VisualDuplicateService>(),
     serviceProvider.GetRequiredService<Crawl4AiWebEnrichService>(),
-    serviceProvider.GetRequiredService<StorageLayoutMigrationService>()));
+    serviceProvider.GetRequiredService<StorageLayoutMigrationService>(),
+    aiActorDuplicates: serviceProvider.GetRequiredService<AiActorDuplicateTaskService>()));
 
 var app = builder.Build();
 // Register business adapters only after the complete service graph exists. Disabled
@@ -511,6 +517,7 @@ app.Use(async (context, next) => {
     bool isBackgroundFriendlyPoll = (HttpMethods.IsGet(context.Request.Method) && (
             context.Request.Path.Equals("/api/tasks", StringComparison.OrdinalIgnoreCase)
             || context.Request.Path.Equals("/api/tasks/page", StringComparison.OrdinalIgnoreCase)
+            || context.Request.Path.Equals("/api/actors/ai/suggest-duplicates/latest", StringComparison.OrdinalIgnoreCase)
             || (context.Request.Path.StartsWithSegments("/api/tasks") && path.EndsWith("/logs", StringComparison.OrdinalIgnoreCase))
             || context.Request.Path.StartsWithSegments("/api/orphan-resources/tasks")
             || context.Request.Path.Equals("/api/delete/tasks/active", StringComparison.OrdinalIgnoreCase)
@@ -1526,6 +1533,10 @@ app.MapGet("/api/actors/duplicates", async (ActorCatalogService catalog) =>
     Results.Ok(await catalog.ReadDuplicateGroupsAsync(bridgeUrl)));
 app.MapPost("/api/actors/ai/suggest-duplicates", async (string? query, int? limit, int? offset, AiMetadataService ai, CancellationToken token) =>
     Results.Ok(await ai.SuggestActorDuplicatesAsync(query, limit ?? 100, offset ?? 0, token)));
+app.MapPost("/api/actors/ai/suggest-duplicates/start", async (string? query, AiActorDuplicateTaskService service, CancellationToken token) =>
+    Results.Ok(await service.StartScanAsync(query, token)));
+app.MapGet("/api/actors/ai/suggest-duplicates/latest", async (AiActorDuplicateTaskService service, CancellationToken token) =>
+    Results.Ok(await service.GetLatestResultAsync(token)));
 app.MapPost("/api/actors/{actorId:long}/link-matched", async (long actorId, ActorCatalogService catalog) =>
     Results.Ok(await catalog.LinkMatchedMoviesAsync(actorId)));
 app.MapPost("/api/actors/link-matched-all", async (ActorCatalogService catalog) =>

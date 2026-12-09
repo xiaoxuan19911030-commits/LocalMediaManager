@@ -231,6 +231,7 @@ export function MovieWall({
   childrenAfterResults,
   reloadSignal = 0,
   showRandom = true,
+  collapsibleToolbar = false,
 }: {
   title: string
   description?: (total: number) => string
@@ -253,6 +254,7 @@ export function MovieWall({
   childrenAfterResults?: (context: MovieWallRenderContext) => ReactNode
   reloadSignal?: number
   showRandom?: boolean
+  collapsibleToolbar?: boolean
 }) {
   movieWallDiagnostic('MOVIEWALL_RENDER', { view: 'pending', itemsLength: 0 })
   const navigate = useNavigate()
@@ -1335,7 +1337,7 @@ export function MovieWall({
     </Box>
   }
 
-  return <WorkspacePage listToolbar toolbarExtra={inlineBatchBar} toolbarHighlighted={Boolean(inlineBatchBar)} title={title} description={description?.(total)} stats={stats} headerSearch={headerSearch} primaryActions={actionItems} filters={filters} activeFilterCount={activeFilterCount} onClearFilters={clearAllFilters} loading={loading && items.length === 0} error={error}
+  return <WorkspacePage listToolbar collapsibleToolbar={collapsibleToolbar} toolbarExtra={inlineBatchBar} toolbarHighlighted={Boolean(inlineBatchBar)} title={title} description={description?.(total)} stats={stats} headerSearch={headerSearch} primaryActions={actionItems} filters={filters} activeFilterCount={activeFilterCount} onClearFilters={clearAllFilters} loading={loading && items.length === 0} error={error}
     layoutMeasurement={displaySettingsReady && !initialLayoutReady
       ? <MovieResultContainer items={[]} display={effectiveDisplay} onPageCapacityChange={updatePageCapacity} measureOnly onPlay={movieActions.playMovie} onOpen={openMovie}/>
       : undefined}>

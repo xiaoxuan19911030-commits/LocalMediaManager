@@ -22,10 +22,18 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { bridge } from '@/services/bridge'
-import type { ActorDuplicateGroup } from '@/types/media'
-import type { AiActorDuplicateGroupSuggestion, AiActorDuplicateSuggestionResult, AiProviderStatus } from '@/types/settings'
+import type {
+  ActorDuplicateGroup,
+  AiActorDuplicateGroupSuggestion,
+  AiActorDuplicateLatestState,
+  AiActorDuplicateSuggestionResult,
+  AiActorDuplicateTaskSnapshot,
+} from '@/types/media'
+import type { AiProviderStatus } from '@/types/settings'
 
 const normalizeActorKey = (value: string) => value.normalize('NFKC').trim().toLocaleLowerCase().replace(/[\s_.\-·'’]+/g, '')
+const aiTaskActiveStatuses = new Set(['Pending', 'Preparing', 'Retrying', 'Running', 'Cancelling'])
+const isAiTaskActive = (status?: string) => Boolean(status && aiTaskActiveStatuses.has(status))
 const cleanAliasesForDisplay = (name?: string, alias?: string) => {
   if (!alias?.trim()) return ''
   const primaryKey = name ? normalizeActorKey(name) : ''
@@ -40,7 +48,6 @@ const cleanAliasesForDisplay = (name?: string, alias?: string) => {
   return result.join(', ')
 }
 const aiDupGroupKey = (group: AiActorDuplicateGroupSuggestion) => `${group.recommendedPrimaryId}:${group.actors.map(a => a.actorId).join(',')}`
-const aiDupMemberSignature = (group: AiActorDuplicateGroupSuggestion) => [...group.actors].map(a => a.actorId).sort((a, b) => a - b).join(',')
 
 export function ActorDuplicatesDialog({
   open,
@@ -64,12 +71,13 @@ export function ActorDuplicatesDialog({
   const [dupTargetNames, setDupTargetNames] = useState<Record<string, string>>({})
   const [dupBusy, setDupBusy] = useState(false)
   const [aiStatus, setAiStatus] = useState<AiProviderStatus>()
-  const [aiDupBusy, setAiDupBusy] = useState(false)
+  const [aiTask, setAiTask] = useState<AiActorDuplicateTaskSnapshot>()
+  const [aiDupRequestBusy, setAiDupRequestBusy] = useState(false)
   const [aiDupError, setAiDupError] = useState('')
   const [aiDupResult, setAiDupResult] = useState<AiActorDuplicateSuggestionResult>()
   const [aiDupTargetNames, setAiDupTargetNames] = useState<Record<string, string>>({})
-  const [aiDupProgress, setAiDupProgress] = useState<{ inspected: number; total: number } | null>(null)
-  const aiDupAbortRef = useRef<AbortController | null>(null)
+  const aiDupBusy = isAiTaskActive(aiTask?.status)
+  const aiDupTotal = aiTask?.progressTotal || initialTotalActors
   const onErrorRef = useRef(onError)
   onErrorRef.current = onError
 
@@ -84,97 +92,95 @@ export function ActorDuplicatesDialog({
     setDupTargetNames(names)
   }, [])
 
-  const stopAiDuplicateScan = useCallback(() => {
-    aiDupAbortRef.current?.abort()
-    aiDupAbortRef.current = null
-    setAiDupBusy(false)
+  const applyAiLatestState = useCallback((state: AiActorDuplicateLatestState) => {
+    const activeTask = state.activeTask ?? undefined
+    setAiTask(activeTask)
+    if (activeTask) return
+    const result = state.result
+    if (!result) return
+    setAiDupResult(result)
+    setAiDupTargetNames((prev) => {
+      const next = { ...prev }
+      for (const group of result.groups) {
+        const key = aiDupGroupKey(group)
+        if (!next[key]) next[key] = group.targetName || group.actors[0]?.name || ''
+      }
+      return next
+    })
   }, [])
 
   useEffect(() => {
-    if (!open) {
-      stopAiDuplicateScan()
-      return
-    }
+    if (!open) return
+    let cancelled = false
     setDupLoading(true)
-    setAiDupBusy(false)
+    setAiTask(undefined)
+    setAiDupRequestBusy(false)
     setAiDupError('')
     setAiDupResult(undefined)
     setAiDupTargetNames({})
-    setAiDupProgress(null)
     bridge.aiProviderStatus().then(setAiStatus).catch(() => undefined)
+    bridge.getLatestAiActorDuplicates()
+      .then((state) => { if (!cancelled) applyAiLatestState(state) })
+      .catch((reason: Error) => { if (!cancelled) onErrorRef.current(reason.message) })
     bridge.actorDuplicates()
       .then((list) => {
+        if (cancelled) return
         setDuplicateGroups(list)
         initDuplicateDialogState(list)
       })
-      .catch((reason: Error) => onErrorRef.current(reason.message))
-      .finally(() => setDupLoading(false))
-  }, [initDuplicateDialogState, open, stopAiDuplicateScan])
+      .catch((reason: Error) => { if (!cancelled) onErrorRef.current(reason.message) })
+      .finally(() => { if (!cancelled) setDupLoading(false) })
+    return () => { cancelled = true }
+  }, [applyAiLatestState, initDuplicateDialogState, open])
 
-  const runAiDuplicateScan = async () => {
-    if (aiDupBusy) return
-    aiDupAbortRef.current?.abort()
-    const controller = new AbortController()
-    aiDupAbortRef.current = controller
-    setAiDupBusy(true)
+  useEffect(() => {
+    if (!open || !isAiTaskActive(aiTask?.status)) return
+    let cancelled = false
+    const tick = async () => {
+      try {
+        const state = await bridge.getLatestAiActorDuplicates()
+        if (cancelled) return
+        applyAiLatestState(state)
+        setAiDupError('')
+      } catch (reason) {
+        if (!cancelled) setAiDupError(reason instanceof Error ? reason.message : '读取 AI 演员查重进度失败。')
+      }
+    }
+    const timer = window.setInterval(() => { void tick() }, 2500)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [aiTask?.id, aiTask?.status, applyAiLatestState, open])
+
+  const startAiDuplicateScan = async () => {
+    if (aiDupBusy || aiDupRequestBusy) return
+    setAiDupRequestBusy(true)
     setAiDupError('')
     setAiDupResult(undefined)
     setAiDupTargetNames({})
-    setAiDupProgress({ inspected: 0, total: initialTotalActors })
-
-    const seenSignatures = new Set<string>()
-    const mergedGroups: AiActorDuplicateGroupSuggestion[] = []
-    let inspectedTotal = 0
-    let totalElapsed = 0
-    let modelName = ''
-    let totalActors = initialTotalActors
-    let offset = 0
-
     try {
-      while (!controller.signal.aborted) {
-        const res = await bridge.suggestAiActorDuplicates(undefined, 100, offset, controller.signal)
-        if (controller.signal.aborted) break
-        modelName = res.model || modelName
-        inspectedTotal += res.inspectedActors
-        totalElapsed += res.elapsedMs
-        totalActors = res.totalActors && res.totalActors > 0 ? res.totalActors : Math.max(totalActors, inspectedTotal)
-
-        for (const group of res.groups) {
-          const sig = aiDupMemberSignature(group)
-          if (!sig || seenSignatures.has(sig)) continue
-          seenSignatures.add(sig)
-          mergedGroups.push(group)
-        }
-
-        setAiDupProgress({ inspected: inspectedTotal, total: totalActors })
-        setAiDupResult({
-          model: modelName,
-          inspectedActors: inspectedTotal,
-          totalActors,
-          groups: [...mergedGroups],
-          elapsedMs: totalElapsed,
-          hasMore: res.hasMore,
-        })
-        setAiDupTargetNames((prev) => {
-          const next = { ...prev }
-          for (const group of mergedGroups) {
-            const key = aiDupGroupKey(group)
-            if (!next[key]) next[key] = group.targetName || group.actors[0]?.name || ''
-          }
-          return next
-        })
-
-        const nextOffset = res.nextOffset ?? (offset + res.inspectedActors)
-        if (!res.hasMore || res.inspectedActors === 0 || nextOffset <= offset) break
-        offset = nextOffset
-      }
+      const started = await bridge.startAiActorDuplicateScan()
+      setAiTask(started)
+      onNotice('已创建 AI 演员查重后台任务，可关闭窗口在任务中心查看进度')
     } catch (reason) {
-      if (!controller.signal.aborted) {
-        setAiDupError(reason instanceof Error ? reason.message : 'AI 识别马甲/别名重复失败。')
-      }
+      setAiDupError(reason instanceof Error ? reason.message : '创建 AI 演员查重后台任务失败。')
     } finally {
-      if (aiDupAbortRef.current === controller) aiDupAbortRef.current = null
-      setAiDupBusy(false)
+      setAiDupRequestBusy(false)
+    }
+  }
+
+  const stopAiDuplicateScan = async () => {
+    if (!aiTask || !isAiTaskActive(aiTask.status) || aiDupRequestBusy) return
+    setAiDupRequestBusy(true)
+    try {
+      await bridge.cancelTask(aiTask.id)
+      setAiTask((current) => current ? { ...current, status: 'Cancelled' } : current)
+      onNotice('已请求停止 AI 演员查重后台任务。')
+    } catch (reason) {
+      setAiDupError(reason instanceof Error ? reason.message : '停止 AI 演员查重任务失败。')
+    } finally {
+      setAiDupRequestBusy(false)
     }
   }
 
@@ -248,7 +254,6 @@ export function ActorDuplicatesDialog({
       open={open}
       onClose={() => {
         if (dupBusy) return
-        stopAiDuplicateScan()
         onClose()
       }}
       fullWidth
@@ -258,7 +263,7 @@ export function ActorDuplicatesDialog({
       <DialogContent dividers>
         <Stack spacing={1.5}>
           <Typography variant="body2" color="text.secondary">
-            全库扫描全部演员（含刮削演员与自定义演员），按“别名重叠 / 去除数字与系列后缀后核心名相同 / 名称前缀相似”分组检测。高置信度分组已默认勾选；前缀相似项请核对后再勾选合并。
+            全库扫描全部演员（含刮削演员与自定义演员），按规范化主名一致、核心名一致或双向别名互指检测，避免短昵称误合并。高置信度分组已默认勾选，请核对后再勾选合并。
           </Typography>
           {dupLoading ? (
             <Typography variant="body2" color="text.secondary" sx={{ py: 3, textAlign: 'center' }}>正在扫描全库演员列表…</Typography>
@@ -272,7 +277,7 @@ export function ActorDuplicatesDialog({
                 return (
                   <Paper key={group.groupKey} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
                     <Stack spacing={1}>
-                      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' } }}>
+                      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, flexWrap: 'wrap' }}>
                         <FormControlLabel
                           control={
                             <Checkbox
@@ -299,14 +304,14 @@ export function ActorDuplicatesDialog({
                           label="合并后主名称"
                           value={targetName}
                           onChange={(e) => setDupTargetNames(prev => ({ ...prev, [group.groupKey]: e.target.value }))}
-                          sx={{ width: { xs: '100%', sm: 200 } }}
+                          sx={{ width: { xs: '100%', sm: 200 }, minWidth: 0 }}
                         />
                         <Button
                           size="small"
                           variant="outlined"
                           disabled={dupBusy || !targetName.trim()}
                           onClick={() => void mergeDuplicateGroups([group])}
-                          sx={{ flexShrink: 0 }}
+                          sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
                         >
                           仅合并此组
                         </Button>
@@ -347,34 +352,37 @@ export function ActorDuplicatesDialog({
             <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
               <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
                 <AutoAwesomeRoundedIcon fontSize="small" color="primary"/>
-                <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>AI 识别马甲 / 日英译名重复（预览建议）</Typography>
+                <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>AI 识别马甲 / 日英译名重复（联网 100% 复核）</Typography>
               </Stack>
               <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
                 {!aiStatus?.configured && (
-                  <Button size="small" variant="text" onClick={() => { stopAiDuplicateScan(); onClose(); navigate('/ai-providers?configure=1') }}>
+                  <Button size="small" variant="text" onClick={() => { onClose(); navigate('/ai-providers?configure=1') }}>
                     前往配置 AI
                   </Button>
                 )}
                 {aiDupBusy && (
-                  <Button size="small" color="inherit" variant="text" onClick={stopAiDuplicateScan}>
+                  <Button size="small" color="inherit" variant="text" disabled={aiDupRequestBusy} onClick={() => void stopAiDuplicateScan()}>
                     停止
                   </Button>
                 )}
                 <Button
                   size="small"
                   variant="outlined"
-                  startIcon={aiDupBusy ? <CircularProgress size={14}/> : <AutoAwesomeRoundedIcon/>}
-                  disabled={aiDupBusy || dupBusy || !aiStatus?.configured}
-                  onClick={() => void runAiDuplicateScan()}
+                  startIcon={aiDupBusy || aiDupRequestBusy ? <CircularProgress size={14}/> : <AutoAwesomeRoundedIcon/>}
+                  disabled={aiDupBusy || aiDupRequestBusy || dupBusy || !aiStatus?.configured}
+                  onClick={() => void startAiDuplicateScan()}
                 >
                   {aiDupBusy
-                    ? (aiDupProgress && aiDupProgress.total > 0
-                      ? `AI 全库分批识别中 (${aiDupProgress.inspected}/${aiDupProgress.total})…`
+                    ? (aiDupTotal > 0
+                      ? `AI 全库识别中 (${aiTask?.progressCurrent ?? 0}/${aiDupTotal})…`
                       : 'AI 全库识别中…')
-                    : 'AI 全库识别马甲/别名重复'}
+                    : aiDupRequestBusy
+                      ? '正在创建 AI 查重任务…'
+                      : 'AI 全库识别马甲/别名重复'}
                 </Button>
               </Stack>
             </Stack>
+            {aiTask?.summary && aiDupBusy && <Alert severity="info">{aiTask.summary}</Alert>}
             {aiDupError && <Alert severity="error">{aiDupError}</Alert>}
             {aiDupResult && (
               <Stack spacing={1}>
@@ -450,7 +458,7 @@ export function ActorDuplicatesDialog({
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button disabled={dupBusy} onClick={() => { stopAiDuplicateScan(); onClose() }}>关闭</Button>
+        <Button disabled={dupBusy} onClick={onClose}>关闭</Button>
         <Button
           variant="contained"
           disabled={dupBusy || dupSelectedKeys.size === 0}

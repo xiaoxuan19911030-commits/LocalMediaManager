@@ -5,7 +5,7 @@ import NewReleasesRoundedIcon from '@mui/icons-material/NewReleasesRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import { Box, Card, CardContent, Checkbox, Chip, IconButton, Rating, Tooltip, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
-import { Children, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { Children, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { SmartImage } from '@/components/SmartImage'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { movieWallGridTemplate } from '@/components/workspace/movieWallGrid'
@@ -36,6 +36,24 @@ function originalPosterUrl(url: string) {
     const parsed = new URL(url, typeof window === 'undefined' ? 'http://localhost' : window.location.href)
     parsed.searchParams.set('variant', 'original')
     parsed.searchParams.set('source', 'poster')
+    parsed.searchParams.delete('ticket')
+    return parsed.toString()
+  } catch {
+    return url
+  }
+}
+
+function resolveDisplayCoverUrl(url: string | undefined, wallImageSource: MovieWallDisplaySettings['wallImageSource']) {
+  if (!url) return url
+  try {
+    const parsed = new URL(url, typeof window === 'undefined' ? 'http://localhost' : window.location.href)
+    const currentSource = parsed.searchParams.get('source')
+    if (currentSource === wallImageSource) return url
+    if (!parsed.pathname.includes('/images/')) return url
+    parsed.searchParams.set('source', wallImageSource)
+    if (wallImageSource === 'fanart') {
+      parsed.searchParams.set('variant', 'original')
+    }
     parsed.searchParams.delete('ticket')
     return parsed.toString()
   } catch {
@@ -111,31 +129,35 @@ const formatCoverPosition = (crop?: CoverCrop | null) =>
 
 export const MediaCard = memo(function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onOpen, selected, onSelect, onRatingClick, onContextMenu, coverCropScope }: { item: MediaItem; display?: MovieWallDisplaySettings; onPlay: (item: MediaItem) => void; onOpen?: (item: MediaItem) => void; selected?: boolean; onSelect?: (item: MediaItem, selected: boolean) => void; onRatingClick?: (item: MediaItem, value: number | null) => void; onContextMenu?: (event: MouseEvent, item: MediaItem) => void; coverCropScope?: CoverCropBatchScope }) {
   const { isMobile } = useMobileLayout()
+  const resolvedSourceCoverUrl = useMemo(
+    () => resolveDisplayCoverUrl(item.coverUrl, display.wallImageSource),
+    [display.wallImageSource, item.coverUrl],
+  )
   const [coverFailed, setCoverFailed] = useState(false)
-  const [coverUrl, setCoverUrl] = useState(item.coverUrl)
+  const [coverUrl, setCoverUrl] = useState(resolvedSourceCoverUrl)
   const [coverFallback, setCoverFallback] = useState(false)
   const [coverPosition, setCoverPosition] = useState(() => formatCoverPosition(item.coverCrop ?? getCachedCoverCrop(item.dataId)))
   const [animateCrop, setAnimateCrop] = useState(false)
   const coverVisible = useRef(false)
   const coverScopeRef = useRef<CoverCropBatchScope | undefined>(coverCropScope)
-  const prevCoverRef = useRef({ id: item.dataId, url: item.coverUrl })
+  const prevCoverRef = useRef({ id: item.dataId, url: resolvedSourceCoverUrl })
   const pointerDownOnControlRef = useRef(false)
   if (import.meta.env.DEV) console.debug('[MediaCard] Render Start', { id: item.dataId, code: item.code })
   useEffect(() => {
     setCoverFailed(false)
     setCoverFallback(false)
-    setCoverUrl(item.coverUrl)
-  }, [item.coverUrl])
+    setCoverUrl(resolvedSourceCoverUrl)
+  }, [resolvedSourceCoverUrl])
   useEffect(() => {
-    const coverChanged = prevCoverRef.current.id === item.dataId && prevCoverRef.current.url !== item.coverUrl
-    prevCoverRef.current = { id: item.dataId, url: item.coverUrl }
+    const coverChanged = prevCoverRef.current.id === item.dataId && prevCoverRef.current.url !== resolvedSourceCoverUrl
+    prevCoverRef.current = { id: item.dataId, url: resolvedSourceCoverUrl }
     if (coverChanged && !item.coverCrop) {
       invalidateCoverCrop(item.dataId)
       coverVisible.current = false
     }
     setAnimateCrop(false)
     setCoverPosition(formatCoverPosition(item.coverCrop ?? getCachedCoverCrop(item.dataId)))
-  }, [item.coverCrop, item.coverUrl, item.dataId])
+  }, [item.coverCrop, item.dataId, resolvedSourceCoverUrl])
   const resolveCoverFocus = useCallback((animate = false) => coverCropForMovie(item.dataId, coverCropScope)
     .then(crop => {
       setAnimateCrop(animate)
@@ -213,7 +235,7 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
       <Box sx={{ position: 'relative', aspectRatio: movieWallAspectRatio[display.posterOrientation], bgcolor: 'action.hover', overflow: 'hidden' }}>
         {coverUrl && !coverFailed ? (
           <Box className="media-image" sx={{ position: 'absolute', inset: 0, transition: 'transform .38s cubic-bezier(.2,.8,.2,1)' }}>
-            <SmartImage src={coverUrl} alt={primaryText} position={coverPosition} animatePosition={animateCrop} onVisible={handleCoverVisible} onError={handleCoverError}/>
+            <SmartImage src={coverUrl} alt={primaryText} position={display.posterOrientation === 'landscape' ? '50% 50%' : coverPosition} animatePosition={display.posterOrientation === 'landscape' ? false : animateCrop} onVisible={handleCoverVisible} onError={handleCoverError}/>
           </Box>
         ) : (
           <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 0.75, color: 'text.disabled', px: 1.5, textAlign: 'center', bgcolor: 'action.hover' }}>

@@ -244,14 +244,13 @@ public sealed class CustomActorCatalogTests : IAsyncLifetime
         Assert.Equal(0, reAdopt.CreatedCount);
         Assert.Equal(1, reAdopt.MergedCount);
 
-        // 4. Duplicate groups detect high-confidence ("桶主任"+"桶主任的日常") & prefix-only ("完具"+"完具酱酱m")
+        // 4. Duplicate groups detect high-confidence ("桶主任"+"桶主任的日常"); prefix-only ("完具"+"完具酱酱m") must NOT be grouped
         IReadOnlyList<ActorDuplicateGroupDto> dupGroups = await catalog.ReadDuplicateGroupsAsync();
         ActorDuplicateGroupDto bucketGroup = Assert.Single(dupGroups, g => g.Actors.Any(a => a.Id == 501) && g.Actors.Any(a => a.Id == 502));
         Assert.True(bucketGroup.HighConfidence);
         Assert.Equal("桶主任", bucketGroup.SuggestedTargetName);
 
-        ActorDuplicateGroupDto prefixGroup = Assert.Single(dupGroups, g => g.Actors.Any(a => a.Id == 503) && g.Actors.Any(a => a.Id == 504));
-        Assert.False(prefixGroup.HighConfidence);
+        Assert.DoesNotContain(dupGroups, g => g.Actors.Any(a => a.Id == 503) && g.Actors.Any(a => a.Id == 504));
 
         // Merging without CategoryId succeeds and strips self-alias
         ActorMergeMutationResult mergeNullCat = await catalog.MergeAsync(new([501, 502], "桶主任"));
@@ -263,6 +262,52 @@ public sealed class CustomActorCatalogTests : IAsyncLifetime
         // 5. Explicitly calling LinkMatchedMoviesAsync for a user actor works
         ActorLinkMatchedResult linkCheck = await catalog.LinkMatchedMoviesAsync(mengId);
         Assert.Equal(1, linkCheck.TotalMovies);
+    }
+
+    [Fact]
+    public async Task ReadDuplicateGroups_RejectsOneWayAliasAndShortNicknameAndSharedAliasFalsePositives_KeepsMutualAlias()
+    {
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            long cat = Convert.ToInt64(await new SqliteCommand("SELECT Id FROM ActorCategories ORDER BY SortOrder LIMIT 1", conn).ExecuteScalarAsync());
+            async Task SeedActorAsync(long id, string name, string? alias) =>
+                await ExecuteAsync(conn,
+                    "INSERT INTO Actors(Id,Name,NormalizedName,Alias,Source,CategoryId,CreatedAt,UpdatedAt) VALUES($id,$name,$name,$alias,'User',$cat,$at,$at)",
+                    ("$id", id), ("$name", name), ("$alias", alias), ("$cat", cat), ("$at", at));
+
+            // 双向别名互指：同一人，必须成组
+            await SeedActorAsync(601, "東雲みれい", "宇野みれい");
+            await SeedActorAsync(602, "宇野みれい", "東雲みれい");
+            // 严格单向别名历史上曾被视为高置信度；现在仅保留双向互指，必须拒绝
+            await SeedActorAsync(610, "星美りか旧艺名", "星美りか");
+            await SeedActorAsync(611, "星美りか", null);
+            // 短昵称指向仍有自己别名的演员：不是同一人，禁止成组
+            await SeedActorAsync(603, "夕美しおん", "しおん");
+            await SeedActorAsync(604, "しおん", "西堀静");
+            // 三位演员仅共享同一昵称别名：禁止互相串联
+            await SeedActorAsync(605, "神木麗", "しおり");
+            await SeedActorAsync(606, "柊るい", "しおり");
+            await SeedActorAsync(607, "枢木あおい", "しおり");
+            // 仅主名前缀相同：禁止成组
+            await SeedActorAsync(608, "風見渚月", null);
+            await SeedActorAsync(609, "風見渚", null);
+        }
+
+        IReadOnlyList<ActorDuplicateGroupDto> groups = await catalog.ReadDuplicateGroupsAsync();
+        bool SameGroup(long firstId, long secondId) =>
+            groups.Any(g => g.Actors.Any(a => a.Id == firstId) && g.Actors.Any(a => a.Id == secondId));
+
+        ActorDuplicateGroupDto mutualGroup = Assert.Single(groups, g => g.Actors.Any(a => a.Id == 601) && g.Actors.Any(a => a.Id == 602));
+        Assert.True(mutualGroup.HighConfidence);
+        Assert.Contains("双方别名互相指向", mutualGroup.Reason);
+
+        Assert.False(SameGroup(610, 611));
+        Assert.False(SameGroup(603, 604));
+        Assert.False(SameGroup(605, 606));
+        Assert.False(SameGroup(605, 607));
+        Assert.False(SameGroup(606, 607));
+        Assert.False(SameGroup(608, 609));
     }
 
     [Fact]

@@ -70,12 +70,14 @@ export interface CustomActorsBoardHandle {
   openRecommendations: () => void
   linkAll: () => void
   openMerge: () => void
+  toggleMergeMode: () => void
   refresh: () => void
 }
 
 export interface CustomActorsBoardState {
   linkingAll: boolean
   actorsCount: number
+  mergeMode: boolean
   selectedCount: number
   loading: boolean
   error: string
@@ -103,11 +105,10 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const setNotice = useCallback((msg: string) => { if (msg) showToast({ message: msg, severity: 'success' }) }, [])
-  const setSnack = useCallback((msg: string) => { if (msg) showToast({ message: msg, severity: 'info' }) }, [])
 
-  // Multi-select for manual merge
+  // Multi-select for manual merge (opt-in via mergeMode so default view stays clean)
+  const [mergeMode, setMergeMode] = useState(false)
   const [batchActorIds, setBatchActorIds] = useState<number[]>([])
-  const [linkingActorId, setLinkingActorId] = useState<number>()
   const [linkingAll, setLinkingAll] = useState(false)
 
   // Create / edit custom actor dialog state
@@ -202,11 +203,12 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
     onStateChange?.({
       linkingAll,
       actorsCount: actors.length,
+      mergeMode,
       selectedCount: batchActorIds.length,
       loading,
       error,
     })
-  }, [actors.length, batchActorIds.length, error, linkingAll, loading, onStateChange])
+  }, [actors.length, batchActorIds.length, error, linkingAll, loading, mergeMode, onStateChange])
 
   const openActorDetail = (actorId: number) => {
     onBeforeOpenActor?.()
@@ -283,20 +285,6 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
       setError(reason instanceof Error ? reason.message : '保存失败。')
     } finally {
       setSavingEditor(false)
-    }
-  }
-
-  const linkActorMatched = async (actor: CustomActorOption) => {
-    if (linkingActorId) return
-    setLinkingActorId(actor.id)
-    try {
-      const result = await bridge.linkActorMatchedMovies(actor.id)
-      setSnack(result.message)
-      if (result.linkedCount > 0) load(false)
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : '扫描关联失败。')
-    } finally {
-      setLinkingActorId(undefined)
     }
   }
 
@@ -640,11 +628,25 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
       .finally(() => setRecBusy(false))
   }
 
+  const toggleMergeMode = () => {
+    if (!mergeMode) {
+      setMergeMode(true)
+      return
+    }
+    if (batchActorIds.length >= 2) {
+      openMerge()
+      return
+    }
+    setMergeMode(false)
+    setBatchActorIds([])
+  }
+
   useImperativeHandle(ref, () => ({
     openCreate,
     openRecommendations,
     linkAll: () => void linkAllActorsMatched(),
     openMerge,
+    toggleMergeMode,
     refresh: () => load(true),
   }))
 
@@ -654,9 +656,26 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
 
   return (
     <>
-      {batchActorIds.length > 0 && (
-        <Alert severity="info" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => setBatchActorIds([])}>清除选择</Button>}>
-          已勾选 {batchActorIds.length} 位演员。点击上方“合并已选”可合并人名并保留全部别名与关联影片。
+      {mergeMode && (
+        <Alert
+          severity="info"
+          sx={{ mb: 2 }}
+          action={
+            <Stack direction="row" spacing={0.75}>
+              {batchActorIds.length >= 2 && (
+                <Button color="primary" variant="contained" size="small" onClick={openMerge}>
+                  合并已选 ({batchActorIds.length})
+                </Button>
+              )}
+              <Button color="inherit" size="small" onClick={() => { setMergeMode(false); setBatchActorIds([]) }}>
+                退出合并
+              </Button>
+            </Stack>
+          }
+        >
+          {batchActorIds.length > 0
+            ? `已勾选 ${batchActorIds.length} 位演员（至少勾选 2 位即可合并，保留全部别名与关联影片）。`
+            : '请点击卡片左上角勾选至少 2 位要合并的自定义演员。'}
         </Alert>
       )}
 
@@ -677,32 +696,34 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
                   '&:hover .custom-actor-actions, &:focus-within .custom-actor-actions': { opacity: 1, pointerEvents: 'auto' },
                 }}
               >
-                <Checkbox
-                  size="small"
-                  checked={selected}
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={() => setBatchActorIds(curr => curr.includes(actor.id) ? curr.filter(id => id !== actor.id) : [...curr, actor.id])}
-                  sx={{
-                    position: 'absolute',
-                    top: 6,
-                    left: 6,
-                    zIndex: 2,
-                    p: 0.25,
-                    bgcolor: 'rgba(15,23,42,0.52)',
-                    backdropFilter: 'blur(4px)',
-                    borderRadius: 1,
-                    color: 'rgba(255,255,255,0.9)',
-                    '&.Mui-checked': { color: 'primary.light' },
-                    '&:hover': { bgcolor: 'rgba(15,23,42,0.78)' },
-                  }}
-                />
+                {mergeMode && (
+                  <Checkbox
+                    size="small"
+                    checked={selected}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={() => setBatchActorIds(curr => curr.includes(actor.id) ? curr.filter(id => id !== actor.id) : [...curr, actor.id])}
+                    sx={{
+                      position: 'absolute',
+                      top: 6,
+                      left: 6,
+                      zIndex: 2,
+                      p: 0.25,
+                      bgcolor: 'rgba(15,23,42,0.52)',
+                      backdropFilter: 'blur(4px)',
+                      borderRadius: 1,
+                      color: 'rgba(255,255,255,0.9)',
+                      '&.Mui-checked': { color: 'primary.light' },
+                      '&:hover': { bgcolor: 'rgba(15,23,42,0.78)' },
+                    }}
+                  />
+                )}
                 <Stack
                   className="custom-actor-actions"
                   direction="row"
                   spacing={0.5}
                   sx={theme => ({
                     position: 'absolute',
-                    top: 6,
+                    bottom: 6,
                     right: 6,
                     zIndex: 2,
                     opacity: { xs: 0.9, md: 0 },
@@ -710,18 +731,6 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
                     transition: theme.transitions.create(['opacity'], { duration: theme.transitions.duration.shortest }),
                   })}
                 >
-                  <Tooltip title="扫描关联匹配影片">
-                    <span>
-                      <IconButton
-                        size="small"
-                        disabled={linkingActorId === actor.id}
-                        onClick={(e) => { e.stopPropagation(); void linkActorMatched(actor) }}
-                        sx={{ width: 26, height: 26, p: 0, bgcolor: 'rgba(15,23,42,0.56)', backdropFilter: 'blur(4px)', color: '#fff', '&:hover': { bgcolor: 'rgba(15,23,42,0.82)' } }}
-                      >
-                        <LinkRoundedIcon sx={{ fontSize: 15 }} />
-                      </IconButton>
-                    </span>
-                  </Tooltip>
                   <Tooltip title="编辑">
                     <IconButton
                       size="small"
@@ -741,7 +750,16 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
                     </IconButton>
                   </Tooltip>
                 </Stack>
-                <CardActionArea onClick={() => openActorDetail(actor.id)} sx={{ position: 'relative', width: '100%', height: '100%', display: 'block' }}>
+                <CardActionArea
+                  onClick={() => {
+                    if (mergeMode) {
+                      setBatchActorIds(curr => curr.includes(actor.id) ? curr.filter(id => id !== actor.id) : [...curr, actor.id])
+                    } else {
+                      openActorDetail(actor.id)
+                    }
+                  }}
+                  sx={{ position: 'relative', width: '100%', height: '100%', display: 'block' }}
+                >
                   {cardStyle === 'overlay' ? (
                     <>
                       <ResourceAvatar
@@ -763,20 +781,13 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
                       <Box
                         sx={{
                           position: 'absolute',
-                          inset: 0,
-                          background: 'linear-gradient(to top, rgba(0,0,0,0.86) 0%, rgba(0,0,0,0.44) 40%, rgba(0,0,0,0) 70%)',
-                          pointerEvents: 'none',
-                        }}
-                      />
-                      <Box
-                        sx={{
-                          position: 'absolute',
                           left: 0,
                           right: 0,
                           bottom: 0,
-                          px: { xs: 0.75, md: 1.25 },
-                          pb: { xs: 0.65, md: 1.05 },
-                          pt: 2,
+                          px: { xs: 0.75, md: 1.05 },
+                          py: { xs: 0.45, md: 0.6 },
+                          pr: { xs: 0.75, md: 7.5 },
+                          background: 'linear-gradient(to right, rgba(15,23,42,0.62) 0%, rgba(15,23,42,0.34) 55%, rgba(15,23,42,0) 92%)',
                           textAlign: 'left',
                           pointerEvents: 'none',
                         }}
@@ -786,7 +797,7 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
                           title={readable(actor.name)}
                           sx={{
                             fontWeight: 800,
-                            fontSize: { xs: '0.78rem', md: '0.92rem' },
+                            fontSize: { xs: '0.76rem', md: '0.88rem' },
                             lineHeight: 1.25,
                             color: '#fff',
                             textShadow: '0 1px 2px rgba(0,0,0,0.65)',
@@ -801,9 +812,9 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
                             title={cleanAlias}
                             sx={{
                               display: 'block',
-                              fontSize: { xs: '0.64rem', md: '0.7rem' },
-                              lineHeight: 1.25,
-                              color: 'rgba(255,255,255,0.74)',
+                              fontSize: { xs: '0.62rem', md: '0.68rem' },
+                              lineHeight: 1.2,
+                              color: 'rgba(255,255,255,0.8)',
                               textShadow: '0 1px 2px rgba(0,0,0,0.6)',
                             }}
                           >
@@ -815,10 +826,10 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
                           noWrap
                           sx={{
                             display: 'block',
-                            fontSize: { xs: '0.64rem', md: '0.72rem' },
+                            fontSize: { xs: '0.62rem', md: '0.7rem' },
                             lineHeight: 1.25,
-                            mt: 0.15,
-                            color: 'rgba(255,255,255,0.84)',
+                            mt: 0.1,
+                            color: 'rgba(255,255,255,0.88)',
                             textShadow: '0 1px 2px rgba(0,0,0,0.6)',
                           }}
                         >
@@ -1272,6 +1283,7 @@ export default function CustomActorsPage() {
   const [boardState, setBoardState] = useState<CustomActorsBoardState>({
     linkingAll: false,
     actorsCount: 0,
+    mergeMode: false,
     selectedCount: 0,
     loading: true,
     error: '',
@@ -1349,7 +1361,7 @@ export default function CustomActorsPage() {
         { key: 'create', label: '新建演员', icon: <AddRoundedIcon />, variant: 'outlined', onClick: () => boardRef.current?.openCreate() },
         { key: 'recommend', label: '库内识别推荐', icon: <AutoAwesomeRoundedIcon />, variant: 'outlined', onClick: () => boardRef.current?.openRecommendations() },
         { key: 'link-all', label: boardState.linkingAll ? '批量关联中…' : '补全关联', icon: <LinkRoundedIcon />, variant: 'outlined', disabled: boardState.linkingAll || boardState.actorsCount === 0, onClick: () => boardRef.current?.linkAll() },
-        { key: 'merge', label: boardState.selectedCount >= 2 ? `合并已选 (${boardState.selectedCount})` : '合并已选', icon: <GroupsRoundedIcon />, variant: 'outlined', disabled: boardState.selectedCount < 2, onClick: () => boardRef.current?.openMerge() },
+        { key: 'merge', label: boardState.mergeMode ? (boardState.selectedCount >= 2 ? `合并已选 (${boardState.selectedCount})` : '退出合并') : '合并演员', icon: <GroupsRoundedIcon />, variant: boardState.mergeMode && boardState.selectedCount >= 2 ? 'contained' : 'outlined', disabled: !boardState.mergeMode && boardState.actorsCount < 2, onClick: () => boardRef.current?.toggleMergeMode() },
       ]}
       secondaryActions={[
         { key: 'all-actors', label: '返回全部演员', variant: 'outlined', onClick: () => navigate('/actors') },

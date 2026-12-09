@@ -1044,10 +1044,10 @@ public sealed partial class MetadataSyncExecutor(
     TaskLogService logs,
     MetadataHealthAnalysisService? health = null,
     IMovieNumberExtractor? movieNumberExtractor = null,
-    MetadataAutoSyncFailureService? autoSyncFailures = null,
-#pragma warning disable CS9113
-    ImageGenerationTaskService? imageTasks = null,
-#pragma warning restore CS9113
+    MetadataAutoSyncFailureService? autoSyncFailures = null,
+#pragma warning disable CS9113
+    ImageGenerationTaskService? imageTasks = null,
+#pragma warning restore CS9113
     MetadataBackgroundBufferService? buffer = null,
     MetadataResourceGates? resourceGates = null,
     AdaptiveMetadataScheduler? scheduler = null,
@@ -2720,7 +2720,8 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
     ActorProfileCompleteTaskService actorProfileComplete, GeneratedCoverTaskService? generatedCover = null,
     MetadataRepairWorkflow? repair = null, TaskLogService? logs = null,
     LocalSidecarImportService? sidecarImport = null, VisualDuplicateService? visualDuplicate = null,
-    Crawl4AiWebEnrichService? webEnrich = null, StorageLayoutMigrationService? storageMigration = null)
+    Crawl4AiWebEnrichService? webEnrich = null, StorageLayoutMigrationService? storageMigration = null,
+    AiActorDuplicateTaskService? aiActorDuplicates = null)
 {
     private static readonly HashSet<string> TerminalStatuses = new(StringComparer.OrdinalIgnoreCase) { "Completed", "CompletedWithErrors", "CompletedWithWarnings", "NoResult", "Blocked", "Failed", "Cancelled" };
     private static bool IsImageGeneration(string type) => type is "Poster" or "Preview" or "Screenshot" or "GIF";
@@ -2738,6 +2739,8 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
             return await webEnrich.CancelAsync(id);
         if (type == "StorageLayoutMigration" && storageMigration is not null)
             return await storageMigration.CancelAsync(id);
+        if (type == "AiActorDuplicateScan" && aiActorDuplicates is not null)
+            return await aiActorDuplicates.CancelAsync(id);
         return type switch { "Sync"=>await sync.CancelAsync(id), "MetadataRepair" when repair is not null=>await repair.CancelAsync(id), "SidecarImport" when sidecarImport is not null=>await sidecarImport.CancelAsync(id), "ImageCacheRebuild"=>await imageCache.CancelAsync(id), "Organizer"=>await organizer.CancelAsync(id), "ActorProfileComplete"=>await actorProfileComplete.CancelAsync(id), "GeneratedCover" when generatedCover is not null=>await generatedCover.CancelAsync(id), var t when IsImageGeneration(t)=>await imageGeneration.CancelAsync(id), var t when IsDelete(t)=>await safeDelete.CancelAsync(id), _=>await libraries.CancelTaskAsync(id) };
     }
     public async Task<object> RetryAsync(long id)
@@ -3007,7 +3010,7 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
         || actorProfileComplete?.IsExecuting(id) == true || generatedCover?.IsExecuting(id) == true
         || repair?.IsExecuting(id) == true
         || sidecarImport?.IsExecuting(id) == true || visualDuplicate?.IsExecuting(id) == true
-        || webEnrich?.IsExecuting(id) == true;
+        || webEnrich?.IsExecuting(id) == true || aiActorDuplicates?.IsExecuting(id) == true;
 
     public async Task<BatchTaskMutationResult> CancelBatchAsync(IReadOnlyList<long> ids)
     {
@@ -3042,6 +3045,7 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
                     "ImageCacheRebuild" => imageCache?.SignalCancellation(task.Id),
                     "Organizer" => organizer?.SignalCancellation(task.Id),
                     "ActorProfileComplete" => actorProfileComplete?.SignalCancellation(task.Id),
+                    "AiActorDuplicateScan" => aiActorDuplicates?.SignalCancellation(task.Id),
                     "GeneratedCover" => generatedCover?.SignalCancellation(task.Id),
                     var type when IsImageGeneration(type) => imageGeneration?.SignalCancellation(task.Id),
                     var type when IsDelete(type) => safeDelete?.SignalCancellation(task.Id),

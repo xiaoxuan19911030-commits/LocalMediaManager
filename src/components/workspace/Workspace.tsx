@@ -1,10 +1,12 @@
 import CropLandscapeRoundedIcon from '@mui/icons-material/CropLandscapeRounded'
 import CropPortraitRoundedIcon from '@mui/icons-material/CropPortraitRounded'
+import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded'
+import KeyboardArrowUpRoundedIcon from '@mui/icons-material/KeyboardArrowUpRounded'
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import ViewListRoundedIcon from '@mui/icons-material/ViewListRounded'
 import ViewModuleRoundedIcon from '@mui/icons-material/ViewModuleRounded'
-import { Alert, Box, Button, CircularProgress, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material'
+import { Alert, Box, Button, CircularProgress, Collapse, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
 import { useState, type ReactNode } from 'react'
 import { EmptyState } from '@/components/ProductComponents'
 
@@ -36,6 +38,7 @@ export function WorkspacePage({
   empty,
   layoutMeasurement,
   listToolbar = false,
+  collapsibleToolbar = false,
   toolbarExtra,
   toolbarHighlighted = false,
   headerMaxWidth = false,
@@ -58,6 +61,7 @@ export function WorkspacePage({
   empty?: { title: string; description: string }
   layoutMeasurement?: ReactNode
   listToolbar?: boolean
+  collapsibleToolbar?: boolean
   toolbarExtra?: ReactNode
   toolbarHighlighted?: boolean
   headerMaxWidth?: number | false
@@ -66,23 +70,79 @@ export function WorkspacePage({
   children?: ReactNode
 }) {
   const hasActions = (primaryActions?.length ?? 0) > 0 || (secondaryActions?.length ?? 0) > 0 || (moreActions?.length ?? 0) > 0
+  const [toolbarCollapsed, setToolbarCollapsed] = useState(() => {
+    try { return window.localStorage.getItem('lmm:list-toolbar-collapsed') === '1' }
+    catch { return false }
+  })
+  const toggleToolbarCollapsed = () => {
+    setToolbarCollapsed(prev => {
+      const next = !prev
+      try { window.localStorage.setItem('lmm:list-toolbar-collapsed', next ? '1' : '0') } catch { /* ignore */ }
+      return next
+    })
+  }
+  const effectiveToolbarCollapsed = listToolbar && collapsibleToolbar && toolbarCollapsed && !toolbarHighlighted
   return <Box sx={pageBackground === 'paper' ? { bgcolor: 'background.paper', minHeight: '100vh' } : undefined}>
-    {listToolbar ? <Paper variant="outlined" data-list-toolbar sx={{ p: 1.25, minHeight: 70, boxSizing: 'border-box', borderRadius: 2.5, mb: 1.25, width: '100%', ...(toolbarHighlighted ? { borderColor: 'primary.main' } : {}), bgcolor: (theme) => theme.palette.mode === 'dark' ? 'rgba(19,24,35,.82)' : 'rgba(255,255,255,.88)', backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)' }}>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: .75, flexWrap: 'wrap' }}>
-        <Box sx={{ flex: '0 0 auto', minWidth: 100, maxWidth: '100%' }}>
-          <Typography variant="h6" sx={{ fontWeight: 900, lineHeight: 1.3 }}>{title}</Typography>
-          {description && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', whiteSpace: { xs: 'normal', md: 'nowrap' } }}>{description}</Typography>}
-          {stats}
+    {listToolbar ? <Box sx={{ position: 'relative', mb: collapsibleToolbar ? (effectiveToolbarCollapsed ? 1 : 1.75) : 1.25 }}>
+      <Collapse in={!effectiveToolbarCollapsed} unmountOnExit={false}>
+        <Paper variant="outlined" data-list-toolbar sx={{ p: 1.25, minHeight: 70, boxSizing: 'border-box', borderRadius: 2.5, width: '100%', ...(toolbarHighlighted ? { borderColor: 'primary.main' } : {}), bgcolor: (theme) => theme.palette.mode === 'dark' ? 'rgba(19,24,35,.82)' : 'rgba(255,255,255,.88)', backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)' }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: .75, flexWrap: 'wrap' }}>
+            <Box sx={{ flex: '0 0 auto', minWidth: 100, maxWidth: '100%' }}>
+              <Typography variant="h6" sx={{ fontWeight: 900, lineHeight: 1.3 }}>{title}</Typography>
+              {description && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', whiteSpace: { xs: 'normal', md: 'nowrap' } }}>{description}</Typography>}
+              {stats}
+            </Box>
+            {headerSearch && <Box sx={{ flex: { xs: '1 1 100%', md: toolbarExtra ? '1 1 180px' : '1 1 240px' }, minWidth: { xs: 0, md: toolbarExtra ? 150 : 200 }, maxWidth: { xs: '100%', md: toolbarExtra ? 260 : 380 }, '& .MuiFormControl-root': { width: '100%', minWidth: 0 }, '& .MuiInputBase-root': { height: 36 } }}>{headerSearch}</Box>}
+            {filters && <Box sx={{ flex: '0 1 auto', width: { xs: '100%', md: 'auto' }, minWidth: 0, '& .MuiButtonBase-root': { whiteSpace: 'nowrap' } }}>{filters}</Box>}
+            {onClearFilters && activeFilterCount > 0 && <Button size="small" color="inherit" onClick={onClearFilters} sx={{ flexShrink: 0, minWidth: 40, height: 36 }}>清空</Button>}
+            {(toolbarExtra || hasActions) && <Box sx={{ ml: { xs: 0, md: 'auto' }, width: { xs: '100%', md: 'auto' }, display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap', justifyContent: { xs: 'flex-start', md: 'flex-end' } }}>
+              {toolbarExtra}
+              {hasActions && <WorkspaceToolbar compact primaryActions={primaryActions} secondaryActions={secondaryActions} moreActions={moreActions}/>}
+            </Box>}
+          </Box>
+        </Paper>
+      </Collapse>
+      {collapsibleToolbar && !toolbarHighlighted && (
+        <Box sx={{ display: 'flex', justifyContent: 'center', position: effectiveToolbarCollapsed ? 'static' : 'absolute', left: 0, right: 0, bottom: effectiveToolbarCollapsed ? undefined : -13, zIndex: 3, pointerEvents: 'none' }}>
+          <Tooltip title={effectiveToolbarCollapsed ? '展开筛选栏' : '收起筛选栏'}>
+            <Box
+              component="button"
+              type="button"
+              aria-label={effectiveToolbarCollapsed ? '展开筛选栏' : '收起筛选栏'}
+              onClick={toggleToolbarCollapsed}
+              sx={theme => ({
+                pointerEvents: 'auto',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 0.4,
+                height: effectiveToolbarCollapsed ? 22 : 16,
+                minWidth: effectiveToolbarCollapsed ? 68 : 54,
+                px: effectiveToolbarCollapsed ? 1.25 : 0.75,
+                border: `1px solid ${theme.palette.divider}`,
+                borderTop: effectiveToolbarCollapsed ? `1px solid ${theme.palette.divider}` : 'none',
+                borderRadius: effectiveToolbarCollapsed ? 999 : '0 0 10px 10px',
+                bgcolor: theme.palette.mode === 'dark' ? 'rgba(19,24,35,.92)' : 'rgba(255,255,255,.95)',
+                color: 'text.secondary',
+                cursor: 'pointer',
+                outline: 'none',
+                transition: theme.transitions.create(['color', 'background-color', 'border-color'], { duration: theme.transitions.duration.shortest }),
+                '&:hover': { color: 'primary.main', borderColor: 'primary.main', bgcolor: 'background.paper' },
+              })}
+            >
+              {effectiveToolbarCollapsed ? (
+                <>
+                  <KeyboardArrowDownRoundedIcon sx={{ fontSize: 16 }}/>
+                  {activeFilterCount > 0 && <Typography variant="caption" sx={{ fontSize: '0.68rem', fontWeight: 700, color: 'primary.main', lineHeight: 1 }}>筛选 ({activeFilterCount})</Typography>}
+                </>
+              ) : (
+                <KeyboardArrowUpRoundedIcon sx={{ fontSize: 15 }}/>
+              )}
+            </Box>
+          </Tooltip>
         </Box>
-        {headerSearch && <Box sx={{ flex: { xs: '1 1 100%', md: toolbarExtra ? '1 1 180px' : '1 1 240px' }, minWidth: { xs: 0, md: toolbarExtra ? 150 : 200 }, maxWidth: { xs: '100%', md: toolbarExtra ? 260 : 380 }, '& .MuiFormControl-root': { width: '100%', minWidth: 0 }, '& .MuiInputBase-root': { height: 36 } }}>{headerSearch}</Box>}
-        {filters && <Box sx={{ flex: '0 1 auto', width: { xs: '100%', md: 'auto' }, minWidth: 0, '& .MuiButtonBase-root': { whiteSpace: 'nowrap' } }}>{filters}</Box>}
-        {onClearFilters && activeFilterCount > 0 && <Button size="small" color="inherit" onClick={onClearFilters} sx={{ flexShrink: 0, minWidth: 40, height: 36 }}>清空</Button>}
-        {(toolbarExtra || hasActions) && <Box sx={{ ml: { xs: 0, md: 'auto' }, width: { xs: '100%', md: 'auto' }, display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap', justifyContent: { xs: 'flex-start', md: 'flex-end' } }}>
-          {toolbarExtra}
-          {hasActions && <WorkspaceToolbar compact primaryActions={primaryActions} secondaryActions={secondaryActions} moreActions={moreActions}/>}
-        </Box>}
-      </Box>
-    </Paper> : <Paper variant="outlined" sx={{ p: { xs: 1, md: 1.5 }, minHeight: { xs: 'auto', md: 70 }, boxSizing: 'border-box', borderRadius: 2.5, mb: { xs: 1, md: 1.25 }, bgcolor: (theme) => theme.palette.mode === 'dark' ? 'rgba(19,24,35,.82)' : 'rgba(255,255,255,.88)', backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)', width: '100%', ...(headerMaxWidth === false ? { maxWidth: 'none' } : { maxWidth: headerMaxWidth, ...(headerAlign === 'left' ? { ml: 0, mr: 'auto' } : { mx: 'auto' }) }) }}>
+      )}
+    </Box> : <Paper variant="outlined" sx={{ p: { xs: 1, md: 1.5 }, minHeight: { xs: 'auto', md: 70 }, boxSizing: 'border-box', borderRadius: 2.5, mb: { xs: 1, md: 1.25 }, bgcolor: (theme) => theme.palette.mode === 'dark' ? 'rgba(19,24,35,.82)' : 'rgba(255,255,255,.88)', backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)', width: '100%', ...(headerMaxWidth === false ? { maxWidth: 'none' } : { maxWidth: headerMaxWidth, ...(headerAlign === 'left' ? { ml: 0, mr: 'auto' } : { mx: 'auto' }) }) }}>
       <Stack direction={{ xs: headerSearch ? 'column' : 'row', lg: 'row' }} spacing={{ xs: 0.75, md: 1.25 }} useFlexGap sx={{ flexWrap: headerSearch ? undefined : { xs: 'wrap', lg: 'nowrap' }, alignItems: { xs: headerSearch ? 'stretch' : 'center', lg: 'center' }, justifyContent: 'space-between', '& .MuiButton-root': { minHeight: { xs: 30, md: 36 }, whiteSpace: 'nowrap' } }}>
         <Box sx={{ minWidth: 0, flex: '1 1 auto' }}>
           <Typography variant="h6" sx={{ fontWeight: { xs: 800, md: 900 } }}>{title}</Typography>

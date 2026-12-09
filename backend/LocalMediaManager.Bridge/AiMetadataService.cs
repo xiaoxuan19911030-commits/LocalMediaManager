@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
@@ -1521,8 +1522,12 @@ public sealed class AiMetadataService(
             $"- id={a.ActorId} | name={a.Name} | alias={a.Alias ?? ""} | movies={a.MovieCount}"));
 
         string systemPrompt = """
-            Find ONLY high-confidence duplicate actor records representing the SAME real person (stage name changes, Japanese/Chinese/English transliterations, hyphen/spacing differences).
-            Do NOT group distinct actors together. Use ONLY the provided numeric actorIds.
+            You are an actor identity verifier for a personal media library.
+            Find ONLY actor records that are 100% certain to represent the SAME real person
+            (official stage-name changes, official aliases, or confirmed Japanese/Chinese/English name variants).
+            Strictly verify identity: do NOT merge distinct people who merely share a surname, nickname, similar spelling, or a broad translingual transliteration.
+            If there is any doubt or conflicting evidence, leave the actors ungrouped.
+            Use ONLY the provided numeric actorIds. The "reason" must be concise Simplified Chinese (简体中文).
             Reply strictly with valid JSON:
             {
               "groups": [
@@ -1531,7 +1536,7 @@ public sealed class AiMetadataService(
                   "recommendedPrimaryId": 1,
                   "targetName": "preferred canonical name",
                   "confidence": 0.9,
-                  "reason": "short Chinese reason"
+                  "reason": "简体中文简要理由"
                 }
               ]
             }
@@ -1584,7 +1589,7 @@ public sealed class AiMetadataService(
                     targetName = primaryActor.Name;
                 string reason = CleanText(TryGetString(item, "reason"));
                 if (string.IsNullOrWhiteSpace(reason))
-                    reason = "AI 识别为同人不同名/译名";
+                    reason = "AI 判定为同人不同名或译名";
 
                 resultGroups.Add(new(
                     recPrimary,
@@ -1595,7 +1600,126 @@ public sealed class AiMetadataService(
             }
         }
 
-        return new(cfg.Model, actors.Count, resultGroups, call.ElapsedMs, orderedActors.Count, safeOffset, nextOffset, hasMore);
+        var confirmedGroups = new List<AiActorDuplicateGroupSuggestionDto>();
+        long verifyElapsedMs = 0;
+        foreach (AiActorDuplicateGroupSuggestionDto group in resultGroups)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            bool trivialNameMatch = IsTrivialActorDuplicateNameMatch(group.Actors);
+            if (trivialNameMatch && group.Confidence >= 0.99)
+            {
+                confirmedGroups.Add(group);
+                continue;
+            }
+
+            string verificationLines = string.Join("\n", group.Actors.Select(a =>
+                $"- id={a.ActorId} | name={a.Name} | aliases={a.Alias ?? ""} | movies={a.MovieCount}"));
+            string verificationPrompt = $$"""
+                Verify online whether ALL of the following actor records are 100% confirmed to be the EXACT same real person.
+                Accept only official stage-name changes, official aliases, or an official profile that explicitly links the names.
+                Names that are merely similar, shared nicknames, generic transliterations, namesakes, or unverified fan claims must be rejected.
+                If dates, profiles, filmographies, or other authoritative sources conflict, set "verified" to false.
+                Pass 1 grouped them as "{{group.TargetName}}" with confidence {{group.Confidence:0.00}}; do not trust Pass 1 without independent evidence.
+                The "reason" must be concise Simplified Chinese (简体中文).
+                Reply strictly with valid JSON:
+                {
+                  "verified": true,
+                  "confidence": 0.99,
+                  "recommendedPrimaryId": {{group.RecommendedPrimaryId}},
+                  "targetName": "preferred canonical name",
+                  "reason": "简体中文核验理由"
+                }
+                If NOT 100% certain, reply {"verified": false, "confidence": 0.0, "reason": "简体中文原因"}.
+
+                Actor records:
+                {{verificationLines}}
+                """;
+
+            AiCallResult verifyCall = await client.CompleteJsonAsync(
+                cfg,
+                network,
+                "You are a strict real-person identity verifier. Never guess. Only confirm identity from authoritative online evidence.",
+                verificationPrompt,
+                images: null,
+                allowWebSearch: true,
+                cancellationToken: cancellationToken,
+                taskTier: AiReasoningTaskTier.High,
+                feature: "actor_duplicates_verify").ConfigureAwait(false);
+            verifyElapsedMs += verifyCall.ElapsedMs;
+            if (!verifyCall.Success || string.IsNullOrWhiteSpace(verifyCall.JsonText))
+                continue;
+
+            try
+            {
+                using JsonDocument verifyDoc = JsonDocument.Parse(verifyCall.JsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
+                JsonElement verified = verifyDoc.RootElement;
+                if (verified.ValueKind != JsonValueKind.Object) continue;
+                if (!verified.TryGetProperty("verified", out JsonElement verifiedEl) || verifiedEl.ValueKind != JsonValueKind.True)
+                    continue;
+                if (verified.TryGetProperty("conflict", out JsonElement conflictEl) && conflictEl.ValueKind == JsonValueKind.True)
+                    continue;
+
+                double confirmedConfidence = Math.Clamp(TryGetDouble(verified, "confidence"), 0, 1);
+                if (confirmedConfidence < 0.98) continue;
+
+                var memberIds = group.Actors.Select(a => a.ActorId).ToHashSet();
+                long confirmedPrimary = verified.TryGetProperty("recommendedPrimaryId", out JsonElement primaryEl)
+                    && primaryEl.TryGetInt64(out long parsedPrimary) && memberIds.Contains(parsedPrimary)
+                    ? parsedPrimary
+                    : group.RecommendedPrimaryId;
+                string confirmedTargetName = CleanText(TryGetString(verified, "targetName"));
+                if (string.IsNullOrWhiteSpace(confirmedTargetName))
+                    confirmedTargetName = group.TargetName;
+                string confirmedReason = CleanText(TryGetString(verified, "reason"));
+                if (string.IsNullOrWhiteSpace(confirmedReason))
+                    confirmedReason = group.Reason;
+
+                confirmedGroups.Add(new(
+                    confirmedPrimary,
+                    confirmedTargetName,
+                    confirmedConfidence,
+                    confirmedReason,
+                    group.Actors.OrderByDescending(a => a.ActorId == confirmedPrimary).ThenByDescending(a => a.MovieCount).ToArray()));
+            }
+            catch (JsonException)
+            {
+                // Invalid verification output cannot satisfy the 100% certainty gate.
+            }
+        }
+
+        return new(cfg.Model, actors.Count, confirmedGroups, call.ElapsedMs + verifyElapsedMs, orderedActors.Count, safeOffset, nextOffset, hasMore);
+    }
+
+    private static bool IsTrivialActorDuplicateNameMatch(IReadOnlyList<AiActorDuplicateItemDto> actors)
+    {
+        if (actors.Count < 2) return false;
+        string first = NormalizeActorNameForVerification(actors[0].Name);
+        return first.Length > 0 && actors.All(a => NormalizeActorNameForVerification(a.Name) == first);
+    }
+
+    private static string NormalizeActorNameForVerification(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        string normalized = value.Normalize(NormalizationForm.FormKC).Trim().ToLowerInvariant();
+        var result = new StringBuilder(normalized.Length);
+        int parenthesesDepth = 0;
+        foreach (char ch in normalized)
+        {
+            if (ch is '(' or '（' or '[' or '【' or '{' or '｛')
+            {
+                parenthesesDepth++;
+                continue;
+            }
+            if (ch is ')' or '）' or ']' or '】' or '}' or '｝')
+            {
+                if (parenthesesDepth > 0) parenthesesDepth--;
+                continue;
+            }
+            if (parenthesesDepth > 0) continue;
+            if (char.IsWhiteSpace(ch) || char.IsPunctuation(ch) || char.IsSymbol(ch)) continue;
+            result.Append(ch);
+        }
+        return result.ToString();
     }
 
     public async Task<AiActorRecommendationFilterResultDto> FilterActorRecommendationsAsync(

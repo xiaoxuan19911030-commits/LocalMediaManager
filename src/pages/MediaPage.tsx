@@ -144,7 +144,7 @@ export default function MediaPage() {
   }
 
   return <>
-    <MovieWall key={JSON.stringify(category.defaults)} title="影片墙" description={(total) => `共 ${total} 部影片`} stateKey={Object.values(category.defaults).some((value) => value !== undefined) ? `lmm.movieWall.media:${JSON.stringify(category.defaults)}` : 'lmm.movieWall.media'} defaults={category.defaults} defaultLabel={category.label && !category.defaults.metadataStatus ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}><StatusBadge tone="info" label={category.label}/><Button size="small" variant="text" onClick={() => navigate('/media')} sx={{ minHeight: 22, py: 0, px: 0.75, fontSize: '0.72rem', minWidth: 0 }}>查看全部</Button></Stack> : undefined}
+    <MovieWall key={JSON.stringify(category.defaults)} collapsibleToolbar title="影片墙" description={(total) => `共 ${total} 部影片`} stateKey={Object.values(category.defaults).some((value) => value !== undefined) ? `lmm.movieWall.media:${JSON.stringify(category.defaults)}` : 'lmm.movieWall.media'} defaults={category.defaults} defaultLabel={category.label && !category.defaults.metadataStatus ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}><StatusBadge tone="info" label={category.label}/><Button size="small" variant="text" onClick={() => navigate('/media')} sx={{ minHeight: 22, py: 0, px: 0.75, fontSize: '0.72rem', minWidth: 0 }}>查看全部</Button></Stack> : undefined}
       selectable={controls.editMode} selectedIds={selected} onSelect={controls.handleSelectMovie} onContextMenu={controls.openContextMenu}
       onOpenItem={controls.handleOpenMovie} reloadSignal={reloadSignal}
       primaryActions={controls.buildPrimaryActions}

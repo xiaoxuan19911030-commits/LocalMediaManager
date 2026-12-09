@@ -1260,7 +1260,16 @@ public sealed class ActorCatalogService(
 
         var canonBuckets = new Dictionary<string, List<int>>(StringComparer.Ordinal);
         var coreBuckets = new Dictionary<string, List<int>>(StringComparer.Ordinal);
-        var prefixBuckets = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        var primaryNameCanons = new HashSet<string>(StringComparer.Ordinal);
+
+        for (int i = 0; i < n; i++) {
+            DuplicateActorNode actor = actors[i];
+            if (actor.NameCanon.Length >= 2) primaryNameCanons.Add(actor.NameCanon);
+            if (actor.CoreKey.Length >= 2) {
+                if (!coreBuckets.TryGetValue(actor.CoreKey, out var coreList)) coreBuckets[actor.CoreKey] = coreList = [];
+                coreList.Add(i);
+            }
+        }
 
         for (int i = 0; i < n; i++) {
             DuplicateActorNode actor = actors[i];
@@ -1268,19 +1277,11 @@ public sealed class ActorCatalogService(
                 if (!canonBuckets.TryGetValue(actor.NameCanon, out var list)) canonBuckets[actor.NameCanon] = list = [];
                 list.Add(i);
             }
+            // 只收录能对应到某位演员主名的别名，避免任意共享昵称把两位无关演员送进同一桶。
             foreach (string aliasKey in actor.AliasCanonSet) {
-                if (aliasKey.Length < 2) continue;
+                if (aliasKey.Length < 2 || !primaryNameCanons.Contains(aliasKey)) continue;
                 if (!canonBuckets.TryGetValue(aliasKey, out var list)) canonBuckets[aliasKey] = list = [];
                 if (list.Count == 0 || list[^1] != i) list.Add(i);
-            }
-            if (actor.CoreKey.Length >= 2) {
-                if (!coreBuckets.TryGetValue(actor.CoreKey, out var list)) coreBuckets[actor.CoreKey] = list = [];
-                list.Add(i);
-            }
-            if (actor.CoreKey.Length >= 2) {
-                string pfx = actor.CoreKey[..2];
-                if (!prefixBuckets.TryGetValue(pfx, out var list)) prefixBuckets[pfx] = list = [];
-                list.Add(i);
             }
         }
 
@@ -1288,19 +1289,19 @@ public sealed class ActorCatalogService(
         {
             DuplicateActorNode a = actors[i];
             DuplicateActorNode b = actors[j];
-            bool aliasPointsToOther = (b.NameCanon.Length >= 2 && a.AliasCanonSet.Contains(b.NameCanon))
-                || (a.NameCanon.Length >= 2 && b.AliasCanonSet.Contains(a.NameCanon));
-            if (aliasPointsToOther)
-                AddEdge(i, j, "别名指向同名演员", true);
 
-            bool exactOrAliasOverlap = (a.NameCanon.Length >= 2 && a.NameCanon == b.NameCanon)
-                || a.AliasCanonSet.Overlaps(b.AliasCanonSet);
-            if (exactOrAliasOverlap)
-                AddEdge(i, j, "规范化名称或别名重叠", true);
+            bool exactName = a.NameCanon.Length >= 2 && a.NameCanon == b.NameCanon;
+            if (exactName)
+                AddEdge(i, j, "规范化名称完全一致", true);
 
             bool sameCore = a.CoreKey.Length >= 2 && a.CoreKey == b.CoreKey;
             if (sameCore)
-                AddEdge(i, j, "去除系列/数字后缀后核心名相同", true);
+                AddEdge(i, j, "去除括号或后缀后核心名相同", true);
+
+            bool mutualAlias = b.NameCanon.Length >= 2 && a.AliasCanonSet.Contains(b.NameCanon)
+                && a.NameCanon.Length >= 2 && b.AliasCanonSet.Contains(a.NameCanon);
+            if (mutualAlias)
+                AddEdge(i, j, "双方别名互相指向", true);
         }
 
         foreach (List<int> bucket in canonBuckets.Values) {
@@ -1324,20 +1325,6 @@ public sealed class ActorCatalogService(
             } else {
                 for (int b = 1; b < bucket.Count; b++)
                     LinkPair(bucket[0], bucket[b]);
-            }
-        }
-
-        foreach (List<int> bucket in prefixBuckets.Values) {
-            if (bucket.Count < 2 || bucket.Count > 300) continue;
-            for (int a = 0; a < bucket.Count; a++) {
-                for (int b = a + 1; b < bucket.Count; b++) {
-                    int i = bucket[a], j = bucket[b];
-                    if (edgeReasons.ContainsKey(EdgeKey(i, j))) continue;
-                    DuplicateActorNode left = actors[i];
-                    DuplicateActorNode right = actors[j];
-                    if (IsSignificantPrefixPair(left.CoreKey, right.CoreKey))
-                        AddEdge(i, j, "名称前缀高度相似", false);
-                }
             }
         }
 
@@ -1955,16 +1942,6 @@ public sealed class ActorCatalogService(
         string cleaned = UncodedTitleCleaner.CleanFolderCreatorName(value);
         string core = CanonicalKey(cleaned);
         return core.Length > 0 ? core : CanonicalKey(value);
-    }
-
-    private static bool IsSignificantPrefixPair(string firstCore, string secondCore)
-    {
-        if (firstCore.Length < 2 || secondCore.Length < 2 || firstCore == secondCore) return false;
-        string shorter = firstCore.Length <= secondCore.Length ? firstCore : secondCore;
-        string longer = firstCore.Length <= secondCore.Length ? secondCore : firstCore;
-        if (!longer.StartsWith(shorter, StringComparison.Ordinal)) return false;
-        int cjkCount = shorter.Count(ch => ch >= 0x4E00 && ch <= 0x9FA5);
-        return cjkCount >= 2 || (shorter.All(ch => ch < 128) && shorter.Length >= 4);
     }
 
     internal static string[] SplitAliases(string? raw) =>

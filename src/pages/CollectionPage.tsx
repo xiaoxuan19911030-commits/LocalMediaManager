@@ -220,7 +220,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
     {tabSwitcher}
     {(!favorite || favoriteTab === 'movies') ? (
       <>
-        <MovieWall key={kind} title={favorite ? '我的收藏' : '最近播放'}
+        <MovieWall key={kind} collapsibleToolbar title={favorite ? '我的收藏' : '最近播放'}
           description={(total) => favorite ? `共 ${total} 部已收藏影片（给影片评 1–5 星即自动收藏，清除评分将移出收藏）。` : `共 ${total} 部最近 30 天播放过的影片（超出 30 天自动隐藏）。`}
           stateKey={`lmm.movieWall.${kind}`}
           defaults={favorite ? FAVORITES_DEFAULTS : HISTORY_DEFAULTS}

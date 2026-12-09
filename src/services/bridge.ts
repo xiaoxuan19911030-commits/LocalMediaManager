@@ -5,9 +5,14 @@ import { readSuccessfulJson } from '@/services/bridgeResponse'
 import { configurePerformanceEventSink, performanceDiagnosticsEnabled, performanceOperationHeaders, recordPerformanceEvent, type PerformanceEvent } from '@/services/performanceDiagnostics'
 import { createAbortableResponseCache, isSingleMovieUserStatePath, isUserStateOrPlaybackPath } from '@/services/bridgeRequestPolicy'
 import type { ActorAvatarRefreshResult, ActorCategory, ActorDetail, ActorDuplicateGroup, ActorLinkAllMatchedResult, ActorLinkMatchedResult, ActorMergeResult, ActorProfileCandidate, ActorProfileCompleteLaunchResult, ActorProfilePreview, ActorRecommendation, ActorRecommendationAdoptItem, ActorRecommendationAdoptResult, ActorRepairPreview, AdvancedSearchFilters, AiActorRecommendationFilterResult, AiActorRecommendationItemInput, AllEntitiesPageResult, ApplyMetadataCandidateCommand, BridgeHealth, ClearSuspectPartIndexResult, CoverCrop, DashboardResponse, DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateResults, EmptyActorCleanCommand, EmptyActorCleanPreview, EmptyActorCleanResult, EntityFavoriteResult, EntityPageResult, FavoriteEntityType, FilteredMovieSyncPreview, FilteredMovieSyncResult, GlobalSearchResult, ImageAsset, ImageCacheCleanupResult, ImageCachePreview, ImageCacheRebuildLaunchResult, ImageDisplaySelectionResult, ImageMutationResult, ImageTaskLaunchResult, ImpactPreview, LibraryDeletePreview, LibraryInput, LibraryMissingCleanupPreview, LibraryMissingCleanupResult, LibraryMutationResult, MaintenanceReport, MediaItem, MediaLibrary, MediaPageResult, MetadataCandidateSearchResult, MetadataOverview, MetadataRepairLaunchResult, MetadataRepairPreview, MetadataRepairScanCommand, MovieDetail, MovieMetadataEditorSaveCommand, MovieMetadataEditorSaveResult, MovieMetadataEditorState, MovieMetadataFilenameParseResult, MovieMetadataNfoImportDraft, MovieMetadataNfoPreview, MovieNumberUpdateResult, MultiFileDuplicateResults, MultiFileVisualVerifyResult, MutationResult, NeighborResult, NfoMutationResult, NfoPreview, OrganizerAiShortenResponse, OrganizerLaunchResult, OrganizerLearnRule, OrganizerPreview, PlatformOpenResult, PlaybackRecordCommand, PlaybackSource, RandomMovieResult, RenameKeptDuplicateCommand, RenameKeptDuplicateResult, SafeDeleteLaunchResult, SafeDeletePreview, SafeDeletePreviewCommand, ScanLaunchResult, SeekPreviewInfo, ServerInfo, SmartOrganizationCategoryKey, SmartOrganizationReport, TaskCleanupResult, TaskItem, TaskLogItem, TaskMutationResult, VideoSubtitleList, VisualDuplicateStatus } from '@/types/media'
-import type { SyncBatchLaunchResult, SyncBatchProgress } from '@/types/media'
 import type {
+  AiActorDuplicateLatestState,
+  AiActorDuplicateStartResult,
   AiActorDuplicateSuggestionResult,
+  SyncBatchLaunchResult,
+  SyncBatchProgress,
+} from '@/types/media'
+import type {
   AiActorProfileCompleteResult,
   AiBatchTranslateResult,
   AiModelListResult,
@@ -440,6 +445,12 @@ export const bridge = {
     if (query?.trim()) qs.set('query', query.trim())
     return request<AiActorDuplicateSuggestionResult>(`/api/actors/ai/suggest-duplicates?${qs}`, { method: 'POST' }, true, 120_000, signal, false)
   },
+  startAiActorDuplicateScan: (query?: string) => {
+    const qs = query?.trim() ? `?query=${encodeURIComponent(query.trim())}` : ''
+    return request<AiActorDuplicateStartResult>(`/api/actors/ai/suggest-duplicates/start${qs}`, { method: 'POST' }, true, 30_000, undefined, false)
+  },
+  getLatestAiActorDuplicates: (signal?: AbortSignal) =>
+    request<AiActorDuplicateLatestState>('/api/actors/ai/suggest-duplicates/latest', undefined, true, 30_000, signal, false),
   parseAiSearch: (query: string) => request<AiNaturalSearchParseResult>('/api/search/ai-parse', { method: 'POST', body: JSON.stringify({ query }) }, true, 45_000),
   testMetaTube: (value: MetaTubeSettings) => request<ProviderConnectionResult>('/api/settings/providers/metatube/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   testJavBus: (value: JavBusSettings) => request<ProviderConnectionResult>('/api/settings/providers/javbus/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),

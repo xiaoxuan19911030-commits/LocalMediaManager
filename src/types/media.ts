@@ -1,4 +1,25 @@
-export type { MediaStorageLayoutMode } from './settings'
+import type { AiActorDuplicateSuggestionResult } from './settings'
+export type { AiActorDuplicateGroupSuggestion, AiActorDuplicateSuggestionResult, MediaStorageLayoutMode } from './settings'
+
+export interface AiActorDuplicateTaskSnapshot {
+  id: number
+  status: string
+  progressCurrent: number
+  progressTotal: number
+  summary?: string | null
+  errorMessage?: string | null
+}
+
+export interface AiActorDuplicateStartResult extends AiActorDuplicateTaskSnapshot {
+  alreadyRunning: boolean
+}
+
+export interface AiActorDuplicateLatestState {
+  activeTask?: AiActorDuplicateTaskSnapshot | null
+  latestCompletedAt?: string | null
+  result?: AiActorDuplicateSuggestionResult | null
+}
+
 export interface TagOption { id: number; name: string; movieCount: number; isRating: boolean; categoryId: number }
 export interface TagCategory { id: number; name: string; sortOrder: number; isSystem: boolean; tags: TagOption[] }
 
