@@ -34,6 +34,38 @@ import type { OrphanResourceSummary, DashboardPending, DashboardSummary, MediaIt
 import type { RuntimeStorageInfo } from '@/types/settings'
 
 const ONBOARDING_DISMISSED_KEY = 'lmm.onboarding.dismissed.v1'
+const HOME_DASHBOARD_CACHE_KEY = 'lmm.home.dashboard.v1'
+let cachedDashboard: DashboardSummary | undefined
+let cachedOrganization: SmartOrganizationReport | undefined
+let cachedOrganizationLoadedAt = 0
+let cachedOrphans: OrphanResourceSummary | undefined
+
+function readCachedDashboard(): DashboardSummary | undefined {
+  if (cachedDashboard) return cachedDashboard
+  try {
+    if (typeof window === 'undefined') return undefined
+    const raw = window.sessionStorage.getItem(HOME_DASHBOARD_CACHE_KEY)
+    if (!raw) return undefined
+    const parsed = JSON.parse(raw) as DashboardSummary
+    if (!parsed || typeof parsed !== 'object' || !parsed.metadataHealth) return undefined
+    cachedDashboard = parsed
+    return parsed
+  } catch {
+    return undefined
+  }
+}
+
+function writeCachedDashboard(value: DashboardSummary | undefined) {
+  cachedDashboard = value
+  try {
+    if (typeof window === 'undefined') return
+    if (value) {
+      window.sessionStorage.setItem(HOME_DASHBOARD_CACHE_KEY, JSON.stringify(value))
+    } else {
+      window.sessionStorage.removeItem(HOME_DASHBOARD_CACHE_KEY)
+    }
+  } catch { /* ignore storage quota or privacy errors */ }
+}
 
 function formatDateTime(value?: string) {
   if (!value) return '暂无记录'
@@ -113,9 +145,9 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 }
 
 export default function HomePage() {
-  const [orphans, setOrphans] = useState<OrphanResourceSummary>()
-  const [dashboard, setDashboard] = useState<DashboardSummary>()
-  const [organization, setOrganization] = useState<SmartOrganizationReport>()
+  const [orphans, setOrphans] = useState<OrphanResourceSummary | undefined>(() => cachedOrphans)
+  const [dashboard, setDashboard] = useState<DashboardSummary | undefined>(() => cachedDashboard ?? readCachedDashboard())
+  const [organization, setOrganization] = useState<SmartOrganizationReport | undefined>(() => cachedOrganization)
   const [error, setError] = useState('')
   const setNotice = useCallback((msg: string) => { if (msg) showToast({ message: msg, severity: 'info' }) }, [])
   const [refreshing, setRefreshing] = useState(false)
@@ -138,7 +170,7 @@ export default function HomePage() {
   const organizationInFlight = useRef<Promise<void> | undefined>(undefined)
   const organizationAbortController = useRef<AbortController | undefined>(undefined)
   const recommendationViewport = useRef<HTMLDivElement>(null)
-  const organizationLoadedAt = useRef(0)
+  const organizationLoadedAt = useRef(cachedOrganizationLoadedAt)
   const lastDashboardLoadedAt = useRef(0)
   const [recommendationLimit, setRecommendationLimit] = useState(() => Math.max(1, Math.min(8, Math.floor((Math.max(360, window.innerWidth - 280)) / 184))))
   const disposed = useRef(false)
@@ -149,7 +181,7 @@ export default function HomePage() {
   const dashboardView = dashboard ? normalizeDashboard(dashboard) : undefined
   const recommendations = dashboardView?.recommendations ?? []
 
-  const load = useCallback(async (showLoading = false, forceRefresh = false, userStateOnly = false, refreshOrganization = false) => {
+  const load = useCallback(async (showLoading = false, forceRefresh = false, userStateOnly = false, refreshOrganization = false, preferFast = false) => {
     if (disposed.current) return
     if (abortController.current?.signal.aborted) {
       inFlight.current = undefined
@@ -163,7 +195,10 @@ export default function HomePage() {
       return inFlight.current
     }
     if (!forceRefresh && Date.now() < cooldownUntil.current) return
-    if (showLoading) setDashboard(undefined)
+    if (showLoading) {
+      writeCachedDashboard(undefined)
+      setDashboard(undefined)
+    }
     setRefreshing(true)
     const controller = new AbortController()
     abortController.current = controller
@@ -175,17 +210,18 @@ export default function HomePage() {
         if (delay) await new Promise(resolve => window.setTimeout(resolve, delay))
         if (disposed.current) return
         try {
-          const value = await bridge.dashboard(forceRefresh, controller.signal, userStateOnly)
+          const value = await bridge.dashboard(forceRefresh, controller.signal, userStateOnly, preferFast)
           if (isDashboardPending(value)) {
             failure = new Error(value.message)
             continue
           }
           if (disposed.current) return
-          if (forceRefresh && pendingDashboardRefreshSeq === refreshSeqAtStart && (!userStateOnly || pendingDashboardRefresh === 'user-state')) {
+          if (!preferFast && pendingDashboardRefreshSeq === refreshSeqAtStart && (!userStateOnly || pendingDashboardRefresh === 'user-state')) {
             pendingDashboardRefresh = 'none'
           }
           if (value.recommendations?.length) void prefetchMovieImageTickets(value.recommendations.map(item => item.item.dataId))
           lastDashboardLoadedAt.current = Date.now()
+          writeCachedDashboard(value)
           setDashboard(value)
           if ((!userStateOnly || organizationLoadedAt.current === 0) && !organizationInFlight.current && (refreshOrganization || Date.now() - organizationLoadedAt.current >= 60_000)) {
             const organizationController = new AbortController()
@@ -193,6 +229,8 @@ export default function HomePage() {
             const organizationRun = bridge.smartOrganization(undefined, 1, organizationController.signal, refreshOrganization).then(result => {
               if (!disposed.current) {
                 organizationLoadedAt.current = Date.now()
+                cachedOrganization = result
+                cachedOrganizationLoadedAt = organizationLoadedAt.current
                 setOrganization(result)
               }
             }).catch(() => {
@@ -236,16 +274,21 @@ export default function HomePage() {
 
   useEffect(() => {
     disposed.current = false
-    // Reuse the persisted snapshot for first paint unless mutations occurred while unmounted;
-    // explicit refresh and dirty return still use the force-refresh path below.
+    // Reuse the client SWR cache / persisted server snapshot for instant first paint,
+    // then refresh silently without forcing a full-library health invalidation.
     const pending = pendingDashboardRefresh
-    if (pending === 'full') {
+    const hasInitialCache = Boolean(cachedDashboard ?? readCachedDashboard())
+    if (!hasInitialCache) {
+      void load(false, false, false, false, true).then(() => {
+        if (!disposed.current) void load(false, false, pending === 'user-state', false, false)
+      })
+    } else if (pending === 'full') {
       organizationLoadedAt.current = 0
-      void load(false, true, false, true)
+      void load(false, false, false, false)
     } else if (pending === 'user-state') {
-      void load(false, true, true)
-    } else {
-      void load(false, false)
+      void load(false, false, true, false)
+    } else if (Date.now() - lastDashboardLoadedAt.current >= 5_000) {
+      void load(false, false, false, false)
     }
     const refreshWhenVisible = () => { if (document.visibilityState === 'visible' && Date.now() - lastDashboardLoadedAt.current >= 15_000) void load() }
     const refreshAfterChange = (event: Event) => {
@@ -253,14 +296,14 @@ export default function HomePage() {
       if (path.endsWith('/playback-position')) return
       const onlyUserState = USER_STATE_CHANGE_PATH_RE.test(path)
       if (onlyUserState) {
-        if (document.visibilityState === 'visible') void load(false, true, true)
+        if (document.visibilityState === 'visible') void load(false, false, true)
         return
       }
       organizationAbortController.current?.abort()
       organizationAbortController.current = undefined
       organizationInFlight.current = undefined
       organizationLoadedAt.current = 0
-      if (document.visibilityState === 'visible') void load(false, true, false, true)
+      if (document.visibilityState === 'visible') void load(false, false, false, false)
     }
     window.addEventListener('focus', refreshWhenVisible)
     window.addEventListener(LMM_DATA_CHANGED_EVENT, refreshAfterChange)
@@ -283,11 +326,17 @@ export default function HomePage() {
 
   useEffect(() => {
     let active = true
-    const update = () => { void bridge.orphanSummary().then(value => { if (active) setOrphans(value) }).catch(() => undefined) }
+    const update = () => {
+      void bridge.orphanSummary().then(value => {
+        if (!active) return
+        cachedOrphans = value
+        setOrphans(value)
+      }).catch(() => undefined)
+    }
     const deletion = () => { update(); void load(false, true) }
-    update()
+    const timer = window.setTimeout(update, 200)
     window.addEventListener(LMM_DELETION_CHANGED_EVENT, deletion)
-    return () => { active = false; window.removeEventListener(LMM_DELETION_CHANGED_EVENT, deletion) }
+    return () => { active = false; window.clearTimeout(timer); window.removeEventListener(LMM_DELETION_CHANGED_EVENT, deletion) }
   }, [load])
 
   useEffect(() => {
@@ -314,12 +363,17 @@ export default function HomePage() {
     navigate(`/movies/${item.dataId}`)
   }, [navigate])
   const rateRecommendation = useCallback((item: MediaItem, value: number | null) => {
-    setDashboard(current => current ? {
-      ...current,
-      recommendations: current.recommendations.map(rec => rec.item.dataId === item.dataId
-        ? { ...rec, item: { ...rec.item, grade: value ?? 0, favorite: value !== null && value >= 1 } }
-        : rec),
-    } : current)
+    setDashboard(current => {
+      if (!current) return current
+      const next = {
+        ...current,
+        recommendations: current.recommendations.map(rec => rec.item.dataId === item.dataId
+          ? { ...rec, item: { ...rec.item, grade: value ?? 0, favorite: value !== null && value >= 1 } }
+          : rec),
+      }
+      writeCachedDashboard(next)
+      return next
+    })
     void bridge.setUserState(item.dataId, value === null ? { clearRating: true } : { rating: value })
       .then(() => {
         window.dispatchEvent(new CustomEvent('lmm:user-state-updated', { detail: { movieId: item.dataId, rating: value ?? 0 } }))
@@ -337,7 +391,12 @@ export default function HomePage() {
       const excludeIds = recommendations.map(rec => rec.item.dataId)
       const next = await bridge.personalRecommendations(12, excludeIds)
       if (next.length) void prefetchMovieImageTickets(next.map(rec => rec.item.dataId))
-      setDashboard(current => current ? { ...current, recommendations: next } : current)
+      setDashboard(current => {
+        if (!current) return current
+        const updated = { ...current, recommendations: next }
+        writeCachedDashboard(updated)
+        return updated
+      })
     } catch (reason) {
       setNotice((reason as Error).message)
     } finally {
@@ -346,10 +405,15 @@ export default function HomePage() {
   }, [recommendations, recommendationsLoading])
   const dismissRecommendation = useCallback(async (movieId: number) => {
     const remainingIds = recommendations.filter(rec => rec.item.dataId !== movieId).map(rec => rec.item.dataId)
-    setDashboard(current => current ? {
-      ...current,
-      recommendations: current.recommendations.filter(rec => rec.item.dataId !== movieId),
-    } : current)
+    setDashboard(current => {
+      if (!current) return current
+      const updated = {
+        ...current,
+        recommendations: current.recommendations.filter(rec => rec.item.dataId !== movieId),
+      }
+      writeCachedDashboard(updated)
+      return updated
+    })
     try {
       await bridge.dismissRecommendation(movieId)
       setNotice('已标记不感兴趣，后续将减少此类推荐')
@@ -361,7 +425,9 @@ export default function HomePage() {
           const existing = current.recommendations.filter(rec => rec.item.dataId !== movieId)
           const haveIds = new Set(existing.map(rec => rec.item.dataId))
           const merged = [...existing, ...fresh.filter(rec => rec.item.dataId !== movieId && !haveIds.has(rec.item.dataId))].slice(0, 12)
-          return { ...current, recommendations: merged }
+          const updated = { ...current, recommendations: merged }
+          writeCachedDashboard(updated)
+          return updated
         })
       }
     } catch (reason) {

@@ -3,7 +3,6 @@ import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import FullscreenExitRoundedIcon from '@mui/icons-material/FullscreenExitRounded'
 import FullscreenRoundedIcon from '@mui/icons-material/FullscreenRounded'
 import GifBoxRoundedIcon from '@mui/icons-material/GifBoxRounded'
-import HighQualityRoundedIcon from '@mui/icons-material/HighQualityRounded'
 import LocalMoviesRoundedIcon from '@mui/icons-material/LocalMoviesRounded'
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
 import PauseRoundedIcon from '@mui/icons-material/PauseRounded'
@@ -13,7 +12,6 @@ import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded'
 import SkipNextRoundedIcon from '@mui/icons-material/SkipNextRounded'
 import SkipPreviousRoundedIcon from '@mui/icons-material/SkipPreviousRounded'
 import SubtitlesRoundedIcon from '@mui/icons-material/SubtitlesRounded'
-import TuneRoundedIcon from '@mui/icons-material/TuneRounded'
 import VolumeOffRoundedIcon from '@mui/icons-material/VolumeOffRounded'
 import VolumeUpRoundedIcon from '@mui/icons-material/VolumeUpRounded'
 import { Alert, Box, Button, ButtonBase, CircularProgress, Typography } from '@mui/material'
@@ -1929,8 +1927,8 @@ export function FloatingCinemaPlayer({
             </Typography>
           </Box>
 
-          {/* Bottom-right: Screenshot · Compat Mode · Speed · Volume · Fullscreen */}
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: compactBar ? 0.2 : 0.4, flexShrink: 0 }}>
+          {/* Bottom-right: Screenshot · GIF · Subtitles · Speed · Volume · Fullscreen */}
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: compactBar ? 0.25 : 0.45, flexShrink: 0 }}>
             <ButtonBase
               disabled={capturingShot}
               title="一键截图并置顶锁定 (S)"
@@ -1938,11 +1936,15 @@ export function FloatingCinemaPlayer({
               onClick={() => void captureScreenshot()}
               sx={{
                 height: 28,
-                px: compactBar ? 0.6 : 0.85,
-                gap: 0.5,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                px: compactBar ? 0.6 : 0.8,
+                gap: 0.45,
                 borderRadius: '7px',
                 fontSize: 12,
                 fontWeight: 700,
+                lineHeight: 1,
                 color: 'rgba(255,255,255,0.95)',
                 textShadow: '0 1px 3px rgba(0,0,0,0.65)',
                 '&:hover': { bgcolor: 'rgba(46, 134, 255, 0.34)', color: '#fff' },
@@ -1951,12 +1953,12 @@ export function FloatingCinemaPlayer({
               {capturingShot ? (
                 <CircularProgress size={14} color="inherit" />
               ) : (
-                <CameraAltRoundedIcon sx={{ fontSize: 16 }} />
+                <CameraAltRoundedIcon sx={{ fontSize: 17, display: 'block' }} />
               )}
-              {!compactBar && <span>截图</span>}
+              {!compactBar && <Box component="span" sx={{ lineHeight: 1 }}>截图</Box>}
             </ButtonBase>
 
-            <Box sx={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+            <Box sx={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
               <ButtonBase
                 disabled={capturingGif}
                 title={`从当前位置制作 ${gifDuration}s GIF 并加入详情页`}
@@ -1964,12 +1966,16 @@ export function FloatingCinemaPlayer({
                 onClick={() => void captureGif()}
                 sx={{
                   height: 28,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
                   pl: compactBar ? 0.55 : 0.75,
-                  pr: compactBar ? 0.4 : 0.55,
+                  pr: compactBar ? 0.4 : 0.5,
                   gap: 0.45,
                   borderRadius: '7px 0 0 7px',
                   fontSize: 12,
                   fontWeight: 700,
+                  lineHeight: 1,
                   color: 'rgba(255,255,255,0.95)',
                   textShadow: '0 1px 3px rgba(0,0,0,0.65)',
                   '&:hover': { bgcolor: 'rgba(46, 134, 255, 0.34)', color: '#fff' },
@@ -1978,9 +1984,9 @@ export function FloatingCinemaPlayer({
                 {capturingGif ? (
                   <CircularProgress size={14} color="inherit" />
                 ) : (
-                  <GifBoxRoundedIcon sx={{ fontSize: 17 }} />
+                  <GifBoxRoundedIcon sx={{ fontSize: 17, display: 'block' }} />
                 )}
-                {!compactBar && <span>GIF</span>}
+                {!compactBar && <Box component="span" sx={{ lineHeight: 1 }}>GIF</Box>}
               </ButtonBase>
               <ButtonBase
                 disabled={capturingGif}
@@ -1995,11 +2001,15 @@ export function FloatingCinemaPlayer({
                 }}
                 sx={{
                   height: 28,
-                  px: 0.4,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  px: 0.45,
                   borderRadius: '0 7px 7px 0',
-                  fontSize: 10.5,
+                  fontSize: 11.5,
                   fontWeight: 700,
-                  color: 'rgba(255,255,255,0.78)',
+                  lineHeight: 1,
+                  color: 'rgba(255,255,255,0.82)',
                   textShadow: '0 1px 3px rgba(0,0,0,0.65)',
                   '&:hover': { bgcolor: 'rgba(255,255,255,0.18)', color: '#fff' },
                 }}
@@ -2057,44 +2067,7 @@ export function FloatingCinemaPlayer({
               )}
             </Box>
 
-            <ButtonBase
-              title={isCompatOrTranscode
-                ? '防抖兼容模式已开启（切片流 · 拖动无黑屏），点击切回原画/无损流'
-                : isAutoLossless
-                  ? `已自动启用无损修复（${playback.repairReason || '时间戳优化'}），点击可切换至防抖兼容转码`
-                  : '遇到画面抖动、花屏或无法硬解时点击开启防抖兼容模式'}
-              aria-label="防抖兼容模式"
-              aria-pressed={isCompatOrTranscode}
-              onClick={() => toggleCompatMode()}
-              sx={{
-                height: 28,
-                px: compactBar ? 0.6 : 0.8,
-                gap: 0.4,
-                borderRadius: '7px',
-                fontSize: 11.5,
-                fontWeight: 700,
-                color: (isCompatOrTranscode || isAutoLossless) ? '#fff' : 'rgba(255,255,255,0.92)',
-                bgcolor: isCompatOrTranscode
-                  ? 'rgba(46, 134, 255, 0.82)'
-                  : isAutoLossless
-                    ? 'rgba(16, 185, 129, 0.28)'
-                    : 'transparent',
-                textShadow: '0 1px 3px rgba(0,0,0,0.65)',
-                '&:hover': {
-                  bgcolor: isCompatOrTranscode
-                    ? 'rgba(46, 134, 255, 0.95)'
-                    : isAutoLossless
-                      ? 'rgba(16, 185, 129, 0.42)'
-                      : 'rgba(255,255,255,0.18)',
-                  color: '#fff',
-                },
-              }}
-            >
-              {isCompatOrTranscode ? <TuneRoundedIcon sx={{ fontSize: 15 }} /> : <HighQualityRoundedIcon sx={{ fontSize: 15 }} />}
-              {!compactBar && <span>{isCompatOrTranscode ? '防抖 · 开' : isAutoLossless ? '原画 · 无损' : '原画'}</span>}
-            </ButtonBase>
-
-            <Box sx={{ position: 'relative' }}>
+            <Box sx={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
               <input
                 ref={subtitleInputRef}
                 type="file"
@@ -2122,19 +2095,23 @@ export function FloatingCinemaPlayer({
                 }}
                 sx={{
                   height: 28,
-                  px: compactBar ? 0.55 : 0.75,
-                  gap: 0.4,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  px: compactBar ? 0.55 : 0.8,
+                  gap: 0.45,
                   borderRadius: '7px',
-                  fontSize: 11.5,
+                  fontSize: 12,
                   fontWeight: 700,
-                  color: activeSubtitleIndex >= 0 ? '#fff' : 'rgba(255,255,255,0.85)',
+                  lineHeight: 1,
+                  color: activeSubtitleIndex >= 0 ? '#fff' : 'rgba(255,255,255,0.92)',
                   bgcolor: activeSubtitleIndex >= 0 ? 'rgba(46, 134, 255, 0.78)' : 'transparent',
                   textShadow: '0 1px 3px rgba(0,0,0,0.65)',
                   '&:hover': { bgcolor: activeSubtitleIndex >= 0 ? 'rgba(46, 134, 255, 0.92)' : 'rgba(255,255,255,0.18)', color: '#fff' },
                 }}
               >
-                <SubtitlesRoundedIcon sx={{ fontSize: 16 }} />
-                {!compactBar && <span>{activeSubtitleIndex >= 0 ? '字幕 · 开' : subtitleTracks.length > 0 ? `字幕 (${subtitleTracks.length})` : '字幕'}</span>}
+                <SubtitlesRoundedIcon sx={{ fontSize: 17, display: 'block' }} />
+                {!compactBar && <Box component="span" sx={{ lineHeight: 1 }}>{activeSubtitleIndex >= 0 ? '字幕 · 开' : subtitleTracks.length > 0 ? `字幕 (${subtitleTracks.length})` : '字幕'}</Box>}
               </ButtonBase>
 
               {subtitleMenuOpen && (
@@ -2245,10 +2222,14 @@ export function FloatingCinemaPlayer({
                 sx={{
                   height: 28,
                   minWidth: 34,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
                   px: 0.75,
                   borderRadius: '7px',
                   fontSize: 12,
-                  fontWeight: 750,
+                  fontWeight: 700,
+                  lineHeight: 1,
                   color: 'rgba(255,255,255,0.95)',
                   textShadow: '0 1px 3px rgba(0,0,0,0.65)',
                   '&:hover': { bgcolor: 'rgba(255,255,255,0.18)', color: '#fff' },
@@ -2322,7 +2303,7 @@ export function FloatingCinemaPlayer({
                   '&:hover': { bgcolor: 'rgba(255,255,255,0.18)', color: '#fff' },
                 }}
               >
-                {muted || volume === 0 ? <VolumeOffRoundedIcon sx={{ fontSize: 18 }} /> : <VolumeUpRoundedIcon sx={{ fontSize: 18 }} />}
+                {muted || volume === 0 ? <VolumeOffRoundedIcon sx={{ fontSize: 18, display: 'block' }} /> : <VolumeUpRoundedIcon sx={{ fontSize: 18, display: 'block' }} />}
               </ButtonBase>
               <Box
                 className="lmm-vol-slider-wrap"
@@ -2359,7 +2340,7 @@ export function FloatingCinemaPlayer({
                 '&:hover': { bgcolor: 'rgba(255,255,255,0.18)', color: '#fff' },
               }}
             >
-              {isFullscreen ? <FullscreenExitRoundedIcon sx={{ fontSize: 19 }} /> : <FullscreenRoundedIcon sx={{ fontSize: 19 }} />}
+              {isFullscreen ? <FullscreenExitRoundedIcon sx={{ fontSize: 18, display: 'block' }} /> : <FullscreenRoundedIcon sx={{ fontSize: 18, display: 'block' }} />}
             </ButtonBase>
           </Box>
         </Box>

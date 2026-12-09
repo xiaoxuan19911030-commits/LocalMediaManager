@@ -298,7 +298,7 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(hlsPlayerSource, /attachMediaSource/)
   assert.match(hlsPlayerSource, /Hls\.isSupported/)
   assert.match(playerSource, /attachMediaSource/)
-  assert.match(playerSource, /原画 · 无损/)
+  assert.match(playerSource, /原画无损/)
   assert.doesNotMatch(playerSource, /videoRenderKey/)
   assert.match(shell, /attachMediaSource/)
   assert.match(nginxTemplate, /stream\(\?:\/hls\/\[\^\/\]\+\)\?\$/)

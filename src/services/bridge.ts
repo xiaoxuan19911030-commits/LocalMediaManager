@@ -362,7 +362,7 @@ async function readSmartOrganization(category?: SmartOrganizationCategoryKey, li
 export const bridge = {
   serverInfo: () => request<ServerInfo>('/api/server-info'),
   health: () => request<BridgeHealth>('/health'),
-  dashboard: (refresh = false, signal?: AbortSignal, userStateOnly = false) => request<DashboardResponse>(`/api/dashboard${userStateOnly ? '?userStateOnly=true' : refresh ? '?refresh=true' : ''}`, undefined, true, 30_000, signal),
+  dashboard: (refresh = false, signal?: AbortSignal, userStateOnly = false, preferFast = false) => request<DashboardResponse>(`/api/dashboard${userStateOnly ? '?userStateOnly=true' : refresh ? '?refresh=true' : preferFast ? '?preferFast=true' : ''}`, undefined, true, 30_000, signal),
   videoCards: (ids: number[]) => request<MediaItem[]>(`/api/videos/cards?${new URLSearchParams({ ids: ids.join(',') })}`),
   movieGroups: (movieId?: number) => request<import('@/types/media').MovieGroup[]>(`/api/movie-groups${movieId ? `?movieId=${movieId}` : ''}`),
   createMovieGroup: (movieIds: number[], canonicalMovieId?: number) => request<{ message: string; groupId: number }>('/api/movie-groups', { method: 'POST', body: JSON.stringify({ movieIds, canonicalMovieId }) }),

@@ -968,11 +968,13 @@ app.MapPost("/api/system/logs/cleanup", (LogCleanupCommand command, LogMaintenan
 app.MapPost("/api/system/update/check", async (UpdateCheckService updates, CancellationToken token) =>
     Results.Ok(await updates.CheckAsync(token)));
 
-app.MapGet("/api/dashboard", async (bool? refresh, bool? userStateOnly, DashboardSnapshotService dashboards, CancellationToken token) => {
+app.MapGet("/api/dashboard", async (bool? refresh, bool? userStateOnly, bool? preferFast, DashboardSnapshotService dashboards, CancellationToken token) => {
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
     DashboardDto? snapshot = userStateOnly == true
         ? await dashboards.GetUserStateSnapshotAsync(token)
-        : await dashboards.GetSnapshotAsync(refresh == true, token);
+        : (preferFast == true && refresh != true
+            ? dashboards.GetSnapshotAndRefresh(false) ?? await dashboards.GetSnapshotAsync(false, token)
+            : await dashboards.GetSnapshotAsync(refresh == true, token));
     if (snapshot is null) {
         return Results.Json(new {
             status = "pending",
