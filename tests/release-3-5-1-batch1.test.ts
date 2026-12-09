@@ -50,8 +50,9 @@ test('Release 3.5.1 Batch 1 UI & Bridge contracts are wired cleanly', () => {
   assert.match(renameDialog, /bridge\.organizerAiShorten/)
 
   // #10, #11, #15, #16: No-flash reloads, full-library actor dup pagination & AI recommendation denoising
+  const actorDuplicatesDialog = read('src/components/workspace/ActorDuplicatesDialog.tsx')
   assert.match(customActors, /showLoading = true/)
-  assert.match(customActors, /suggestAiActorDuplicates\(undefined, 100, offset/)
+  assert.match(actorDuplicatesDialog, /suggestAiActorDuplicates\(undefined, 100, offset/)
   assert.match(customActors, /aiFilterActorRecommendations/)
   assert.match(customActors, /AI 已排除/)
   assert.match(program, /\/api\/actors\/recommendations\/ai-filter/)

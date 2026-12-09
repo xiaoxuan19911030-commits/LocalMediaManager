@@ -341,8 +341,8 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(movieDetail, /maxVisible/)
   assert.match(movieDetail, /resetKey/)
   assert.match(folderDetail, /subfoldersExpanded/)
-  const customActorsPage = read('src/pages/CustomActorsPage.tsx')
-  assert.match(customActorsPage, /maxWidth:\s*'min\(100%, 360px\)'/)
+  const actorDuplicatesDialog = read('src/components/workspace/ActorDuplicatesDialog.tsx')
+  assert.match(actorDuplicatesDialog, /maxWidth:\s*'min\(100%, 360px\)'/)
 
   // 3.3.6 & 3.3.7: Amane cookie modal UI, deep smart organization repairs, Scheme A 20px centered badges, library-aware MovieWall sort, compact Automation table
   assert.match(settings, /testAmaneCookies/)

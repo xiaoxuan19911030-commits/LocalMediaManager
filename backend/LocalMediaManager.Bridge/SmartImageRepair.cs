@@ -305,7 +305,8 @@ public sealed partial class MetadataSyncExecutor
             await StageAsync(taskId, "Preparing", 10, "检查并恢复已有图片", operation);
             bool includePreview = await TaskRequestsPreviewAsync(taskId, operation);
             var notes = (await assets.RecoverRepairImagesAsync(movie, operation)).ToList();
-            string[] missing = await assets.MissingRepairImagesAsync(movie.Id, operation, includePreview);
+            var missing = await assets.MissingRepairImagesAsync(movie.Id, operation, includePreview);
+            var repairedTypes = new List<string>();
             var errors = new List<string>();
             if (missing.Length > 0) {
                 await using var db = await OpenAsync();
@@ -390,6 +391,7 @@ public sealed partial class MetadataSyncExecutor
                                             await EnsureRunnableAsync(taskId, operation);
                                             await assets.AttachRepairImageAsync(movie.Id, image.Type, image.Path, source, operation);
                                             requested.Remove(image.Type);
+                                            lock (repairedTypes) repairedTypes.Add(MediaStoragePathResolver.NormalizeResourceType(image.Type));
                                         }
                                         failed.AddRange(result.Failures);
                                     } catch (Exception error) when (error is not OperationCanceledException) {
@@ -443,9 +445,14 @@ public sealed partial class MetadataSyncExecutor
             string status = remaining.Length == 0 ? "Completed" : remaining.Length < missing.Length ? "CompletedWithErrors" : "Failed";
             // Local restoration may have repaired one type before the first missing snapshot.
             if (status == "Failed" && notes.Any(note => note.Contains("已恢复"))) status = "CompletedWithErrors";
+            static string Label(string t) => t switch { "Poster" => "封面图", "Fanart" => "背景图", "Preview" => "剧照", "Thumbnail" => "缩略图", _ => t };
+            string[] distinctRepaired = repairedTypes.Distinct(StringComparer.OrdinalIgnoreCase).Select(Label).ToArray();
+            string repairedSummary = distinctRepaired.Length > 0
+                ? $"已补充：{string.Join("、", distinctRepaired)}。"
+                : (includePreview ? "Poster、Fanart 和 Preview 均已正常。" : "Poster 和 Fanart 均已正常。");
             string message = remaining.Length == 0
-                ? (includePreview ? "Poster、Fanart 和 Preview 均已正常。" : "Poster 和 Fanart 均已正常。")
-                : $"仍缺少 {string.Join("、", remaining)}。{string.Join(" ", notes.Concat(errors))}";
+                ? repairedSummary
+                : $"{(distinctRepaired.Length > 0 ? $"已补充 {string.Join("、", distinctRepaired)}，" : "")}仍缺少 {string.Join("、", remaining)}。{string.Join(" ", notes.Concat(errors))}";
             await using var finish = await OpenAsync();
             await ExecuteAsync(finish, "UPDATE Tasks SET Status=$status,Stage=$status,Progress=100,CompletedItems=1,ResultSummary=$summary,ErrorMessage=$error,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id",
                 ("$status", status), ("$summary", message), ("$error", status == "Completed" ? null : message), ("$at", Now()), ("$id", taskId));

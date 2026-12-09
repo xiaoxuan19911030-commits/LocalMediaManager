@@ -26,6 +26,7 @@ import StarBorderRoundedIcon from '@mui/icons-material/StarBorderRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
 import SubtitlesRoundedIcon from '@mui/icons-material/SubtitlesRounded'
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
+import TranslateRoundedIcon from '@mui/icons-material/TranslateRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
 import ZoomInRoundedIcon from '@mui/icons-material/ZoomInRounded'
 import ZoomOutRoundedIcon from '@mui/icons-material/ZoomOutRounded'
@@ -158,10 +159,15 @@ function invalidateMovieDetailCache(movieId?: number) {
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   const clearDetailCache = () => invalidateMovieDetailCache()
+  const invalidateSpecificMovieCache = (event: Event) => {
+    const movieId = (event as CustomEvent<{ movieId?: number }>).detail?.movieId
+    invalidateMovieDetailCache(typeof movieId === 'number' && Number.isFinite(movieId) ? movieId : undefined)
+  }
   window.addEventListener(LMM_DATA_CHANGED_EVENT, clearDetailCache)
   window.addEventListener('lmm:deletion-changed', clearDetailCache)
   window.addEventListener('lmm:cover-display-updated', clearDetailCache)
   window.addEventListener('lmm:user-state-updated', clearDetailCache)
+  window.addEventListener('lmm:invalidate-movie-cache', invalidateSpecificMovieCache)
 }
 
 type PlaybackFile = {
@@ -1103,6 +1109,7 @@ export default function MovieDetailPage() {
   const [aiStatus, setAiStatus] = useState<AiProviderStatus>()
   const [aiEnrichOpen, setAiEnrichOpen] = useState(false)
   const [aiVisionOpen, setAiVisionOpen] = useState(false)
+  const [translatingAi, setTranslatingAi] = useState(false)
   const [recognitionOpen, setRecognitionOpen] = useState(false)
   const [renameDialogOpen, setRenameDialogOpen] = useState(false)
   const [renameLoading, setRenameLoading] = useState(false)
@@ -2371,6 +2378,30 @@ export default function MovieDetailPage() {
   const headerSubtitle = movie
     ? (isNonStandardLibrary ? (primaryFile?.fileName || movie.title || '') : (movie.title || movie.originalTitle || movie.code || `影片 ${movie.id}`))
     : ''
+  const looksForeignForTranslate = (text?: string | null) => {
+    const value = (text ?? '').trim()
+    if (!value) return false
+    if (/[\u3040-\u30ff\uac00-\ud7af]/.test(value)) return true
+    const withoutCodes = value.replace(/[A-Z]{2,10}-\d{2,6}/gi, '').trim()
+    return /[a-zA-Z]{4,}/.test(withoutCodes) && !/[\u4e00-\u9fff]/.test(withoutCodes)
+  }
+  const canQuickTranslate = Boolean(
+    movie && (looksForeignForTranslate(movie.title) || looksForeignForTranslate(movie.description))
+  )
+  const runQuickTranslate = async () => {
+    if (!movie || translatingAi) return
+    setTranslatingAi(true)
+    try {
+      const res = await bridge.translateMovie(movie.id, { translateTitle: true, translateDescription: true })
+      invalidateMovieDetailCache(movie.id)
+      await loadMovie(movie.id, ++loadSeq.current, { bypassCache: true })
+      showToast({ message: res.message, severity: res.changed ? 'success' : 'info' })
+    } catch (reason) {
+      showToast({ message: reason instanceof Error ? reason.message : 'AI 翻译失败。', severity: 'error' })
+    } finally {
+      setTranslatingAi(false)
+    }
+  }
   const mobileInfoSummary = movie
     ? [movie.releaseDate ? date(movie.releaseDate) : '', movie.durationSeconds ? formatDuration(movie.durationSeconds) : '', primaryFile?.resolutionHeight ? `${primaryFile.resolutionHeight}P` : ''].filter(Boolean).join(' · ') || '发行日期、简介、厂商、标签'
     : ''
@@ -2779,6 +2810,22 @@ export default function MovieDetailPage() {
                     >
                       <ContentCopyRoundedIcon sx={{ fontSize: 15 }}/>
                     </IconButton>
+                  </Tooltip>
+                )}
+                {canQuickTranslate && (
+                  <Tooltip title={aiStatus?.configured ? '使用 AI 将外语标题/简介快速译为中文（保留原片名）' : '请先在 AI 智能助手页配置模型'}>
+                    <span>
+                      <Button
+                        size="small"
+                        variant="text"
+                        disabled={translatingAi || !aiStatus?.configured}
+                        startIcon={translatingAi ? <CircularProgress size={13}/> : <TranslateRoundedIcon sx={{ fontSize: 15 }}/>}
+                        onClick={() => void runQuickTranslate()}
+                        sx={{ px: .75, py: .15, minHeight: 24, flexShrink: 0, fontSize: '0.75rem', whiteSpace: 'nowrap' }}
+                      >
+                        {translatingAi ? '翻译中…' : '译为中文'}
+                      </Button>
+                    </span>
                   </Tooltip>
                 )}
               </Stack>

@@ -1219,7 +1219,7 @@ public sealed class Crawl4AiWebEnrichService(
             if (freeClient is null && !hasAi)
                 throw new Crawl4AiApiException(Crawl4AiErrorKind.Auth, null, "AI 服务未启用或未完整配置。");
 
-            (SyncMovie movie, HashSet<string> requiredMissing, HashSet<string> allMissing) =
+            (SyncMovie movie, HashSet<string> requiredMissing, HashSet<string> allMissing, bool hasLockedMissingEnabled) =
                 await LoadMovieAndMissingFieldsAsync(taskId, includeImages: true, ct).ConfigureAwait(false);
             string normalizedCode = JavBusCode.Normalize(movie.Code);
             if (string.IsNullOrWhiteSpace(normalizedCode))
@@ -1230,7 +1230,10 @@ public sealed class Crawl4AiWebEnrichService(
 
             if (requiredMissing.Count == 0)
             {
-                await CompleteWithoutWriteAsync(taskId, "Completed", "已启用检查项均无缺失，无需补全", "当前影片在「缺少信息检查项」中已启用的项目均无缺失，已跳过。", ct).ConfigureAwait(false);
+                if (hasLockedMissingEnabled)
+                    await CompleteWithoutWriteAsync(taskId, "NoResult", "缺失字段已被手动锁定，已跳过", "当前缺少的字段已在手动编辑中锁定，为保护手动修改未覆盖写入。", ct).ConfigureAwait(false);
+                else
+                    await CompleteWithoutWriteAsync(taskId, "Completed", "已启用检查项均无缺失，无需补全", "当前影片在「缺少信息检查项」中已启用的项目均无缺失，已跳过。", ct).ConfigureAwait(false);
                 return;
             }
 
@@ -1570,16 +1573,29 @@ public sealed class Crawl4AiWebEnrichService(
                 ? await MediaMutationGuard.EnterAsync(databasePath, movie.Id, createdPaths, ct).ConfigureAwait(false)
                 : null;
 
+            // Re-read current UpdatedAt right before non-destructive apply so concurrent
+            // background work (like video duration backfill) does not discard still-missing fields.
+            SyncMovie writeMovie = movie with { BaseUpdatedAt = await ReadMovieUpdatedAtAsync(movie.Id, ct).ConfigureAwait(false) ?? movie.BaseUpdatedAt };
             string resultJson = await metadataWrite.ApplyAsync(
                 taskId,
-                movie,
+                writeMovie,
                 filtered,
                 new PreparedFiles(savedImages, null, createdPaths),
                 overwrite: false,
                 ct,
                 markScraped: false).ConfigureAwait(false);
+            if (resultJson.StartsWith("后台结果已过期", StringComparison.Ordinal))
+            {
+                await CompleteWithoutWriteAsync(taskId, "Blocked", "后台结果已过期，已保留最新数据", resultJson, ct).ConfigureAwait(false);
+                return;
+            }
             bool usedSnippetOnly = usedSnippetActors && successfulPages == 0 && totalRequiredHits.SetEquals(["Actors"]);
-            string humanSummary = FormatCompletedSummary(filtered, savedImages, usedSnippetOnly);
+            (string humanSummary, bool persistedAny) = FormatCompletedSummaryFromApplied(resultJson, filtered, savedImages, usedSnippetOnly);
+            if (!persistedAny)
+            {
+                await CompleteWithoutWriteAsync(taskId, "NoResult", "未写入新字段（可能已被锁定或已有最新数据）", "候选结果与库内最新状态比对后无可新增写入字段。", ct).ConfigureAwait(false);
+                return;
+            }
             if (totalRequiredHits.Count == 0 && remainingRequired.Count > 0)
                 humanSummary += $"（仍缺失：{FormatFieldLabels(remainingRequired)}）";
 
@@ -1707,6 +1723,74 @@ public sealed class Crawl4AiWebEnrichService(
     private static bool IsSpamOrRedirectHost(string host) =>
         !string.IsNullOrWhiteSpace(host)
         && SpamOrRedirectHosts.Any(h => host.Contains(h, StringComparison.OrdinalIgnoreCase));
+
+    internal static (string Summary, bool PersistedAny) FormatCompletedSummaryFromApplied(
+        string? appliedJson,
+        ProviderMetadata candidateMetadata,
+        IReadOnlyList<SavedImage> savedImages,
+        bool usedSnippetOnly = false)
+    {
+        if (string.IsNullOrWhiteSpace(appliedJson))
+            return ("未写入新字段（可能已被锁定或已有最新数据）", false);
+
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(appliedJson);
+            JsonElement root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return ("未写入新字段（可能已被锁定或已有最新数据）", false);
+
+            var addedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (root.TryGetProperty("AddedFields", out JsonElement addedEl) && addedEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement item in addedEl.EnumerateArray())
+                {
+                    string? label = item.ValueKind == JsonValueKind.String ? item.GetString()?.Trim() : null;
+                    if (!string.IsNullOrWhiteSpace(label)) addedSet.Add(label);
+                }
+            }
+
+            int actorsWritten = root.TryGetProperty("ActorsWritten", out JsonElement aw) && aw.TryGetInt32(out int awVal)
+                ? awVal
+                : (addedSet.Contains("演员") ? candidateMetadata.Actors.Count : 0);
+            int genresWritten = root.TryGetProperty("GenresWritten", out JsonElement gw) && gw.TryGetInt32(out int gwVal)
+                ? gwVal
+                : (addedSet.Contains("标签") ? candidateMetadata.Genres.Count : 0);
+            int imagesDownloaded = root.TryGetProperty("ImagesDownloaded", out JsonElement idl) && idl.TryGetInt32(out int idlVal)
+                ? idlVal
+                : savedImages.Count(i => i.Created);
+
+            var items = new List<string>();
+            if (addedSet.Contains("标题")) items.Add(FieldLabel("Title"));
+            if (actorsWritten > 0) items.Add($"{FieldLabel("Actors")}（{actorsWritten} 位）");
+            if (addedSet.Contains("厂商")) items.Add(FieldLabel("Studio"));
+            if (addedSet.Contains("导演")) items.Add(FieldLabel("Director"));
+            if (addedSet.Contains("系列")) items.Add(FieldLabel("Series"));
+            if (addedSet.Contains("日期")) items.Add(FieldLabel("ReleaseDate"));
+            if (addedSet.Contains("时长")) items.Add(FieldLabel("Duration"));
+            if (addedSet.Contains("评分")) items.Add("评分");
+            if (genresWritten > 0) items.Add($"{FieldLabel("Genres")}（{genresWritten} 项）");
+            if (addedSet.Contains("简介")) items.Add(FieldLabel("Description"));
+
+            int posterCount = savedImages.Count(i => i.Created && i.Type.Equals("Poster", StringComparison.OrdinalIgnoreCase));
+            int fanartCount = savedImages.Count(i => i.Created && i.Type.Equals("Fanart", StringComparison.OrdinalIgnoreCase));
+            int previewCount = savedImages.Count(i => i.Created && i.Type.Equals("Preview", StringComparison.OrdinalIgnoreCase));
+            if (posterCount > 0 || addedSet.Contains("Poster")) items.Add(FieldLabel("Poster"));
+            if (fanartCount > 0 || addedSet.Contains("Fanart")) items.Add(FieldLabel("Fanart"));
+            if (previewCount > 0) items.Add($"{FieldLabel("Preview")}（{previewCount} 张）");
+            else if (addedSet.Contains("Preview")) items.Add(FieldLabel("Preview"));
+
+            if (items.Count == 0 && imagesDownloaded == 0)
+                return ("未写入新字段（可能已被锁定或已有最新数据）", false);
+
+            string prefix = usedSnippetOnly ? "已从百科摘要补充：" : "已补充：";
+            return (items.Count > 0 ? $"{prefix}{string.Join("、", items)}" : "AI 补全已完成", true);
+        }
+        catch (JsonException)
+        {
+            return (FormatCompletedSummary(candidateMetadata, savedImages, usedSnippetOnly), true);
+        }
+    }
 
     internal static string FormatCompletedSummary(
         ProviderMetadata metadata,
@@ -2393,7 +2477,17 @@ public sealed class Crawl4AiWebEnrichService(
         return requiredHits;
     }
 
-    private async Task<(SyncMovie Movie, HashSet<string> RequiredMissing, HashSet<string> AllMissing)> LoadMovieAndMissingFieldsAsync(
+    private async Task<string?> ReadMovieUpdatedAtAsync(long movieId, CancellationToken token)
+    {
+        await using var conn = await OpenReadOnlyAsync(token).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT UpdatedAt FROM Movies WHERE Id=$id";
+        cmd.Parameters.AddWithValue("$id", movieId);
+        object? value = await cmd.ExecuteScalarAsync(token).ConfigureAwait(false);
+        return value is null or DBNull ? null : Convert.ToString(value);
+    }
+
+    private async Task<(SyncMovie Movie, HashSet<string> RequiredMissing, HashSet<string> AllMissing, bool HasLockedMissingEnabled)> LoadMovieAndMissingFieldsAsync(
         long taskId,
         bool includeImages,
         CancellationToken token)
@@ -2456,17 +2550,57 @@ public sealed class Crawl4AiWebEnrichService(
         bool hasPublisher = reader.GetInt64(19) > 0;
 
         var allMissing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (string.IsNullOrWhiteSpace(movie.Title)) allMissing.Add("Title");
-        if (string.IsNullOrWhiteSpace(movie.Description)) allMissing.Add("Description");
-        if (string.IsNullOrWhiteSpace(movie.ReleaseDate)) allMissing.Add("ReleaseDate");
-        if (!hasDuration) allMissing.Add("Duration");
-        if (!hasDirector) allMissing.Add("Director");
-        if (!hasStudio) allMissing.Add("Studio");
-        if (!hasPublisher) allMissing.Add("Publisher");
-        if (!hasSeries) allMissing.Add("Series");
-        if (!hasRating) allMissing.Add("Rating");
-        if (!hasActors) allMissing.Add("Actors");
-        if (!hasGenres) allMissing.Add("Genres");
+        HashSet<string> manualLocks = await MovieManualEditLocks.ReadLockedFieldsAsync(conn, null, movie.Id, token).ConfigureAwait(false);
+        bool IsFieldLocked(string lockKey) => MovieManualEditLocks.IsLocked(manualLocks, lockKey);
+
+        var rawMissingEnabled = false;
+        if (string.IsNullOrWhiteSpace(movie.Title))
+        {
+            if (IsFieldLocked("Title")) { if (enabledSet.Contains("title")) rawMissingEnabled = true; }
+            else allMissing.Add("Title");
+        }
+        if (string.IsNullOrWhiteSpace(movie.Description))
+        {
+            if (IsFieldLocked("Description")) { if (enabledSet.Contains("description")) rawMissingEnabled = true; }
+            else allMissing.Add("Description");
+        }
+        if (string.IsNullOrWhiteSpace(movie.ReleaseDate))
+        {
+            if (IsFieldLocked("ReleaseDate")) { if (enabledSet.Contains("releaseDate")) rawMissingEnabled = true; }
+            else allMissing.Add("ReleaseDate");
+        }
+        if (!hasDuration)
+        {
+            if (IsFieldLocked("DurationSeconds")) { if (enabledSet.Contains("duration")) rawMissingEnabled = true; }
+            else allMissing.Add("Duration");
+        }
+        if (!hasDirector)
+        {
+            if (IsFieldLocked("Director")) { if (enabledSet.Contains("director")) rawMissingEnabled = true; }
+            else allMissing.Add("Director");
+        }
+        if (!hasStudio)
+        {
+            if (IsFieldLocked("Studio")) { if (enabledSet.Contains("studio")) rawMissingEnabled = true; }
+            else allMissing.Add("Studio");
+        }
+        if (!hasPublisher && !IsFieldLocked("Studio")) allMissing.Add("Publisher");
+        if (!hasSeries)
+        {
+            if (IsFieldLocked("Series")) { if (enabledSet.Contains("series")) rawMissingEnabled = true; }
+            else allMissing.Add("Series");
+        }
+        if (!hasRating && !IsFieldLocked("ProviderRating")) allMissing.Add("Rating");
+        if (!hasActors)
+        {
+            if (IsFieldLocked("Actors")) { if (enabledSet.Contains("actors")) rawMissingEnabled = true; }
+            else allMissing.Add("Actors");
+        }
+        if (!hasGenres)
+        {
+            if (IsFieldLocked("Genres")) { if (enabledSet.Contains("officialTags")) rawMissingEnabled = true; }
+            else allMissing.Add("Genres");
+        }
         if (!hasPoster) allMissing.Add("Poster");
         if (!hasFanart) allMissing.Add("Fanart");
         if (!hasPreview) allMissing.Add("Preview");
@@ -2494,7 +2628,7 @@ public sealed class Crawl4AiWebEnrichService(
             AddIfEnabled("Preview", "preview");
         }
 
-        return (movie, requiredMissing, allMissing);
+        return (movie, requiredMissing, allMissing, requiredMissing.Count == 0 && rawMissingEnabled);
     }
 
     private async Task<long[]> ReadPendingTaskIdsAsync(int limit, CancellationToken token)

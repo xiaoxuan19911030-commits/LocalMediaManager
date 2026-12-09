@@ -1,5 +1,6 @@
 import AddAPhotoRoundedIcon from '@mui/icons-material/AddAPhotoRounded'
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
+import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded'
 import AutoFixHighRoundedIcon from '@mui/icons-material/AutoFixHighRounded'
 import BadgeRoundedIcon from '@mui/icons-material/BadgeRounded'
 import BloodtypeRoundedIcon from '@mui/icons-material/BloodtypeRounded'
@@ -1036,6 +1037,7 @@ export default function ActorDetailPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [completing, setCompleting] = useState(false)
+  const [aiCompleting, setAiCompleting] = useState(false)
   const [completionMessage, setCompletionMessage] = useState('')
   const [completionTone, setCompletionTone] = useState<'info' | 'warning' | 'error'>('info')
   const [hasActionableConflict, setHasActionableConflict] = useState(false)
@@ -1314,6 +1316,36 @@ export default function ActorDetailPage() {
     }
   }
 
+  const completeProfileWithAi = async () => {
+    if (!actor || aiCompleting || completing) return
+    setAiCompleting(true)
+    setCompletionMessage('')
+    setHasActionableConflict(false)
+    setCompletionTone('info')
+    try {
+      const result = await bridge.aiCompleteActorProfile(actor.id)
+      if (!result.success) {
+        setCompletionTone('warning')
+        setCompletionMessage(result.message || 'AI 未能补全演员简介或别名。')
+        showToast({ message: result.message || 'AI 未能补全演员简介或别名。', severity: 'warning' })
+        return
+      }
+      if (result.changed) {
+        try { setActor(await bridge.actor(actor.id)) } catch { }
+      }
+      setCompletionTone('info')
+      setCompletionMessage(result.message)
+      showToast({ message: result.message, severity: result.changed ? 'success' : 'info' })
+    } catch (reason) {
+      const msg = reason instanceof Error ? reason.message : 'AI 补全演员资料失败。'
+      setCompletionTone('error')
+      setCompletionMessage(msg)
+      showToast({ message: msg, severity: 'error' })
+    } finally {
+      setAiCompleting(false)
+    }
+  }
+
   const refreshAvatar = async () => {
     if (!actor || uploadingAvatar || completing) return
     setUploadingAvatar(true)
@@ -1423,12 +1455,21 @@ export default function ActorDetailPage() {
             size={isMobile ? 'small' : 'medium'}
             variant="contained"
             startIcon={<AutoFixHighRoundedIcon/>}
-            disabled={completing || !actor}
+            disabled={completing || aiCompleting || !actor}
             onClick={() => void completeProfile()}
           >
             {completing ? '检查来源中…' : '补全缺失资料与头像'}
           </Button>
         )}
+        <Button
+          size={isMobile ? 'small' : 'medium'}
+          variant="outlined"
+          startIcon={aiCompleting ? <CircularProgress size={14}/> : <AutoAwesomeRoundedIcon/>}
+          disabled={aiCompleting || completing || !actor}
+          onClick={() => void completeProfileWithAi()}
+        >
+          {aiCompleting ? 'AI 补全中…' : 'AI 补全简介/别名'}
+        </Button>
         {!isMobile && (
           <Button
             variant="outlined"

@@ -2,20 +2,24 @@ import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded'
 import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded'
 import CloudDoneRoundedIcon from '@mui/icons-material/CloudDoneRounded'
 import ImageSearchRoundedIcon from '@mui/icons-material/ImageSearchRounded'
+import InsightsRoundedIcon from '@mui/icons-material/InsightsRounded'
 import ManageSearchRoundedIcon from '@mui/icons-material/ManageSearchRounded'
 import PeopleAltRoundedIcon from '@mui/icons-material/PeopleAltRounded'
+import RestartAltRoundedIcon from '@mui/icons-material/RestartAltRounded'
 import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded'
 import TranslateRoundedIcon from '@mui/icons-material/TranslateRounded'
 import { Alert, Box, Button, Card, CardActionArea, CardContent, Chip, CircularProgress, Divider, Paper, Stack, Typography } from '@mui/material'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
+import { appConfirm } from '@/components/AppConfirmDialog'
+import { AiBatchTranslateDialog } from '@/components/workspace/AiBatchTranslateDialog'
 import { AiProviderConfigDialog } from '@/components/workspace/AiProviderConfigDialog'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage } from '@/components/workspace/Workspace'
 import { bridge, LMM_DATA_CHANGED_EVENT } from '@/services/bridge'
 import { showToast } from '@/services/toast'
 import type { TaskItem } from '@/types/media'
-import type { AiProviderSettings, AiProviderStatus } from '@/types/settings'
+import type { AiProviderSettings, AiProviderStatus, AiUsageStatsSnapshot } from '@/types/settings'
 
 function taskStatusBadge(status: string): { label: string; tone: 'success' | 'warning' | 'error' | 'info' | 'neutral' } {
   if (status === 'Completed') return { label: '已完成', tone: 'success' }
@@ -25,11 +29,21 @@ function taskStatusBadge(status: string): { label: string; tone: 'success' | 'wa
   return { label: status, tone: 'neutral' }
 }
 
+function reasoningChipLabel(mode?: string): string {
+  if (mode === 'low') return '思考：低'
+  if (mode === 'medium') return '思考：中'
+  if (mode === 'high') return '思考：高'
+  if (mode === 'default') return '思考：模型默认'
+  return '思考：智能分级'
+}
+
+function formatTokenCount(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`
+  if (value >= 10_000) return `${(value / 1_000).toFixed(1)}k`
+  return String(value)
+}
+
 const reservedSlots = [
-  {
-    title: '批量标题 / 简介翻译',
-    description: '按媒体库或筛选条件一键译为简体中文。',
-  },
   {
     title: '多模型分场景路由',
     description: '联网补全、翻译与视觉识图分别指定不同模型。',
@@ -45,11 +59,14 @@ export default function AiProvidersPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [status, setStatus] = useState<AiProviderStatus>()
   const [aiSettings, setAiSettings] = useState<AiProviderSettings>()
+  const [usageStats, setUsageStats] = useState<AiUsageStatsSnapshot>()
   const [recentTasks, setRecentTasks] = useState<TaskItem[]>([])
   const [pendingMetaCount, setPendingMetaCount] = useState<number>()
   const [loading, setLoading] = useState(true)
   const [testing, setTesting] = useState(false)
+  const [resettingStats, setResettingStats] = useState(false)
   const [configOpen, setConfigOpen] = useState(false)
+  const [batchTranslateOpen, setBatchTranslateOpen] = useState(false)
   const [error, setError] = useState('')
 
   const loadHub = useCallback((showLoading = true) => {
@@ -60,13 +77,15 @@ export default function AiProvidersPage() {
       bridge.allSettings(true).catch(() => undefined),
       bridge.tasksPage(6, 0, 'all', 'WebEnrich').catch(() => ({ items: [] as TaskItem[], total: 0 })),
       bridge.smartOrganization('metadata', 1).catch(() => undefined),
+      bridge.aiUsageStats().catch(() => undefined),
     ])
-      .then(([providerStatus, allSettings, tasksRes, smartOrg]) => {
+      .then(([providerStatus, allSettings, tasksRes, smartOrg, statsRes]) => {
         setStatus(providerStatus)
         if (allSettings?.aiProvider) setAiSettings(allSettings.aiProvider)
         setRecentTasks(tasksRes.items ?? [])
         const metaCategory = smartOrg?.categories.find(item => item.key === 'metadata')
         if (metaCategory) setPendingMetaCount(metaCategory.count)
+        if (statsRes) setUsageStats(statsRes)
       })
       .catch((reason: Error) => setError(reason.message || '读取 AI 智能助手状态失败。'))
       .finally(() => {
@@ -121,23 +140,52 @@ export default function AiProvidersPage() {
     }
   }
 
+  const handleResetUsageStats = async () => {
+    if (resettingStats) return
+    const confirmed = await appConfirm({
+      title: '重置 AI 用量统计',
+      message: '确定清空本地保存的今日与累计 Token 用量及耗时统计吗？',
+      confirmText: '重置',
+      tone: 'warning',
+    })
+    if (!confirmed) return
+    setResettingStats(true)
+    try {
+      const next = await bridge.resetAiUsageStats()
+      setUsageStats(next)
+      showToast({ message: '已重置 AI 用量与耗时统计。', severity: 'success' })
+    } catch (reason) {
+      showToast({ message: reason instanceof Error ? reason.message : '重置用量统计失败。', severity: 'error' })
+    } finally {
+      setResettingStats(false)
+    }
+  }
+
   const quickTools = [
     {
       key: 'enrich',
       title: '缺失资料 AI 补全',
       description: '在问题中心批量勾选任意数量影片发起 AI 文本与图片补全。会消耗 Token，建议在普通同步和深度同步无效时使用。',
-      icon: <TranslateRoundedIcon fontSize="small"/>,
+      icon: <AutoAwesomeRoundedIcon fontSize="small"/>,
       badge: typeof pendingMetaCount === 'number' && pendingMetaCount > 0 ? `${pendingMetaCount} 部待补` : undefined,
       actionText: '前往问题中心发起',
       onClick: () => navigate('/smart-organization?category=metadata'),
+    },
+    {
+      key: 'translate',
+      title: '批量标题 / 简介翻译',
+      description: '对日/英外语片名与简介执行轻量纯翻译（不额外联网），自动将原外语片名保留至原片名字段。',
+      icon: <TranslateRoundedIcon fontSize="small"/>,
+      actionText: '打开批量翻译',
+      onClick: () => setBatchTranslateOpen(true),
     },
     {
       key: 'actors',
       title: '演员 AI 查重与合并',
       description: '识别同一演员的日文原名、繁/简译名与别名分组并预览合并。',
       icon: <PeopleAltRoundedIcon fontSize="small"/>,
-      actionText: '前往自定义演员',
-      onClick: () => navigate('/actors/custom'),
+      actionText: '前往演员页查重',
+      onClick: () => navigate('/actors?action=duplicates'),
     },
     {
       key: 'vision',
@@ -202,6 +250,7 @@ export default function AiProvidersPage() {
                 <Chip size="small" label={status.enableWebSearch ? '联网检索 ✓' : '仅离线推理'} color={status.enableWebSearch ? 'primary' : 'default'} variant="outlined"/>
                 <Chip size="small" label={status.allowVisionLookup ? '视觉识图 ✓' : '视觉识图关'} color={status.allowVisionLookup ? 'primary' : 'default'} variant="outlined"/>
                 <Chip size="small" label={status.preferForWebEnrich ? 'AI 优先补全 ✓' : '手动单部触发'} variant="outlined"/>
+                <Chip size="small" label={reasoningChipLabel(status.reasoningEffort)} variant="outlined"/>
               </Stack>
             </Stack>
           </Paper>
@@ -221,6 +270,83 @@ export default function AiProvidersPage() {
               本地自然语言基础筛选可免 AI 秒搜；点击右上角「配置 AI 服务」填写 Base URL、API Key 与模型后即可解锁联网补全、补图、识图与演员查重。
             </Typography>
           </Alert>
+        )}
+
+        {/* ①.5 Usage & Latency Stats */}
+        {usageStats && (
+          <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
+            <Stack spacing={1.5}>
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                  <InsightsRoundedIcon fontSize="small" color="primary"/>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
+                    AI 用量与耗时统计
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    统计周期 {usageStats.todayDate}
+                  </Typography>
+                </Stack>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="inherit"
+                  startIcon={resettingStats ? <CircularProgress size={13}/> : <RestartAltRoundedIcon fontSize="small"/>}
+                  disabled={resettingStats || (usageStats.total.calls === 0 && usageStats.total.cacheHits === 0)}
+                  onClick={() => void handleResetUsageStats()}
+                >
+                  重置统计
+                </Button>
+              </Stack>
+
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(3, minmax(0, 1fr))' }, gap: 1.5 }}>
+                <Box sx={{ p: 1.25, borderRadius: 1.5, bgcolor: 'action.hover' }}>
+                  <Typography variant="caption" color="text.secondary">今日调用 / Token</Typography>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 800, fontFamily: 'monospace', fontVariantNumeric: 'tabular-nums', mt: 0.25 }}>
+                    {usageStats.today.calls} 次 · {formatTokenCount(usageStats.today.totalTokens)} tok
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    输入 {formatTokenCount(usageStats.today.inputTokens)} / 输出 {formatTokenCount(usageStats.today.outputTokens)}
+                    {usageStats.today.reasoningTokens > 0 ? ` · 思考 ${formatTokenCount(usageStats.today.reasoningTokens)}` : ''}
+                  </Typography>
+                </Box>
+
+                <Box sx={{ p: 1.25, borderRadius: 1.5, bgcolor: 'action.hover' }}>
+                  <Typography variant="caption" color="text.secondary">今日平均耗时 &amp; 缓存</Typography>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 800, fontFamily: 'monospace', fontVariantNumeric: 'tabular-nums', mt: 0.25 }}>
+                    {usageStats.today.calls > 0 ? `${(usageStats.today.totalElapsedMs / usageStats.today.calls / 1000).toFixed(2)}s / 次` : '—'}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    今日命中缓存 {usageStats.today.cacheHits} 次 · 失败 {usageStats.today.failedCalls} 次
+                  </Typography>
+                </Box>
+
+                <Box sx={{ p: 1.25, borderRadius: 1.5, bgcolor: 'action.hover' }}>
+                  <Typography variant="caption" color="text.secondary">累计统计</Typography>
+                  <Typography variant="subtitle2" sx={{ fontWeight: 800, fontFamily: 'monospace', fontVariantNumeric: 'tabular-nums', mt: 0.25 }}>
+                    {usageStats.total.calls} 次 · {formatTokenCount(usageStats.total.totalTokens)} tok
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    累计缓存命中 {usageStats.total.cacheHits} 次 · 总耗时 {(usageStats.total.totalElapsedMs / 1000).toFixed(1)}s
+                  </Typography>
+                </Box>
+              </Box>
+
+              {usageStats.byFeature.length > 0 && (
+                <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                  <Typography variant="caption" color="text.secondary" sx={{ mr: 0.5 }}>按功能分布：</Typography>
+                  {usageStats.byFeature.slice(0, 6).map(item => (
+                    <Chip
+                      key={item.feature}
+                      size="small"
+                      variant="outlined"
+                      label={`${item.label} ${item.calls}次 · ${formatTokenCount(item.totalTokens)}t`}
+                      sx={{ fontSize: '0.72rem' }}
+                    />
+                  ))}
+                </Stack>
+              )}
+            </Stack>
+          </Paper>
         )}
 
         {/* ② Quick AI Tools (2x2 Grid) */}
@@ -305,7 +431,7 @@ export default function AiProvidersPage() {
           <Typography variant="subtitle2" color="text.secondary" sx={{ fontWeight: 800 }}>
             后续扩展预留区
           </Typography>
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3, minmax(0, 1fr))' }, gap: 1.25 }}>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' }, gap: 1.25 }}>
             {reservedSlots.map(slot => (
               <Paper key={slot.title} variant="outlined" sx={{ p: 1.75, borderRadius: 2, borderStyle: 'dashed' }}>
                 <Stack spacing={0.75}>
@@ -330,6 +456,12 @@ export default function AiProvidersPage() {
           setAiSettings(merged.aiProvider)
           loadHub(false)
         }}
+      />
+      <AiBatchTranslateDialog
+        open={batchTranslateOpen}
+        configured={configured}
+        onClose={() => setBatchTranslateOpen(false)}
+        onCompleted={() => loadHub(false)}
       />
     </WorkspacePage>
   )

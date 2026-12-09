@@ -490,7 +490,9 @@ public sealed class MetadataProviderSettingsService(string databasePath)
             Bool(values, "metadata.ai.preferForRenameShortening", defaults.PreferForRenameShortening),
             Bool(values, "metadata.ai.preferForNumberGuess", defaults.PreferForNumberGuess),
             Bool(values, "metadata.ai.preferForActorProfile", defaults.PreferForActorProfile),
-            Bool(values, "metadata.ai.preferForCandidateMatch", defaults.PreferForCandidateMatch));
+            Bool(values, "metadata.ai.preferForCandidateMatch", defaults.PreferForCandidateMatch),
+            ApiKeyUpdateRequested: false,
+            ReasoningEffort: NormalizeReasoningEffort(Text(values, "metadata.ai.reasoningEffort", defaults.ReasoningEffort)));
     }
 
     public static JavinizerSettingsDto NormalizeJavinizer(JavinizerSettingsDto input)
@@ -520,6 +522,7 @@ public sealed class MetadataProviderSettingsService(string databasePath)
         string protocol = string.Equals(input.ProtocolMode?.Trim(), "responses", StringComparison.OrdinalIgnoreCase)
             ? "responses"
             : "chat_completions";
+        string reasoningEffort = NormalizeReasoningEffort(input.ReasoningEffort);
         return new(
             input.Enabled,
             baseUrl,
@@ -535,7 +538,14 @@ public sealed class MetadataProviderSettingsService(string databasePath)
             input.PreferForNumberGuess,
             input.PreferForActorProfile,
             input.PreferForCandidateMatch,
-            input.ApiKeyUpdateRequested);
+            input.ApiKeyUpdateRequested,
+            reasoningEffort);
+    }
+
+    public static string NormalizeReasoningEffort(string? raw)
+    {
+        string clean = (raw ?? string.Empty).Trim().ToLowerInvariant();
+        return clean is "auto" or "low" or "medium" or "high" or "default" ? clean : "auto";
     }
 
     public static async Task StoreJavinizerAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, JavinizerSettingsDto clean)
@@ -573,6 +583,7 @@ public sealed class MetadataProviderSettingsService(string databasePath)
         await StoreAsync(connection, transaction, "metadata.ai.preferForNumberGuess", clean.PreferForNumberGuess, "boolean");
         await StoreAsync(connection, transaction, "metadata.ai.preferForActorProfile", clean.PreferForActorProfile, "boolean");
         await StoreAsync(connection, transaction, "metadata.ai.preferForCandidateMatch", clean.PreferForCandidateMatch, "boolean");
+        await StoreAsync(connection, transaction, "metadata.ai.reasoningEffort", NormalizeReasoningEffort(clean.ReasoningEffort), "string");
     }
 }
 
@@ -608,4 +619,5 @@ public sealed record AiProviderSettingsDto(
     bool PreferForNumberGuess = true,
     bool PreferForActorProfile = true,
     bool PreferForCandidateMatch = true,
-    bool ApiKeyUpdateRequested = false);
+    bool ApiKeyUpdateRequested = false,
+    string ReasoningEffort = "auto");

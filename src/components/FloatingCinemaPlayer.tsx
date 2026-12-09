@@ -30,7 +30,7 @@ import type { PlaybackSettings } from '@/types/settings'
 import { copyTextToClipboard } from '@/utils/clipboard'
 
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
-const GIF_DURATIONS = [3, 5, 8] as const
+const GIF_DURATIONS = [3, 5, 8, 10] as const
 const SUBTITLE_ENABLED_KEY = 'lmm.subtitleEnabled.v1'
 export const MIN_PLAYER_WIDTH = 360
 export const MIN_PLAYER_HEIGHT = 240
@@ -216,7 +216,7 @@ export function FloatingCinemaPlayer({
   const [flashTick, setFlashTick] = useState(0)
   const [capturingShot, setCapturingShot] = useState(false)
   const [capturingGif, setCapturingGif] = useState(false)
-  const [gifDuration, setGifDuration] = useState<3 | 5 | 8>(3)
+  const [gifDuration, setGifDuration] = useState<3 | 5 | 8 | 10>(5)
   const [gifMenuOpen, setGifMenuOpen] = useState(false)
   const [shotToast, setShotToast] = useState<{ previewUrl: string; visible: boolean }>({ previewUrl: '', visible: false })
 

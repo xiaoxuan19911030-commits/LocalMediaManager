@@ -1,3 +1,4 @@
+export type { MediaStorageLayoutMode } from './settings'
 export interface TagOption { id: number; name: string; movieCount: number; isRating: boolean; categoryId: number }
 export interface TagCategory { id: number; name: string; sortOrder: number; isSystem: boolean; tags: TagOption[] }
 
@@ -203,6 +204,8 @@ export interface MediaLibrary {
   availabilityStatus: LibraryAvailabilityStatus
   lastAvailabilityCheckAt?: string
   uniqueMovieCount?: number
+  storageLayoutMode?: 'inherit' | 'centralized' | 'per_movie_folder'
+  effectiveStorageLayoutMode?: 'centralized' | 'per_movie_folder'
 }
 
 export type LibraryType = 'Standard' | 'Local' | 'Folder' | 'Imported'
@@ -303,6 +306,7 @@ export interface LibraryInput {
   folders: LibraryFolderInput[]
   libraryType: LibraryType
   sourceType: LibrarySourceType
+  storageLayoutMode?: 'inherit' | 'centralized' | 'per_movie_folder'
 }
 
 export interface LibraryMutationResult extends MutationResult { id: number }

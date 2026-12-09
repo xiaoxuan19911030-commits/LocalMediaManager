@@ -20,10 +20,15 @@ public sealed record ImageDeleteCommand(string ConfirmationToken);
 public sealed record ImageTaskLaunchResult(long TaskId, string Status, string Type, string Message);
 public sealed record SmartScreenshotBackfillCommand(IReadOnlyList<long>? MovieIds = null, int? MaxCount = null);
 public sealed record SmartScreenshotBackfillResult(int Created, int Skipped, IReadOnlyList<long> TaskIds, string Message);
-public sealed record VideoGifCaptureCommand(double StartSeconds, double DurationSeconds = 3.0);
+public sealed record VideoGifCaptureCommand(double StartSeconds, double DurationSeconds = 5.0);
 
 public sealed partial class ImageWorkflowService(string databasePath, string imageRoot, MediaStoragePathResolver pathResolver, ResourceAccessTicketService? tickets = null)
 {
+    internal const string HighQualityGifFilter =
+        "fps=15,scale='if(gte(iw,ih),min(1280,iw),min(720,iw))':-2:flags=lanczos+accurate_rnd+full_chroma_int,"
+        + "split[s0][s1];"
+        + "[s0]palettegen=max_colors=256:reserve_transparent=0:stats_mode=single[p];"
+        + "[s1][p]paletteuse=new=1:dither=floyd_steinberg";
     private static readonly HashSet<string> SupportedTypes = new(StringComparer.OrdinalIgnoreCase)
         { "Poster", "Thumbnail", "Fanart", "Preview", "Screenshot", "GeneratedCard", "GIF" };
     private string CacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "thumbnails"));
@@ -52,22 +57,59 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
                 cancellationToken, ("$movie", movieId), ("$type", normalized)) > 0)
             throw new InvalidOperationException("该类型图片已锁定，请先解除锁定再替换。");
 
-        string suffix = $"user-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid().ToString("N")[..4]}";
-        string target = (await pathResolver.ResolveForMovieAsync(movieId, normalized, Extension(validation.ContentType), null, suffix, cancellationToken)).FullPath;
+        MovieStorageContext movieCtx = await pathResolver.ResolveMovieContextAsync(movieId, cancellationToken);
+        bool canonicalPerMovie = !multiAssetType
+            && normalized is "Poster" or "Fanart" or "Thumbnail"
+            && !string.IsNullOrWhiteSpace(movieCtx.DedicatedMovieDirectory);
+        string? suffix = canonicalPerMovie ? null : $"user-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid().ToString("N")[..4]}";
+        MediaStorageSettingsDto storageSettings = await pathResolver.GetSettingsAsync(cancellationToken);
+        string target = pathResolver.ResolveForMovie(storageSettings, movieCtx, normalized, Extension(validation.ContentType), null, suffix).FullPath;
         pathResolver.EnsureDirectoryForWrite(target);
         // Copy outside SQLite write transaction so slow NAS file I/O never holds the DB write lock.
-        File.Copy(fullSource, target, false);
+        string? backupTargetPath = null;
+        string stageTempPath = target + $".lmmtmp-{Guid.NewGuid():N}";
+        try {
+            File.Copy(fullSource, stageTempPath, false);
+            if (canonicalPerMovie && File.Exists(target)) {
+                backupTargetPath = target + $".lmmbak-{Guid.NewGuid():N}";
+                File.Move(target, backupTargetPath);
+            }
+            File.Move(stageTempPath, target);
+        } catch {
+            TryDelete(stageTempPath);
+            if (backupTargetPath is not null && File.Exists(backupTargetPath) && !File.Exists(target)) {
+                try { File.Move(backupTargetPath, target); } catch { }
+            }
+            throw;
+        }
         bool committed = false;
         List<string> oldManualDisplayPaths = [];
+        List<string> supersededSameTypePaths = [];
         await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
         using var diagnostics = SqliteLockDiagnostics.Begin("ImageWorkflow", nameof(ReplaceAsync), null, movieId, transaction);
         try {
+            if (canonicalPerMovie) {
+                await using (SqliteCommand oldQuery = connection.CreateCommand()) {
+                    oldQuery.Transaction = transaction;
+                    oldQuery.CommandText = "SELECT FilePath FROM Images WHERE MovieId=$movie AND ActorId IS NULL AND ImageType=$type AND trim(COALESCE(FilePath,''))<>''";
+                    oldQuery.Parameters.AddWithValue("$movie", movieId);
+                    oldQuery.Parameters.AddWithValue("$type", normalized);
+                    await using SqliteDataReader r = await oldQuery.ExecuteReaderAsync(cancellationToken);
+                    while (await r.ReadAsync(cancellationToken))
+                        supersededSameTypePaths.Add(r.GetString(0));
+                }
+                await ExecuteAsync(connection, transaction,
+                    OperatingSystem.IsWindows()
+                        ? "DELETE FROM Images WHERE MovieId=$movie AND ActorId IS NULL AND ImageType=$type AND lower(FilePath)=lower($path)"
+                        : "DELETE FROM Images WHERE MovieId=$movie AND ActorId IS NULL AND ImageType=$type AND FilePath=$path",
+                    cancellationToken, ("$movie", movieId), ("$type", normalized), ("$path", target));
+            }
             if (normalized is "Poster" or "GeneratedCard") {
                 oldManualDisplayPaths.AddRange(await RemovePreviousManualDisplayAsync(connection, transaction, movieId, removeWall: true, removeDetail: false, cancellationToken, includeManualCrop: normalized == "Poster"));
                 await ClearAutoFaceCoverCropAsync(connection, transaction, movieId, cancellationToken);
             } else if (normalized == "Fanart")
                 oldManualDisplayPaths.AddRange(await RemovePreviousManualDisplayAsync(connection, transaction, movieId, removeWall: false, removeDetail: true, cancellationToken));
-            if (allowOverwriteLocked && !multiAssetType) {
+            if ((allowOverwriteLocked || canonicalPerMovie) && !multiAssetType) {
                 await ExecuteAsync(connection, transaction,
                     "UPDATE Images SET IsPrimary=0,UpdatedAt=$at WHERE MovieId=$movie AND ActorId IS NULL AND ImageType=$type AND IsPrimary=1",
                     cancellationToken, ("$at", Now()), ("$movie", movieId), ("$type", normalized));
@@ -78,8 +120,11 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
             await transaction.CommitAsync(cancellationToken);
             committed = true;
             diagnostics?.Complete("commit");
-            foreach (string oldPath in oldManualDisplayPaths.Distinct(StringComparer.OrdinalIgnoreCase)) {
-                if (await pathResolver.IsInsideMediaStorageAsync(oldPath, cancellationToken)) TryDelete(oldPath);
+            if (backupTargetPath is not null) TryDelete(backupTargetPath);
+            foreach (string oldPath in oldManualDisplayPaths.Concat(supersededSameTypePaths).Distinct(StringComparer.OrdinalIgnoreCase)) {
+                if (!string.Equals(oldPath, target, StringComparison.OrdinalIgnoreCase)
+                    && await IsInsideControlledImageRootAsync(oldPath, cancellationToken, movieId))
+                    TryDelete(oldPath);
             }
             LibraryCacheVersion.BumpMetadata(databasePath);
             SmartOrganizationReader.Invalidate(databasePath);
@@ -91,6 +136,9 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
                 try { await transaction.RollbackAsync(CancellationToken.None); } catch { }
                 diagnostics?.Complete("rollback");
                 TryDelete(target);
+                if (backupTargetPath is not null && File.Exists(backupTargetPath) && !File.Exists(target)) {
+                    try { File.Move(backupTargetPath, target); } catch { }
+                }
             }
             throw;
         }
@@ -426,7 +474,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
             await transaction.CommitAsync(cancellationToken);
             committed = true;
             foreach (string oldPath in oldManualDisplayPaths.Distinct(StringComparer.OrdinalIgnoreCase)) {
-                if (await pathResolver.IsInsideMediaStorageAsync(oldPath, cancellationToken)) TryDelete(oldPath);
+                if (await IsInsideControlledImageRootAsync(oldPath, cancellationToken, movieId)) TryDelete(oldPath);
             }
             LibraryCacheVersion.BumpMetadata(databasePath);
             SmartOrganizationReader.Invalidate(databasePath);
@@ -478,7 +526,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken);
         ImageRow row = await ReadImageRowAsync(connection, imageId, cancellationToken);
         string fileName = row.Path is null ? row.Type : Path.GetFileName(row.Path);
-        bool fileWillBeDeleted = row.Path is not null && File.Exists(row.Path) && await IsInsideControlledImageRootAsync(row.Path, cancellationToken);
+        bool fileWillBeDeleted = row.Path is not null && File.Exists(row.Path) && await IsInsideControlledImageRootAsync(row.Path, cancellationToken, row.MovieId);
         var warnings = new List<string> { "将删除图片登记并刷新缓存。" };
         warnings.Add(fileWillBeDeleted ? "图片文件位于受控图片目录内，会一并删除。" : "图片文件不在受控图片目录内或不存在，只会删除数据库登记。");
         if (row.Locked) warnings.Add("该图片处于锁定状态，本次确认后仍会删除。");
@@ -617,7 +665,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
                     : "SELECT COUNT(*) FROM Images WHERE FilePath=$path",
                 cancellationToken, ("$path", oldPath));
             if (refCount > 0) continue;
-            if (await IsInsideControlledImageRootAsync(oldPath, cancellationToken))
+            if (await IsInsideControlledImageRootAsync(oldPath, cancellationToken, movieId))
             {
                 TryDelete(oldPath);
                 if (File.Exists(oldPath))
@@ -793,12 +841,15 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         _ => "center",
     };
 
-    private async Task<bool> IsInsideControlledImageRootAsync(string path, CancellationToken cancellationToken)
+    private async Task<bool> IsInsideControlledImageRootAsync(string path, CancellationToken cancellationToken, long? movieId = null)
     {
         string full = Path.GetFullPath(path);
         string root = Path.GetFullPath(imageRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        return full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-            || await pathResolver.IsInsideMediaStorageAsync(path, cancellationToken);
+        if (full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            || await pathResolver.IsInsideMediaStorageAsync(path, cancellationToken))
+            return true;
+        return movieId is > 0
+            && await pathResolver.IsInsideMovieManagedDirectoryAsync(movieId.Value, path, cancellationToken);
     }
 
     private bool IsInsideCache(string path)
@@ -1011,13 +1062,13 @@ public sealed class ImageGenerationTaskService(
     public async Task<ImageMutationResult> CaptureGifClipAsync(
         long movieId,
         double startSeconds,
-        double durationSeconds = 3.0,
+        double durationSeconds = 5.0,
         CancellationToken token = default)
     {
         if (movieId <= 0)
             throw new ArgumentException("无效的影片 ID。");
 
-        double dur = Math.Clamp(double.IsFinite(durationSeconds) ? durationSeconds : 3.0, 1.0, 8.0);
+        double dur = Math.Clamp(double.IsFinite(durationSeconds) ? durationSeconds : 5.0, 1.0, 10.0);
         double start = Math.Max(0, double.IsFinite(startSeconds) ? startSeconds : 0);
 
         await using (SqliteConnection checkConn = await OpenAsync(SqliteOpenMode.ReadOnly, token)) {
@@ -1055,11 +1106,11 @@ public sealed class ImageGenerationTaskService(
                 "-t", durText,
                 "-i", videoPath,
                 "-an", "-sn", "-dn",
-                "-vf", "fps=12,scale=480:-2:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3",
+                "-vf", ImageWorkflowService.HighQualityGifFilter,
                 stagedPath,
             ];
             // Render GIF to local temp storage before registering so NAS/SQLite never contend.
-            await RunProcessAsync(ffmpeg, args, TimeSpan.FromSeconds(45), token);
+            await RunProcessAsync(ffmpeg, args, TimeSpan.FromSeconds(120), token);
             if (!File.Exists(stagedPath) || new FileInfo(stagedPath).Length == 0)
                 throw new InvalidOperationException("FFmpeg 未能生成有效的 GIF 动图文件。");
 
@@ -2081,7 +2132,7 @@ public sealed class ImageGenerationTaskService(
         bool isGif = type.Equals("GIF", StringComparison.OrdinalIgnoreCase);
         string threads = settings.EffectiveThreadsPerProcess.ToString();
         List<string> args = isGif
-            ? ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", threads, "-ss", seek, "-t", "3", "-i", videoPath, "-an", "-sn", "-dn", "-vf", "fps=8,scale=480:-1:flags=lanczos", target]
+            ? ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", threads, "-ss", seek, "-t", "5", "-i", videoPath, "-an", "-sn", "-dn", "-vf", ImageWorkflowService.HighQualityGifFilter, target]
             : ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", threads, "-noaccurate_seek", "-ss", seek, "-i", videoPath, "-an", "-sn", "-dn", "-frames:v", "1", target];
         await RunProcessAsync(ffmpeg, args, isGif ? TimeSpan.FromSeconds(180) : TimeSpan.FromSeconds(60), token);
     }

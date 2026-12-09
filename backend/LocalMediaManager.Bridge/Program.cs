@@ -234,7 +234,9 @@ builder.Services.AddSingleton(new FnosScraperDeployService(fnosHostDataPath));
 builder.Services.AddSingleton(new MediaDirectoryBrowser(fnosMediaHostPaths, standardDockerMode));
 builder.Services.AddSingleton<ImageDownloadService>();
 builder.Services.AddSingleton(new AiResultCache(nextDataRoot));
-builder.Services.AddSingleton(_ => new AiProviderClient());
+builder.Services.AddSingleton(new AiUsageStatsService(nextDataRoot));
+builder.Services.AddSingleton(serviceProvider => new AiProviderClient(
+    usageStats: serviceProvider.GetRequiredService<AiUsageStatsService>()));
 builder.Services.AddSingleton(serviceProvider => new AiMetadataService(
     databasePath,
     serviceProvider.GetRequiredService<MetadataProviderSettingsService>(),
@@ -243,7 +245,8 @@ builder.Services.AddSingleton(serviceProvider => new AiMetadataService(
     freeWebClient: serviceProvider.GetRequiredService<FreeWebEnrichClient>(),
     imageDownload: serviceProvider.GetRequiredService<ImageDownloadService>(),
     pathResolver: serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
-    coverPreviews: serviceProvider.GetRequiredService<CandidateCoverPreviewStore>()));
+    coverPreviews: serviceProvider.GetRequiredService<CandidateCoverPreviewStore>(),
+    usageStats: serviceProvider.GetRequiredService<AiUsageStatsService>()));
 builder.Services.AddSingleton(serviceProvider => new NfoService(
     databasePath,
     serviceProvider.GetRequiredService<MediaStoragePathResolver>()));
@@ -421,6 +424,11 @@ builder.Services.AddSingleton(serviceProvider => new Crawl4AiWebEnrichService(
     serviceProvider.GetRequiredService<FreeWebEnrichClient>(),
     serviceProvider.GetRequiredService<AiMetadataService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<Crawl4AiWebEnrichService>());
+builder.Services.AddSingleton(serviceProvider => new StorageLayoutMigrationService(
+    databasePath,
+    serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
+    serviceProvider.GetRequiredService<TaskLogService>()));
+builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<StorageLayoutMigrationService>());
 builder.Services.AddSingleton(serviceProvider => new TaskCommandService(databasePath,
     serviceProvider.GetRequiredService<LibraryWorkflowService>(),
     serviceProvider.GetRequiredService<MetadataSyncExecutor>(),
@@ -434,7 +442,8 @@ builder.Services.AddSingleton(serviceProvider => new TaskCommandService(database
     logs: serviceProvider.GetRequiredService<TaskLogService>(),
     serviceProvider.GetRequiredService<LocalSidecarImportService>(),
     serviceProvider.GetRequiredService<VisualDuplicateService>(),
-    serviceProvider.GetRequiredService<Crawl4AiWebEnrichService>()));
+    serviceProvider.GetRequiredService<Crawl4AiWebEnrichService>(),
+    serviceProvider.GetRequiredService<StorageLayoutMigrationService>()));
 
 var app = builder.Build();
 // Register business adapters only after the complete service graph exists. Disabled
@@ -825,6 +834,18 @@ app.MapPost("/api/settings/providers/ai/test", async (AiProviderSettingsDto inpu
     Results.Ok(await ai.TestConnectionAsync(input, await settingsService.ReadNetworkAsync(), token)));
 app.MapPost("/api/settings/providers/ai/models", async (AiProviderSettingsDto input, AiMetadataService ai, MetadataProviderSettingsService settingsService, CancellationToken token) =>
     Results.Ok(await ai.ListModelsAsync(input, await settingsService.ReadNetworkAsync(), token)));
+app.MapGet("/api/ai/usage-stats", (AiUsageStatsService stats) =>
+    Results.Ok(stats.GetSnapshot()));
+app.MapPost("/api/ai/usage-stats/reset", (AiUsageStatsService stats) => {
+    stats.Reset();
+    return Results.Ok(stats.GetSnapshot());
+});
+app.MapGet("/api/ai/translate/candidates", async (long? libraryId, string? query, int? limit, int? offset, AiMetadataService ai, CancellationToken token) =>
+    Results.Ok(await ai.ListUntranslatedMoviesAsync(libraryId, query, limit ?? 50, offset ?? 0, token)));
+app.MapPost("/api/ai/translate/batch", async (AiBatchTranslateCommand command, AiMetadataService ai, CancellationToken token) =>
+    Results.Ok(await ai.TranslateMoviesBatchAsync(command, token)));
+app.MapPost("/api/videos/{movieId:long}/ai/translate", async (long movieId, AiMovieTranslateCommand? command, AiMetadataService ai, CancellationToken token) =>
+    Results.Ok(await ai.TranslateMovieAsync(movieId, command ?? new AiMovieTranslateCommand(), token)));
 app.MapPost("/api/videos/{movieId:long}/ai/enrich-preview", async (long movieId, bool? force, AiMetadataService ai, CancellationToken token) =>
     Results.Ok(await ai.PreviewMovieEnrichAsync(movieId, force == true, token)));
 app.MapPost("/api/videos/{movieId:long}/ai/enrich-apply", async (long movieId, AiMovieEnrichApplyCommand command, AiMetadataService ai, MovieMetadataEditorService editor, FileOrganizerService organizer, CancellationToken token) =>
@@ -869,6 +890,8 @@ app.MapGet("/api/actors/{actorId:long}/profile-preview", async (long actorId, st
     Results.Ok(await service.PreviewAsync(actorId, source, token)));
 app.MapPost("/api/actors/{actorId:long}/profile-apply", async (long actorId, ActorProfileCandidate candidate, ActorProfileProviderService service, CancellationToken token) =>
     Results.Ok(await service.ApplyAsync(actorId, candidate, token)));
+app.MapPost("/api/actors/{actorId:long}/ai/complete-profile", async (long actorId, ActorProfileProviderService service, CancellationToken token) =>
+    Results.Ok(await service.CompleteWithAiAsync(actorId, token)));
 app.MapPost("/api/actors/profile-complete", async (ActorProfileCompleteCommand command, ActorProfileCompleteTaskService service, CancellationToken token) =>
     Results.Ok(await service.EnqueueAsync(command, token)));
 app.MapPost("/api/actors/{actorId:long}/avatar/refresh", async (long actorId, ActorProfileProviderService service, CancellationToken token) =>
@@ -987,6 +1010,14 @@ app.MapPost("/api/libraries/{libraryId:long}/scan", async (long libraryId, ScanL
     Results.Ok(await service.StartScanAsync(libraryId, command)));
 app.MapPost("/api/libraries/scan-all", async (ScanLibraryCommand command, LibraryWorkflowService service) =>
     Results.Ok(await service.StartScanAllAsync(command)));
+app.MapGet("/api/settings/storage-layout/onboarding", async (SettingsSaveCoordinator coordinator, CancellationToken token) =>
+    File.Exists(databasePath)
+        ? Results.Ok(await coordinator.ReadStorageLayoutOnboardingStatusAsync(token))
+        : Results.Ok(new StorageLayoutOnboardingStatusDto(false, "centralized", true, 0, 0)));
+app.MapPost("/api/storage-layout/migration/preview", async (StorageLayoutMigrationPreviewCommand command, StorageLayoutMigrationService service, CancellationToken token) =>
+    Results.Ok(await service.PreviewAsync(command, token)));
+app.MapPost("/api/storage-layout/migration/execute", async (StorageLayoutMigrationExecuteCommand command, StorageLayoutMigrationService service, CancellationToken token) =>
+    Results.Ok(await service.ExecuteConfirmedAsync(command, token)));
 
 app.MapGet("/api/tasks", async (int? limit, CancellationToken token) => File.Exists(databasePath)
     ? Results.Ok(await ProductReader.ReadTasksAsync(databasePath, limit is > 0 ? limit : null, token))
@@ -1322,7 +1353,7 @@ app.MapGet("/api/smart-organization", async Task<IResult> (string? category, int
         SmartOrganizationReportDto report = await SmartOrganizationReader.ReadAsync(
             databasePath,
             category,
-            Math.Clamp(limit ?? 200, 1, 500),
+            limit is null or <= 0 ? 0 : Math.Clamp(limit.Value, 1, 100_000),
             CancellationToken.None,
             refresh == true);
         VisualDuplicateStatusDto visualStatus = await visual.GetStatusSyncedAsync(CancellationToken.None);

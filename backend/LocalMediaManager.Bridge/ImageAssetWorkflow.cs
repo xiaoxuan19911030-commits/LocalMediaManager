@@ -43,6 +43,7 @@ public static class ImageFileValidator
     private static long validationCount;
     private static long hashCount;
     private const long MaximumBytes = 64L * 1024 * 1024;
+    private const long MaximumGifBytes = 128L * 1024 * 1024;
     private static readonly HashSet<string> AllowedDeclaredTypes = new(StringComparer.OrdinalIgnoreCase) {
         "image/jpeg", "image/png", "image/webp", "image/gif"
     };
@@ -73,8 +74,12 @@ public static class ImageFileValidator
         var file = new FileInfo(path);
         if (file.Length < 32)
             return Store(new(false, "Corrupt", null, 0, 0, file.Length, null, "图片文件过小。"));
-        if (file.Length > MaximumBytes)
-            return Store(new(false, "Unsupported", null, 0, 0, file.Length, null, "图片超过 64 MB 安全限制。"));
+        bool maybeGif = path.EndsWith(".gif", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(declaredContentType?.Split(';', 2)[0].Trim(), "image/gif", StringComparison.OrdinalIgnoreCase);
+        long preCodecLimit = maybeGif ? MaximumGifBytes : MaximumBytes;
+        if (file.Length > preCodecLimit)
+            return Store(new(false, "Unsupported", null, 0, 0, file.Length, null,
+                maybeGif ? "GIF 动图超过 128 MB 安全限制。" : "图片超过 64 MB 安全限制。"));
 
         string? normalizedDeclared = declaredContentType?.Split(';', 2)[0].Trim();
         if (allowCdnImageMimeMismatch && normalizedDeclared is not null
@@ -102,6 +107,9 @@ public static class ImageFileValidator
         if (detected is null)
             return Store(new(false, "Unsupported", normalizedDeclared, codec.Info.Width, codec.Info.Height, file.Length, null,
                 $"不支持的图片格式：{codec.EncodedFormat}"));
+        if (!string.Equals(detected, "image/gif", StringComparison.OrdinalIgnoreCase) && file.Length > MaximumBytes)
+            return Store(new(false, "Unsupported", normalizedDeclared, codec.Info.Width, codec.Info.Height, file.Length, null,
+                "图片超过 64 MB 安全限制。"));
         if (!string.IsNullOrWhiteSpace(normalizedDeclared) && !string.Equals(normalizedDeclared, detected, StringComparison.OrdinalIgnoreCase)
             && !(allowCdnImageMimeMismatch && AllowedDeclaredTypes.Contains(normalizedDeclared)))
             return Store(new(false, "Corrupt", normalizedDeclared, codec.Info.Width, codec.Info.Height, file.Length, null,

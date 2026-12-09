@@ -20,6 +20,13 @@ public sealed record ActorProfileCompleteCommand(string? Search = null, int Limi
 public sealed record ActorProfileCompleteResult(int Checked, int UpdatedProfiles, int DownloadedAvatars, int Skipped, IReadOnlyList<string> Warnings);
 public sealed record ActorProfileCompleteLaunchResult(long TaskId, string Status, int TotalItems, string Message);
 public sealed record ActorAvatarRefreshResult(long ActorId, bool Downloaded, string AvatarFetchStatus, string Message);
+public sealed record AiActorProfileCompleteResultDto(
+    bool Success,
+    bool Changed,
+    string Model,
+    IReadOnlyList<string> UpdatedFields,
+    int AddedAliases,
+    string Message);
 
 public sealed class ActorProfileProviderService(string databasePath, MetadataProviderSettingsService settings, MinnanoActorProfileProvider minnano,
     WikipediaJpActorProfileProvider wikipedia, ActorProfileService profiles, MovieImageImporter? imageImporter = null, JavBusProvider? javBus = null,
@@ -75,6 +82,63 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         bool hasDebutDate = existing.HasDebutDate || candidates.Any(c => !string.IsNullOrWhiteSpace(c.Profile.DebutDate));
         bool hasSourceUrl = existing.HasSourceUrl || candidates.Any(c => !string.IsNullOrWhiteSpace(c.Profile.SourceUrl) || !string.IsNullOrWhiteSpace(c.SourceUrl));
         return hasBirth && hasHeight && hasCup && hasDesc && hasAvatar && hasMeasurements && hasBloodType && hasDebutDate && hasSourceUrl;
+    }
+
+    public async Task<AiActorProfileCompleteResultDto> CompleteWithAiAsync(long actorId, CancellationToken cancellationToken)
+    {
+        if (actorId <= 0) throw new ArgumentOutOfRangeException(nameof(actorId));
+        if (aiService is null)
+            throw new InvalidOperationException("AI 服务未初始化。");
+
+        AiProviderStatusDto status = await aiService.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+        if (!status.Configured)
+            throw new ArgumentException("请先在「AI 智能助手 → 配置 AI 服务」完整填写并开启 AI 服务。");
+
+        ActorExistingState actor = await ReadActorStateAsync(actorId, cancellationToken).ConfigureAwait(false);
+        ActorProfileCandidate? candidate = await aiService.TryLookupActorProfileAsync(
+            actor.Name,
+            actor.Aliases,
+            cancellationToken,
+            manualRequest: true,
+            bypassCache: false).ConfigureAwait(false);
+
+        if (candidate is null)
+        {
+            return new(false, false, status.Model, [], 0, "AI 未检索到足够可靠的简介或常用别名信息。");
+        }
+
+        ActorProfileCandidate mergeCandidate = candidate with { Confidence = Math.Max(candidate.Confidence, 0.85) };
+        ActorProfileMergeResult mergeResult = await ApplyAsync(actorId, mergeCandidate, cancellationToken).ConfigureAwait(false);
+        ActorExistingState updatedState = await ReadActorStateAsync(actorId, cancellationToken).ConfigureAwait(false);
+        int addedAliases = Math.Max(0, updatedState.Aliases.Count - actor.Aliases.Count);
+
+        var labels = new List<string>();
+        foreach (string field in mergeResult.UpdatedFields)
+        {
+            if (field.Equals("Description", StringComparison.OrdinalIgnoreCase)) labels.Add("简介");
+            else if (field.Equals("Alias", StringComparison.OrdinalIgnoreCase)) labels.Add(addedAliases > 0 ? $"别名 (+{addedAliases})" : "别名");
+            else if (field.Equals("BirthDate", StringComparison.OrdinalIgnoreCase)) labels.Add("生日");
+            else if (field.Equals("HeightCm", StringComparison.OrdinalIgnoreCase)) labels.Add("身高");
+            else if (field.Equals("Cup", StringComparison.OrdinalIgnoreCase)) labels.Add("罩杯");
+            else if (field.Equals("Measurements", StringComparison.OrdinalIgnoreCase)) labels.Add("三围");
+            else if (field.Equals("BirthPlace", StringComparison.OrdinalIgnoreCase)) labels.Add("出生地");
+            else if (field.Equals("DebutDate", StringComparison.OrdinalIgnoreCase)) labels.Add("出道日期");
+            else if (field.Equals("ActivityPeriod", StringComparison.OrdinalIgnoreCase)) labels.Add("活跃时期");
+            else if (field.Equals("BloodType", StringComparison.OrdinalIgnoreCase)) labels.Add("血型");
+        }
+
+        if (labels.Count == 0)
+        {
+            return new(true, false, status.Model, [], 0, "当前演员已有简介和已知别名均已完整（或已手动锁定），未改动。");
+        }
+
+        return new(
+            true,
+            true,
+            status.Model,
+            mergeResult.UpdatedFields,
+            addedAliases,
+            $"AI 已补充：{string.Join("、", labels.Distinct())}。");
     }
 
     public async Task<ActorProfileMergeResult> ApplyAsync(long actorId, ActorProfileCandidate candidate, CancellationToken cancellationToken)

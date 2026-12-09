@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 using SkiaSharp;
 
@@ -17,7 +18,8 @@ public sealed record AiProviderStatusDto(
     bool PreferForRenameShortening,
     bool PreferForNumberGuess,
     bool PreferForActorProfile,
-    bool PreferForCandidateMatch);
+    bool PreferForCandidateMatch,
+    string ReasoningEffort = "auto");
 
 public sealed record AiEnrichFieldDto(
     string Key,
@@ -192,6 +194,56 @@ public sealed record AiNaturalSearchParseResultDto(
     string? Model,
     long ElapsedMs);
 
+public sealed record AiMovieTranslateCommand(bool TranslateTitle = true, bool TranslateDescription = true);
+
+public sealed record AiMovieTranslateResultDto(
+    long MovieId,
+    bool Changed,
+    bool TitleTranslated,
+    bool DescriptionTranslated,
+    string? Title,
+    string? OriginalTitle,
+    string? Description,
+    string Model,
+    long ElapsedMs,
+    string Message);
+
+public sealed record AiUntranslatedMovieCandidateDto(
+    long MovieId,
+    string Code,
+    string Title,
+    string DescriptionPreview,
+    bool TitleNeedsTranslation,
+    bool DescriptionNeedsTranslation,
+    long? LibraryId,
+    string? LibraryName);
+
+public sealed record AiUntranslatedMoviesPageDto(
+    IReadOnlyList<AiUntranslatedMovieCandidateDto> Items,
+    int Total);
+
+public sealed record AiBatchTranslateCommand(
+    IReadOnlyList<long> MovieIds,
+    bool TranslateTitle = true,
+    bool TranslateDescription = true);
+
+public sealed record AiBatchTranslateItemResultDto(
+    long MovieId,
+    string Code,
+    bool Changed,
+    bool TitleTranslated,
+    bool DescriptionTranslated,
+    string? NewTitle,
+    string Message);
+
+public sealed record AiBatchTranslateResultDto(
+    string Model,
+    int RequestedCount,
+    int TranslatedCount,
+    int SkippedCount,
+    long ElapsedMs,
+    IReadOnlyList<AiBatchTranslateItemResultDto> Results);
+
 public sealed class AiMetadataService(
     string databasePath,
     MetadataProviderSettingsService settingsService,
@@ -202,7 +254,8 @@ public sealed class AiMetadataService(
     FreeWebEnrichClient? freeWebClient = null,
     ImageDownloadService? imageDownload = null,
     MediaStoragePathResolver? pathResolver = null,
-    CandidateCoverPreviewStore? coverPreviews = null)
+    CandidateCoverPreviewStore? coverPreviews = null,
+    AiUsageStatsService? usageStats = null)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private static readonly string[] RatingAndSystemTagNames = ["五星", "四星", "三星", "二星", "一星", "已收藏", "我的收藏", "新加入"];
@@ -229,7 +282,8 @@ public sealed class AiMetadataService(
             cfg.PreferForRenameShortening,
             cfg.PreferForNumberGuess,
             cfg.PreferForActorProfile,
-            cfg.PreferForCandidateMatch);
+            cfg.PreferForCandidateMatch,
+            cfg.ReasoningEffort);
     }
 
     public async Task<ProviderConnectionResult> TestConnectionAsync(
@@ -306,12 +360,14 @@ public sealed class AiMetadataService(
             if (payload is not null)
             {
                 fromCache = true;
+                usageStats?.RecordCacheHit("movie_enrich");
             }
             else if (sharedKey is not null)
             {
                 CachedSharedEnrichFact? sharedFact = await cache.ReadAsync<CachedSharedEnrichFact>(sharedKey, cancellationToken).ConfigureAwait(false);
                 if (sharedFact is not null)
                 {
+                    usageStats?.RecordCacheHit("movie_enrich");
                     var availableSet = new HashSet<string>(availableTags.Select(t => t.Name.Trim()), StringComparer.OrdinalIgnoreCase);
                     string[] matchedFromGenres = (sharedFact.Genres ?? [])
                         .Where(g => availableSet.Contains(g.Trim()))
@@ -398,7 +454,9 @@ public sealed class AiMetadataService(
                 userPrompt,
                 images: null,
                 allowWebSearch: cfg.EnableWebSearch,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                cancellationToken: cancellationToken,
+                taskTier: AiReasoningTaskTier.Medium,
+                feature: "movie_enrich").ConfigureAwait(false);
 
             elapsedMs = call.ElapsedMs;
             if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText))
@@ -426,7 +484,9 @@ public sealed class AiMetadataService(
                     round2Prompt,
                     images: null,
                     allowWebSearch: cfg.EnableWebSearch,
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                    cancellationToken: cancellationToken,
+                    taskTier: AiReasoningTaskTier.High,
+                    feature: "web_enrich_deep").ConfigureAwait(false);
                 elapsedMs += round2Call.ElapsedMs;
                 if (round2Call.Success && !string.IsNullOrWhiteSpace(round2Call.JsonText))
                 {
@@ -764,11 +824,14 @@ public sealed class AiMetadataService(
             string key = $"web-enrich:v2:{normalizedCode}:{cfg.Model}:{cfg.ProtocolMode}:{cfg.EnableWebSearch}";
             string sharedKey = SharedEnrichCacheKey(normalizedCode, cfg);
             CachedWebEnrichPayload? cached = await cache.ReadAsync<CachedWebEnrichPayload>(key, cancellationToken).ConfigureAwait(false);
+            if (cached is not null)
+                usageStats?.RecordCacheHit("web_enrich");
             if (cached is null)
             {
                 CachedSharedEnrichFact? shared = await cache.ReadAsync<CachedSharedEnrichFact>(sharedKey, cancellationToken).ConfigureAwait(false);
                 if (shared is not null)
                 {
+                    usageStats?.RecordCacheHit("web_enrich");
                     cached = new(
                         shared.Code,
                         shared.Title,
@@ -834,7 +897,9 @@ public sealed class AiMetadataService(
                     userPrompt,
                     images: null,
                     allowWebSearch: cfg.EnableWebSearch,
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                    cancellationToken: cancellationToken,
+                    taskTier: AiReasoningTaskTier.Medium,
+                    feature: "web_enrich").ConfigureAwait(false);
                 if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText))
                     return new(null, SanitizeBriefError(call.ErrorMessage, "AI 未返回有效 JSON"));
 
@@ -864,7 +929,9 @@ public sealed class AiMetadataService(
                             round2UserPrompt,
                             images: null,
                             allowWebSearch: cfg.EnableWebSearch,
-                            cancellationToken: cancellationToken).ConfigureAwait(false);
+                            cancellationToken: cancellationToken,
+                            taskTier: AiReasoningTaskTier.High,
+                            feature: "web_enrich_deep").ConfigureAwait(false);
                         if (round2Call.Success && !string.IsNullOrWhiteSpace(round2Call.JsonText))
                         {
                             CachedWebEnrichPayload? round2Parsed = ParseWebEnrichPayload(round2Call.JsonText, round2Call.Citations);
@@ -1003,7 +1070,10 @@ public sealed class AiMetadataService(
             string key = $"shorten-stem:v1:{item.InputStem}:{item.Code}:{effectiveWidth}:{cfg.Model}";
             CachedShortenPayload? cached = await cache.ReadAsync<CachedShortenPayload>(key, cancellationToken).ConfigureAwait(false);
             if (cached is not null && !string.IsNullOrWhiteSpace(cached.Stem))
+            {
+                usageStats?.RecordCacheHit("rename_shorten");
                 results[item.MediaFileId] = new(cached.Stem, FromCache: true);
+            }
             else
                 uncached.Add(item);
         }
@@ -1041,7 +1111,9 @@ public sealed class AiMetadataService(
                     images: null,
                     allowWebSearch: false,
                     timeoutOverrideSeconds: Math.Clamp(cfg.TimeoutSeconds, 15, 30),
-                    cancellationToken: ct).ConfigureAwait(false);
+                    cancellationToken: ct,
+                    taskTier: AiReasoningTaskTier.Low,
+                    feature: "rename_shorten").ConfigureAwait(false);
                 Interlocked.Add(ref totalElapsed, call.ElapsedMs);
                 if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText)) return;
 
@@ -1109,7 +1181,10 @@ public sealed class AiMetadataService(
             string key = $"shorten-stem:v1:{inputStem}:{code}:{effectiveWidth}:{cfg.Model}";
             CachedShortenPayload? cached = await cache.ReadAsync<CachedShortenPayload>(key, cancellationToken).ConfigureAwait(false);
             if (cached is not null && !string.IsNullOrWhiteSpace(cached.Stem))
+            {
+                usageStats?.RecordCacheHit("rename_shorten");
                 return new(cached.Stem, FromCache: true);
+            }
 
             if (!allowRemoteCall) return null;
 
@@ -1133,7 +1208,9 @@ public sealed class AiMetadataService(
                 images: null,
                 allowWebSearch: false,
                 timeoutOverrideSeconds: Math.Min(cfg.TimeoutSeconds, 20),
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                cancellationToken: cancellationToken,
+                taskTier: AiReasoningTaskTier.Low,
+                feature: "rename_shorten").ConfigureAwait(false);
             if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText)) return null;
 
             using JsonDocument doc = JsonDocument.Parse(call.JsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
@@ -1177,7 +1254,11 @@ public sealed class AiMetadataService(
 
             string key = $"guess-code:v1:{fileName}:{folderName}:{durationSeconds}:{cfg.Model}";
             AiNumberGuessResult? cached = await cache.ReadAsync<AiNumberGuessResult>(key, cancellationToken).ConfigureAwait(false);
-            if (cached is not null) return cached;
+            if (cached is not null)
+            {
+                usageStats?.RecordCacheHit("number_guess");
+                return cached;
+            }
 
             ProviderNetworkSettingsDto network = await settingsService.ReadNetworkAsync().ConfigureAwait(false);
             string systemPrompt = """
@@ -1196,7 +1277,9 @@ public sealed class AiMetadataService(
                 images: null,
                 allowWebSearch: cfg.EnableWebSearch,
                 timeoutOverrideSeconds: Math.Min(cfg.TimeoutSeconds, 25),
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                cancellationToken: cancellationToken,
+                taskTier: AiReasoningTaskTier.Low,
+                feature: "number_guess").ConfigureAwait(false);
             if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText)) return null;
 
             using JsonDocument doc = JsonDocument.Parse(call.JsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
@@ -1269,7 +1352,9 @@ public sealed class AiMetadataService(
             userPrompt,
             images: encodedImages,
             allowWebSearch: cfg.EnableWebSearch,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            cancellationToken: cancellationToken,
+            taskTier: AiReasoningTaskTier.High,
+            feature: "vision_lookup").ConfigureAwait(false);
 
         if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText))
             throw new InvalidOperationException(call.ErrorMessage ?? "AI 视觉识别未返回有效结果。");
@@ -1306,7 +1391,9 @@ public sealed class AiMetadataService(
     public async Task<ActorProfileCandidate?> TryLookupActorProfileAsync(
         string name,
         IReadOnlyList<string> aliases,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool manualRequest = false,
+        bool bypassCache = false)
     {
         string cleanName = CleanText(name);
         if (string.IsNullOrWhiteSpace(cleanName)) return null;
@@ -1314,15 +1401,23 @@ public sealed class AiMetadataService(
         {
             AiProviderSettingsDto cfg = MetadataProviderSettingsService.NormalizeAiProvider(
                 await settingsService.ReadAiProviderAsync().ConfigureAwait(false));
-            if (!IsConfigured(cfg) || !cfg.PreferForActorProfile) return null;
+            if (!IsConfigured(cfg) || (!manualRequest && !cfg.PreferForActorProfile)) return null;
 
-            string key = $"actor-profile:v1:{cleanName}:{string.Join(",", aliases ?? [])}:{cfg.Model}:{cfg.EnableWebSearch}";
-            CachedActorProfilePayload? cached = await cache.ReadAsync<CachedActorProfilePayload>(key, cancellationToken).ConfigureAwait(false);
+            string key = $"actor-profile:v2:{cleanName}:{string.Join(",", aliases ?? [])}:{cfg.Model}:{cfg.EnableWebSearch}";
+            CachedActorProfilePayload? cached = bypassCache
+                ? null
+                : await cache.ReadAsync<CachedActorProfilePayload>(key, cancellationToken).ConfigureAwait(false);
+            if (cached is not null)
+                usageStats?.RecordCacheHit("actor_profile");
             if (cached is null)
             {
                 ProviderNetworkSettingsDto network = await settingsService.ReadNetworkAsync().ConfigureAwait(false);
                 string systemPrompt = """
-                    Look up factual public profile details for the performer using web search when enabled. Do NOT guess or fabricate avatarUrl.
+                    Look up factual public profile details for the performer/creator using web search when enabled. Do NOT guess or fabricate avatarUrl.
+                    Requirements:
+                    - Write a concise, informative Simplified Chinese bio in "description".
+                    - In "aliases", list known common Simplified/Traditional Chinese names, Japanese original name, romaji, and former stage names (deduplicated, excluding the exact input name).
+                    - Only fill factual measurements/birthDate/debutDate/heightCm/cup when reliable; leave unknown fields empty or null.
                     Reply strictly with valid JSON:
                     {
                       "matchedName": "string",
@@ -1349,7 +1444,9 @@ public sealed class AiMetadataService(
                     userPrompt,
                     images: null,
                     allowWebSearch: cfg.EnableWebSearch,
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                    cancellationToken: cancellationToken,
+                    taskTier: AiReasoningTaskTier.Medium,
+                    feature: "actor_profile").ConfigureAwait(false);
                 if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText)) return null;
 
                 cached = ParseActorProfilePayload(call.JsonText, call.Citations);
@@ -1358,7 +1455,8 @@ public sealed class AiMetadataService(
             }
 
             double confidence = Math.Clamp(cached.Confidence, 0, 0.95);
-            if (confidence < 0.85) return null;
+            double minThreshold = manualRequest ? 0.65 : 0.85;
+            if (confidence < minThreshold) return null;
 
             var profile = new ActorProfileData(
                 BirthDate: NormalizeIsoDate(cached.BirthDate),
@@ -1446,7 +1544,9 @@ public sealed class AiMetadataService(
             $"Candidate actors:\n{actorLines}",
             images: null,
             allowWebSearch: false,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            cancellationToken: cancellationToken,
+            taskTier: AiReasoningTaskTier.Medium,
+            feature: "actor_duplicates").ConfigureAwait(false);
 
         if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText))
             throw new InvalidOperationException(call.ErrorMessage ?? "AI 演员查重分析失败。");
@@ -1538,15 +1638,15 @@ public sealed class AiMetadataService(
 
         var decisionByKey = new Dictionary<string, AiActorRecommendationDecisionDto>(StringComparer.Ordinal);
         long totalElapsedMs = 0;
-        foreach (AiActorRecommendationItemInput[] chunk in validItems.Chunk(50))
+        foreach (AiActorRecommendationItemInput[] chunk in validItems.Chunk(30))
         {
             cancellationToken.ThrowIfCancellationRequested();
             string payloadLines = string.Join("\n", chunk.Select(item =>
             {
                 string samples = string.Join(" | ", (item.SampleTitles ?? [])
                     .Where(t => !string.IsNullOrWhiteSpace(t))
-                    .Take(4)
-                    .Select(t => { string s = t.Trim(); return s.Length > 120 ? s[..120] : s; }));
+                    .Take(2)
+                    .Select(t => { string s = t.Trim(); return s.Length > 80 ? s[..80] : s; }));
                 return $"- key={item.Key.Trim()} | name={item.Name.Trim()} | source={item.Source} | movies={item.MovieCount} | existingActorId={(item.ExistingActorId?.ToString() ?? "")} | samples={samples}";
             }));
 
@@ -1557,7 +1657,9 @@ public sealed class AiMetadataService(
                 $"Candidate clues:\n{payloadLines}",
                 images: null,
                 allowWebSearch: false,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                cancellationToken: cancellationToken,
+                taskTier: AiReasoningTaskTier.Low,
+                feature: "actor_rec_filter").ConfigureAwait(false);
             totalElapsedMs += call.ElapsedMs;
             if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText))
                 throw new InvalidOperationException(call.ErrorMessage ?? "AI 候选演员去噪分析失败。");
@@ -1632,7 +1734,10 @@ public sealed class AiMetadataService(
             string key = $"pick-candidate:v1:{queryCode}:{fileName}:{durationSeconds}:{cfg.Model}:{AiResultCache.Hash(candSignature)}";
             AiCandidatePickResult? cached = await cache.ReadAsync<AiCandidatePickResult>(key, cancellationToken).ConfigureAwait(false);
             if (cached is not null && cached.Index >= 0 && cached.Index < slice.Length)
+            {
+                usageStats?.RecordCacheHit("candidate_pick");
                 return cached;
+            }
 
             ProviderNetworkSettingsDto network = await settingsService.ReadNetworkAsync().ConfigureAwait(false);
             string lines = string.Join("\n", slice.Select((c, i) =>
@@ -1652,7 +1757,9 @@ public sealed class AiMetadataService(
                 images: null,
                 allowWebSearch: false,
                 timeoutOverrideSeconds: Math.Min(cfg.TimeoutSeconds, 15),
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                cancellationToken: cancellationToken,
+                taskTier: AiReasoningTaskTier.Low,
+                feature: "candidate_pick").ConfigureAwait(false);
             if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText)) return null;
 
             using JsonDocument doc = JsonDocument.Parse(call.JsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
@@ -1714,6 +1821,7 @@ public sealed class AiMetadataService(
             CachedNaturalSearchPayload? cached = await cache.ReadAsync<CachedNaturalSearchPayload>(cacheKey, cancellationToken).ConfigureAwait(false);
             if (cached is not null)
             {
+                usageStats?.RecordCacheHit("natural_search");
                 return new(
                     trimmed,
                     cached.StructuredQuery,
@@ -1769,7 +1877,9 @@ public sealed class AiMetadataService(
                 images: null,
                 allowWebSearch: false,
                 timeoutOverrideSeconds: Math.Clamp(cfg.TimeoutSeconds, 30, 90),
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                cancellationToken: cancellationToken,
+                taskTier: AiReasoningTaskTier.Low,
+                feature: "natural_search").ConfigureAwait(false);
 
             if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText))
             {
@@ -3418,6 +3528,381 @@ public sealed class AiMetadataService(
             SourceUrl = IsValidHttpUrl(first.SourceUrl) ? first.SourceUrl : second.SourceUrl,
             Sources = AiProviderClient.DedupeCitations(citations),
         };
+    }
+
+    private static readonly Regex KanaCharPattern = new(@"[\u3040-\u30ff]", RegexOptions.Compiled);
+    private static readonly Regex HangulCharPattern = new(@"[\uac00-\ud7af]", RegexOptions.Compiled);
+    private static readonly Regex CjkIdeographPattern = new(@"[\u4e00-\u9fff]", RegexOptions.Compiled);
+    private static readonly Regex LatinWordPattern = new(@"[A-Za-z]{2,}", RegexOptions.Compiled);
+    private static readonly Regex MovieCodeTokenStripPattern = new(
+        @"\b(?:FC2(?:-?PPV)?-?\d+|[A-Z]{2,8}-?\d{2,7}(?:-[A-Z0-9]{1,4})?|4K|8K|1080P|720P|2160P|HDR|FHD|UHD|VR|MP4|MKV|AVI|WMV|ISO|UC|CH)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    internal static bool NeedsChineseTranslation(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        string trimmed = text.Trim();
+        if (KanaCharPattern.IsMatch(trimmed) || HangulCharPattern.IsMatch(trimmed))
+            return true;
+
+        string stripped = MovieCodeTokenStripPattern.Replace(trimmed, " ");
+        int latinChars = 0;
+        foreach (Match m in LatinWordPattern.Matches(stripped))
+            latinChars += m.Length;
+        if (latinChars < 4) return false;
+
+        int cjkCount = CjkIdeographPattern.Matches(stripped).Count;
+        return cjkCount == 0 || latinChars > cjkCount * 2;
+    }
+
+    public async Task<AiMovieTranslateResultDto> TranslateMovieAsync(
+        long movieId,
+        AiMovieTranslateCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        if (movieId <= 0) throw new ArgumentException("影片 ID 无效。", nameof(movieId));
+        ArgumentNullException.ThrowIfNull(command);
+
+        (AiProviderSettingsDto cfg, ProviderNetworkSettingsDto network) = await ReadRequiredSettingsAsync().ConfigureAwait(false);
+
+        string code = "";
+        string currentTitle = "";
+        string currentOriginal = "";
+        string currentDesc = "";
+        HashSet<string> manualLocks;
+        await using (SqliteConnection conn = await OpenReadOnlyAsync(cancellationToken).ConfigureAwait(false))
+        {
+            await using SqliteCommand cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT COALESCE(Code,''), COALESCE(Title,''), COALESCE(OriginalTitle,''), COALESCE(Description,'') FROM Movies WHERE Id=$id";
+            cmd.Parameters.AddWithValue("$id", movieId);
+            await using SqliteDataReader r = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            if (!await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+                throw new KeyNotFoundException("影片不存在。");
+            code = r.GetString(0).Trim();
+            currentTitle = r.GetString(1).Trim();
+            currentOriginal = r.GetString(2).Trim();
+            currentDesc = r.GetString(3).Trim();
+            manualLocks = await MovieManualEditLocks.ReadLockedFieldsAsync(conn, null, movieId, cancellationToken).ConfigureAwait(false);
+        }
+
+        bool titleLocked = MovieManualEditLocks.IsLocked(manualLocks, "Title");
+        bool descLocked = MovieManualEditLocks.IsLocked(manualLocks, "Description");
+        bool wantTitle = command.TranslateTitle && !titleLocked && NeedsChineseTranslation(currentTitle);
+        bool wantDesc = command.TranslateDescription && !descLocked && NeedsChineseTranslation(currentDesc);
+
+        if (!wantTitle && !wantDesc)
+        {
+            string msg = (titleLocked && command.TranslateTitle && NeedsChineseTranslation(currentTitle))
+                || (descLocked && command.TranslateDescription && NeedsChineseTranslation(currentDesc))
+                ? "待翻译字段已被手动锁定，未修改。"
+                : "标题与简介已是中文或无需翻译。";
+            return new(movieId, false, false, false, currentTitle, currentOriginal, currentDesc, cfg.Model, 0, msg);
+        }
+
+        string systemPrompt = """
+            You are a professional Japanese/English-to-Simplified-Chinese subtitle & movie metadata translator.
+            Translate the given movie title and/or description naturally into fluent Simplified Chinese.
+            Rules:
+            - Keep movie codes, numbers, and proper performer names accurate.
+            - Return ONLY translated Simplified Chinese text for requested fields; leave unrequested or empty fields as "".
+            Reply strictly with valid JSON:
+            {"title":"...","description":"..."}
+            """;
+        string userPrompt = $$"""
+            Code: {{code}}
+            Title to translate (only if non-empty): {{(wantTitle ? currentTitle : "")}}
+            Description to translate (only if non-empty): {{(wantDesc ? currentDesc : "")}}
+            """;
+
+        AiCallResult call = await client.CompleteJsonAsync(
+            cfg,
+            network,
+            systemPrompt,
+            userPrompt,
+            images: null,
+            allowWebSearch: false,
+            timeoutOverrideSeconds: Math.Clamp(cfg.TimeoutSeconds, 20, 60),
+            cancellationToken: cancellationToken,
+            taskTier: AiReasoningTaskTier.Low,
+            feature: "movie_translate").ConfigureAwait(false);
+
+        if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText))
+            throw new InvalidOperationException(call.ErrorMessage ?? "AI 翻译失败。");
+
+        using JsonDocument doc = JsonDocument.Parse(call.JsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
+        string translatedTitle = wantTitle ? CleanText(TryGetString(doc.RootElement, "title")) : "";
+        string translatedDesc = wantDesc ? CleanText(TryGetString(doc.RootElement, "description")) : "";
+
+        bool applyTitle = wantTitle && !string.IsNullOrWhiteSpace(translatedTitle)
+            && !string.Equals(translatedTitle, currentTitle, StringComparison.Ordinal);
+        bool applyDesc = wantDesc && !string.IsNullOrWhiteSpace(translatedDesc)
+            && !string.Equals(translatedDesc, currentDesc, StringComparison.Ordinal);
+
+        if (!applyTitle && !applyDesc)
+            return new(movieId, false, false, false, currentTitle, currentOriginal, currentDesc, cfg.Model, call.ElapsedMs, "AI 未返回新的中文译文。");
+
+        string nextTitle = applyTitle ? translatedTitle : currentTitle;
+        string nextOriginal = applyTitle && string.IsNullOrWhiteSpace(currentOriginal) ? currentTitle : currentOriginal;
+        string nextDesc = applyDesc ? translatedDesc : currentDesc;
+
+        await PersistTranslatedRowsAsync(
+            [(movieId, applyTitle ? nextTitle : null, applyTitle && string.IsNullOrWhiteSpace(currentOriginal) ? nextOriginal : null, applyDesc ? nextDesc : null)],
+            cancellationToken).ConfigureAwait(false);
+
+        return new(
+            movieId,
+            true,
+            applyTitle,
+            applyDesc,
+            nextTitle,
+            nextOriginal,
+            nextDesc,
+            cfg.Model,
+            call.ElapsedMs,
+            $"已翻译：{(applyTitle && applyDesc ? "标题与简介" : applyTitle ? "标题" : "简介")}");
+    }
+
+    public async Task<AiUntranslatedMoviesPageDto> ListUntranslatedMoviesAsync(
+        long? libraryId = null,
+        string? query = null,
+        int limit = 50,
+        int offset = 0,
+        CancellationToken cancellationToken = default)
+    {
+        int clampedLimit = Math.Clamp(limit, 1, 200);
+        int clampedOffset = Math.Max(0, offset);
+        string trimmedQuery = (query ?? string.Empty).Trim();
+
+        var candidates = new List<AiUntranslatedMovieCandidateDto>();
+        await using (SqliteConnection conn = await OpenReadOnlyAsync(cancellationToken).ConfigureAwait(false))
+        {
+            var conditions = new List<string>
+            {
+                "mf.IsPrimary=1",
+                "mf.MediaType='Video'",
+                "l.IsEnabled=1",
+                "COALESCE(mf.ExistsState,'')<>'Missing'",
+                "(trim(COALESCE(m.Title,''))<>'' OR trim(COALESCE(m.Description,''))<>'')",
+            };
+            await using SqliteCommand cmd = conn.CreateCommand();
+            if (libraryId is > 0)
+            {
+                conditions.Add("mf.LibraryId=$libId");
+                cmd.Parameters.AddWithValue("$libId", libraryId.Value);
+            }
+            if (!string.IsNullOrWhiteSpace(trimmedQuery))
+            {
+                conditions.Add("(COALESCE(m.Code,'') LIKE $kw OR COALESCE(m.Title,'') LIKE $kw OR COALESCE(m.Description,'') LIKE $kw)");
+                cmd.Parameters.AddWithValue("$kw", $"%{trimmedQuery}%");
+            }
+            cmd.CommandText = $"""
+                SELECT m.Id, COALESCE(m.Code,''), COALESCE(m.Title,''), COALESCE(m.Description,''), mf.LibraryId, l.Name
+                  FROM Movies m
+                  JOIN MediaFiles mf ON mf.MovieId=m.Id
+                  JOIN Libraries l ON l.Id=mf.LibraryId
+                 WHERE {string.Join(" AND ", conditions)}
+                 GROUP BY m.Id
+                 ORDER BY m.Id DESC
+                """;
+            await using SqliteDataReader r = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                long id = r.GetInt64(0);
+                string code = r.GetString(1).Trim();
+                string title = r.GetString(2).Trim();
+                string desc = r.GetString(3).Trim();
+                long? libId = r.IsDBNull(4) ? null : r.GetInt64(4);
+                string? libName = r.IsDBNull(5) ? null : r.GetString(5);
+
+                bool titleNeeds = NeedsChineseTranslation(title);
+                bool descNeeds = NeedsChineseTranslation(desc);
+                if (!titleNeeds && !descNeeds) continue;
+
+                string descPreview = desc.Length > 100 ? desc[..100] + "…" : desc;
+                candidates.Add(new(id, code, title, descPreview, titleNeeds, descNeeds, libId, libName));
+            }
+        }
+
+        AiUntranslatedMovieCandidateDto[] pageItems = candidates.Skip(clampedOffset).Take(clampedLimit).ToArray();
+        return new(pageItems, candidates.Count);
+    }
+
+    public async Task<AiBatchTranslateResultDto> TranslateMoviesBatchAsync(
+        AiBatchTranslateCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        long[] ids = (command.MovieIds ?? []).Where(id => id > 0).Distinct().Take(15).ToArray();
+        if (ids.Length == 0)
+            return new("", 0, 0, 0, 0, []);
+
+        (AiProviderSettingsDto cfg, ProviderNetworkSettingsDto network) = await ReadRequiredSettingsAsync().ConfigureAwait(false);
+
+        var loaded = new List<(long MovieId, string Code, string Title, string OriginalTitle, string Description, bool WantTitle, bool WantDesc)>();
+        var skippedResults = new Dictionary<long, AiBatchTranslateItemResultDto>();
+
+        await using (SqliteConnection conn = await OpenReadOnlyAsync(cancellationToken).ConfigureAwait(false))
+        {
+            await using SqliteCommand cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT Id, COALESCE(Code,''), COALESCE(Title,''), COALESCE(OriginalTitle,''), COALESCE(Description,'')
+                  FROM Movies
+                 WHERE Id IN (SELECT value FROM json_each($ids))
+                """;
+            cmd.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
+            await using SqliteDataReader r = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await r.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                long id = r.GetInt64(0);
+                string code = r.GetString(1).Trim();
+                string title = r.GetString(2).Trim();
+                string original = r.GetString(3).Trim();
+                string desc = r.GetString(4).Trim();
+                HashSet<string> locks = await MovieManualEditLocks.ReadLockedFieldsAsync(conn, null, id, cancellationToken).ConfigureAwait(false);
+                bool wantTitle = command.TranslateTitle && !MovieManualEditLocks.IsLocked(locks, "Title") && NeedsChineseTranslation(title);
+                bool wantDesc = command.TranslateDescription && !MovieManualEditLocks.IsLocked(locks, "Description") && NeedsChineseTranslation(desc);
+                if (!wantTitle && !wantDesc)
+                {
+                    skippedResults[id] = new(id, code, false, false, false, null, "已为中文或字段已锁定，已跳过");
+                    continue;
+                }
+                loaded.Add((id, code, title, original, desc, wantTitle, wantDesc));
+            }
+        }
+
+        if (loaded.Count == 0)
+        {
+            AiBatchTranslateItemResultDto[] orderedOnlySkipped = ids
+                .Select(id => skippedResults.TryGetValue(id, out var s) ? s : new(id, "", false, false, false, null, "影片不存在"))
+                .ToArray();
+            return new(cfg.Model, ids.Length, 0, orderedOnlySkipped.Length, 0, orderedOnlySkipped);
+        }
+
+        string systemPrompt = """
+            You are a professional Japanese/English-to-Simplified-Chinese movie metadata translator.
+            Translate the requested title and description of each movie cleanly into natural Simplified Chinese while keeping codes and performer names accurate.
+            Reply strictly with valid JSON:
+            {"items":[{"movieId":1,"title":"...","description":"..."}]}
+            Leave unrequested fields as "".
+            """;
+        string lines = string.Join("\n", loaded.Select(item =>
+            $"- movieId={item.MovieId} | code={item.Code} | title={(item.WantTitle ? item.Title : "")} | description={(item.WantDesc ? (item.Description.Length > 450 ? item.Description[..450] : item.Description) : "")}"));
+
+        AiCallResult call = await client.CompleteJsonAsync(
+            cfg,
+            network,
+            systemPrompt,
+            $"Movies:\n{lines}",
+            images: null,
+            allowWebSearch: false,
+            timeoutOverrideSeconds: Math.Clamp(cfg.TimeoutSeconds, 30, 90),
+            cancellationToken: cancellationToken,
+            taskTier: AiReasoningTaskTier.Low,
+            feature: "movie_translate_batch").ConfigureAwait(false);
+
+        if (!call.Success || string.IsNullOrWhiteSpace(call.JsonText))
+            throw new InvalidOperationException(call.ErrorMessage ?? "AI 批量翻译失败。");
+
+        var parsedByMovie = new Dictionary<long, (string Title, string Description)>();
+        using (JsonDocument doc = JsonDocument.Parse(call.JsonText, new JsonDocumentOptions { AllowTrailingCommas = true }))
+        {
+            if (doc.RootElement.TryGetProperty("items", out JsonElement itemsEl) && itemsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement entry in itemsEl.EnumerateArray())
+                {
+                    if (entry.ValueKind != JsonValueKind.Object || !entry.TryGetProperty("movieId", out JsonElement idEl)) continue;
+                    long mid = 0;
+                    bool okId = idEl.ValueKind == JsonValueKind.Number
+                        ? idEl.TryGetInt64(out mid)
+                        : idEl.ValueKind == JsonValueKind.String && long.TryParse(idEl.GetString(), out mid);
+                    if (!okId || mid <= 0) continue;
+                    parsedByMovie[mid] = (CleanText(TryGetString(entry, "title")), CleanText(TryGetString(entry, "description")));
+                }
+            }
+        }
+
+        var updates = new List<(long MovieId, string? NewTitle, string? NewOriginalTitle, string? NewDescription)>();
+        var resultById = new Dictionary<long, AiBatchTranslateItemResultDto>(skippedResults);
+
+        foreach (var item in loaded)
+        {
+            if (!parsedByMovie.TryGetValue(item.MovieId, out var translated))
+            {
+                resultById[item.MovieId] = new(item.MovieId, item.Code, false, false, false, null, "AI 未返回该影片译文");
+                continue;
+            }
+            bool applyTitle = item.WantTitle && !string.IsNullOrWhiteSpace(translated.Title)
+                && !string.Equals(translated.Title, item.Title, StringComparison.Ordinal);
+            bool applyDesc = item.WantDesc && !string.IsNullOrWhiteSpace(translated.Description)
+                && !string.Equals(translated.Description, item.Description, StringComparison.Ordinal);
+            if (!applyTitle && !applyDesc)
+            {
+                resultById[item.MovieId] = new(item.MovieId, item.Code, false, false, false, null, "译文与原文一致，未修改");
+                continue;
+            }
+            string? newOrig = applyTitle && string.IsNullOrWhiteSpace(item.OriginalTitle) ? item.Title : null;
+            updates.Add((item.MovieId, applyTitle ? translated.Title : null, newOrig, applyDesc ? translated.Description : null));
+            string msg = $"已译：{(applyTitle && applyDesc ? "标题与简介" : applyTitle ? "标题" : "简介")}";
+            resultById[item.MovieId] = new(item.MovieId, item.Code, true, applyTitle, applyDesc, applyTitle ? translated.Title : item.Title, msg);
+        }
+
+        if (updates.Count > 0)
+            await PersistTranslatedRowsAsync(updates, cancellationToken).ConfigureAwait(false);
+
+        AiBatchTranslateItemResultDto[] ordered = ids
+            .Select(id => resultById.TryGetValue(id, out var res) ? res : new(id, "", false, false, false, null, "影片不存在"))
+            .ToArray();
+        int translatedCount = ordered.Count(r => r.Changed);
+        return new(cfg.Model, ids.Length, translatedCount, ordered.Length - translatedCount, call.ElapsedMs, ordered);
+    }
+
+    private async Task PersistTranslatedRowsAsync(
+        IReadOnlyList<(long MovieId, string? NewTitle, string? NewOriginalTitle, string? NewDescription)> updates,
+        CancellationToken cancellationToken)
+    {
+        if (updates.Count == 0) return;
+        string now = DateTimeOffset.UtcNow.ToString("O");
+        await SqliteBusyRetry.ExecuteAsync(async ct =>
+        {
+            await using var conn = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, ct).ConfigureAwait(false);
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
+            foreach (var item in updates)
+            {
+                await using (var cmd = conn.CreateCommand())
+                {
+                    cmd.Transaction = tx;
+                    cmd.CommandText = """
+                        UPDATE Movies
+                           SET Title=COALESCE($title, Title),
+                               SortTitle=COALESCE($title, SortTitle),
+                               OriginalTitle=CASE WHEN trim(COALESCE(OriginalTitle,''))='' AND $orig IS NOT NULL THEN $orig ELSE OriginalTitle END,
+                               Description=COALESCE($desc, Description),
+                               UpdatedAt=$at
+                         WHERE Id=$id
+                        """;
+                    cmd.Parameters.AddWithValue("$title", (object?)item.NewTitle ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("$orig", (object?)item.NewOriginalTitle ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("$desc", (object?)item.NewDescription ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("$at", now);
+                    cmd.Parameters.AddWithValue("$id", item.MovieId);
+                    await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+
+                await using (var audit = conn.CreateCommand())
+                {
+                    audit.Transaction = tx;
+                    audit.CommandText = "INSERT INTO OperationAudit(OperationType,EntityType,EntityId,BeforeJson,AfterJson,CreatedAt) VALUES('AiTranslate','Movie',$id,'{}',$after,$at)";
+                    audit.Parameters.AddWithValue("$id", item.MovieId);
+                    audit.Parameters.AddWithValue("$after", JsonSerializer.Serialize(new { Title = item.NewTitle, OriginalTitle = item.NewOriginalTitle, Description = item.NewDescription }));
+                    audit.Parameters.AddWithValue("$at", now);
+                    await audit.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+            }
+            await tx.CommitAsync(ct).ConfigureAwait(false);
+        }, cancellationToken, maxAttempts: 4).ConfigureAwait(false);
+
+        SmartOrganizationReader.Invalidate(databasePath);
+        LibraryCacheVersion.BumpMetadata(databasePath);
     }
 
     private sealed record CachedSharedEnrichFact(

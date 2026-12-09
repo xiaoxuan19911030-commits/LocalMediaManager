@@ -17,6 +17,7 @@ public sealed class StagedImageUpload(string path, ImageValidationResult validat
 public static class ImageUploadStaging
 {
     public const long MaximumBytes = 64L * 1024 * 1024;
+    public const long MaximumGifBytes = 128L * 1024 * 1024;
     private static readonly HashSet<string> AllowedContentTypes = new(StringComparer.OrdinalIgnoreCase)
         { "image/jpeg", "image/png", "image/webp", "image/gif" };
     private static readonly HashSet<string> AllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -50,12 +51,14 @@ public static class ImageUploadStaging
     public static async Task<StagedImageUpload> StageAsync(IFormFile file, CancellationToken token = default,
         string? temporaryRoot = null)
     {
-        if (file.Length <= 0 || file.Length > MaximumBytes)
-            throw new ArgumentException("图片文件缺失或超过 64 MB 限制。", nameof(file));
         string declaredType = file.ContentType?.Split(';', 2)[0].Trim() ?? string.Empty;
+        string extension = System.IO.Path.GetExtension(file.FileName).ToLowerInvariant();
+        bool isGif = string.Equals(declaredType, "image/gif", StringComparison.OrdinalIgnoreCase) || extension == ".gif";
+        long sizeLimit = isGif ? MaximumGifBytes : MaximumBytes;
+        if (file.Length <= 0 || file.Length > sizeLimit)
+            throw new ArgumentException(isGif ? "GIF 文件缺失或超过 128 MB 限制。" : "图片文件缺失或超过 64 MB 限制。", nameof(file));
         if (!AllowedContentTypes.Contains(declaredType))
             throw new ArgumentException("不支持的图片 MIME。", nameof(file));
-        string extension = System.IO.Path.GetExtension(file.FileName).ToLowerInvariant();
         if (!AllowedExtensions.Contains(extension))
             throw new ArgumentException("不支持的图片扩展名。", nameof(file));
 

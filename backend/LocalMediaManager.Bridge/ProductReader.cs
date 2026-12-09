@@ -50,7 +50,8 @@ public sealed record LibraryFolderDto(long Id, string Path, bool Enabled, bool I
     string? LastScannedAt, IReadOnlyList<string> ExcludePatterns);
 public sealed record LibraryDto(long Id, string Name, string? Description, bool Enabled, long MovieCount,
     long MissingCount, IReadOnlyList<LibraryFolderDto> Folders, string LibraryType, string SourceType,
-    string AvailabilityStatus, string? LastAvailabilityCheckAt, long UniqueMovieCount = 0, long MissingFileCount = 0);
+    string AvailabilityStatus, string? LastAvailabilityCheckAt, long UniqueMovieCount = 0, long MissingFileCount = 0,
+    string StorageLayoutMode = "inherit", string EffectiveStorageLayoutMode = "centralized");
 public sealed record TaskStatusCountDto(string Type, string Status, long Count);
 public sealed record TaskPageDto(IReadOnlyList<TaskDto> Items, long Total, int Limit, int Offset, IReadOnlyList<TaskStatusCountDto> Counts);
 public sealed record TaskDto(long Id, string Type, string Status, string Name, double Progress, long TotalItems,
@@ -795,7 +796,11 @@ public static class ProductReader
             bool IsFolder,bool IsReadOnlySidecar,string SourceType,string AvailabilityStatus,string? LastAvailabilityCheckAt)>();
         long uniqueMovieCount;
         var foldersByLibrary = new Dictionary<long, List<LibraryFolderDto>>();
+        string globalLayoutMode = "centralized";
+        Dictionary<long, string> layoutOverrides = new();
         await using (var connection = await OpenAsync(databasePath)) {
+            globalLayoutMode = await LibraryStorageLayoutStore.ReadGlobalLayoutModeAsync(connection);
+            layoutOverrides = await LibraryStorageLayoutStore.ReadOverridesAsync(connection);
             bool hasFolderColumn = await HasColumnCachedAsync(connection, databasePath, "Libraries", "IsFolder");
             bool hasReadOnlyColumn = await HasColumnCachedAsync(connection, databasePath, "Libraries", "IsReadOnlySidecar");
             await using (var command = connection.CreateCommand()) {
@@ -845,8 +850,13 @@ public static class ProductReader
         for (int i = 0; i < libraries.Count; i++) {
             var library = libraries[i];
             IReadOnlyList<LibraryFolderDto> folders = foldersByLibrary.TryGetValue(library.Id, out var list) ? list : Array.Empty<LibraryFolderDto>();
+            string effectiveType = MediaLibraryType.ResolveEffectiveTypeName(library.Type, library.IsFolder, library.IsReadOnlySidecar);
+            string rawOverride = layoutOverrides.TryGetValue(library.Id, out string? ov) ? ov : "inherit";
+            string effectiveLayout = LibraryStorageLayoutStore.ResolveEffective(library.Type, library.IsFolder, library.IsReadOnlySidecar, rawOverride, globalLayoutMode);
+            string displayOverride = string.Equals(effectiveType, nameof(LibraryType.Standard), StringComparison.OrdinalIgnoreCase) ? rawOverride : "centralized";
             result.Add(new(library.Id,library.Name,library.Description,library.Enabled,library.Movies,library.Missing,folders,
-                MediaLibraryType.ResolveEffectiveTypeName(library.Type, library.IsFolder, library.IsReadOnlySidecar),library.SourceType,availabilities[i],library.LastAvailabilityCheckAt,uniqueMovieCount,library.MissingFiles));
+                effectiveType,library.SourceType,availabilities[i],library.LastAvailabilityCheckAt,uniqueMovieCount,library.MissingFiles,
+                displayOverride,effectiveLayout));
         }
         return result;
     }

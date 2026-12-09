@@ -1,4 +1,5 @@
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
+import AutoFixHighRoundedIcon from '@mui/icons-material/AutoFixHighRounded'
 import CleaningServicesRoundedIcon from '@mui/icons-material/CleaningServicesRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
@@ -16,9 +17,10 @@ import StarRoundedIcon from '@mui/icons-material/StarRounded'
 import { Alert, Box, Button, Card, CardActionArea, CardActions, CardContent, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
 import { alpha, useTheme } from '@mui/material/styles'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
 import { AutoTagBackfillDialog } from '@/components/AutoTagBackfillDialog'
+import { ActorDuplicatesDialog } from '@/components/workspace/ActorDuplicatesDialog'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
@@ -809,6 +811,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const savedScrollY = useRef(savedBrowseState.scrollY ?? 0)
   const meta = pageMeta[type]
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const [items, setItems] = useState<EntityCard[]>([])
   const [libraries, setLibraries] = useState<MediaLibrary[]>([])
   const [total, setTotal] = useState(0)
@@ -833,6 +836,8 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const [actorBirthDate, setActorBirthDate] = useState('')
   const [actorDescription, setActorDescription] = useState('')
   const [profileCompleting, setProfileCompleting] = useState(false)
+  const [duplicatesOpen, setDuplicatesOpen] = useState(false)
+  const [duplicateGroupCount, setDuplicateGroupCount] = useState(0)
   const [emptyCleanOpen, setEmptyCleanOpen] = useState(false)
   const [emptyCleanPreview, setEmptyCleanPreview] = useState<EmptyActorCleanPreview | null>(null)
   const [emptyCleanLoading, setEmptyCleanLoading] = useState(false)
@@ -889,7 +894,15 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   useEffect(() => {
     if (!actorMode) return
     bridge.libraries().then(setLibraries).catch(() => undefined)
+    bridge.actorDuplicates().then(groups => setDuplicateGroupCount(groups.length)).catch(() => undefined)
   }, [actorMode])
+  useEffect(() => {
+    if (!actorMode || searchParams.get('action') !== 'duplicates') return
+    setDuplicatesOpen(true)
+    const next = new URLSearchParams(searchParams)
+    next.delete('action')
+    setSearchParams(next, { replace: true })
+  }, [actorMode, searchParams, setSearchParams])
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
   useEffect(() => { if (!loading && total > 0 && page > totalPages) setPage(totalPages) }, [loading, page, total, totalPages])
 
@@ -1116,6 +1129,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const primaryActions: WorkspaceAction[] | undefined = actorMode
     ? [
       { key: 'custom-actors', label: '自定义演员管理', icon: <SettingsSuggestRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/actors/custom') },
+      { key: 'duplicates', label: duplicateGroupCount > 0 ? `整理重复 (${duplicateGroupCount})` : '整理重复', icon: <AutoFixHighRoundedIcon/>, variant: 'outlined', onClick: () => setDuplicatesOpen(true) },
       { key: 'clean-empty-actors', label: '清理空演员', icon: <CleaningServicesRoundedIcon/>, variant: 'outlined', onClick: openEmptyActorsDialog },
       { key: 'repair', label: '检查关系', icon: <HandymanRoundedIcon/>, variant: 'outlined', onClick: repairActors },
       { key: 'complete-profiles', label: profileCompleting ? '创建中' : '补全全部演员', icon: <GroupsRoundedIcon/>, variant: 'outlined', disabled: profileCompleting, onClick: completeActorProfiles },
@@ -1288,6 +1302,19 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
         </Button>
       </DialogActions>
     </Dialog>}
+    {actorMode && (
+      <ActorDuplicatesDialog
+        open={duplicatesOpen}
+        onClose={() => setDuplicatesOpen(false)}
+        onMerged={(remaining) => {
+          setDuplicateGroupCount(remaining)
+          load(false)
+        }}
+        onNotice={(msg) => showToast({ message: msg, severity: 'success' })}
+        onError={(msg) => setError(msg)}
+        initialTotalActors={total}
+      />
+    )}
     <Menu
       open={Boolean(entityCtxMenu)}
       onClose={() => setEntityCtxMenu(null)}

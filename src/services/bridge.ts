@@ -8,17 +8,25 @@ import type { ActorAvatarRefreshResult, ActorCategory, ActorDetail, ActorDuplica
 import type { SyncBatchLaunchResult, SyncBatchProgress } from '@/types/media'
 import type {
   AiActorDuplicateSuggestionResult,
+  AiActorProfileCompleteResult,
+  AiBatchTranslateResult,
   AiModelListResult,
   AiMovieEnrichApplyCommand,
   AiMovieEnrichApplyResult,
   AiMovieEnrichPreview,
+  AiMovieTranslateResult,
   AiNaturalSearchParseResult,
   AiProviderSettings,
   AiProviderStatus,
+  AiUntranslatedMoviesPage,
+  AiUsageStatsSnapshot,
   AiVisionLookupResult,
   JavBusSettings,
   JavinizerSettings,
   ProviderNetworkSettings,
+  StorageLayoutMigrationLaunchResult,
+  StorageLayoutMigrationPreview,
+  StorageLayoutOnboardingStatus,
 } from '@/types/settings'
 import type { AmaneCookieSyncResult, AmaneCookieTestCommand, AmaneCookieTestResult, AmaneRemoteCookieStatus, AmaneSettings, AmaneToolStatus, AmaneWebSessionResult, AutomationCleanupItem, AutomationPlan, AutomationPlanRun, AutomationScheduleUpdate, BackupCreateCommand, BackupResult, BackupValidation, ClientPlaybackSettings, CustomAutomationPlan, CustomAutomationPlanRequest, DataSafetyOverview, DiagnosticsOverview, FfmpegPluginSettings, FfmpegToolStatus, FnosMediaPathSelection, FnosPathDisplayMappings, FnosScraperDeployCommand, FnosScraperDeployStatus, HealthCheckSnapshot, JavBusMirrorBatchTestResult, LogCleanupPreview, LogCleanupResult, MetaTubeSettings, MediaDirectoryListing, MirrorHealthItem, PerformanceDiagnosticsStart, PerformanceDiagnosticsStatus, PersonDetectionStatus, ProviderConnectionResult, ProviderDiagnosticResult, RenameSettings, RestorePlan, RuntimeStorageInfo, ScraperVersionsOverview, SystemDiagnostic, UnifiedSettings, UnifiedSettingsSaveResult, UpdateCheckResult } from '@/types/settings'
 import type { ProviderDashboardItem, ProviderPlaygroundResult } from '@/types/providerEngine'
@@ -406,10 +414,26 @@ export const bridge = {
   testAmane: (value: AmaneSettings) => request<ProviderConnectionResult>('/api/settings/providers/amane/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   testJavinizer: (value: JavinizerSettings) => request<ProviderConnectionResult>('/api/settings/providers/javinizer/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   aiProviderStatus: () => cachedGet('/api/settings/providers/ai/status', 15_000, () => request<AiProviderStatus>('/api/settings/providers/ai/status')),
+  aiUsageStats: () => request<AiUsageStatsSnapshot>('/api/ai/usage-stats', undefined, true, 15_000, undefined, false),
+  resetAiUsageStats: () => request<AiUsageStatsSnapshot>('/api/ai/usage-stats/reset', { method: 'POST' }),
   testAiProvider: (value: AiProviderSettings) => request<ProviderConnectionResult>('/api/settings/providers/ai/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   listAiModels: (value: AiProviderSettings) => request<AiModelListResult>('/api/settings/providers/ai/models', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   previewMovieAiEnrich: (movieId: number, force = false) => request<AiMovieEnrichPreview>(`/api/videos/${movieId}/ai/enrich-preview?force=${force}`, { method: 'POST' }, true, 310_000),
   applyMovieAiEnrich: (movieId: number, command: AiMovieEnrichApplyCommand) => request<AiMovieEnrichApplyResult>(`/api/videos/${movieId}/ai/enrich-apply`, { method: 'POST', body: JSON.stringify(command) }, true, 180_000),
+  translateMovie: (movieId: number, command: { translateTitle?: boolean; translateDescription?: boolean } = {}) =>
+    request<AiMovieTranslateResult>(`/api/videos/${movieId}/ai/translate`, { method: 'POST', body: JSON.stringify({ translateTitle: command.translateTitle ?? true, translateDescription: command.translateDescription ?? true }) }, true, 120_000),
+  aiTranslateCandidates: (params?: { libraryId?: number; query?: string; limit?: number; offset?: number }) => {
+    const qs = new URLSearchParams()
+    if (params?.libraryId != null) qs.set('libraryId', String(params.libraryId))
+    if (params?.query) qs.set('query', params.query)
+    if (params?.limit != null) qs.set('limit', String(params.limit))
+    if (params?.offset != null) qs.set('offset', String(params.offset))
+    const suffix = qs.toString()
+    return request<AiUntranslatedMoviesPage>(`/api/ai/translate/candidates${suffix ? `?${suffix}` : ''}`, undefined, true, 60_000, undefined, false)
+  },
+  aiTranslateBatch: (command: { movieIds: number[]; translateTitle?: boolean; translateDescription?: boolean }, signal?: AbortSignal) =>
+    request<AiBatchTranslateResult>('/api/ai/translate/batch', { method: 'POST', body: JSON.stringify({ movieIds: command.movieIds, translateTitle: command.translateTitle ?? true, translateDescription: command.translateDescription ?? true }) }, true, 180_000, signal, false),
+  aiCompleteActorProfile: (actorId: number) => request<AiActorProfileCompleteResult>(`/api/actors/${actorId}/ai/complete-profile`, { method: 'POST' }, true, 120_000),
   visionLookupMovieCode: (movieId: number, imageIds: number[]) => request<AiVisionLookupResult>(`/api/videos/${movieId}/ai/vision-lookup`, { method: 'POST', body: JSON.stringify({ imageIds }) }, true, 310_000),
   suggestAiActorDuplicates: (query?: string, limit = 100, offset = 0, signal?: AbortSignal) => {
     const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) })
@@ -444,7 +468,7 @@ export const bridge = {
   assetImageTickets: (ids: number[]) => request<Record<string, { token?: string; expiresAt?: string }>>('/api/resources/asset/image-tickets', { method: 'POST', body: JSON.stringify({ ids }) }, true, bridgeRequestTimeoutMs, undefined, false),
   replaceMovieImage: (movieId: number, type: string, path: string) => request<ImageMutationResult>(`/api/videos/${movieId}/images/${encodeURIComponent(type)}/replace`, { method: 'POST', body: JSON.stringify({ path }) }),
   uploadMovieImage: (movieId: number, type: string, file: Blob, fileName: string, force = false) => { const form = new FormData(); form.append('file', file, fileName); return request<ImageMutationResult>(`/api/videos/${movieId}/images/${encodeURIComponent(type)}/upload${force ? '?force=true' : ''}`, { method: 'POST', body: form }, true, 120_000) },
-  captureMovieGif: (movieId: number, startSeconds: number, durationSeconds = 3) => request<ImageMutationResult>(`/api/videos/${movieId}/images/gif/capture`, { method: 'POST', body: JSON.stringify({ startSeconds, durationSeconds }) }, true, 60_000),
+  captureMovieGif: (movieId: number, startSeconds: number, durationSeconds = 5) => request<ImageMutationResult>(`/api/videos/${movieId}/images/gif/capture`, { method: 'POST', body: JSON.stringify({ startSeconds, durationSeconds }) }, true, 130_000),
   previewDeleteImage: (imageId: number) => request<{ imageId: number; type: string; fileName: string; path?: string; fileWillBeDeleted: boolean; confirmationToken: string; warnings: string[] }>(`/api/image-assets/${imageId}/delete-preview`),
   deleteImage: (imageId: number, confirmationToken: string) => request<ImageMutationResult>(`/api/image-assets/${imageId}/delete`, { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
   movieMetadataEditor: (movieId: number, signal?: AbortSignal) => request<MovieMetadataEditorState>(`/api/videos/${movieId}/metadata-editor`, undefined, true, bridgeRequestTimeoutMs, signal),
@@ -607,6 +631,11 @@ export const bridge = {
   cleanupLibraryMissing: (libraryId: number, confirmationToken: string) => request<LibraryMissingCleanupResult>(`/api/libraries/${libraryId}/missing-cleanup`, { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
   scanLibrary: (libraryId: number, fullScan = false, autoSync = true) => request<ScanLaunchResult>(`/api/libraries/${libraryId}/scan`, { method: 'POST', body: JSON.stringify({ fullScan, autoSync }) }),
   scanAllLibraries: (fullScan = false, autoSync = true) => request<ScanLaunchResult>('/api/libraries/scan-all', { method: 'POST', body: JSON.stringify({ fullScan, autoSync }) }),
+  storageLayoutOnboarding: () => request<StorageLayoutOnboardingStatus>('/api/settings/storage-layout/onboarding', undefined, true, 15_000, undefined, false),
+  previewStorageLayoutMigration: (command: { libraryId: number; targetMode: 'centralized' | 'per_movie_folder'; includeVideos?: boolean }) =>
+    request<StorageLayoutMigrationPreview>('/api/storage-layout/migration/preview', { method: 'POST', body: JSON.stringify({ libraryId: command.libraryId, targetMode: command.targetMode, includeVideos: command.includeVideos ?? true }) }, true, 120_000),
+  executeStorageLayoutMigration: (command: { libraryId: number; targetMode: 'centralized' | 'per_movie_folder'; includeVideos: boolean; confirmationToken: string; skipConflicts?: boolean }) =>
+    request<StorageLayoutMigrationLaunchResult>('/api/storage-layout/migration/execute', { method: 'POST', body: JSON.stringify({ libraryId: command.libraryId, targetMode: command.targetMode, includeVideos: command.includeVideos, confirmationToken: command.confirmationToken, skipConflicts: command.skipConflicts ?? true }) }, true, 60_000),
   task: (taskId: number, signal?: AbortSignal) => request<TaskItem>(`/api/tasks/${taskId}`, undefined, true, bridgeRequestTimeoutMs, signal),
   tasksPage: (limit = 50, offset = 0, status = 'all', types = '', signal?: AbortSignal) => request<{ items: TaskItem[]; total: number; limit: number; offset: number; counts: { type: string; status: string; count: number }[] }>(`/api/tasks/page?${new URLSearchParams({ limit: String(limit), offset: String(offset), status, types })}`, undefined, true, bridgeRequestTimeoutMs, signal),
   taskLogs: (taskId: number, limit = 200, signal?: AbortSignal, beforeId?: number) => request<TaskLogItem[]>(`/api/tasks/${taskId}/logs?limit=${limit}${beforeId ? `&beforeId=${beforeId}` : ''}`, undefined, true, bridgeRequestTimeoutMs, signal),

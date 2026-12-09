@@ -780,6 +780,40 @@ public sealed class FileOrganizerService(
         bool isCaseOnlyRename = IsCaseOnlyRename(physicalSource, row.DestinationPath);
         List<(string Source, string Destination)> companionSubtitles = FindCompanionSubtitles(physicalSource, row.DestinationPath);
         MoveFileWithCaseSafety(physicalSource, row.DestinationPath);
+        string? companionNfoSource = null;
+        string? companionNfoDestination = null;
+        try {
+            string? currentMovieNfo = null;
+            await using (SqliteCommand nfoRead = connection.CreateCommand()) {
+                nfoRead.CommandText = "SELECT NfoPath FROM Movies WHERE Id=$id";
+                nfoRead.Parameters.AddWithValue("$id", row.MovieId);
+                currentMovieNfo = (await nfoRead.ExecuteScalarAsync(token))?.ToString();
+            }
+            if (!string.IsNullOrWhiteSpace(currentMovieNfo) && File.Exists(currentMovieNfo)) {
+                string fullNfo = Path.GetFullPath(currentMovieNfo);
+                string? srcDir = Path.GetDirectoryName(Path.GetFullPath(physicalSource));
+                string? nfoDir = Path.GetDirectoryName(fullNfo);
+                if (!string.IsNullOrWhiteSpace(srcDir)
+                    && string.Equals(srcDir, nfoDir, PathComparison)
+                    && string.Equals(Path.GetFileNameWithoutExtension(fullNfo), Path.GetFileNameWithoutExtension(row.SourcePath), PathComparison))
+                {
+                    string candidateNfoDest = Path.Combine(
+                        Path.GetDirectoryName(Path.GetFullPath(row.DestinationPath))!,
+                        Path.GetFileNameWithoutExtension(row.DestinationPath) + ".nfo");
+                    if (!File.Exists(candidateNfoDest) || IsCaseOnlyRename(fullNfo, candidateNfoDest)) {
+                        MoveFileWithCaseSafety(fullNfo, candidateNfoDest);
+                        companionNfoSource = fullNfo;
+                        companionNfoDestination = candidateNfoDest;
+                    }
+                }
+            }
+        } catch {
+            try {
+                if (isCaseOnlyRename || (File.Exists(row.DestinationPath) && !File.Exists(physicalSource)))
+                    MoveFileWithCaseSafety(row.DestinationPath, physicalSource);
+            } catch { }
+            throw;
+        }
         foreach ((string subSource, string subDest) in companionSubtitles) {
             try {
                 bool subCaseRename = IsCaseOnlyRename(subSource, subDest);
@@ -792,6 +826,12 @@ public sealed class FileOrganizerService(
                         if (IsCaseOnlyRename(movedSrc, movedDst) || (File.Exists(movedDst) && !File.Exists(movedSrc)))
                             MoveFileWithCaseSafety(movedDst, movedSrc);
                     } catch { /* best-effort subtitle rollback before aborting */ }
+                }
+                if (companionNfoSource is not null && companionNfoDestination is not null) {
+                    try {
+                        if (IsCaseOnlyRename(companionNfoSource, companionNfoDestination) || (File.Exists(companionNfoDestination) && !File.Exists(companionNfoSource)))
+                            MoveFileWithCaseSafety(companionNfoDestination, companionNfoSource);
+                    } catch { }
                 }
                 try {
                     if (isCaseOnlyRename || (File.Exists(row.DestinationPath) && !File.Exists(physicalSource)))
@@ -821,6 +861,17 @@ public sealed class FileOrganizerService(
                 update.Parameters.AddWithValue("$id", row.MediaFileId);
                 update.Parameters.AddWithValue("$source", row.SourcePath);
                 if (await update.ExecuteNonQueryAsync(token) != 1) throw new InvalidOperationException("数据库路径在预览后发生变化，已触发回滚。");
+            }
+
+            if (companionNfoSource is not null && companionNfoDestination is not null) {
+                await ExecuteAsync(connection, transaction,
+                    "UPDATE Movies SET NfoPath=$dest,UpdatedAt=$at WHERE Id=$movie AND NfoPath=$src",
+                    ("$dest", companionNfoDestination), ("$src", companionNfoSource), ("$at", now), ("$movie", row.MovieId));
+                if (await SqlitePriority.TableExistsAsync(connection, "NfoDocuments", transaction: (SqliteTransaction)transaction)) {
+                    await ExecuteAsync(connection, transaction,
+                        "UPDATE NfoDocuments SET FilePath=$dest,UpdatedAt=$at WHERE MovieId=$movie AND FilePath=$src",
+                        ("$dest", companionNfoDestination), ("$src", companionNfoSource), ("$at", now), ("$movie", row.MovieId));
+                }
             }
 
             HashSet<string> manualLocks = await MovieManualEditLocks.ReadLockedFieldsAsync(connection, transaction, row.MovieId, token);
@@ -875,6 +926,14 @@ public sealed class FileOrganizerService(
                 try {
                     if (IsCaseOnlyRename(subSource, subDest) || (File.Exists(subDest) && !File.Exists(subSource)))
                         MoveFileWithCaseSafety(subDest, subSource);
+                } catch (Exception rollbackError) {
+                    rollbackFailures.Add(rollbackError.Message);
+                }
+            }
+            if (companionNfoSource is not null && companionNfoDestination is not null) {
+                try {
+                    if (IsCaseOnlyRename(companionNfoSource, companionNfoDestination) || (File.Exists(companionNfoDestination) && !File.Exists(companionNfoSource)))
+                        MoveFileWithCaseSafety(companionNfoDestination, companionNfoSource);
                 } catch (Exception rollbackError) {
                     rollbackFailures.Add(rollbackError.Message);
                 }

@@ -416,7 +416,7 @@ public static class SmartOrganizationReader
     private static SmartOrganizationReportDto Project(SmartOrganizationReportDto report, string? category, int limit)
     {
         string selected = NormalizeCategory(category);
-        int safeLimit = Math.Clamp(limit, 1, 500);
+        int safeLimit = limit <= 0 ? int.MaxValue : Math.Clamp(limit, 1, 100_000);
         IEnumerable<SmartOrganizationIssueDto> issues = selected == "all"
             ? report.Issues
             : report.Issues.Where(item => item.Category.Equals(selected, StringComparison.Ordinal));
@@ -606,7 +606,7 @@ public static class SmartOrganizationReader
     {
         bool hasDismissals = await TableExistsAsync(connection, "TaskHistoryDismissals");
         string visible = hasDismissals ? " AND NOT EXISTS (SELECT 1 FROM TaskHistoryDismissals h WHERE h.TaskId=Tasks.Id)" : "";
-        await using var command = connection.CreateCommand(); command.CommandText = $"SELECT Id,Status,CurrentMovieId FROM Tasks WHERE {predicate}{visible} ORDER BY Id DESC LIMIT 500";
+        await using var command = connection.CreateCommand(); command.CommandText = $"SELECT Id,Status,CurrentMovieId FROM Tasks WHERE {predicate}{visible} ORDER BY Id DESC LIMIT 5000";
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync()) {
             string status = reader.GetString(1);

@@ -29,7 +29,16 @@ public sealed record MediaStorageSettingsDto(
     string FileNameTemplate,
     bool UsingFallbackDefault = false,
     bool SubtitleAutoManageEnabled = false,
-    string SubtitleAutoManageMode = "copy");
+    string SubtitleAutoManageMode = "copy",
+    string LayoutMode = "centralized",
+    bool LayoutChoiceConfirmed = false);
+
+public sealed record StorageLayoutOnboardingStatusDto(
+    bool NeedsOnboarding,
+    string CurrentMode,
+    bool Confirmed,
+    long LibraryCount,
+    long MovieCount);
 
 public sealed record UnifiedSettingsDto(
     MetaTubeSettingsDto MetaTube,
@@ -256,6 +265,8 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "mediaStorage.template.fileName", clean.MediaStorage.FileNameTemplate, "string", token);
         await StoreAsync(connection, transaction, "mediaStorage.subtitleAutoManage.enabled", clean.MediaStorage.SubtitleAutoManageEnabled, "boolean", token);
         await StoreAsync(connection, transaction, "mediaStorage.subtitleAutoManage.mode", clean.MediaStorage.SubtitleAutoManageMode, "string", token);
+        await StoreAsync(connection, transaction, "mediaStorage.layoutMode", clean.MediaStorage.LayoutMode, "string", token);
+        await StoreAsync(connection, transaction, "mediaStorage.layoutChoiceConfirmed", clean.MediaStorage.LayoutChoiceConfirmed, "boolean", token);
         await StoreAsync(connection, transaction, "rename.settings", clean.Rename!, "json", token);
         await MetadataHealthRules.WriteEnabledFieldsAsync(connection, transaction, resolvedMetadataHealth.EnabledFields, token);
         await transaction.CommitAsync(token);
@@ -547,11 +558,37 @@ public sealed class SettingsSaveCoordinator(
             TextSetting(values, "mediaStorage.template.fileName", defaults.FileNameTemplate),
             usesRuntimeDefault && defaults.UsingFallbackDefault,
             BoolSetting(values, "mediaStorage.subtitleAutoManage.enabled", false),
-            NormalizeSubtitleAutoManageMode(TextSetting(values, "mediaStorage.subtitleAutoManage.mode", "copy")));
+            NormalizeSubtitleAutoManageMode(TextSetting(values, "mediaStorage.subtitleAutoManage.mode", "copy")),
+            NormalizeLayoutMode(TextSetting(values, "mediaStorage.layoutMode", "centralized")),
+            BoolSetting(values, "mediaStorage.layoutChoiceConfirmed", false));
+    }
+
+    public async Task<StorageLayoutOnboardingStatusDto> ReadStorageLayoutOnboardingStatusAsync(CancellationToken token = default)
+    {
+        MediaStorageSettingsDto storage = await ReadMediaStorageAsync(token);
+        long libraryCount = 0;
+        long movieCount = 0;
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
+        if (await SqlitePriority.TableExistsAsync(connection, "Libraries", token)) {
+            await using SqliteCommand libCmd = connection.CreateCommand();
+            libCmd.CommandText = "SELECT COUNT(*) FROM Libraries";
+            libraryCount = Convert.ToInt64(await libCmd.ExecuteScalarAsync(token) ?? 0L);
+        }
+        if (await SqlitePriority.TableExistsAsync(connection, "Movies", token)) {
+            await using SqliteCommand movCmd = connection.CreateCommand();
+            movCmd.CommandText = "SELECT COUNT(*) FROM Movies";
+            movieCount = Convert.ToInt64(await movCmd.ExecuteScalarAsync(token) ?? 0L);
+        }
+        bool confirmed = storage.LayoutChoiceConfirmed || libraryCount > 0 || movieCount > 0;
+        bool needsOnboarding = !confirmed;
+        return new(needsOnboarding, storage.LayoutMode, confirmed, libraryCount, movieCount);
     }
 
     internal static string NormalizeSubtitleAutoManageMode(string? value) =>
         string.Equals(value?.Trim(), "move", StringComparison.OrdinalIgnoreCase) ? "move" : "copy";
+
+    public static string NormalizeLayoutMode(string? value) =>
+        string.Equals(value?.Trim(), "per_movie_folder", StringComparison.OrdinalIgnoreCase) ? "per_movie_folder" : "centralized";
 
     private MediaStorageSettingsDto NormalizeMediaStorage(MediaStorageSettingsDto input, bool createMissingRoot)
     {
@@ -570,9 +607,13 @@ public sealed class SettingsSaveCoordinator(
             throw new ArgumentException("媒体存储资源目录不能重复。", nameof(input.PostersDirectory));
         string movieFolder = NormalizeTemplate(input.MovieFolderTemplate, "影片资源文件夹规则");
         string fileName = NormalizeTemplate(input.FileNameTemplate, "文件名规则");
+        string layoutMode = NormalizeLayoutMode(input.LayoutMode);
+        bool layoutConfirmed = input.LayoutChoiceConfirmed || layoutMode == "per_movie_folder";
         return new(root, directories[1], directories[2], directories[3], directories[4], directories[5], directories[0], directories[6], directories[7], movieFolder, fileName,
             SubtitleAutoManageEnabled: input.SubtitleAutoManageEnabled,
-            SubtitleAutoManageMode: NormalizeSubtitleAutoManageMode(input.SubtitleAutoManageMode));
+            SubtitleAutoManageMode: NormalizeSubtitleAutoManageMode(input.SubtitleAutoManageMode),
+            LayoutMode: layoutMode,
+            LayoutChoiceConfirmed: layoutConfirmed);
     }
 
     private static MovieWallDisplaySettingsDto NormalizeMovieWallDisplay(MovieWallDisplaySettingsDto? input)

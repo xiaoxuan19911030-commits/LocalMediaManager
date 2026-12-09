@@ -93,7 +93,7 @@ import { serialPoll } from '@/services/serialPoll'
 import { getCachedUpdateCheckResult, LMM_UPDATE_CHECK_EVENT, openExternalUrl, publishUpdateCheckResult } from '@/services/updateCheck'
 import { buildScraperComposeYaml } from '@/utils/scraperComposeTemplate'
 import type { BridgeHealth } from '@/types/media'
-import { DEFAULT_AI_PROVIDER_SETTINGS, type AiProviderSettings, type AmaneCookieTestStatus, type AmaneRemoteCookieStatus, type AmaneSettings, type AmaneSiteCookies, type AmaneSiteCookieTestItem, type AmaneToolStatus, type AutomationPlanRun, type BackupValidation, type DataBackupSettings, type DataSafetyOverview, type DiagnosticCheck, type FfmpegPluginSettings, type FfmpegToolStatus, type FnosScraperDeployAction, type FnosScraperDeployStatus, type JavBusMirrorBatchTestResult, type JavBusSettings, type JavinizerSettings, type LocalDockerScrapersStatus, type MediaStorageSettings, type MetaTubeSettings, type MovieWallDisplaySettings, type PerformanceDiagnosticsStatus, type PersonDetectionStatus, type PlaybackSettings, type ProviderDiagnosticResult, type ProviderNetworkSettings, type RenameSettings, type RuntimeStorageInfo, type ScanSettings, type ScraperServiceVersion, type ScraperVersionsOverview, type SystemDiagnostic, type SystemSettings, type UnifiedSettings, type UpdateCheckResult } from '@/types/settings'
+import { type AmaneCookieTestStatus, type AmaneRemoteCookieStatus, type AmaneSettings, type AmaneSiteCookies, type AmaneSiteCookieTestItem, type AmaneToolStatus, type AutomationPlanRun, type BackupValidation, type DataBackupSettings, type DataSafetyOverview, type DiagnosticCheck, type FfmpegPluginSettings, type FfmpegToolStatus, type FnosScraperDeployAction, type FnosScraperDeployStatus, type JavBusMirrorBatchTestResult, type JavBusSettings, type JavinizerSettings, type LocalDockerScrapersStatus, type MediaStorageSettings, type MetaTubeSettings, type MovieWallDisplaySettings, type PerformanceDiagnosticsStatus, type PersonDetectionStatus, type PlaybackSettings, type ProviderDiagnosticResult, type ProviderNetworkSettings, type RenameSettings, type RuntimeStorageInfo, type ScanSettings, type ScraperServiceVersion, type ScraperVersionsOverview, type SystemDiagnostic, type SystemSettings, type UnifiedSettings, type UpdateCheckResult } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
 import type { MediaDirectoryListing } from '@/types/settings'
 
@@ -949,7 +949,7 @@ export default function SettingsPage() {
   const activeCategorySection = <>
     {category === 'general' && <GeneralSection system={draft.system} setSystem={(value) => updateDraft('system', value)} mode={draft.appearance.themeMode} setMode={(value) => updateDraft('appearance', { themeMode: value })} movieWallDisplay={normalizeMovieWallDisplay(draft.movieWallDisplay ?? defaultMovieWallDisplay)} setMovieWallDisplay={(value) => updateDraft('movieWallDisplay', normalizeMovieWallDisplay(value))}/>}
     {category === 'dataServer' && canConfigureRuntime && <DataServerSection onRuntimeReady={() => void load()}/>}
-    {category === 'plugins' && <PluginsSection amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3, siteCookies: { javDb: '', javBus: '', javLibrary: '', dmm: '', fc2: '' } }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} javinizer={draft.javinizer ?? { enabled: false, baseUrl: 'http://127.0.0.1:8765/', apiToken: '', timeoutSeconds: 60, downloadImages: true, fillMissingOnly: true }} setJavinizer={(value) => updateDraft('javinizer', value)} aiProvider={draft.aiProvider ?? DEFAULT_AI_PROVIDER_SETTINGS} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} setNotice={setNotice} onSave={() => saveAll()} onSaveAmane={(nextAmane) => saveAll(false, { amane: nextAmane })} onApplyScraperPreset={(nextAmane, nextMetaTube, nextJavinizer) => saveAll(false, { amane: nextAmane, metaTube: nextMetaTube, ...(nextJavinizer ? { javinizer: nextJavinizer } : {}) })} initialConfigureKey={initialConfigureKey} onInitialConfigureHandled={clearInitialPluginParam}/>}
+    {category === 'plugins' && <PluginsSection amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3, siteCookies: { javDb: '', javBus: '', javLibrary: '', dmm: '', fc2: '' } }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} javinizer={draft.javinizer ?? { enabled: false, baseUrl: 'http://127.0.0.1:8765/', apiToken: '', timeoutSeconds: 60, downloadImages: true, fillMissingOnly: true }} setJavinizer={(value) => updateDraft('javinizer', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} setNotice={setNotice} onSave={() => saveAll()} onSaveAmane={(nextAmane) => saveAll(false, { amane: nextAmane })} onApplyScraperPreset={(nextAmane, nextMetaTube, nextJavinizer) => saveAll(false, { amane: nextAmane, metaTube: nextMetaTube, ...(nextJavinizer ? { javinizer: nextJavinizer } : {}) })} initialConfigureKey={initialConfigureKey} onInitialConfigureHandled={clearInitialPluginParam}/>}
     {category === 'rename' && <RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/>}
     {category === 'mediaStorage' && <Stack spacing={2}>
       <MediaStorageSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} scan={draft.scan} setScan={(value) => updateDraft('scan', value)} mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} runtimeStorage={runtimeStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/>
@@ -1205,14 +1205,13 @@ function normalizeAmaneCookiesDraft(value?: Partial<AmaneSiteCookies>): AmaneSit
   }
 }
 
-function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, setJavinizer, aiProvider, providerNetwork, setProviderNetwork, javBus, setJavBus, setNotice, onSave, onSaveAmane, onApplyScraperPreset, initialConfigureKey, onInitialConfigureHandled }: {
+function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, setJavinizer, providerNetwork, setProviderNetwork, javBus, setJavBus, setNotice, onSave, onSaveAmane, onApplyScraperPreset, initialConfigureKey, onInitialConfigureHandled }: {
   amane: AmaneSettings
   setAmane: (value: AmaneSettings) => void
   metaTube: MetaTubeSettings
   setMetaTube: (value: MetaTubeSettings) => void
   javinizer: JavinizerSettings
   setJavinizer: (value: JavinizerSettings) => void
-  aiProvider: AiProviderSettings
   providerNetwork?: ProviderNetworkSettings
   setProviderNetwork: (value: ProviderNetworkSettings) => void
   javBus: JavBusSettings
@@ -1233,8 +1232,9 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
   const [personDetection, setPersonDetection] = useState<PersonDetectionStatus>()
   const [amaneStatus, setAmaneStatus] = useState<AmaneToolStatus>()
   const [diagnostics, setDiagnostics] = useState<ProviderDiagnosticResult[]>([])
-  const [diagnosticsBusy, setDiagnosticsBusy] = useState(false)
+  const [probingProviders, setProbingProviders] = useState<Record<string, boolean>>({})
   const [diagnosticsError, setDiagnosticsError] = useState('')
+  const diagnosticsBusy = Object.values(probingProviders).some(Boolean)
   const [expandedPlugin, setExpandedPlugin] = useState<string>('')
   const [javBusCandidateUrl, setJavBusCandidateUrl] = useState('')
   const [javBusUrlTestBusy, setJavBusUrlTestBusy] = useState(false)
@@ -1266,8 +1266,12 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
   const [fnosProxyUrl, setFnosProxyUrl] = useState('')
   const fnosInitializedRef = useRef(false)
   const fnosAppliedRequestRef = useRef('')
-  const aiProviderRef = useRef(aiProvider)
-  aiProviderRef.current = aiProvider
+  const metaTubeRef = useRef(metaTube)
+  metaTubeRef.current = metaTube
+  const javinizerRef = useRef(javinizer)
+  javinizerRef.current = javinizer
+  const javBusRef = useRef(javBus)
+  javBusRef.current = javBus
   const [scraperVersions, setScraperVersions] = useState<ScraperVersionsOverview>()
   const [amaneWebOpening, setAmaneWebOpening] = useState(false)
   const [showAmaneToken, setShowAmaneToken] = useState(false)
@@ -1433,30 +1437,62 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
     lastSuccessfulAt: result.success ? new Date().toISOString() : undefined,
   }), [])
   const refreshDiagnostics = useCallback(() => {
-    setDiagnosticsBusy(true)
     setDiagnosticsError('')
-    const currentAi = aiProviderRef.current
-    const shouldTestAi = Boolean(currentAi.enabled && currentAi.baseUrl.trim() && currentAi.apiKey.trim() && currentAi.model.trim())
-    const aiTask = shouldTestAi
-      ? bridge.testAiProvider(currentAi)
-          .then(result => toDiagnosticItem('AI', result))
-          .catch((reason: Error) => toDiagnosticItem('AI', {
-            success: false,
-            provider: 'AI',
-            message: reason.message || '连接 AI 服务失败。',
-            elapsedMilliseconds: 0,
-          }))
-      : Promise.resolve(undefined)
+    const currentMetaTube = metaTubeRef.current
+    const currentJavinizer = javinizerRef.current
+    const currentJavBus = javBusRef.current
 
-    Promise.all([bridge.providerDiagnostics(), aiTask])
-      .then(([results, aiItem]) => {
-        const filtered = results.filter(item => item.provider !== 'Crawl4AI' && item.provider !== 'AI')
-        const merged = aiItem ? [...filtered, aiItem] : filtered
-        setDiagnostics(merged)
-        setNotice('网络来源检测已刷新；同步任务只会调用当前可达的来源。')
-      })
-      .catch((reason: Error) => setDiagnosticsError(reason.message))
-      .finally(() => setDiagnosticsBusy(false))
+    const targets: Array<{ key: string; name: string; run: () => Promise<{ success: boolean; provider: string; message: string; elapsedMilliseconds: number }> }> = []
+    if (currentMetaTube.enabled && currentMetaTube.baseUrl.trim()) {
+      targets.push({ key: 'MetaTube', name: 'MetaTube', run: () => bridge.testMetaTube(currentMetaTube) })
+    }
+    if (currentJavinizer.enabled && currentJavinizer.baseUrl.trim()) {
+      targets.push({ key: 'Javinizer', name: 'Javinizer', run: () => bridge.testJavinizer(currentJavinizer) })
+    }
+    if (currentJavBus.enabled && (currentJavBus.baseUrl || 'https://www.javbus.com/').trim()) {
+      targets.push({ key: 'JavBus', name: 'JavBus', run: () => bridge.testJavBus(currentJavBus) })
+    }
+
+    if (targets.length === 0) {
+      setProbingProviders({})
+      void bridge.providerDiagnostics()
+        .then(results => {
+          setDiagnostics(results.filter(item => item.provider !== 'Crawl4AI' && item.provider !== 'AI'))
+          setNotice('网络来源检测已刷新；同步任务只会调用当前可达的来源。')
+        })
+        .catch((reason: Error) => setDiagnosticsError(reason.message))
+      return
+    }
+
+    setProbingProviders(current => {
+      const next = { ...current }
+      for (const target of targets) next[target.key] = true
+      return next
+    })
+
+    // Sync server diagnostics snapshot in the background without blocking individual UI rows.
+    void bridge.providerDiagnostics().catch(() => undefined)
+
+    let remaining = targets.length
+    for (const target of targets) {
+      target.run()
+        .then(result => {
+          setDiagnostics(current => [...current.filter(item => item.provider !== target.key), toDiagnosticItem(target.name, { ...result, provider: target.key })])
+        })
+        .catch((reason: Error) => {
+          setDiagnostics(current => [
+            ...current.filter(item => item.provider !== target.key),
+            toDiagnosticItem(target.name, { success: false, provider: target.key, message: reason.message || `检测 ${target.name} 失败。`, elapsedMilliseconds: 0 }),
+          ])
+        })
+        .finally(() => {
+          setProbingProviders(current => ({ ...current, [target.key]: false }))
+          remaining -= 1
+          if (remaining === 0) {
+            setNotice('网络来源检测已刷新；同步任务只会调用当前可达的来源。')
+          }
+        })
+    }
   }, [setNotice, toDiagnosticItem])
   const refreshDockerScrapers = useCallback(() => {
     if (!capabilities.canManageLocalDockerScrapers) return
@@ -1815,7 +1851,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
   const resultFor = (provider: string) => diagnostics.find(item => item.provider === provider)
   const statusFor = (provider: string, configured = true) => {
     if (!configured) return '未配置'
-    if (diagnosticsBusy) return '检测中'
+    if (probingProviders[provider]) return '检测中'
     const result = resultFor(provider)
     if (!result) return '未检测'
     if (result.reachable) return '已连接'
@@ -1841,10 +1877,12 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, javinizer, set
           ? 'neutral'
           : 'error'
   const updateTestResult = (name: string, work: Promise<{ success: boolean; provider: string; message: string; elapsedMilliseconds: number }>) => {
+    setProbingProviders(current => ({ ...current, [name]: true }))
     work.then(result => {
       setDiagnostics(current => [...current.filter(item => item.provider !== result.provider), toDiagnosticItem(name, result)])
       setNotice(result.message)
     }).catch((reason: Error) => setDiagnosticsError(reason.message))
+      .finally(() => setProbingProviders(current => ({ ...current, [name]: false })))
   }
   const amaneStatusLabel = !amaneStatus
     ? (amane.enabled ? '未检测' : '未启用')
@@ -3120,7 +3158,7 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
       action={
         <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
           <Button size="small" variant="text" color="inherit" onClick={() => setLayoutDialogOpen(true)}>目录结构</Button>
-          <HelpTip heading="统一资源目录结构" title={'所有软件生成的资源统一放在 <媒体资源根目录>/<影片编号>/ 下：\n• <影片编号>-poster.jpg（海报）\n• <影片编号>-thumb.jpg（缩略图）\n• <影片编号>-fanart.jpg（背景图）\n• <影片编号>-wallcrop.jpg（影片墙裁切图）\n• <影片编号>-preview-01.jpg（预览图）\n• <影片编号>-screenshot-01.jpg（截图）\n• <影片编号>.gif（GIF）\n• <影片编号>.nfo（NFO 元数据）\n• <影片编号>/subtitles/（托管外挂字幕）'} />
+          <HelpTip heading="两种目录结构说明" title={'【集中托管模式】所有资源放在 <媒体资源根目录>/<影片编号>/ 下，不碰原片。\n【一部一目录模式】在标准库影片目录内按 <番号/片名>/ 存放原片、poster/fanart/thumb、extrafanart/、字幕与 <原片名>.nfo；wallcrop 仍集中保存在软件目录。'} />
         </Stack>
       }
     >
@@ -3150,29 +3188,46 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
     </SurfaceSection>
     <Dialog open={layoutDialogOpen} onClose={() => setLayoutDialogOpen(false)} fullWidth maxWidth="sm">
       <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
-        <span>统一资源目录结构</span>
-        <HelpTip title="目录规则固定，保存时仍兼容旧配置字段；新写入和迁移统一使用以下结构。" />
+        <span>媒体目录结构说明</span>
+        <HelpTip title="支持「资源集中托管」与「标准一部一目录」双模式；只读/本地/文件夹库始终保持原片不动。" />
       </DialogTitle>
       <DialogContent dividers>
-        <Stack spacing={1.25}>
-          <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 700 }}>
-            当前根路径：{remoteServerMode ? `${visibleRootPath || formatVisiblePath(mediaStorage.rootPath || '/media-storage')} > <影片编号>` : `${mediaStorage.rootPath || 'MediaStorage'}/<影片编号>/`}
-          </Typography>
-          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
-            <Box component="ul" sx={{ m: 0, pl: 2.5, color: 'text.secondary', '& li': { mb: 0.5 } }}>
-              {[
-                '<影片编号>-poster.jpg（海报）',
-                '<影片编号>-thumb.jpg（缩略图）',
-                '<影片编号>-fanart.jpg（背景图）',
-                '<影片编号>-wallcrop.jpg（影片墙裁切图）',
-                '<影片编号>-preview-01.jpg（预览图）',
-                '<影片编号>-screenshot-01.jpg（截图）',
-                '<影片编号>.gif（GIF）',
-                '<影片编号>.nfo（NFO 元数据）',
-                '<影片编号>/subtitles/（托管外挂字幕，.srt / .ass / .ssa / .vtt）',
-              ].map(item => <Typography component="li" variant="body2" key={item}>{item}</Typography>)}
-            </Box>
-          </Paper>
+        <Stack spacing={2}>
+          <Stack spacing={1}>
+            <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+              模式 1：资源集中托管（默认 · 不碰原片）
+            </Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+              根目录：{remoteServerMode ? `${visibleRootPath || formatVisiblePath(mediaStorage.rootPath || '/media-storage')} > <影片编号>` : `${mediaStorage.rootPath || 'MediaStorage'}/<影片编号>/`}
+            </Typography>
+            <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
+              <Box component="ul" sx={{ m: 0, pl: 2.5, color: 'text.secondary', '& li': { mb: 0.5 } }}>
+                {[
+                  '<影片编号>-poster.jpg（海报） / -thumb.jpg（缩略图） / -fanart.jpg（背景图）',
+                  '<影片编号>-wallcrop.jpg（影片墙裁切图）',
+                  '<影片编号>-preview-01.jpg（预览图） / -screenshot-01.jpg（截图）',
+                  '<影片编号>.gif（GIF 动图） / <影片编号>.nfo（NFO 元数据）',
+                  '<影片编号>/subtitles/（托管外挂字幕，.srt / .ass / .ssa / .vtt）',
+                ].map(item => <Typography component="li" variant="body2" key={item}>{item}</Typography>)}
+              </Box>
+            </Paper>
+          </Stack>
+          <Stack spacing={1}>
+            <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
+              模式 2：标准一部一目录（影音一体 · 兼容 Emby / Jellyfin / Kodi / 飞牛影视）
+            </Typography>
+            <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
+              <Box component="ul" sx={{ m: 0, pl: 2.5, color: 'text.secondary', '& li': { mb: 0.5 } }}>
+                {[
+                  '<媒体库目录>/<影片专属文件夹>/<原片名>.mp4（及同目录外挂字幕）',
+                  'poster.jpg（海报） / fanart.jpg（背景图） / thumb.jpg（缩略图）',
+                  '<原片名>.nfo（Emby / Jellyfin 标准配套 NFO）',
+                  'extrafanart/（剧照、预览图、截图与 GIF 动图）',
+                  '影片墙裁切图（wallcrop）仍保存在软件受控媒体资源目录，不污染媒体库文件夹',
+                ].map(item => <Typography component="li" variant="body2" key={item}>{item}</Typography>)}
+              </Box>
+            </Paper>
+          </Stack>
         </Stack>
       </DialogContent>
       <DialogActions><Button variant="contained" onClick={() => setLayoutDialogOpen(false)}>关闭</Button></DialogActions>

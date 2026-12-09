@@ -132,7 +132,7 @@ export default function SmartOrganizationPage() {
     }
   }
 
-  const issueLimit = category === 'orphans' || category === 'duplicates' ? 1 : 500
+  const issueLimit = category === 'orphans' || category === 'duplicates' ? 1 : 0
   const abortController = useRef<AbortController | undefined>(undefined)
   const load = useCallback((refresh = false) => {
     abortController.current?.abort()
@@ -588,7 +588,7 @@ export default function SmartOrganizationPage() {
                     <HelpTip title={
                       category === 'missing-media'
                         ? '可安全批量移除失效数据库记录（清理前自动备份，保留已评分/已收藏提示与关联审计）。'
-                        : '「资料不完整」仅统计标准库中缺少非图片核心资料且未忽略的影片；「图片异常」按启用规则检查封面、背景图、剧照与视频截图，缺少截图时点深度补全会自动发起本地 FFmpeg 截图。每类列表最多展示前 500 项。'
+                        : '「资料不完整」仅统计标准库中缺少非图片核心资料且未忽略的影片；「图片异常」按启用规则检查封面、背景图、剧照与视频截图，缺少截图时点深度补全会自动发起本地 FFmpeg 截图。'
                     }/>
                     {health && health.status !== 'Failed' && (
                       <Typography variant="caption" color="text.secondary">

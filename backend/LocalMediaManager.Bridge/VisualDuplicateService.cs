@@ -1799,7 +1799,8 @@ public sealed class VisualDuplicateService(
                 ScannedAt = DateTimeOffset.UtcNow.ToString("O"),
                 Groups = groups,
             });
-            string summary = $"扫描完成：共 {rows.Count} 部，命中缓存 {cacheHits}，新提取 {newlyExtracted}，发现 {groups.Count} 组视觉相似影片。";
+            string failedPart = failed > 0 ? $"，失败 {failed}" : "";
+            string summary = $"扫描完成：共 {rows.Count} 部，命中缓存 {cacheHits}，新提取 {newlyExtracted}{failedPart}，发现 {groups.Count} 组视觉相似影片。";
             await TryAppendVisualTaskLogAsync(taskId, "Info", summary);
             await TryFinalizeVisualTaskAsync(taskId, "Completed", "completed", rows.Count, processed, summary, null);
         }
@@ -2492,9 +2493,7 @@ public sealed class VisualDuplicateService(
         startInfo.ArgumentList.Add("1");
         startInfo.ArgumentList.Add("-nostdin");
 
-        string cropRatioText = CenterCropRatio.ToString("0.##", CultureInfo.InvariantCulture);
-        var filterSb = new StringBuilder();
-        var concatInputsSb = new StringBuilder();
+        string filterGraph = BuildBatchDualPHashFilter(seconds.Length);
         for (int i = 0; i < seconds.Length; i++)
         {
             startInfo.ArgumentList.Add("-threads");
@@ -2504,17 +2503,10 @@ public sealed class VisualDuplicateService(
             startInfo.ArgumentList.Add(seconds[i].ToString("0.###", CultureInfo.InvariantCulture));
             startInfo.ArgumentList.Add("-i");
             startInfo.ArgumentList.Add(videoPath);
-            if (i > 0) filterSb.Append(';');
-            filterSb.Append(
-                $"[{i}:v]trim=end_frame=1,format=gray,split[fs{i}][cs{i}];"
-                + $"[fs{i}]scale={PHashWidth}:{PHashWidth}:flags=fast_bilinear,setpts=PTS-STARTPTS[fv{i}];"
-                + $"[cs{i}]crop=w=max(2\\,iw*{cropRatioText}):h=max(2\\,ih*{cropRatioText}),scale={PHashWidth}:{PHashWidth}:flags=fast_bilinear,setpts=PTS-STARTPTS[cv{i}]");
-            concatInputsSb.Append($"[fv{i}][cv{i}]");
         }
-        filterSb.Append($";{concatInputsSb}concat=n={seconds.Length * 2}:v=1:a=0[out]");
 
         startInfo.ArgumentList.Add("-filter_complex");
-        startInfo.ArgumentList.Add(filterSb.ToString());
+        startInfo.ArgumentList.Add(filterGraph);
         startInfo.ArgumentList.Add("-map");
         startInfo.ArgumentList.Add("[out]");
         startInfo.ArgumentList.Add("-an");
@@ -2575,6 +2567,34 @@ public sealed class VisualDuplicateService(
         }
     }
 
+    internal static string BuildBatchDualPHashFilter(int sampleCount)
+    {
+        string cropRatioText = CenterCropRatio.ToString("0.##", CultureInfo.InvariantCulture);
+        var filterSb = new StringBuilder();
+        var concatInputsSb = new StringBuilder();
+        for (int i = 0; i < sampleCount; i++)
+        {
+            if (i > 0) filterSb.Append(';');
+            filterSb.Append(
+                $"[{i}:v]trim=end_frame=1,format=gray,split[fs{i}][cs{i}];"
+                + $"[fs{i}]scale={PHashWidth}:{PHashWidth}:flags=fast_bilinear,setsar=1,setpts=PTS-STARTPTS[fv{i}];"
+                + $"[cs{i}]crop=w=max(2\\,iw*{cropRatioText}):h=max(2\\,ih*{cropRatioText}),scale={PHashWidth}:{PHashWidth}:flags=fast_bilinear,setsar=1,setpts=PTS-STARTPTS[cv{i}]");
+            concatInputsSb.Append($"[fv{i}][cv{i}]");
+        }
+        filterSb.Append($";{concatInputsSb}concat=n={sampleCount * 2}:v=1:a=0[out]");
+        return filterSb.ToString();
+    }
+
+    internal static string BuildSingleDualPHashFilter()
+    {
+        string cropRatioText = CenterCropRatio.ToString("0.##", CultureInfo.InvariantCulture);
+        return
+            $"[0:v]trim=end_frame=1,format=gray,split[fs][cs];"
+            + $"[fs]scale={PHashWidth}:{PHashWidth}:flags=fast_bilinear,setsar=1,setpts=PTS-STARTPTS[fv];"
+            + $"[cs]crop=w=max(2\\,iw*{cropRatioText}):h=max(2\\,ih*{cropRatioText}),scale={PHashWidth}:{PHashWidth}:flags=fast_bilinear,setsar=1,setpts=PTS-STARTPTS[cv];"
+            + "[fv][cv]concat=n=2:v=1:a=0[out]";
+    }
+
     private static async Task<(ulong Full, ulong Crop)> SampleSingleFrameDualPHashAsync(
         string ffmpegPath,
         string videoPath,
@@ -2592,12 +2612,7 @@ public sealed class VisualDuplicateService(
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        string cropRatioText = CenterCropRatio.ToString("0.##", CultureInfo.InvariantCulture);
-        string singleFilter =
-            $"[0:v]trim=end_frame=1,format=gray,split[fs][cs];"
-            + $"[fs]scale={PHashWidth}:{PHashWidth}:flags=fast_bilinear,setpts=PTS-STARTPTS[fv];"
-            + $"[cs]crop=w=max(2\\,iw*{cropRatioText}):h=max(2\\,ih*{cropRatioText}),scale={PHashWidth}:{PHashWidth}:flags=fast_bilinear,setpts=PTS-STARTPTS[cv];"
-            + "[fv][cv]concat=n=2:v=1:a=0[out]";
+        string singleFilter = BuildSingleDualPHashFilter();
         foreach (string arg in new[]
         {
             "-hide_banner", "-loglevel", "error", "-threads", "1", "-nostdin",

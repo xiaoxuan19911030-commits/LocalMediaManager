@@ -225,6 +225,9 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
         const int previewHostTimeoutLimit = 3;
         var hostTimeouts = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         MediaStorageSettingsDto storageSettings = await pathResolver.GetSettingsAsync(cancellationToken);
+        MovieStorageContext movieStorageCtx = movie.Id > 0
+            ? await pathResolver.ResolveMovieContextAsync(movie.Id, cancellationToken, movieOverride: movie)
+            : new MovieStorageContext(movie, "centralized", null, null, null, null, null);
         HashSet<string> protectedTypes = await MovieManualEditLocks.ReadProtectedMovieImageTypesAsync(pathResolver.DatabasePath, movie.Id, cancellationToken);
         string temporaryRoot = Path.Combine(storageSettings.RootPath, ".lmm-temp", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temporaryRoot);
@@ -264,7 +267,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                     return;
                 }
                 try {
-                    MediaStorageResourcePath targetPath = pathResolver.ResolveForMovie(storageSettings, movie, normalizedType, ".jpg", index, imageOptions?.UniqueSuffix);
+                    MediaStorageResourcePath targetPath = pathResolver.ResolveForMovie(storageSettings, movieStorageCtx, normalizedType, ".jpg", index, imageOptions?.UniqueSuffix);
                     string targetDirectory = Path.GetDirectoryName(targetPath.FullPath)!;
                     string baseName = Path.GetFileNameWithoutExtension(targetPath.FullPath);
                     string? existing = FindExisting(targetDirectory, baseName);
@@ -343,7 +346,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                                     File.Delete(temporary);
                                     return;
                                 }
-                                string target = pathResolver.ResolveForMovie(storageSettings, movie, normalizedType, Extension(validation.ContentType), index, attemptOptions?.UniqueSuffix ?? imageOptions?.UniqueSuffix).FullPath;
+                                string target = pathResolver.ResolveForMovie(storageSettings, movieStorageCtx, normalizedType, Extension(validation.ContentType), index, attemptOptions?.UniqueSuffix ?? imageOptions?.UniqueSuffix).FullPath;
                                 pathResolver.EnsureDirectoryForWrite(target);
                                 if (existing is not null && !string.Equals(existing, target, StringComparison.OrdinalIgnoreCase) && File.Exists(existing))
                                     File.Delete(existing);
@@ -719,7 +722,8 @@ public sealed class MetadataWriteService(string databasePath)
         }
         bool normalizeEquivalentCode = !string.IsNullOrWhiteSpace(metadata.Code)
             && JavBusCode.Normalize(movie.Code).Equals(JavBusCode.Normalize(metadata.Code), StringComparison.OrdinalIgnoreCase);
-        IReadOnlyList<string> addedFields = await DetermineAddedFieldsAsync(connection, transaction, movie, metadata, files, overwrite);
+        HashSet<string> manualLocks = await MovieManualEditLocks.ReadLockedFieldsAsync(connection, transaction, movie.Id, cancellationToken);
+        IReadOnlyList<string> addedFields = await DetermineAddedFieldsAsync(connection, transaction, movie, metadata, files, overwrite, manualLocks);
         string before = JsonSerializer.Serialize(new { movie.Title, movie.Description, movie.ReleaseDate, movie.DurationSeconds, movie.NfoPath });
         long snapshotId;
         using (WriterDiagnostics.BeginStage("MW_SNAPSHOT", taskId.ToString(), "MetadataSync"))
@@ -728,7 +732,6 @@ public sealed class MetadataWriteService(string databasePath)
             VALUES($task,$movie,$provider,$before,$at); SELECT last_insert_rowid();
             """, ("$task", taskId), ("$movie", movie.Id), ("$provider", metadata.Provider), ("$before", before), ("$at", Now()));
 
-        HashSet<string> manualLocks = await MovieManualEditLocks.ReadLockedFieldsAsync(connection, transaction, movie.Id, cancellationToken);
         bool codeManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Code");
         bool actorsManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Actors");
         bool genresManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Genres");
@@ -779,13 +782,25 @@ public sealed class MetadataWriteService(string databasePath)
 
         // Optional relations are replaced only when the provider supplied a value. A missing
         // optional field is not an instruction to discard a previously stored relation.
-        bool writeDirector = !directorManuallyLocked && SourceProvided(metadata, "Director", metadata.Director);
-        bool writeSeries = !seriesManuallyLocked && SourceProvided(metadata, "Series", metadata.Series);
+        bool hasExistingDirector = !overwrite
+            && await TableExistsAsync(connection, transaction, "MovieDirectors")
+            && await ScalarLongAsync(connection, transaction, "SELECT COUNT(*) FROM MovieDirectors WHERE MovieId=$movie", ("$movie", movie.Id)) > 0;
+        bool hasExistingStudio = !overwrite
+            && await ScalarLongAsync(connection, transaction, "SELECT COUNT(*) FROM MovieStudios WHERE MovieId=$movie AND RelationType='Studio'", ("$movie", movie.Id)) > 0;
+        bool hasExistingPublisher = !overwrite
+            && await ScalarLongAsync(connection, transaction, "SELECT COUNT(*) FROM MovieStudios WHERE MovieId=$movie AND RelationType='Publisher'", ("$movie", movie.Id)) > 0;
+        bool hasExistingSeries = !overwrite
+            && await TableExistsAsync(connection, transaction, "MovieSeries")
+            && await ScalarLongAsync(connection, transaction, "SELECT COUNT(*) FROM MovieSeries WHERE MovieId=$movie", ("$movie", movie.Id)) > 0;
+
+        bool writeDirector = !directorManuallyLocked && !hasExistingDirector && SourceProvided(metadata, "Director", metadata.Director);
+        bool writeSeries = !seriesManuallyLocked && !hasExistingSeries && SourceProvided(metadata, "Series", metadata.Series);
         bool replaceDirector = overwrite && writeDirector;
         bool replaceSeries = overwrite && writeSeries;
         bool replaceGenres = overwrite && !genresManuallyLocked && metadata.Genres.Count > 0;
         bool replaceStudios = overwrite && !studioManuallyLocked && (!string.IsNullOrWhiteSpace(metadata.Studio) || !string.IsNullOrWhiteSpace(metadata.Publisher));
         bool replaceActors = overwrite && !actorsManuallyLocked && metadata.Actors.Count > 0;
+        int genresWritten = 0;
         using (WriterDiagnostics.BeginStage("MW_GENRES", taskId.ToString(), "Genres"))
         {
         if (overwrite) {
@@ -803,44 +818,52 @@ public sealed class MetadataWriteService(string databasePath)
         if (!genresManuallyLocked) {
             foreach (string genre in metadata.Genres) {
                 long id = await EnsureNamedAsync(connection, transaction, "Genres", genre);
-                await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieGenres(MovieId,GenreId) VALUES($movie,$id)", ("$movie", movie.Id), ("$id", id));
+                if (await ExecuteCountAsync(connection, transaction, "INSERT OR IGNORE INTO MovieGenres(MovieId,GenreId) VALUES($movie,$id)", ("$movie", movie.Id), ("$id", id)) > 0)
+                    genresWritten++;
             }
         }
         }
+        int actorsWritten = 0;
         using (WriterDiagnostics.BeginStage("MW_ACTORS", taskId.ToString(), "Actors"))
         {
         if (!actorsManuallyLocked) {
             foreach (string actor in metadata.Actors) {
                 long id = await EnsureActorAsync(connection, transaction, actor, metadata.Provider);
-                await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES($movie,$id,'',999)", ("$movie", movie.Id), ("$id", id));
+                if (await ExecuteCountAsync(connection, transaction, "INSERT OR IGNORE INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES($movie,$id,'',999)", ("$movie", movie.Id), ("$id", id)) > 0)
+                    actorsWritten++;
             }
         }
         await ApplyFilenameSuffixTagsAsync(connection, transaction, movie.Id, movie.PrimaryFile);
         }
+        int directorsWritten = 0;
         using (WriterDiagnostics.BeginStage("MW_DIRECTORS", taskId.ToString(), "Directors"))
         {
         if (writeDirector
             && await TableExistsAsync(connection, transaction, "Directors")
             && await TableExistsAsync(connection, transaction, "MovieDirectors")) {
             long id = await EnsureNamedAsync(connection, transaction, "Directors", metadata.Director!);
-            await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieDirectors(MovieId,DirectorId) VALUES($movie,$id)", ("$movie", movie.Id), ("$id", id));
+            directorsWritten += await ExecuteCountAsync(connection, transaction, "INSERT OR IGNORE INTO MovieDirectors(MovieId,DirectorId) VALUES($movie,$id)", ("$movie", movie.Id), ("$id", id));
         }
         }
+        int studiosWritten = 0;
         using (WriterDiagnostics.BeginStage("MW_STUDIOS", taskId.ToString(), "Studios"))
         {
         if (!studioManuallyLocked) {
             foreach ((string? name, string relation) in new[] { (metadata.Studio, "Studio"), (metadata.Publisher, "Publisher") }) {
                 if (string.IsNullOrWhiteSpace(name)) continue;
+                if (relation == "Studio" && hasExistingStudio) continue;
+                if (relation == "Publisher" && hasExistingPublisher) continue;
                 long id = await EnsureNamedAsync(connection, transaction, "Studios", name);
-                await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieStudios(MovieId,StudioId,RelationType) VALUES($movie,$id,$type)", ("$movie", movie.Id), ("$id", id), ("$type", relation));
+                studiosWritten += await ExecuteCountAsync(connection, transaction, "INSERT OR IGNORE INTO MovieStudios(MovieId,StudioId,RelationType) VALUES($movie,$id,$type)", ("$movie", movie.Id), ("$id", id), ("$type", relation));
             }
         }
         }
+        int seriesWritten = 0;
         using (WriterDiagnostics.BeginStage("MW_SERIES", taskId.ToString(), "Series"))
         {
         if (writeSeries) {
             long id = await EnsureNamedAsync(connection, transaction, "Series", metadata.Series!);
-            await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieSeries(MovieId,SeriesId,SortOrder) VALUES($movie,$id,0)", ("$movie", movie.Id), ("$id", id));
+            seriesWritten += await ExecuteCountAsync(connection, transaction, "INSERT OR IGNORE INTO MovieSeries(MovieId,SeriesId,SortOrder) VALUES($movie,$id,0)", ("$movie", movie.Id), ("$id", id));
         }
         }
         using (WriterDiagnostics.BeginStage("MW_IMAGES", taskId.ToString(), "Images"))
@@ -884,10 +907,19 @@ public sealed class MetadataWriteService(string databasePath)
                 ("$movie", movie.Id));
         }
         }
+        string[] createdImageTypes = files.Images
+            .Where(value => value.Created)
+            .Select(value => MediaStoragePathResolver.NormalizeResourceType(value.Type))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
         string applied = JsonSerializer.Serialize(new { metadata.Provider, metadata.ExternalId, metadata.Code, metadata.Title, metadata.OriginalTitle, metadata.Rating,
             metadata.Confidence, metadata.FieldSources, metadata.RawResponseHash,
             ImagesDownloaded = files.Images.Count(value => value.Created), ImagesPreserved = files.Images.Count(value => !value.Created),
-            Genres = metadata.Genres.Count, Actors = metadata.Actors.Count, Director = string.IsNullOrWhiteSpace(metadata.Director) ? 0 : 1,
+            CreatedImageTypes = createdImageTypes,
+            Genres = metadata.Genres.Count, Actors = metadata.Actors.Count,
+            GenresWritten = genresWritten, ActorsWritten = actorsWritten,
+            Director = directorsWritten > 0 ? 1 : 0,
+            DirectorsWritten = directorsWritten, StudiosWritten = studiosWritten, SeriesWritten = seriesWritten,
             AddedFields = addedFields, NonDestructive = !overwrite });
         using (WriterDiagnostics.BeginStage("MW_SNAPSHOT", taskId.ToString(), "MetadataSync"))
             await ExecuteAsync(connection, transaction, "UPDATE MetadataSyncSnapshots SET AppliedJson=$applied,AppliedAt=$at WHERE Id=$id",
@@ -901,22 +933,34 @@ public sealed class MetadataWriteService(string databasePath)
     }
 
     private static async Task<IReadOnlyList<string>> DetermineAddedFieldsAsync(SqliteConnection connection,
-        System.Data.Common.DbTransaction transaction, SyncMovie movie, ProviderMetadata metadata, PreparedFiles files, bool overwrite)
+        System.Data.Common.DbTransaction transaction, SyncMovie movie, ProviderMetadata metadata, PreparedFiles files, bool overwrite,
+        HashSet<string>? manualLocks = null)
     {
+        manualLocks ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var fields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (overwrite || string.IsNullOrWhiteSpace(movie.Title) || movie.Title == movie.Code) AddIf(fields, "标题", metadata.Title);
-        if (overwrite || string.IsNullOrWhiteSpace(movie.Description)) AddIf(fields, "简介", metadata.Description);
-        if (overwrite || string.IsNullOrWhiteSpace(movie.ReleaseDate)) AddIf(fields, "日期", metadata.ReleaseDate);
-        if ((overwrite || movie.DurationSeconds <= 0) && metadata.DurationSeconds is > 0) fields.Add("时长");
+        if (!MovieManualEditLocks.IsLocked(manualLocks, "Title") && (overwrite || string.IsNullOrWhiteSpace(movie.Title) || movie.Title == movie.Code)) AddIf(fields, "标题", metadata.Title);
+        if (!MovieManualEditLocks.IsLocked(manualLocks, "Description") && (overwrite || string.IsNullOrWhiteSpace(movie.Description))) AddIf(fields, "简介", metadata.Description);
+        if (!MovieManualEditLocks.IsLocked(manualLocks, "ReleaseDate") && (overwrite || string.IsNullOrWhiteSpace(movie.ReleaseDate))) AddIf(fields, "日期", metadata.ReleaseDate);
+        if (!MovieManualEditLocks.IsLocked(manualLocks, "DurationSeconds") && (overwrite || movie.DurationSeconds <= 0) && metadata.DurationSeconds is > 0) fields.Add("时长");
         string? original = await ScalarTextAsync(connection, transaction, "SELECT OriginalTitle FROM Movies WHERE Id=$id", ("$id", movie.Id));
-        if (overwrite || string.IsNullOrWhiteSpace(original)) AddIf(fields, "原始标题", metadata.OriginalTitle);
+        if (!MovieManualEditLocks.IsLocked(manualLocks, "OriginalTitle") && (overwrite || string.IsNullOrWhiteSpace(original))) AddIf(fields, "原始标题", metadata.OriginalTitle);
         long hasRating = await ScalarLongAsync(connection, transaction, "SELECT COUNT(*) FROM Movies WHERE Id=$id AND ProviderRating IS NOT NULL AND ProviderRating<>0", ("$id", movie.Id));
-        if ((overwrite || hasRating == 0) && metadata.Rating is > 0) fields.Add("评分");
-        if (await HasNewRelationAsync(connection, transaction, movie.Id, "Directors", "MovieDirectors", "DirectorId", Values(metadata.Director))) fields.Add("导演");
-        if (await HasNewRelationAsync(connection, transaction, movie.Id, "Studios", "MovieStudios", "StudioId", Values(metadata.Studio, metadata.Publisher))) fields.Add("厂商");
-        if (await HasNewRelationAsync(connection, transaction, movie.Id, "Series", "MovieSeries", "SeriesId", Values(metadata.Series))) fields.Add("系列");
-        if (await HasNewRelationAsync(connection, transaction, movie.Id, "Genres", "MovieGenres", "GenreId", metadata.Genres)) fields.Add("标签");
-        if (await HasNewRelationAsync(connection, transaction, movie.Id, "Actors", "MovieActors", "ActorId", metadata.Actors)) fields.Add("演员");
+        if (!MovieManualEditLocks.IsLocked(manualLocks, "ProviderRating") && (overwrite || hasRating == 0) && metadata.Rating is > 0) fields.Add("评分");
+        bool hasDirectorAlready = !overwrite
+            && await TableExistsAsync(connection, transaction, "MovieDirectors")
+            && await ScalarLongAsync(connection, transaction, "SELECT COUNT(*) FROM MovieDirectors WHERE MovieId=$movie", ("$movie", movie.Id)) > 0;
+        bool hasStudioAlready = !overwrite
+            && await ScalarLongAsync(connection, transaction, "SELECT COUNT(*) FROM MovieStudios WHERE MovieId=$movie AND RelationType='Studio'", ("$movie", movie.Id)) > 0;
+        bool hasPublisherAlready = !overwrite
+            && await ScalarLongAsync(connection, transaction, "SELECT COUNT(*) FROM MovieStudios WHERE MovieId=$movie AND RelationType='Publisher'", ("$movie", movie.Id)) > 0;
+        bool hasSeriesAlready = !overwrite
+            && await TableExistsAsync(connection, transaction, "MovieSeries")
+            && await ScalarLongAsync(connection, transaction, "SELECT COUNT(*) FROM MovieSeries WHERE MovieId=$movie", ("$movie", movie.Id)) > 0;
+        if (!MovieManualEditLocks.IsLocked(manualLocks, "Director") && !hasDirectorAlready && await HasNewRelationAsync(connection, transaction, movie.Id, "Directors", "MovieDirectors", "DirectorId", Values(metadata.Director))) fields.Add("导演");
+        if (!MovieManualEditLocks.IsLocked(manualLocks, "Studio") && ((!hasStudioAlready && await HasNewRelationAsync(connection, transaction, movie.Id, "Studios", "MovieStudios", "StudioId", Values(metadata.Studio))) || (!hasPublisherAlready && await HasNewRelationAsync(connection, transaction, movie.Id, "Studios", "MovieStudios", "StudioId", Values(metadata.Publisher))))) fields.Add("厂商");
+        if (!MovieManualEditLocks.IsLocked(manualLocks, "Series") && !hasSeriesAlready && await HasNewRelationAsync(connection, transaction, movie.Id, "Series", "MovieSeries", "SeriesId", Values(metadata.Series))) fields.Add("系列");
+        if (!MovieManualEditLocks.IsLocked(manualLocks, "Genres") && await HasNewRelationAsync(connection, transaction, movie.Id, "Genres", "MovieGenres", "GenreId", metadata.Genres)) fields.Add("标签");
+        if (!MovieManualEditLocks.IsLocked(manualLocks, "Actors") && await HasNewRelationAsync(connection, transaction, movie.Id, "Actors", "MovieActors", "ActorId", metadata.Actors)) fields.Add("演员");
         foreach (SavedImage image in files.Images.Where(value => value.Created)) fields.Add(image.Type);
         if (!string.IsNullOrWhiteSpace(files.NfoPath) && files.CreatedPaths.Contains(files.NfoPath, StringComparer.OrdinalIgnoreCase)) fields.Add("NFO");
         return fields.Order(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -980,7 +1024,8 @@ public sealed class MetadataWriteService(string databasePath)
     }
     private static string Normalize(string value) => string.Join(' ', value.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
-    private static async Task ExecuteAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string sql, params (string,object?)[] p) { SqliteLockDiagnostics.ObserveSql(tx,sql,"metadata-sync"); await using var x=c.CreateCommand(); x.Transaction=(SqliteTransaction)tx; x.CommandText=sql; foreach(var (n,v) in p)x.Parameters.AddWithValue(n,v??DBNull.Value); try { await x.ExecuteNonQueryAsync(); } catch(Exception e) { SqliteLockDiagnostics.ObserveException(e,"metadata-sync"); throw; } }
+    private static async Task ExecuteAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string sql, params (string,object?)[] p) { _ = await ExecuteCountAsync(c, tx, sql, p); }
+    private static async Task<int> ExecuteCountAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string sql, params (string,object?)[] p) { SqliteLockDiagnostics.ObserveSql(tx,sql,"metadata-sync"); await using var x=c.CreateCommand(); x.Transaction=(SqliteTransaction)tx; x.CommandText=sql; foreach(var (n,v) in p)x.Parameters.AddWithValue(n,v??DBNull.Value); try { return await x.ExecuteNonQueryAsync(); } catch(Exception e) { SqliteLockDiagnostics.ObserveException(e,"metadata-sync"); throw; } }
     private static async Task<long> InsertIdAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string sql, params (string,object?)[] p) { SqliteLockDiagnostics.ObserveSql(tx,sql,"metadata-sync"); await using var x=c.CreateCommand(); x.Transaction=(SqliteTransaction)tx; x.CommandText=sql; foreach(var (n,v) in p)x.Parameters.AddWithValue(n,v??DBNull.Value); try { return Convert.ToInt64(await x.ExecuteScalarAsync()); } catch(Exception e) { SqliteLockDiagnostics.ObserveException(e,"metadata-sync"); throw; } }
     private static async Task<long> ScalarLongAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string sql, params (string,object?)[] p) { SqliteLockDiagnostics.ObserveSql(tx,sql,"metadata-sync"); await using var x=c.CreateCommand(); x.Transaction=(SqliteTransaction)tx; x.CommandText=sql; foreach(var (n,v) in p)x.Parameters.AddWithValue(n,v??DBNull.Value); return Convert.ToInt64(await x.ExecuteScalarAsync()??0L); }
     private static async Task<string?> ScalarTextAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string sql, params (string,object?)[] p) { await using var x=c.CreateCommand(); x.Transaction=(SqliteTransaction)tx; x.CommandText=sql; foreach(var (n,v) in p)x.Parameters.AddWithValue(n,v??DBNull.Value); return (await x.ExecuteScalarAsync())?.ToString(); }
@@ -1778,15 +1823,54 @@ public sealed partial class MetadataSyncExecutor(
             }
             if (metadata is null)
                 throw new MetadataNoResultException($"{settings.PreferredSource ?? "元数据源"} 未找到 {movie.Code} 的可用详情。");
+            bool originalTargetsAllowsNfo = targets is null || targets.Contains("NFO");
+            if (!overwrite && deepRetry) {
+                HashSet<string>? missingCatalog = allMissingCatalogFields;
+                if (missingCatalog is null) {
+                    (_, _, missingCatalog) = await ReadEnabledHealthAndMissingFieldsAsync(movie, null, overwrite: false, cancellationToken);
+                }
+                var gapTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (missingCatalog is not null) {
+                    foreach (string f in missingCatalog) {
+                        if (string.Equals(f, "Genres", StringComparison.OrdinalIgnoreCase)) gapTargets.Add("Tags");
+                        else if (string.Equals(f, "Publisher", StringComparison.OrdinalIgnoreCase)) gapTargets.Add("Studio");
+                        else gapTargets.Add(f);
+                    }
+                    if (gapTargets.Contains("Title")) gapTargets.Add("OriginalTitle");
+                }
+                if (targets is { Count: > 0 }) {
+                    gapTargets.IntersectWith(targets);
+                }
+                targets = gapTargets;
+            }
             if (targets is not null) {
                 metadata = RestrictToTargets(metadata, movie, targets);
-                await logs.EnqueueDetachedAsync(taskId, "Info", $"定向修复字段：{string.Join("、", targets.Order())}", cancellationToken);
+                await logs.EnqueueDetachedAsync(taskId, "Info",
+                    targets.Count > 0 ? $"定向补缺字段：{string.Join("、", targets.Order())}" : "当前影片目标字段均已存在或已锁定，不重复补充。",
+                    cancellationToken);
             }
             await logs.EnqueueDetachedAsync(taskId, "Info",
                 $"元数据解析完成：标题={(string.IsNullOrWhiteSpace(metadata.Title) ? 0 : 1)}；演员={metadata.Actors.Count}；厂商={(string.IsNullOrWhiteSpace(metadata.Studio) && string.IsNullOrWhiteSpace(metadata.Publisher) ? 0 : 1)}；导演={(string.IsNullOrWhiteSpace(metadata.Director) ? 0 : 1)}；系列={(string.IsNullOrWhiteSpace(metadata.Series) ? 0 : 1)}；评分={(metadata.Rating is > 0 ? metadata.Rating.Value.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) : "无")}；标签={metadata.Genres.Count}；图片={metadata.Images.Count}",
                 cancellationToken);
 
             deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movie.Id, [movie.PrimaryFile, movie.NfoPath], cancellationToken);
+            try {
+                string resolvedCodeForFolder = !string.IsNullOrWhiteSpace(metadata.Code) ? metadata.Code : movie.Code;
+                AutoPerMovieFolderResult autoFolder = await StorageLayoutMigrationService.TryEnsureDedicatedMovieFolderForSyncAsync(
+                    databasePath, pathResolver, movie.Id, resolvedCodeForFolder, cancellationToken);
+                if (autoFolder.Moved) {
+                    movie = movie with {
+                        PrimaryFile = autoFolder.NewPrimaryVideoPath ?? movie.PrimaryFile,
+                        NfoPath = autoFolder.NewNfoPath ?? movie.NfoPath,
+                    };
+                    await logs.EnqueueDetachedAsync(taskId, "Info",
+                        $"已自动归入一部一目录：{Path.GetFileName(autoFolder.TargetDirectory)}/", cancellationToken);
+                } else if (!string.IsNullOrWhiteSpace(autoFolder.SkipReason)) {
+                    await logs.EnqueueDetachedAsync(taskId, "Warning", autoFolder.SkipReason, cancellationToken);
+                }
+            } catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
+                await logs.EnqueueDetachedAsync(taskId, "Warning", $"自动归入一部一目录跳过：{error.Message}", cancellationToken);
+            }
             IReadOnlyList<SavedImage> savedImages = [];
             if (targets is null || targets.Overlaps(["Poster", "Fanart", "Preview"])) {
                 IReadOnlyList<MetadataImage> candidates = await provider.GetImagesAsync(metadata, cancellationToken);
@@ -1868,7 +1952,7 @@ public sealed partial class MetadataSyncExecutor(
                 }
             }
             string? nfoPath = null;
-            if (settings.MetaTube.WriteNfo && (targets is null || targets.Contains("NFO"))) {
+            if (settings.MetaTube.WriteNfo && originalTargetsAllowsNfo) {
                 await StageAsync(taskId, "WritingNfo", 68, "生成 NFO（已有文件不会覆盖）", cancellationToken);
                 try {
                     (nfoPath, bool created) = targets is not null && targets.SetEquals(["NFO"])
@@ -1902,7 +1986,7 @@ public sealed partial class MetadataSyncExecutor(
             await ImportMovieActorImagesBestEffortAsync(taskId, metadata, settings, targets, cancellationToken);
             health?.Invalidate();
             SmartOrganizationReader.Invalidate(databasePath);
-            await CompleteAsync(taskId, summary, partialFailures, cancellationToken);
+            await CompleteAsync(taskId, summary, partialFailures, overwrite, cancellationToken);
             await SelectCoverFallbackAsync(movie.Id, automatic, cancellationToken);
             await EnqueueAutoScreenshotAfterSyncAsync(movie.Id, automatic, cancellationToken);
             if (automatic && autoSyncFailures is not null)
@@ -2235,7 +2319,7 @@ public sealed partial class MetadataSyncExecutor(
         Actors = targets.Contains("Actors") ? value.Actors : [],
         Images = value.Images.Where(image => targets.Contains(MediaStoragePathResolver.NormalizeResourceType(image.Type))).ToArray(),
         Rating = targets.Contains("Rating") ? value.Rating : null,
-        OriginalTitle = targets.Contains("Title") ? value.OriginalTitle : null,
+        OriginalTitle = (targets.Contains("OriginalTitle") || targets.Contains("Title")) ? value.OriginalTitle : null,
         ActorImages = targets.Contains("Actors") ? value.ActorImages : [],
     };
     private async Task<(HashSet<string>? EnabledHealthFields, HashSet<string>? MissingFieldsHint, HashSet<string>? AllMissingCatalogFields)> ReadEnabledHealthAndMissingFieldsAsync(
@@ -2264,7 +2348,8 @@ public sealed partial class MetadataSyncExecutor(
                        CASE WHEN {MetadataHealthDefinition.ImageDatabase("m", "Fanart")} THEN 1 ELSE 0 END,
                        CASE WHEN {MetadataHealthDefinition.ImageDatabase("m", "Preview")} THEN 1 ELSE 0 END,
                        CASE WHEN COALESCE(m.ProviderRating,0)>0 THEN 1 ELSE 0 END,
-                       CASE WHEN EXISTS(SELECT 1 FROM MovieStudios hms JOIN Studios hs ON hs.Id=hms.StudioId AND trim(COALESCE(hs.Name,''))<>'' WHERE hms.MovieId=m.Id AND hms.RelationType='Publisher') THEN 1 ELSE 0 END
+                       CASE WHEN EXISTS(SELECT 1 FROM MovieStudios hms JOIN Studios hs ON hs.Id=hms.StudioId AND trim(COALESCE(hs.Name,''))<>'' WHERE hms.MovieId=m.Id AND hms.RelationType='Publisher') THEN 1 ELSE 0 END,
+                       CASE WHEN trim(COALESCE(m.OriginalTitle,''))<>'' THEN 1 ELSE 0 END
                   FROM Movies m WHERE m.Id=$id
                 """;
             cmd.Parameters.AddWithValue("$id", movie.Id);
@@ -2286,6 +2371,7 @@ public sealed partial class MetadataSyncExecutor(
             bool titleMissing = string.IsNullOrWhiteSpace(movie.Title)
                 || string.Equals(movie.Title.Trim(), movie.Code.Trim(), StringComparison.OrdinalIgnoreCase);
             AddMissing("Title", "title", titleMissing);
+            AddMissing("OriginalTitle", null, reader.GetInt64(11) <= 0);
             AddMissing("Description", "description", string.IsNullOrWhiteSpace(movie.Description));
             AddMissing("ReleaseDate", "releaseDate", string.IsNullOrWhiteSpace(movie.ReleaseDate));
             AddMissing("Duration", "duration", reader.GetInt64(0) <= 0);
@@ -2528,7 +2614,71 @@ public sealed partial class MetadataSyncExecutor(
     private static bool IsInvalidNumberFailure(MetadataProviderBlockedException error) => error.Message.Contains("番号", StringComparison.Ordinal);
     private async Task StageAsync(long id,string stage,double progress,string message,CancellationToken token){await EnsureRunnableAsync(id,token);await SqliteBusyRetry.ExecuteAsync(async ct=>{await using var c=await OpenAsync();await ExecuteAsync(c,"UPDATE Tasks SET Status=$stage,Stage=$stage,Progress=$progress,UpdatedAt=$at WHERE Id=$id AND Status NOT IN ('Paused','Cancelled')",("$stage",stage),("$progress",progress),("$at",Now()),("$id",id));},token, maxAttempts: 4);await logs.EnqueueDetachedAsync(id,"Info",message,token);}
     private async Task EnsureRunnableAsync(long id,CancellationToken token){token.ThrowIfCancellationRequested();await using var c=await OpenReadOnlyAsync(token);string? s=await ScalarTextAsync(c,"SELECT Status FROM Tasks WHERE Id=$id",("$id",id));if(s is "Cancelled" or "Paused")throw new OperationCanceledException(token);}
-    private async Task CompleteAsync(long id,string summary,IReadOnlyList<string> partialFailures,CancellationToken token){string status=partialFailures.Count==0?"Completed":"CompletedWithWarnings";string resultSummary=partialFailures.Count==0?"元数据同步完成":"元数据已获取并写入数据库，但部分文件步骤已跳过或失败";string? error=partialFailures.Count==0?null:string.Join(" | ",partialFailures);await logs.WriteAsync(id,partialFailures.Count==0?"Info":"Warning",partialFailures.Count==0?"元数据、图片与 NFO 工作流已完成。":$"[Final] CompletedWithWarnings: Database Merge succeeded; {error}",token);await SqliteBusyRetry.ExecuteAsync(async ct=>{await using var c=await OpenAsync();await ExecuteAsync(c,"UPDATE Tasks SET Status=$status,Stage=$status,Progress=100,CompletedItems=1,ResultJson=$result,ResultSummary=$summary,ErrorMessage=$error,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id",("$status",status),("$result",summary),("$summary",resultSummary),("$error",error),("$at",Now()),("$id",id));},token, maxAttempts: 4);}
+    private async Task CompleteAsync(long id,string summary,IReadOnlyList<string> partialFailures,bool overwrite,CancellationToken token){string status=partialFailures.Count==0?"Completed":"CompletedWithWarnings";string resultSummary=FormatSyncCompletedSummary(summary,overwrite,partialFailures);string? error=partialFailures.Count==0?null:string.Join(" | ",partialFailures);await logs.WriteAsync(id,partialFailures.Count==0?"Info":"Warning",partialFailures.Count==0?resultSummary:$"[Final] CompletedWithWarnings: {resultSummary}; {error}",token);await SqliteBusyRetry.ExecuteAsync(async ct=>{await using var c=await OpenAsync();await ExecuteAsync(c,"UPDATE Tasks SET Status=$status,Stage=$status,Progress=100,CompletedItems=1,ResultJson=$result,ResultSummary=$summary,ErrorMessage=$error,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id",("$status",status),("$result",summary),("$summary",resultSummary),("$error",error),("$at",Now()),("$id",id));},token, maxAttempts: 4);}
+
+    internal static string FormatSyncCompletedSummary(string? appliedJson, bool overwrite, IReadOnlyList<string>? partialFailures = null)
+    {
+        bool hasWarnings = partialFailures is { Count: > 0 };
+        string warnSuffix = hasWarnings ? "（部分文件步骤跳过或失败）" : string.Empty;
+        if (string.IsNullOrWhiteSpace(appliedJson))
+            return (overwrite ? "元数据同步完成" : "未补充新内容（已有资料完整或已锁定）") + warnSuffix;
+        try {
+            using var doc = JsonDocument.Parse(appliedJson);
+            JsonElement root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return (overwrite ? "元数据同步完成" : "未补充新内容（已有资料完整或已锁定）") + warnSuffix;
+
+            var addedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (root.TryGetProperty("AddedFields", out JsonElement addedEl) && addedEl.ValueKind == JsonValueKind.Array) {
+                foreach (JsonElement item in addedEl.EnumerateArray()) {
+                    string? v = item.GetString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(v)) addedSet.Add(v);
+                }
+            }
+            int actorsWritten = root.TryGetProperty("ActorsWritten", out JsonElement aw) && aw.TryGetInt32(out int awVal) ? awVal : 0;
+            int genresWritten = root.TryGetProperty("GenresWritten", out JsonElement gw) && gw.TryGetInt32(out int gwVal) ? gwVal : 0;
+            int directorsWritten = root.TryGetProperty("DirectorsWritten", out JsonElement dw) && dw.TryGetInt32(out int dwVal) ? dwVal : 0;
+            int studiosWritten = root.TryGetProperty("StudiosWritten", out JsonElement sw) && sw.TryGetInt32(out int swVal) ? swVal : 0;
+            int seriesWritten = root.TryGetProperty("SeriesWritten", out JsonElement srw) && srw.TryGetInt32(out int srwVal) ? srwVal : 0;
+            int imagesDownloaded = root.TryGetProperty("ImagesDownloaded", out JsonElement idl) && idl.TryGetInt32(out int idlVal) ? idlVal : 0;
+
+            var imageTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (root.TryGetProperty("CreatedImageTypes", out JsonElement citEl) && citEl.ValueKind == JsonValueKind.Array) {
+                foreach (JsonElement item in citEl.EnumerateArray()) {
+                    string? v = item.GetString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(v)) imageTypes.Add(MediaStoragePathResolver.NormalizeResourceType(v));
+                }
+            }
+
+            var items = new List<string>();
+            if (addedSet.Contains("标题")) items.Add("标题");
+            if (addedSet.Contains("原始标题")) items.Add("原始标题");
+            if (actorsWritten > 0) items.Add($"演员（{actorsWritten} 位）");
+            if (studiosWritten > 0 || addedSet.Contains("厂商")) items.Add("片商");
+            if (directorsWritten > 0 || addedSet.Contains("导演")) items.Add("导演");
+            if (seriesWritten > 0 || addedSet.Contains("系列")) items.Add("系列");
+            if (addedSet.Contains("日期")) items.Add("发行日期");
+            if (addedSet.Contains("时长")) items.Add("时长");
+            if (addedSet.Contains("简介")) items.Add("简介");
+            if (addedSet.Contains("评分")) items.Add("评分");
+            if (genresWritten > 0) items.Add($"标签（{genresWritten} 个）");
+            if (imagesDownloaded > 0) {
+                if (imageTypes.Contains("Poster") || addedSet.Contains("Poster")) items.Add("封面图");
+                if (imageTypes.Contains("Fanart") || addedSet.Contains("Fanart")) items.Add("背景图");
+                if (imageTypes.Contains("Preview") || addedSet.Contains("Preview")) items.Add("剧照");
+                if (imageTypes.Contains("Thumbnail") || addedSet.Contains("Thumbnail")) items.Add("缩略图");
+                if (imageTypes.Count == 0 && !addedSet.Overlaps(["Poster", "Fanart", "Preview", "Thumbnail"]))
+                    items.Add($"图片（{imagesDownloaded} 张）");
+            }
+            if (addedSet.Contains("NFO")) items.Add("NFO");
+
+            if (items.Count == 0)
+                return (overwrite ? "元数据同步完成（数据无变化）" : "未补充新内容（已有资料完整或已锁定）") + warnSuffix;
+            return $"{(overwrite ? "已更新" : "已补充")}：{string.Join("、", items)}{warnSuffix}";
+        } catch {
+            return (overwrite ? "元数据同步完成" : "未补充新内容（已有资料完整或已锁定）") + warnSuffix;
+        }
+    }
     private async Task FinishWithoutWriteAsync(long id,string status,string summary,string reason){await logs.WriteAsync(id,status=="Blocked"?"Warning":"Info",$"[Final] {status}: {reason}");await SqliteBusyRetry.ExecuteAsync(async ct=>{await using var c=await OpenAsync();await ExecuteAsync(c,"UPDATE Tasks SET Status=$status,Stage=$status,Progress=100,CompletedItems=0,ResultSummary=$summary,ErrorMessage=$reason,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id",("$status",status),("$summary",summary),("$reason",reason),("$at",Now()),("$id",id));},CancellationToken.None, maxAttempts: 4);}
     private async Task FailAsync(long id,Exception error){try{await logs.WriteAsync(id,"Error",error.Message);await SqliteBusyRetry.ExecuteAsync(async ct=>{await using var c=await OpenAsync();await ExecuteAsync(c,"UPDATE Tasks SET Status='Failed',Stage='Failed',ErrorMessage=$error,ResultSummary='同步失败，已有有效数据未被覆盖',CompletedAt=$at,UpdatedAt=$at WHERE Id=$id",("$error",error.Message),("$at",Now()),("$id",id));},CancellationToken.None, maxAttempts: 4);}catch(Exception e){Console.Error.WriteLine($"Could not persist sync failure {id}: {e}");}}
     private async Task MarkInterruptedAsync(long id){try{await SqliteBusyRetry.ExecuteAsync(async ct=>{await using var c=await OpenAsync();string active=string.Join(',',ActiveStates.Select((_,index)=>"$state"+index));await using var x=c.CreateCommand();x.CommandText=$"""
@@ -2570,7 +2720,7 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
     ActorProfileCompleteTaskService actorProfileComplete, GeneratedCoverTaskService? generatedCover = null,
     MetadataRepairWorkflow? repair = null, TaskLogService? logs = null,
     LocalSidecarImportService? sidecarImport = null, VisualDuplicateService? visualDuplicate = null,
-    Crawl4AiWebEnrichService? webEnrich = null)
+    Crawl4AiWebEnrichService? webEnrich = null, StorageLayoutMigrationService? storageMigration = null)
 {
     private static readonly HashSet<string> TerminalStatuses = new(StringComparer.OrdinalIgnoreCase) { "Completed", "CompletedWithErrors", "CompletedWithWarnings", "NoResult", "Blocked", "Failed", "Cancelled" };
     private static bool IsImageGeneration(string type) => type is "Poster" or "Preview" or "Screenshot" or "GIF";
@@ -2586,6 +2736,8 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
         }
         if (type == "WebEnrich" && webEnrich is not null)
             return await webEnrich.CancelAsync(id);
+        if (type == "StorageLayoutMigration" && storageMigration is not null)
+            return await storageMigration.CancelAsync(id);
         return type switch { "Sync"=>await sync.CancelAsync(id), "MetadataRepair" when repair is not null=>await repair.CancelAsync(id), "SidecarImport" when sidecarImport is not null=>await sidecarImport.CancelAsync(id), "ImageCacheRebuild"=>await imageCache.CancelAsync(id), "Organizer"=>await organizer.CancelAsync(id), "ActorProfileComplete"=>await actorProfileComplete.CancelAsync(id), "GeneratedCover" when generatedCover is not null=>await generatedCover.CancelAsync(id), var t when IsImageGeneration(t)=>await imageGeneration.CancelAsync(id), var t when IsDelete(t)=>await safeDelete.CancelAsync(id), _=>await libraries.CancelTaskAsync(id) };
     }
     public async Task<object> RetryAsync(long id)

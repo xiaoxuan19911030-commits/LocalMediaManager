@@ -407,6 +407,16 @@ public sealed class VideoSubtitleService(
                         continue;
                     }
 
+                    string targetDir = await mediaStorage.ResolveMovieSubtitleDirectoryAsync(movieId, token);
+                    string? srcSubDir = Path.GetDirectoryName(Path.GetFullPath(subPath))?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    string normTargetDir = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    if (string.Equals(srcSubDir, normTargetDir, pathComparison))
+                    {
+                        await TryEnsureSubtitleTagAsync(movieId, refVideoPath, token);
+                        skipped++;
+                        continue;
+                    }
+
                     byte[] srcHash = ComputeFileSha256(subPath);
                     List<(string Path, long Length, byte[] Hash)> existingManaged = await GetOrLoadManagedSubtitlesAsync(movieId, managedCache, token);
                     (string Path, long Length, byte[] Hash)? identicalManaged = existingManaged
@@ -417,7 +427,7 @@ public sealed class VideoSubtitleService(
 
                     if (identicalManaged is not null)
                     {
-                        if (!moveSource)
+                        if (!moveSource || string.Equals(Path.GetFullPath(identicalManaged.Value.Path), Path.GetFullPath(subPath), pathComparison))
                         {
                             skipped++;
                             continue;
@@ -448,7 +458,6 @@ public sealed class VideoSubtitleService(
                         continue;
                     }
 
-                    string targetDir = await mediaStorage.ResolveMovieSubtitleDirectoryAsync(movieId, token);
                     Directory.CreateDirectory(targetDir);
                     string stem = SanitizeSubtitleStem(Path.GetFileNameWithoutExtension(subPath));
                     string ext = Path.GetExtension(subPath).ToLowerInvariant();

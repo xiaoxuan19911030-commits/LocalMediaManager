@@ -20,6 +20,7 @@ import { MissingMoviesCleanupDialog } from '@/components/MissingMoviesCleanupDia
 import { EmptyState, HealthMeter, StatCard } from '@/components/ProductComponents'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { SidecarImportDialog } from '@/components/workspace/SidecarImportDialog'
+import { StorageLayoutMigrationDialog } from '@/components/workspace/StorageLayoutMigrationDialog'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { HelpTip } from '@/components/HelpTip'
 import { bridge } from '@/services/bridge'
@@ -33,7 +34,7 @@ import type { LibraryDeletePreview, LibraryFolderInput, LibraryInput, MediaLibra
 import type { MediaDirectoryListing, RuntimeStorageInfo } from '@/types/settings'
 
 const blankFolder = (path = ''): LibraryFolderInput => ({ path, includeSubfolders: true, enabled: true, scanMode: 'normal', excludePatterns: [] })
-const blankLibrary = (): LibraryInput => ({ name: '', description: '', enabled: true, folders: [blankFolder()], libraryType: 'Standard', sourceType: 'LocalStorage' })
+const blankLibrary = (): LibraryInput => ({ name: '', description: '', enabled: true, folders: [blankFolder()], libraryType: 'Standard', sourceType: 'LocalStorage', storageLayoutMode: 'centralized' })
 const maxSourceFolders = 5
 
 function scanStageLabel(value?: string) {
@@ -67,6 +68,7 @@ export default function LibrariesPage() {
   const hadActiveScansRef = useRef(false)
   const { isMobile } = useMobileLayout()
   const [cardMenu, setCardMenu] = useState<{ anchor: HTMLElement; library: MediaLibrary }>()
+  const [migrationTarget, setMigrationTarget] = useState<{ libraryId: number; libraryName: string; targetMode: 'centralized' | 'per_movie_folder'; lockedTarget: boolean }>()
   const [runtimeStorage, setRuntimeStorage] = useState<RuntimeStorageInfo>()
 
   const load = useCallback(() => { setError(''); return bridge.libraries().then(setLibraries).catch((reason: Error) => setError(reason.message)) }, [])
@@ -113,6 +115,7 @@ export default function LibrariesPage() {
     enabled: library.enabled,
     libraryType: library.libraryType,
     sourceType: library.sourceType,
+    storageLayoutMode: library.effectiveStorageLayoutMode === 'per_movie_folder' ? 'per_movie_folder' : 'centralized',
     folders: library.folders.slice(0, maxSourceFolders).map(folder => ({ path: folder.path, enabled: true, includeSubfolders: folder.includeSubfolders, scanMode: 'normal', excludePatterns: folder.excludePatterns || [] })),
   } }) }
   const updateEditor = (value: Partial<LibraryInput>) => setEditor(current => current ? ({ ...current, value: { ...current.value, ...value } }) : current)
@@ -122,8 +125,21 @@ export default function LibrariesPage() {
     setBusy(true); setEditorError(''); setError('')
     try {
       const clean = normalizeLibraryInput(editor.value)
+      const previous = editor.id ? libraries?.find(item => item.id === editor.id) : undefined
       const result = editor.id ? await bridge.updateLibrary(editor.id, clean) : await bridge.createLibrary(clean)
-      showToast({ message: result.message, severity: 'success' }); setEditor(undefined); setEditorError(''); await load()
+      const wasPerMovie = previous?.effectiveStorageLayoutMode === 'per_movie_folder'
+      const nowPerMovie = clean.libraryType === 'Standard' && clean.storageLayoutMode === 'per_movie_folder'
+      const switchedMode = Boolean(previous && previous.movieCount > 0 && clean.libraryType === 'Standard' && wasPerMovie !== nowPerMovie)
+      showToast({ message: result.message, severity: 'success' })
+      setEditor(undefined); setEditorError(''); await load()
+      if (switchedMode) {
+        setMigrationTarget({
+          libraryId: result.id,
+          libraryName: clean.name,
+          targetMode: nowPerMovie ? 'per_movie_folder' : 'centralized',
+          lockedTarget: true,
+        })
+      }
     }
     catch (reason) { setEditorError((reason as Error).message) }
     finally { setBusy(false) }
@@ -200,6 +216,9 @@ export default function LibrariesPage() {
           <Stack direction="row" spacing={{ xs: 0.65, md: 1 }} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
             <StatusBadge tone={library.enabled ? 'success' : 'neutral'} label={library.enabled ? '已启用' : '已停用'}/>
             <StatusBadge tone={online ? 'success' : 'warning'} label={online ? '在线' : '离线'}/>
+            {library.libraryType === 'Standard' && library.effectiveStorageLayoutMode === 'per_movie_folder' && (
+              <Chip size="small" variant="outlined" color="primary" label="一部一目录" sx={{ fontWeight: 600 }}/>
+            )}
             <Button size="small" variant="outlined" onClick={() => navigate(`/media?libraryId=${library.id}&libraryName=${encodeURIComponent(library.name)}`)}>查看影片</Button>
             {!isMobile && library.libraryType === 'Imported' && (
               <Tooltip title="重新只读扫描原目录中的 .nfo 与图片并安全复制到本软件存储（原影片不复制移动）">
@@ -248,7 +267,18 @@ export default function LibrariesPage() {
         />
       </CardContent></Card>
     })}</Stack> : <EmptyState title="没有媒体库" description="新建媒体库并添加至少一个绝对路径来源文件夹，即可开始扫描。"/>)}
-    <LibraryEditor editor={editor} editorError={editorError} busy={busy} fnosManaged={Boolean(runtimeStorage?.fnosManaged)} setEditor={(value) => { if (!value) setEditorError(''); setEditor(value) }} updateEditor={updateEditor} updateFolder={updateFolder} save={save}/>
+    <LibraryEditor
+      editor={editor}
+      editorError={editorError}
+      busy={busy}
+      fnosManaged={Boolean(runtimeStorage?.fnosManaged)}
+      existingMovieCount={editor?.id ? (libraries?.find(item => item.id === editor.id)?.movieCount ?? 0) : 0}
+      previousPerMovie={editor?.id ? (libraries?.find(item => item.id === editor.id)?.effectiveStorageLayoutMode === 'per_movie_folder') : false}
+      setEditor={(value) => { if (!value) setEditorError(''); setEditor(value) }}
+      updateEditor={updateEditor}
+      updateFolder={updateFolder}
+      save={save}
+    />
     <Dialog open={Boolean(deleting)} onClose={busy ? undefined : () => setDeleting(undefined)} fullWidth maxWidth="sm">
       <DialogTitle>删除媒体库定义</DialogTitle>
       {deleting && <DialogContent dividers><Alert severity="warning" sx={{ mb: 2 }}>将删除“{deleting.name}”及其 {deleting.folderCount} 个来源定义。</Alert><Stack spacing={1}>{deleting.warnings.map(warning => <Typography key={warning} variant="body2">• {warning}</Typography>)}</Stack></DialogContent>}
@@ -280,6 +310,12 @@ export default function LibrariesPage() {
             <ListItemText primary="刷新本地资料"/>
           </MenuItem>,
         ] : []),
+        ...(cardMenu.library.libraryType === 'Standard' ? [
+          <MenuItem key="layout-migrate" onClick={() => { const lib = cardMenu.library; setCardMenu(undefined); setMigrationTarget({ libraryId: lib.id, libraryName: lib.name, targetMode: lib.effectiveStorageLayoutMode === 'per_movie_folder' ? 'per_movie_folder' : 'centralized', lockedTarget: false }) }}>
+            <ListItemIcon sx={{ minWidth: 32 }}><FolderCopyRoundedIcon fontSize="small"/></ListItemIcon>
+            <ListItemText primary="整理已有影片目录…"/>
+          </MenuItem>,
+        ] : []),
         <MenuItem key="purge-missing" disabled={(cardMenu.library.missingCount === 0 && (cardMenu.library.missingFileCount ?? cardMenu.library.missingCount) === 0) || busy} onClick={() => { const lib = cardMenu.library; setCardMenu(undefined); setPurgeMissingLibrary({ id: lib.id, name: lib.name }) }}>
           <ListItemIcon sx={{ minWidth: 32 }}><DeleteSweepRoundedIcon fontSize="small" color="warning"/></ListItemIcon>
           <ListItemText primary="清理缺失记录"/>
@@ -295,6 +331,15 @@ export default function LibrariesPage() {
         </MenuItem>,
       ]}
     </Menu>
+    <StorageLayoutMigrationDialog
+      open={Boolean(migrationTarget)}
+      libraryId={migrationTarget?.libraryId}
+      libraryName={migrationTarget?.libraryName}
+      initialTargetMode={migrationTarget?.targetMode}
+      lockedTarget={migrationTarget?.lockedTarget}
+      onClose={() => setMigrationTarget(undefined)}
+      onLaunched={() => void load()}
+    />
   </WorkspacePage>
 }
 
@@ -318,10 +363,16 @@ function normalizeLibraryInput(input: LibraryInput): LibraryInput {
     if (seen.has(key)) throw new Error(`来源文件夹重复：${folder.path}`)
     seen.add(key)
   }
-  return { ...input, name, description: input.description?.trim(), folders }
+  return {
+    ...input,
+    name,
+    description: input.description?.trim(),
+    folders,
+    storageLayoutMode: input.libraryType === 'Standard' ? (input.storageLayoutMode === 'per_movie_folder' ? 'per_movie_folder' : 'centralized') : 'inherit',
+  }
 }
 
-function LibraryEditor({ editor, editorError, busy, fnosManaged, setEditor, updateEditor, updateFolder, save }: { editor?: { id?: number; value: LibraryInput }; editorError?: string; busy: boolean; fnosManaged?: boolean; setEditor: (value?: { id?: number; value: LibraryInput }) => void; updateEditor: (value: Partial<LibraryInput>) => void; updateFolder: (index: number, value: Partial<LibraryFolderInput>) => void; save: () => void }) {
+function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCount, previousPerMovie, setEditor, updateEditor, updateFolder, save }: { editor?: { id?: number; value: LibraryInput }; editorError?: string; busy: boolean; fnosManaged?: boolean; existingMovieCount: number; previousPerMovie: boolean; setEditor: (value?: { id?: number; value: LibraryInput }) => void; updateEditor: (value: Partial<LibraryInput>) => void; updateFolder: (index: number, value: Partial<LibraryFolderInput>) => void; save: () => void }) {
   const webClient = isWebClient() || clientCapabilities().isRemoteServer
   const canInAppAuthorize = Boolean(fnosManaged && isWebClient())
   const mappingsVersion = useVisiblePathMappings()
@@ -529,6 +580,32 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, setEditor, upda
           <Alert severity="info">
             仅只读扫描原目录，原影片不复制、不移动，绝不修改、重命名或删除原目录任何文件；不自动联网同步，匹配到的 .nfo（完整保留手工编辑内容）与海报/背景图/剧照会复制到本软件受控存储目录用于浏览与管理。
           </Alert>
+        )}
+        {editor.value.libraryType === 'Standard' && (
+          <Box sx={{ p: 1.5, borderRadius: 2, border: 1, borderColor: 'divider' }}>
+            <FormControlLabel
+              sx={{ m: 0 }}
+              control={
+                <Switch
+                  checked={editor.value.storageLayoutMode === 'per_movie_folder'}
+                  onChange={(_, checked) => updateEditor({ storageLayoutMode: checked ? 'per_movie_folder' : 'centralized' })}
+                />
+              }
+              label={<Typography variant="body2" sx={{ fontWeight: 700 }}>一部一目录（移动影片源文件）</Typography>}
+            />
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75, lineHeight: 1.5 }}>
+              {editor.value.storageLayoutMode === 'per_movie_folder'
+                ? '开启：同步后自动把影片原文件连同 poster / fanart / thumb / <原片>.nfo / 字幕 / extrafanart 移动到 <当前库>/<编号>/（兼容 Emby / Jellyfin / Kodi / 飞牛影视；影片墙裁切图不写入影片目录，做种目录勿开）。'
+                : '关闭（默认）：不移动原片，封面、背景图、NFO 与字幕统一保存在软件资源目录（适合 BT / PT 做种）。'}
+            </Typography>
+            {existingMovieCount > 0 && previousPerMovie !== (editor.value.storageLayoutMode === 'per_movie_folder') && (
+              <Alert severity={editor.value.storageLayoutMode === 'per_movie_folder' ? 'warning' : 'info'} sx={{ mt: 1 }}>
+                {editor.value.storageLayoutMode === 'per_movie_folder'
+                  ? '保存后将自动预览并创建后台迁移任务，把当前库已有影片和图片/NFO 移动整理为「一部一目录」。'
+                  : '保存后将预览并可创建后台任务把图片与 NFO 搬回软件集中目录（原视频和同目录字幕保持不动）。'}
+              </Alert>
+            )}
+          </Box>
         )}
       </Stack>
       <Stack spacing={1}>

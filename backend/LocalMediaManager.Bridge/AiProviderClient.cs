@@ -12,6 +12,19 @@ public sealed record AiImageInput(string MimeType, string Base64Data);
 
 public sealed record AiSourceCitation(string Title, string Url);
 
+public enum AiReasoningTaskTier
+{
+    Low,
+    Medium,
+    High,
+}
+
+public sealed record AiTokenUsage(
+    int InputTokens,
+    int OutputTokens,
+    int TotalTokens,
+    int ReasoningTokens = 0);
+
 public sealed record AiCallResult(
     bool Success,
     string? JsonText,
@@ -19,7 +32,8 @@ public sealed record AiCallResult(
     IReadOnlyList<AiSourceCitation> Citations,
     string? ErrorMessage,
     bool IsRefusal,
-    long ElapsedMs);
+    long ElapsedMs,
+    AiTokenUsage? Usage = null);
 
 public sealed record AiModelListResult(
     bool Success,
@@ -28,12 +42,14 @@ public sealed record AiModelListResult(
     long ElapsedMs);
 
 public sealed class AiProviderClient(
-    Func<int, ProviderNetworkSettingsDto?, HttpClient>? clientFactory = null)
+    Func<int, ProviderNetworkSettingsDto?, HttpClient>? clientFactory = null,
+    AiUsageStatsService? usageStats = null)
 {
     private static readonly Regex VersionSegmentSuffix = new(@"/v\d+$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex ThinkBlockPattern = new(@"<think>[\s\S]*?</think>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly ConcurrentDictionary<string, byte> LegacySearchDeprecatedKeys = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, byte> TemperatureUnsupportedKeys = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, byte> ReasoningEffortUnsupportedKeys = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Regex CodeFencePattern = new(@"```(?:json)?\s*([\s\S]*?)\s*```", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web);
 
@@ -264,7 +280,9 @@ public sealed class AiProviderClient(
             images: null,
             allowWebSearch: false,
             timeoutOverrideSeconds: Math.Min(clean.TimeoutSeconds, 25),
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            cancellationToken: cancellationToken,
+            taskTier: AiReasoningTaskTier.Low,
+            feature: "test_connection").ConfigureAwait(false);
 
         if (!result.Success)
             return new(false, "AI", result.ErrorMessage ?? "AI 测试连接失败。", result.ElapsedMs);
@@ -272,6 +290,22 @@ public sealed class AiProviderClient(
         string searchHint = clean.EnableWebSearch ? "已开启联网搜索" : "纯模型推理";
         string protocolLabel = clean.ProtocolMode == "responses" ? "Responses" : "Chat Completions";
         return new(true, "AI", $"连接成功（{clean.Model} · {protocolLabel} · {searchHint}，耗时 {result.ElapsedMs}ms）。", result.ElapsedMs);
+    }
+
+    internal static string? ResolveReasoningEffort(string? configuredMode, AiReasoningTaskTier taskTier)
+    {
+        string clean = MetadataProviderSettingsService.NormalizeReasoningEffort(configuredMode);
+        return clean switch
+        {
+            "default" => null,
+            "low" or "medium" or "high" => clean,
+            _ => taskTier switch
+            {
+                AiReasoningTaskTier.Low => "low",
+                AiReasoningTaskTier.High => "high",
+                _ => "medium",
+            },
+        };
     }
 
     public async Task<AiCallResult> CompleteJsonAsync(
@@ -282,7 +316,9 @@ public sealed class AiProviderClient(
         IReadOnlyList<AiImageInput>? images = null,
         bool allowWebSearch = true,
         int? timeoutOverrideSeconds = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        AiReasoningTaskTier taskTier = AiReasoningTaskTier.Medium,
+        string feature = "general")
     {
         AiProviderSettingsDto clean = MetadataProviderSettingsService.NormalizeAiProvider(cfg);
         if (string.IsNullOrWhiteSpace(clean.BaseUrl))
@@ -299,6 +335,12 @@ public sealed class AiProviderClient(
             ? (network ?? ProviderNetworkSettingsDto.Default)
             : new ProviderNetworkSettingsDto("Direct", "");
 
+        string? resolvedEffort = ResolveReasoningEffort(clean.ReasoningEffort, taskTier);
+        string compatKey = $"{clean.BaseUrl}|{clean.Model}";
+        string? activeEffort = string.IsNullOrWhiteSpace(resolvedEffort) || ReasoningEffortUnsupportedKeys.ContainsKey(compatKey)
+            ? null
+            : resolvedEffort;
+
         Stopwatch sw = Stopwatch.StartNew();
         try
         {
@@ -306,26 +348,38 @@ public sealed class AiProviderClient(
             bool useWebSearch = allowWebSearch && clean.EnableWebSearch;
             bool isResponses = string.Equals(clean.ProtocolMode, "responses", StringComparison.OrdinalIgnoreCase);
             string endpoint = ResolveEndpointUrl(clean.BaseUrl, isResponses ? "responses" : "chat/completions");
-            string compatKey = $"{clean.BaseUrl}|{clean.Model}";
             bool startDirectResponses = !isResponses && useWebSearch && LegacySearchDeprecatedKeys.ContainsKey(compatKey);
             bool usedResponses = isResponses || startDirectResponses;
 
             bool includeTemperature = !TemperatureUnsupportedKeys.ContainsKey(compatKey);
             async Task<(HttpStatusCode StatusCode, bool Ok, string Body)> PostAdaptiveAsync(string targetUrl, bool responsesMode, bool withSearch)
             {
-                object buildPayload(bool withTemp) => responsesMode
-                    ? BuildResponsesPayload(clean.Model, systemPrompt, userPrompt, images, includeWebSearch: withSearch, includeTemperature: withTemp)
-                    : BuildChatPayload(clean.Model, systemPrompt, userPrompt, images, includeWebSearch: withSearch, includeTemperature: withTemp);
+                object buildPayload(bool withTemp, string? effortValue) => responsesMode
+                    ? BuildResponsesPayload(clean.Model, systemPrompt, userPrompt, images, includeWebSearch: withSearch, includeTemperature: withTemp, reasoningEffort: effortValue)
+                    : BuildChatPayload(clean.Model, systemPrompt, userPrompt, images, includeWebSearch: withSearch, includeTemperature: withTemp, reasoningEffort: effortValue);
 
-                var res = await PostJsonAsync(http, targetUrl, clean.ApiKey, buildPayload(includeTemperature), cancellationToken).ConfigureAwait(false);
-                if (!res.Ok
-                    && includeTemperature
-                    && res.StatusCode == HttpStatusCode.BadRequest
-                    && res.Body.Contains("temperature", StringComparison.OrdinalIgnoreCase))
+                var res = await PostJsonAsync(http, targetUrl, clean.ApiKey, buildPayload(includeTemperature, activeEffort), cancellationToken).ConfigureAwait(false);
+                for (int attempt = 0; attempt < 2 && !res.Ok; attempt++)
                 {
-                    includeTemperature = false;
-                    TemperatureUnsupportedKeys.TryAdd(compatKey, 0);
-                    res = await PostJsonAsync(http, targetUrl, clean.ApiKey, buildPayload(false), cancellationToken).ConfigureAwait(false);
+                    if (res.StatusCode is not (HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity))
+                        break;
+
+                    bool changed = false;
+                    if (includeTemperature && res.Body.Contains("temperature", StringComparison.OrdinalIgnoreCase))
+                    {
+                        includeTemperature = false;
+                        TemperatureUnsupportedKeys.TryAdd(compatKey, 0);
+                        changed = true;
+                    }
+                    else if (!string.IsNullOrWhiteSpace(activeEffort) && LooksLikeReasoningUnsupported(res.Body))
+                    {
+                        activeEffort = null;
+                        ReasoningEffortUnsupportedKeys.TryAdd(compatKey, 0);
+                        changed = true;
+                    }
+
+                    if (!changed) break;
+                    res = await PostJsonAsync(http, targetUrl, clean.ApiKey, buildPayload(includeTemperature, activeEffort), cancellationToken).ConfigureAwait(false);
                 }
                 return res;
             }
@@ -372,15 +426,14 @@ public sealed class AiProviderClient(
             }
 
             sw.Stop();
-            if (!response.Ok)
-            {
-                return new(false, null, RedactKey(response.Body, clean.ApiKey), [],
-                    FormatHttpError(response.StatusCode, response.Body, clean.ApiKey, clean.ProtocolMode), false, sw.ElapsedMilliseconds);
-            }
-
-            return usedResponses
-                ? ParseResponsesBody(response.Body, clean.ApiKey, sw.ElapsedMilliseconds)
-                : ParseChatBody(response.Body, clean.ApiKey, sw.ElapsedMilliseconds);
+            AiCallResult finalResult = !response.Ok
+                ? new(false, null, RedactKey(response.Body, clean.ApiKey), [],
+                    FormatHttpError(response.StatusCode, response.Body, clean.ApiKey, clean.ProtocolMode), false, sw.ElapsedMilliseconds)
+                : (usedResponses
+                    ? ParseResponsesBody(response.Body, clean.ApiKey, sw.ElapsedMilliseconds)
+                    : ParseChatBody(response.Body, clean.ApiKey, sw.ElapsedMilliseconds));
+            usageStats?.RecordCall(feature, clean.Model, activeEffort, finalResult.Success, finalResult.ElapsedMs, finalResult.Usage);
+            return finalResult;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -389,13 +442,28 @@ public sealed class AiProviderClient(
         catch (TaskCanceledException)
         {
             sw.Stop();
-            return new(false, null, null, [], $"AI 请求超时（>{timeout}s），请稍后重试或调大超时秒数。", false, sw.ElapsedMilliseconds);
+            var timeoutResult = new AiCallResult(false, null, null, [], $"AI 请求超时（>{timeout}s），请稍后重试或调大超时秒数。", false, sw.ElapsedMilliseconds);
+            usageStats?.RecordCall(feature, clean.Model, activeEffort, false, timeoutResult.ElapsedMs, null);
+            return timeoutResult;
         }
         catch (Exception ex)
         {
             sw.Stop();
-            return new(false, null, null, [], $"AI 请求异常：{RedactKey(ex.Message, clean.ApiKey)}", false, sw.ElapsedMilliseconds);
+            var errorResult = new AiCallResult(false, null, null, [], $"AI 请求异常：{RedactKey(ex.Message, clean.ApiKey)}", false, sw.ElapsedMilliseconds);
+            usageStats?.RecordCall(feature, clean.Model, activeEffort, false, errorResult.ElapsedMs, null);
+            return errorResult;
         }
+    }
+
+    private static bool LooksLikeReasoningUnsupported(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return false;
+        if (body.Contains("search_parameters", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("web_search", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return body.Contains("reasoning_effort", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("reasoning", StringComparison.OrdinalIgnoreCase)
+            || body.Contains("effort", StringComparison.OrdinalIgnoreCase);
     }
 
     private static object BuildChatPayload(
@@ -404,7 +472,8 @@ public sealed class AiProviderClient(
         string userPrompt,
         IReadOnlyList<AiImageInput>? images,
         bool includeWebSearch,
-        bool includeTemperature = true)
+        bool includeTemperature = true,
+        string? reasoningEffort = null)
     {
         object userContent;
         if (images is { Count: > 0 })
@@ -442,6 +511,8 @@ public sealed class AiProviderClient(
         };
         if (includeTemperature)
             payload["temperature"] = 0.2;
+        if (!string.IsNullOrWhiteSpace(reasoningEffort))
+            payload["reasoning_effort"] = reasoningEffort;
         if (includeWebSearch)
             payload["search_parameters"] = new Dictionary<string, object> { ["mode"] = "on" };
         return payload;
@@ -453,7 +524,8 @@ public sealed class AiProviderClient(
         string userPrompt,
         IReadOnlyList<AiImageInput>? images,
         bool includeWebSearch,
-        bool includeTemperature = true)
+        bool includeTemperature = true,
+        string? reasoningEffort = null)
     {
         var content = new List<object>(1 + (images?.Count ?? 0))
         {
@@ -482,6 +554,8 @@ public sealed class AiProviderClient(
         };
         if (includeTemperature)
             payload["temperature"] = 0.2;
+        if (!string.IsNullOrWhiteSpace(reasoningEffort))
+            payload["reasoning"] = new Dictionary<string, object> { ["effort"] = reasoningEffort };
         if (includeWebSearch)
         {
             payload["tools"] = new object[]
@@ -522,6 +596,7 @@ public sealed class AiProviderClient(
                 return new(false, null, RedactKey(body, apiKey), [], "AI 接口返回了非 JSON 对象。", false, elapsedMs);
 
             var citations = CollectCitationsFromObject(root);
+            AiTokenUsage? usage = ParseTokenUsage(root);
             string? refusal = null;
             string? rawText = null;
 
@@ -583,7 +658,7 @@ public sealed class AiProviderClient(
             if (string.IsNullOrWhiteSpace(rawText))
                 return new(false, null, RedactKey(body, apiKey), citations, "AI 接口未返回有效文本内容。", false, elapsedMs);
 
-            return new(true, jsonText, RedactKey(rawText, apiKey), citations, null, false, elapsedMs);
+            return new(true, jsonText, RedactKey(rawText, apiKey), citations, null, false, elapsedMs, usage);
         }
         catch (JsonException)
         {
@@ -601,6 +676,7 @@ public sealed class AiProviderClient(
                 return new(false, null, RedactKey(body, apiKey), [], "AI Responses 接口返回了非 JSON 对象。", false, elapsedMs);
 
             var citations = CollectCitationsFromObject(root);
+            AiTokenUsage? usage = ParseTokenUsage(root);
             string? outputText = root.TryGetProperty("output_text", out JsonElement ot) && ot.ValueKind == JsonValueKind.String
                 ? ot.GetString()
                 : null;
@@ -649,7 +725,7 @@ public sealed class AiProviderClient(
             if (string.IsNullOrWhiteSpace(combined))
                 return new(false, null, RedactKey(body, apiKey), citations, "AI Responses 接口未返回有效文本内容。", false, elapsedMs);
 
-            return new(true, jsonText, RedactKey(combined, apiKey), citations, null, false, elapsedMs);
+            return new(true, jsonText, RedactKey(combined, apiKey), citations, null, false, elapsedMs, usage);
         }
         catch (JsonException)
         {
@@ -711,6 +787,34 @@ public sealed class AiProviderClient(
         foreach (AiSourceCitation item in items)
             AddValidCitation(result, item.Title, item.Url);
         return result;
+    }
+
+    internal static AiTokenUsage? ParseTokenUsage(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("usage", out JsonElement usageEl) || usageEl.ValueKind != JsonValueKind.Object)
+            return null;
+
+        int input = TryInt(usageEl, "input_tokens") ?? TryInt(usageEl, "prompt_tokens") ?? 0;
+        int output = TryInt(usageEl, "output_tokens") ?? TryInt(usageEl, "completion_tokens") ?? 0;
+        int total = TryInt(usageEl, "total_tokens") ?? 0;
+        if (total <= 0) total = input + output;
+
+        int reasoning = 0;
+        if (usageEl.TryGetProperty("output_tokens_details", out JsonElement outDet) && outDet.ValueKind == JsonValueKind.Object)
+            reasoning = TryInt(outDet, "reasoning_tokens") ?? 0;
+        else if (usageEl.TryGetProperty("completion_tokens_details", out JsonElement compDet) && compDet.ValueKind == JsonValueKind.Object)
+            reasoning = TryInt(compDet, "reasoning_tokens") ?? 0;
+
+        if (input == 0 && output == 0 && total == 0 && reasoning == 0)
+            return null;
+        return new(input, output, total, reasoning);
+    }
+
+    private static int? TryInt(JsonElement obj, string prop)
+    {
+        if (!obj.TryGetProperty(prop, out JsonElement el)) return null;
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out int num)) return num;
+        return el.ValueKind == JsonValueKind.String && int.TryParse(el.GetString(), out int parsed) ? parsed : null;
     }
 
     private static string? TryString(JsonElement obj, string prop) =>

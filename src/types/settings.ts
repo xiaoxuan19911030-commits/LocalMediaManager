@@ -22,6 +22,7 @@ export interface Crawl4AiSettings {
   apiKeyUpdateRequested?: boolean
 }
 export type AiProtocolMode = 'chat_completions' | 'responses'
+export type AiReasoningEffortMode = 'auto' | 'low' | 'medium' | 'high' | 'default'
 export interface AiProviderSettings {
   enabled: boolean
   baseUrl: string
@@ -37,6 +38,7 @@ export interface AiProviderSettings {
   preferForNumberGuess: boolean
   preferForActorProfile: boolean
   preferForCandidateMatch: boolean
+  reasoningEffort?: AiReasoningEffortMode
   apiKeyUpdateRequested?: boolean
 }
 export const DEFAULT_AI_PROVIDER_SETTINGS: AiProviderSettings = {
@@ -54,6 +56,7 @@ export const DEFAULT_AI_PROVIDER_SETTINGS: AiProviderSettings = {
   preferForNumberGuess: true,
   preferForActorProfile: true,
   preferForCandidateMatch: true,
+  reasoningEffort: 'auto',
 }
 export interface AmaneSiteCookies {
   javDb: string
@@ -158,6 +161,9 @@ export interface SystemSettings {
   autoCheckUpdates: boolean
   lastUpdateCheckAt?: string
 }
+export type MediaStorageLayoutMode = 'centralized' | 'per_movie_folder'
+export type LibraryStorageLayoutMode = 'inherit' | MediaStorageLayoutMode
+
 export interface MediaStorageSettings {
   rootPath: string
   postersDirectory: string
@@ -173,6 +179,8 @@ export interface MediaStorageSettings {
   usingFallbackDefault?: boolean
   subtitleAutoManageEnabled?: boolean
   subtitleAutoManageMode?: 'copy' | 'move'
+  layoutMode?: MediaStorageLayoutMode
+  layoutChoiceConfirmed?: boolean
 }
 export interface MetadataHealthSettings {
   enabledFields: string[]
@@ -496,6 +504,7 @@ export interface AiProviderStatus {
   preferForNumberGuess: boolean
   preferForActorProfile: boolean
   preferForCandidateMatch: boolean
+  reasoningEffort?: AiReasoningEffortMode | string
 }
 
 export interface AiModelListResult {
@@ -654,4 +663,136 @@ export interface AiNaturalSearchParseResult {
   fromCache: boolean
   model?: string | null
   elapsedMs: number
+}
+
+export interface AiUsageBucket {
+  calls: number
+  successCalls: number
+  failedCalls: number
+  cacheHits: number
+  inputTokens: number
+  outputTokens: number
+  totalTokens: number
+  reasoningTokens: number
+  totalElapsedMs: number
+}
+
+export interface AiFeatureUsageItem {
+  feature: string
+  label: string
+  calls: number
+  cacheHits: number
+  inputTokens: number
+  outputTokens: number
+  totalTokens: number
+  totalElapsedMs: number
+}
+
+export interface AiUsageStatsSnapshot {
+  todayDate: string
+  today: AiUsageBucket
+  total: AiUsageBucket
+  byFeature: AiFeatureUsageItem[]
+  updatedAt?: string | null
+}
+
+export interface AiMovieTranslateResult {
+  movieId: number
+  changed: boolean
+  titleTranslated: boolean
+  descriptionTranslated: boolean
+  title?: string | null
+  originalTitle?: string | null
+  description?: string | null
+  model: string
+  elapsedMs: number
+  message: string
+}
+
+export interface AiUntranslatedMovieCandidate {
+  movieId: number
+  code: string
+  title: string
+  descriptionPreview: string
+  titleNeedsTranslation: boolean
+  descriptionNeedsTranslation: boolean
+  libraryId?: number | null
+  libraryName?: string | null
+}
+
+export interface AiUntranslatedMoviesPage {
+  items: AiUntranslatedMovieCandidate[]
+  total: number
+}
+
+export interface AiBatchTranslateItemResult {
+  movieId: number
+  code: string
+  changed: boolean
+  titleTranslated: boolean
+  descriptionTranslated: boolean
+  newTitle?: string | null
+  message: string
+}
+
+export interface AiBatchTranslateResult {
+  model: string
+  requestedCount: number
+  translatedCount: number
+  skippedCount: number
+  elapsedMs: number
+  results: AiBatchTranslateItemResult[]
+}
+
+export interface AiActorProfileCompleteResult {
+  success: boolean
+  changed: boolean
+  model: string
+  updatedFields: string[]
+  addedAliases: number
+  message: string
+}
+
+export interface StorageLayoutOnboardingStatus {
+  needsOnboarding: boolean
+  currentMode: MediaStorageLayoutMode | string
+  confirmed: boolean
+  libraryCount: number
+  movieCount: number
+}
+
+export interface StorageLayoutMigrationItemPreview {
+  movieId: number
+  code: string
+  title: string
+  action: string
+  hasConflict: boolean
+  conflict?: string | null
+  sampleMoves: string[]
+}
+
+export interface StorageLayoutMigrationPreview {
+  libraryId: number
+  libraryName: string
+  currentEffectiveMode: MediaStorageLayoutMode | string
+  targetMode: MediaStorageLayoutMode | string
+  includeVideos: boolean
+  totalMovies: number
+  actionableMovies: number
+  alreadyCompliantMovies: number
+  conflictMovies: number
+  videoMoves: number
+  assetMigrations: number
+  nfoMigrations: number
+  subtitleMigrations: number
+  items: StorageLayoutMigrationItemPreview[]
+  warnings: string[]
+  confirmationToken: string
+}
+
+export interface StorageLayoutMigrationLaunchResult {
+  taskId: number
+  status: string
+  totalMovies: number
+  message: string
 }

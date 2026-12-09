@@ -21,7 +21,7 @@ import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import type { TaskItem, TaskLogItem } from '@/types/media'
 import { serialPoll } from '@/services/serialPoll'
-import { bridge } from '@/services/bridge'
+import { bridge, invalidateBridgeCache, LMM_DATA_CHANGED_EVENT } from '@/services/bridge'
 import { copyTextToClipboard } from '@/utils/clipboard'
 import { showToast } from '@/services/toast'
 import { scrollMainTo } from '@/utils/mainScroll'
@@ -45,6 +45,7 @@ const taskNames: Record<string, string> = {
   ImageCacheRebuild: '图片缓存重建',
   GeneratedCover: '备用封面生成',
   Organizer: '批量整理',
+  StorageLayoutMigration: '目录结构归档',
   Rename: '重命名',
   DeleteMetadata: '删除影片',
   DeleteMedia: '删除影片',
@@ -64,6 +65,7 @@ const sourceNames: Record<string, string> = {
   Poster: 'FFmpeg',
   Crop: '本地裁切',
   Organizer: '整理工具',
+  StorageLayoutMigration: '目录归档',
   Rename: '文件操作',
   DeleteMetadata: '安全删除',
   DeleteMedia: '安全删除',
@@ -230,6 +232,7 @@ export default function TasksPage() {
   const [mobileBulkAnchor, setMobileBulkAnchor] = useState<HTMLElement | null>(null)
   const logsAbortRef = useRef<AbortController | undefined>(undefined)
   const pollAbortRef = useRef<AbortController | undefined>(undefined)
+  const previousActiveTaskIdsRef = useRef<Set<number>>(new Set())
 
   const selectedTypes = preferredTypeOptions.find(item => item.value === typeFilter)?.types.join(',') ?? (typeFilter === 'all' ? '' : typeFilter)
   const load = useCallback(async (showLoading = false, polling = false) => {
@@ -241,6 +244,13 @@ export default function TasksPage() {
     try {
       const next = await bridge.tasksPage(50, page * 50, statusFilter, selectedTypes, controller.signal)
       if (controller.signal.aborted || pollAbortRef.current !== controller) return
+      const nextActiveIds = new Set(next.items.filter(item => activeStates.includes(item.status)).map(item => item.id))
+      const finishedIds = Array.from(previousActiveTaskIdsRef.current).filter(id => !nextActiveIds.has(id))
+      previousActiveTaskIdsRef.current = nextActiveIds
+      if (polling && finishedIds.length > 0) {
+        invalidateBridgeCache('/api/videos/')
+        window.dispatchEvent(new CustomEvent(LMM_DATA_CHANGED_EVENT))
+      }
       setTasks(next.items); setTotal(next.total); setCounts(next.counts)
       if (page > 0 && next.items.length === 0) setPage(Math.max(0, Math.ceil(next.total / 50) - 1))
       setLogs(current => current ? { ...current, task: next.items.find(item => item.id === current.task.id) ?? current.task } : current)
@@ -544,7 +554,7 @@ export default function TasksPage() {
   )
 
   return <WorkspacePage title="任务中心" description="统一查看扫描、同步、截图和文件操作等长任务。" stats={stats} filters={filters} loading={!tasks && !error} error={error} primaryActions={[{ key: 'automation-schedules', label: '定时计划', icon: <ScheduleRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/settings?section=automation') }, refreshAction(() => void load(false))]}>
-    {tasks && (visible.length === 0 ? <EmptyState title="暂无任务" description="当前筛选条件下没有任务。"/> : <Stack spacing={1}>{visible.map(task => <TaskCard key={task.id} task={task} busy={busy} onMutate={mutate} onCancel={() => setCancelTarget(task)} onDelete={() => setDeleteTarget(task)} onLogs={() => void openLogs(task)} onOpenMovie={(movieId) => navigate(`/movies/${movieId}`)}/>)}</Stack>)}
+    {tasks && (visible.length === 0 ? <EmptyState title="暂无任务" description="当前筛选条件下没有任务。"/> : <Stack spacing={1}>{visible.map(task => <TaskCard key={task.id} task={task} busy={busy} onMutate={mutate} onCancel={() => setCancelTarget(task)} onDelete={() => setDeleteTarget(task)} onLogs={() => void openLogs(task)} onOpenMovie={(movieId) => { invalidateBridgeCache(`/api/videos/${movieId}`); window.dispatchEvent(new CustomEvent('lmm:invalidate-movie-cache', { detail: { movieId } })); navigate(`/movies/${movieId}`) }}/>)}</Stack>)}
     {tasks && <Stack direction="row" spacing={2} sx={{ mt: 2, alignItems: 'center' }}><Button disabled={page === 0} onClick={() => { setPage(page - 1); scrollMainTo(0, 'smooth') }}>上一页</Button><Typography variant="body2">第 {page + 1} 页 · 共 {total} 项</Typography><Button disabled={(page + 1) * 50 >= total} onClick={() => { setPage(page + 1); scrollMainTo(0, 'smooth') }}>下一页</Button></Stack>}
     <Dialog open={Boolean(cancelTarget)} onClose={busy ? undefined : () => setCancelTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>清除执行中的任务</DialogTitle><DialogContent dividers><Alert severity="warning">将快速停止“{cancelTarget?.name}”。已经完成并提交的单项不会回滚，未处理项目将停止；历史记录会保留。</Alert></DialogContent><DialogActions><Button onClick={() => setCancelTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancel()} disabled={busy !== undefined}>清除任务</Button></DialogActions></Dialog>
     <Dialog open={bulkAction === 'cancel'} onClose={busy ? undefined : () => setBulkAction(undefined)} fullWidth maxWidth="sm"><DialogTitle>清除执行中的任务</DialogTitle><DialogContent dividers><Alert severity="warning">将快速停止当前筛选结果中的 {activeCount} 个执行中任务，包括等待中和排队中的任务。历史记录会保留，首页孤立资源请单独处理。</Alert></DialogContent><DialogActions><Button onClick={() => setBulkAction(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancelVisible()} disabled={busy !== undefined || activeCount === 0}>确认清除</Button></DialogActions></Dialog>

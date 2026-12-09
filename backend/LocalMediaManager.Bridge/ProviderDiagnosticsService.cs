@@ -358,7 +358,13 @@ public sealed class ProviderDiagnosticsService(
             if (!force && !cache.IsEmpty && DateTimeOffset.UtcNow - refreshedAt < TimeSpan.FromSeconds(30))
                 return;
 
-            MetadataProviderContext context = await settings.ReadAllContextAsync(cancellationToken);
+            MetadataProviderContext rawContext = await settings.ReadAllContextAsync(cancellationToken);
+            MetadataProviderContext context = rawContext with {
+                MetaTube = rawContext.MetaTube with { TimeoutSeconds = Math.Clamp(rawContext.MetaTube.TimeoutSeconds, 5, 10) },
+                Javinizer = rawContext.Javinizer with { TimeoutSeconds = Math.Clamp(rawContext.Javinizer.TimeoutSeconds, 5, 10) },
+                JavBus = rawContext.JavBus with { TimeoutSeconds = Math.Clamp(rawContext.JavBus.TimeoutSeconds, 5, 10) },
+                Amane = rawContext.Amane with { TimeoutSeconds = Math.Clamp(rawContext.Amane.TimeoutSeconds, 5, 10) },
+            };
 
             var probes = new List<(string Scope, Func<Task<ProviderConnectionResult>> Run)>();
             if (context.MetaTube.Enabled)

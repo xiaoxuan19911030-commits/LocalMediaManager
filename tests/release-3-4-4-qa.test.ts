@@ -24,9 +24,11 @@ test('Release 3.4.4 QA round fixes are wired across Settings, SmartOrganization,
   assert.match(settings, /javinizerTokenReady/)
   assert.match(settings, /Javinizer Token 已就绪/)
 
-  // #3 & #4: refreshDiagnostics tests AI provider instead of removed Crawl4AI
-  assert.match(settings, /refreshDiagnostics[\s\S]*bridge\.testAiProvider/)
+  // #3 & #4: refreshDiagnostics tests enabled metadata plugins independently while AiProviderConfigDialog keeps AI test button
+  assert.match(settings, /probingProviders/)
+  assert.doesNotMatch(settings, /bridge\.testAiProvider/)
   const aiDialog = read('src/components/workspace/AiProviderConfigDialog.tsx')
+  assert.match(aiDialog, /bridge\.testAiProvider/)
   assert.match(aiDialog, /'测试连接'/)
   assert.doesNotMatch(aiDialog, /测试连接 \/ 查余额/)
 

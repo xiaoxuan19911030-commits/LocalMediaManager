@@ -6,6 +6,142 @@ namespace LocalMediaManager.Bridge;
 public sealed record MediaStorageMovie(long Id, string Code, string? Title);
 public sealed record MediaStorageResourcePath(string ResourceType, string Directory, string MovieFolder, string FileName, string FullPath);
 public sealed record MediaStorageAvailability(string RootPath, bool Available, string? Error);
+public sealed record MovieStorageContext(
+    MediaStorageMovie Movie,
+    string EffectiveLayoutMode,
+    string? PrimaryVideoPath,
+    string? DedicatedMovieDirectory,
+    string? VideoFileStem,
+    string? LibraryFolderRoot,
+    long? LibraryId);
+
+public static class LibraryStorageLayoutStore
+{
+    public const string OverridesAppSettingKey = "library.storageLayoutOverrides";
+
+    public static string NormalizeOverride(string? value)
+    {
+        string clean = (value ?? string.Empty).Trim().ToLowerInvariant();
+        return clean switch
+        {
+            "centralized" => "centralized",
+            "per_movie_folder" => "per_movie_folder",
+            _ => "inherit",
+        };
+    }
+
+    public static string ResolveEffective(
+        string? libraryType,
+        bool isFolder,
+        bool isReadOnlySidecar,
+        string? libraryOverride,
+        string? globalLayoutMode)
+    {
+        string effectiveType = MediaLibraryType.ResolveEffectiveTypeName(libraryType, isFolder, isReadOnlySidecar);
+        if (!string.Equals(effectiveType, nameof(LibraryType.Standard), StringComparison.OrdinalIgnoreCase))
+            return "centralized";
+        string ov = NormalizeOverride(libraryOverride);
+        if (ov is "centralized" or "per_movie_folder")
+            return ov;
+        return SettingsSaveCoordinator.NormalizeLayoutMode(globalLayoutMode);
+    }
+
+    public static async Task<Dictionary<long, string>> ReadOverridesAsync(
+        SqliteConnection connection,
+        System.Data.Common.DbTransaction? transaction = null,
+        CancellationToken token = default)
+    {
+        var map = new Dictionary<long, string>();
+        if (!await SqlitePriority.TableExistsAsync(connection, "AppSettings", token, transaction as SqliteTransaction))
+            return map;
+        await using SqliteCommand cmd = connection.CreateCommand();
+        cmd.Transaction = transaction as SqliteTransaction;
+        cmd.CommandText = "SELECT ValueJson FROM AppSettings WHERE Key=$key";
+        cmd.Parameters.AddWithValue("$key", OverridesAppSettingKey);
+        string? raw = (await cmd.ExecuteScalarAsync(token))?.ToString();
+        if (string.IsNullOrWhiteSpace(raw)) return map;
+        try
+        {
+            Dictionary<string, string>? parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(raw);
+            if (parsed is null) return map;
+            foreach (KeyValuePair<string, string> kv in parsed)
+            {
+                if (long.TryParse(kv.Key, out long id) && id > 0)
+                {
+                    string ov = NormalizeOverride(kv.Value);
+                    if (ov is "centralized" or "per_movie_folder")
+                        map[id] = ov;
+                }
+            }
+        }
+        catch (JsonException) { }
+        return map;
+    }
+
+    public static async Task<string> ReadGlobalLayoutModeAsync(
+        SqliteConnection connection,
+        System.Data.Common.DbTransaction? transaction = null,
+        CancellationToken token = default)
+    {
+        if (!await SqlitePriority.TableExistsAsync(connection, "AppSettings", token, transaction as SqliteTransaction))
+            return "centralized";
+        await using SqliteCommand cmd = connection.CreateCommand();
+        cmd.Transaction = transaction as SqliteTransaction;
+        cmd.CommandText = "SELECT ValueJson FROM AppSettings WHERE Key='mediaStorage.layoutMode'";
+        string? raw = (await cmd.ExecuteScalarAsync(token))?.ToString();
+        if (string.IsNullOrWhiteSpace(raw)) return "centralized";
+        try { return SettingsSaveCoordinator.NormalizeLayoutMode(JsonSerializer.Deserialize<string>(raw)); }
+        catch (JsonException) { return SettingsSaveCoordinator.NormalizeLayoutMode(raw.Trim('"')); }
+    }
+
+    public static async Task SetOverrideAsync(
+        SqliteConnection connection,
+        System.Data.Common.DbTransaction transaction,
+        long libraryId,
+        string? overrideMode,
+        CancellationToken token = default)
+    {
+        if (libraryId <= 0) return;
+        Dictionary<long, string> map = await ReadOverridesAsync(connection, transaction, token);
+        string clean = NormalizeOverride(overrideMode);
+        if (clean == "inherit") map.Remove(libraryId);
+        else map[libraryId] = clean;
+        await WriteOverridesAsync(connection, transaction, map, token);
+    }
+
+    public static async Task RemoveOverrideAsync(
+        SqliteConnection connection,
+        System.Data.Common.DbTransaction transaction,
+        long libraryId,
+        CancellationToken token = default)
+    {
+        if (libraryId <= 0) return;
+        Dictionary<long, string> map = await ReadOverridesAsync(connection, transaction, token);
+        if (map.Remove(libraryId))
+            await WriteOverridesAsync(connection, transaction, map, token);
+    }
+
+    private static async Task WriteOverridesAsync(
+        SqliteConnection connection,
+        System.Data.Common.DbTransaction transaction,
+        Dictionary<long, string> map,
+        CancellationToken token)
+    {
+        var serializable = map.ToDictionary(kv => kv.Key.ToString(System.Globalization.CultureInfo.InvariantCulture), kv => kv.Value);
+        string json = JsonSerializer.Serialize(serializable);
+        await using SqliteCommand cmd = connection.CreateCommand();
+        cmd.Transaction = (SqliteTransaction)transaction;
+        cmd.CommandText = """
+            INSERT INTO AppSettings(Key, ValueJson, ValueType, UpdatedAt)
+            VALUES($key, $val, 'json', $at)
+            ON CONFLICT(Key) DO UPDATE SET ValueJson=excluded.ValueJson, ValueType='json', UpdatedAt=excluded.UpdatedAt
+            """;
+        cmd.Parameters.AddWithValue("$key", OverridesAppSettingKey);
+        cmd.Parameters.AddWithValue("$val", json);
+        cmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(token);
+    }
+}
 
 public static class MetadataNamingPolicy
 {
@@ -58,8 +194,9 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         string? uniqueSuffix = null,
         CancellationToken cancellationToken = default)
     {
-        MediaStorageMovie movie = await ReadMovieAsync(movieId, cancellationToken);
-        return await ResolveForMovieAsync(movie, resourceType, extension, index, uniqueSuffix, cancellationToken);
+        MovieStorageContext ctx = await ResolveMovieContextAsync(movieId, cancellationToken);
+        MediaStorageSettingsDto settings = await GetSettingsAsync(cancellationToken);
+        return ResolveForMovie(settings, ctx, resourceType, extension, index, uniqueSuffix);
     }
 
     public async Task<MediaStorageResourcePath> ResolveForMovieAsync(
@@ -71,6 +208,15 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         CancellationToken cancellationToken = default)
     {
         MediaStorageSettingsDto settings = await GetSettingsAsync(cancellationToken);
+        if (movie.Id > 0)
+        {
+            try
+            {
+                MovieStorageContext ctx = await ResolveMovieContextAsync(movie.Id, cancellationToken, movieOverride: movie);
+                return ResolveForMovie(settings, ctx, resourceType, extension, index, uniqueSuffix);
+            }
+            catch (KeyNotFoundException) { }
+        }
         return ResolveForMovie(settings, movie, resourceType, extension, index, uniqueSuffix);
     }
 
@@ -89,6 +235,59 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         string fileName = ResourceFileName(normalizedType, movieNumber, normalizedExtension, index, uniqueSuffix);
         string fullPath = Path.Combine(settings.RootPath, movieFolder, fileName);
         return new(normalizedType, movieFolder, movieFolder, fileName, fullPath);
+    }
+
+    public MediaStorageResourcePath ResolveForMovie(
+        MediaStorageSettingsDto settings,
+        MovieStorageContext ctx,
+        string resourceType,
+        string extension,
+        int? index = null,
+        string? uniqueSuffix = null)
+    {
+        string normalizedType = NormalizeResourceType(resourceType);
+        // LMM-internal wallcrop cache ALWAYS stays inside MediaStorageRoot so it never pollutes user movie folders.
+        if (normalizedType == "GeneratedCard"
+            || !string.Equals(ctx.EffectiveLayoutMode, "per_movie_folder", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(ctx.PrimaryVideoPath))
+        {
+            return ResolveForMovie(settings, ctx.Movie, resourceType, extension, index, uniqueSuffix);
+        }
+
+        string movieNumber = SafePathSegment(MetadataNamingPolicy.NormalizeMovieNumber(ctx.Movie.Code, ctx.Movie.Id));
+        string normalizedExtension = NormalizeExtension(extension);
+        string suffix = string.IsNullOrWhiteSpace(uniqueSuffix) ? "" : "-" + SafePathSegment(uniqueSuffix);
+
+        if (!string.IsNullOrWhiteSpace(ctx.DedicatedMovieDirectory))
+        {
+            string baseDir = ctx.DedicatedMovieDirectory!;
+            string folderName = Path.GetFileName(baseDir);
+            string stem = !string.IsNullOrWhiteSpace(ctx.VideoFileStem) ? SafePathSegment(ctx.VideoFileStem) : movieNumber;
+            (string subDir, string fileName) = normalizedType switch
+            {
+                "Poster" => ("", "poster" + suffix + normalizedExtension),
+                "Fanart" => ("", "fanart" + suffix + normalizedExtension),
+                "Thumbnail" => ("", "thumb" + suffix + normalizedExtension),
+                "NFO" => ("", stem + ".nfo"),
+                "Preview" => ("extrafanart", movieNumber + "-preview-" + Math.Max(1, index ?? 1).ToString("00") + suffix + normalizedExtension),
+                "Screenshot" => ("extrafanart", movieNumber + "-screenshot-" + Math.Max(1, index ?? 1).ToString("00") + suffix + normalizedExtension),
+                "GIF" => ("extrafanart", movieNumber + suffix + ".gif"),
+                _ => ("", movieNumber + suffix + normalizedExtension),
+            };
+            string fullPath = string.IsNullOrEmpty(subDir)
+                ? Path.Combine(baseDir, fileName)
+                : Path.Combine(baseDir, subDir, fileName);
+            return new(normalizedType, string.IsNullOrEmpty(subDir) ? folderName : Path.Combine(folderName, subDir), folderName, fileName, fullPath);
+        }
+
+        // Loose video inside a shared/flat folder (not yet migrated into <MovieCode>/):
+        // Use movie-prefixed filenames beside the video so multiple movies never overwrite each other.
+        string? looseDir = Path.GetDirectoryName(ctx.PrimaryVideoPath);
+        if (string.IsNullOrWhiteSpace(looseDir))
+            return ResolveForMovie(settings, ctx.Movie, resourceType, extension, index, uniqueSuffix);
+        string looseFolder = Path.GetFileName(looseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        string looseName = ResourceFileName(normalizedType, movieNumber, normalizedExtension, index, uniqueSuffix);
+        return new(normalizedType, looseFolder, looseFolder, looseName, Path.Combine(looseDir, looseName));
     }
 
     public async Task<MediaStorageResourcePath> ResolveForActorAvatarAsync(
@@ -135,24 +334,63 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
 
     public async Task<string> ResolveMovieSubtitleDirectoryAsync(long movieId, CancellationToken cancellationToken = default)
     {
-        MediaStorageMovie movie = await ReadMovieAsync(movieId, cancellationToken);
+        MovieStorageContext ctx = await ResolveMovieContextAsync(movieId, cancellationToken);
+        if (string.Equals(ctx.EffectiveLayoutMode, "per_movie_folder", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(ctx.PrimaryVideoPath))
+        {
+            string? videoDir = Path.GetDirectoryName(ctx.PrimaryVideoPath);
+            if (!string.IsNullOrWhiteSpace(videoDir))
+                return videoDir;
+        }
         MediaStorageSettingsDto settings = await GetSettingsAsync(cancellationToken);
-        string movieFolder = SafePathSegment(MetadataNamingPolicy.NormalizeMovieNumber(movie.Code, movie.Id));
+        string movieFolder = SafePathSegment(MetadataNamingPolicy.NormalizeMovieNumber(ctx.Movie.Code, ctx.Movie.Id));
         return Path.Combine(settings.RootPath, movieFolder, "subtitles");
     }
 
     public async Task<IReadOnlyList<string>> ResolveMovieSubtitleDirectoriesAsync(long movieId, CancellationToken cancellationToken = default)
     {
-        MediaStorageMovie movie = await ReadMovieAsync(movieId, cancellationToken);
+        MovieStorageContext ctx = await ResolveMovieContextAsync(movieId, cancellationToken);
         MediaStorageSettingsDto settings = await GetSettingsAsync(cancellationToken);
-        string primaryFolder = SafePathSegment(MetadataNamingPolicy.NormalizeMovieNumber(movie.Code, movie.Id));
+        string primaryFolder = SafePathSegment(MetadataNamingPolicy.NormalizeMovieNumber(ctx.Movie.Code, ctx.Movie.Id));
         string primaryDir = Path.Combine(settings.RootPath, primaryFolder, "subtitles");
         string fallbackDir = Path.Combine(settings.RootPath, $"MOVIE-{movieId}", "subtitles");
         var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        var dirs = new List<string>(2);
+        var dirs = new List<string>(3);
+        if (string.Equals(ctx.EffectiveLayoutMode, "per_movie_folder", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(ctx.PrimaryVideoPath))
+        {
+            string? videoDir = Path.GetDirectoryName(ctx.PrimaryVideoPath);
+            if (!string.IsNullOrWhiteSpace(videoDir) && seen.Add(Path.GetFullPath(videoDir)))
+                dirs.Add(videoDir);
+        }
         if (seen.Add(Path.GetFullPath(primaryDir))) dirs.Add(primaryDir);
         if (seen.Add(Path.GetFullPath(fallbackDir))) dirs.Add(fallbackDir);
         return dirs;
+    }
+
+    private static readonly HashSet<string> ProtectedVideoExtensions = new(StringComparer.OrdinalIgnoreCase)
+        { ".mp4", ".mkv", ".avi", ".wmv", ".mov", ".m4v", ".ts", ".m2ts", ".flv", ".webm", ".rmvb", ".iso", ".mpg", ".mpeg" };
+
+    public async Task<bool> IsInsideMovieManagedDirectoryAsync(long movieId, string path, CancellationToken cancellationToken = default)
+    {
+        if (movieId <= 0 || string.IsNullOrWhiteSpace(path)) return false;
+        string ext = Path.GetExtension(path);
+        if (ProtectedVideoExtensions.Contains(ext)) return false;
+        try
+        {
+            MovieStorageContext ctx = await ResolveMovieContextAsync(movieId, cancellationToken);
+            if (!string.Equals(ctx.EffectiveLayoutMode, "per_movie_folder", StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrWhiteSpace(ctx.DedicatedMovieDirectory))
+                return false;
+            string fullPath = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string movieDir = Path.GetFullPath(ctx.DedicatedMovieDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            return fullPath.StartsWith(movieDir + Path.DirectorySeparatorChar, cmp);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public async Task<bool> IsInsideMediaStorageAsync(string path, CancellationToken cancellationToken = default)
@@ -164,9 +402,151 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
             || fullPath.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 
-    private async Task<MediaStorageMovie> ReadMovieAsync(long movieId, CancellationToken token)
+    public async Task<MovieStorageContext> ResolveMovieContextAsync(
+        long movieId,
+        CancellationToken token = default,
+        MediaStorageMovie? movieOverride = null)
     {
+        MediaStorageSettingsDto settings = await GetSettingsAsync(token);
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
+        MediaStorageMovie movie = movieOverride ?? await ReadMovieWithConnectionAsync(connection, movieId, token);
+
+        string? primaryVideoPath = null;
+        long? libraryId = null;
+        string? libraryType = null;
+        bool isFolder = false;
+        bool isReadOnlySidecar = false;
+
+        if (await SqlitePriority.TableExistsAsync(connection, "MediaFiles", token)
+            && await SqlitePriority.TableExistsAsync(connection, "Libraries", token))
+        {
+            bool hasLibraryTypeCol = await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "LibraryType", token);
+            bool hasFolderCol = await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "IsFolder", token);
+            bool hasReadOnlyCol = await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "IsReadOnlySidecar", token);
+            string typeExpr = hasLibraryTypeCol ? "COALESCE(l.LibraryType,'Standard')" : "'Standard'";
+            string folderExpr = hasFolderCol ? "COALESCE(l.IsFolder,0)" : "0";
+            string readOnlyExpr = hasReadOnlyCol ? "COALESCE(l.IsReadOnlySidecar,0)" : "0";
+
+            await using SqliteCommand cmd = connection.CreateCommand();
+            cmd.CommandText = $"""
+                SELECT f.FilePath, f.LibraryId, {typeExpr}, {folderExpr}, {readOnlyExpr}
+                  FROM MediaFiles f
+                  LEFT JOIN Libraries l ON l.Id=f.LibraryId
+                 WHERE f.MovieId=$id AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'
+                 ORDER BY f.IsPrimary DESC, f.Id ASC
+                 LIMIT 1
+                """;
+            cmd.Parameters.AddWithValue("$id", movieId);
+            await using SqliteDataReader r = await cmd.ExecuteReaderAsync(token);
+            if (await r.ReadAsync(token))
+            {
+                primaryVideoPath = r.IsDBNull(0) ? null : r.GetString(0).Trim();
+                libraryId = r.IsDBNull(1) ? null : r.GetInt64(1);
+                libraryType = r.IsDBNull(2) ? "Standard" : r.GetString(2);
+                isFolder = !r.IsDBNull(3) && r.GetInt64(3) == 1;
+                isReadOnlySidecar = !r.IsDBNull(4) && r.GetInt64(4) == 1;
+            }
+        }
+
+        string? libraryOverride = null;
+        if (libraryId is > 0)
+        {
+            Dictionary<long, string> overrides = await LibraryStorageLayoutStore.ReadOverridesAsync(connection, null, token);
+            overrides.TryGetValue(libraryId.Value, out libraryOverride);
+        }
+
+        string effectiveMode = libraryId is > 0
+            ? LibraryStorageLayoutStore.ResolveEffective(libraryType, isFolder, isReadOnlySidecar, libraryOverride, settings.LayoutMode)
+            : "centralized";
+
+        string? matchedLibRoot = null;
+        string? dedicatedDir = null;
+        string? videoStem = null;
+
+        if (effectiveMode == "per_movie_folder" && !string.IsNullOrWhiteSpace(primaryVideoPath))
+        {
+            try
+            {
+                string fullVideo = Path.GetFullPath(primaryVideoPath);
+                videoStem = Path.GetFileNameWithoutExtension(fullVideo);
+                string? videoDirRaw = Path.GetDirectoryName(fullVideo);
+                if (!string.IsNullOrWhiteSpace(videoDirRaw))
+                {
+                    string videoDir = videoDirRaw.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    var libRoots = new List<string>();
+                    if (libraryId is > 0 && await SqlitePriority.TableExistsAsync(connection, "LibraryFolders", token))
+                    {
+                        await using SqliteCommand lfCmd = connection.CreateCommand();
+                        lfCmd.CommandText = "SELECT FolderPath FROM LibraryFolders WHERE LibraryId=$lib AND trim(COALESCE(FolderPath,''))<>''";
+                        lfCmd.Parameters.AddWithValue("$lib", libraryId.Value);
+                        await using SqliteDataReader lfR = await lfCmd.ExecuteReaderAsync(token);
+                        while (await lfR.ReadAsync(token))
+                        {
+                            try
+                            {
+                                string rootFull = Path.GetFullPath(lfR.GetString(0).Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                                libRoots.Add(rootFull);
+                            }
+                            catch { }
+                        }
+                    }
+
+                    StringComparison pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                    matchedLibRoot = libRoots
+                        .Where(r => videoDir.Equals(r, pathCmp) || videoDir.StartsWith(r + Path.DirectorySeparatorChar, pathCmp))
+                        .OrderByDescending(r => r.Length)
+                        .FirstOrDefault();
+
+                    bool isLibraryRootItself = libRoots.Any(r => videoDir.Equals(r, pathCmp));
+                    if (!isLibraryRootItself)
+                    {
+                        bool sharedWithOtherMovie = false;
+                        string prefixBack = videoDir.ToLowerInvariant().Replace('/', '\\') + "\\";
+                        string prefixFwd = videoDir.ToLowerInvariant().Replace('\\', '/') + "/";
+                        await using SqliteCommand otherCmd = connection.CreateCommand();
+                        otherCmd.CommandText = """
+                            SELECT FilePath FROM MediaFiles
+                             WHERE MovieId<>$id AND MediaType='Video' AND COALESCE(ExistsState,'')<>'Missing'
+                               AND (lower(FilePath) LIKE $p1 ESCAPE '!' OR lower(FilePath) LIKE $p2 ESCAPE '!')
+                            """;
+                        otherCmd.Parameters.AddWithValue("$id", movieId);
+                        otherCmd.Parameters.AddWithValue("$p1", EscapeLike(prefixBack) + "%");
+                        otherCmd.Parameters.AddWithValue("$p2", EscapeLike(prefixFwd) + "%");
+                        await using SqliteDataReader otherR = await otherCmd.ExecuteReaderAsync(token);
+                        while (await otherR.ReadAsync(token))
+                        {
+                            if (otherR.IsDBNull(0)) continue;
+                            try
+                            {
+                                string? otherDir = Path.GetDirectoryName(Path.GetFullPath(otherR.GetString(0)))
+                                    ?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                                if (string.Equals(otherDir, videoDir, pathCmp))
+                                {
+                                    sharedWithOtherMovie = true;
+                                    break;
+                                }
+                            }
+                            catch { }
+                        }
+
+                        if (!sharedWithOtherMovie)
+                            dedicatedDir = videoDir;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        return new(movie, effectiveMode, primaryVideoPath, dedicatedDir, videoStem, matchedLibRoot, libraryId);
+    }
+
+    private static string EscapeLike(string value) =>
+        value.Replace("!", "!!", StringComparison.Ordinal)
+             .Replace("%", "!%", StringComparison.Ordinal)
+             .Replace("_", "!_", StringComparison.Ordinal);
+
+    private static async Task<MediaStorageMovie> ReadMovieWithConnectionAsync(SqliteConnection connection, long movieId, CancellationToken token)
+    {
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "SELECT Id,COALESCE(Code,''),Title FROM Movies WHERE Id=$id";
         command.Parameters.AddWithValue("$id", movieId);
@@ -211,7 +591,9 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
             TextSetting(values, "mediaStorage.template.movieFolder", defaults.MovieFolderTemplate),
             TextSetting(values, "mediaStorage.template.fileName", defaults.FileNameTemplate),
             SubtitleAutoManageEnabled: BoolSetting(values, "mediaStorage.subtitleAutoManage.enabled", false),
-            SubtitleAutoManageMode: SettingsSaveCoordinator.NormalizeSubtitleAutoManageMode(TextSetting(values, "mediaStorage.subtitleAutoManage.mode", "copy")));
+            SubtitleAutoManageMode: SettingsSaveCoordinator.NormalizeSubtitleAutoManageMode(TextSetting(values, "mediaStorage.subtitleAutoManage.mode", "copy")),
+            LayoutMode: SettingsSaveCoordinator.NormalizeLayoutMode(TextSetting(values, "mediaStorage.layoutMode", "centralized")),
+            LayoutChoiceConfirmed: BoolSetting(values, "mediaStorage.layoutChoiceConfirmed", false));
         string afterStamp = SqlitePriority.ComputeDatabaseFileStamp(databasePath);
         lock (settingsCacheLock)
         {

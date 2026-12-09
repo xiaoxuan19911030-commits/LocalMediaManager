@@ -1355,20 +1355,57 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
     public async Task<ProviderConnectionResult> TestConnectionAsync(MetadataProviderContext context, CancellationToken cancellationToken)
     {
         var watch = Stopwatch.StartNew();
-        string lastTrace = "JavBus 未返回有效响应。";
-        foreach (JavBusSettingsDto candidate in Candidates(context.JavBus)) {
-            ProviderConnectionResult attempt = await ProbeSingleUrlAsync(
-                candidate.BaseUrl, candidate.Cookie, candidate.TimeoutSeconds, context.NetworkSettings, cancellationToken);
-            if (attempt.Success) domainHealth.RecordSuccess(candidate.BaseUrl, attempt.ElapsedMilliseconds);
-            else domainHealth.RecordFailure(candidate.BaseUrl, ClassifyProbeFailureKind(attempt.Message), attempt.Message);
-            lastTrace = attempt.Message;
-            if (attempt.Success) {
-                watch.Stop();
-                return attempt with { ElapsedMilliseconds = watch.ElapsedMilliseconds };
-            }
+        IReadOnlyList<JavBusSettingsDto> candidates = Candidates(context.JavBus);
+        if (candidates.Count == 0) {
+            watch.Stop();
+            return new(false, Name, "JavBus 未配置有效地址。", watch.ElapsedMilliseconds);
         }
+
+        using var winnerCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var gate = new SemaphoreSlim(3, 3);
+        ProviderConnectionResult? winningResult = null;
+        string? lastTrace = null;
+        object resultLock = new();
+
+        await Task.WhenAll(candidates.Select(async candidate => {
+            try {
+                await gate.WaitAsync(winnerCts.Token);
+            } catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
+                return;
+            }
+            try {
+                int probeTimeout = Math.Clamp(candidate.TimeoutSeconds, 4, 8);
+                ProviderConnectionResult attempt = await ProbeSingleUrlAsync(
+                    candidate.BaseUrl, candidate.Cookie, probeTimeout, context.NetworkSettings, winnerCts.Token);
+                if (attempt.Success) {
+                    domainHealth.RecordSuccess(candidate.BaseUrl, attempt.ElapsedMilliseconds);
+                    bool won = false;
+                    lock (resultLock) {
+                        if (winningResult is null) {
+                            winningResult = attempt;
+                            won = true;
+                        }
+                    }
+                    if (won) await winnerCts.CancelAsync();
+                } else {
+                    if (!winnerCts.IsCancellationRequested) {
+                        domainHealth.RecordFailure(candidate.BaseUrl, ClassifyProbeFailureKind(attempt.Message), attempt.Message);
+                        lock (resultLock) {
+                            lastTrace ??= attempt.Message;
+                        }
+                    }
+                }
+            } catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
+                // Cancelled because a faster mirror already succeeded.
+            } finally {
+                gate.Release();
+            }
+        }));
+
         watch.Stop();
-        return new(false, Name, lastTrace, watch.ElapsedMilliseconds);
+        if (winningResult is not null)
+            return winningResult with { ElapsedMilliseconds = watch.ElapsedMilliseconds };
+        return new(false, Name, lastTrace ?? "JavBus 未返回有效响应。", watch.ElapsedMilliseconds);
     }
 
     public async Task<JavBusMirrorBatchTestResult> TestAllMirrorsAsync(JavBusMirrorBatchTestCommand command,

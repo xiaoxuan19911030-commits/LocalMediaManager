@@ -390,18 +390,16 @@ public sealed class ActorCatalogService(
         await using var connection = await OpenAsync();
         await EnsureSchemaReadyAsync(connection);
         await using var tx = await connection.BeginTransactionAsync();
-        long targetCategoryId = await ResolveCategoryIdAsync(connection, (SqliteTransaction)tx, input.CategoryId);
-
-        var sourceRows = new List<(long Id, string Name, string? Alias)>();
+        var sourceRows = new List<(long Id, string Name, string? Alias, string Source)>();
         foreach (long id in sources) {
             await using var cmd = connection.CreateCommand();
             cmd.Transaction = (SqliteTransaction)tx;
-            cmd.CommandText = "SELECT Id, Name, Alias FROM Actors WHERE Id=$id AND Id>0";
+            cmd.CommandText = "SELECT Id, Name, Alias, COALESCE(Source,'') FROM Actors WHERE Id=$id AND Id>0";
             cmd.Parameters.AddWithValue("$id", id);
             await using var r = await cmd.ExecuteReaderAsync();
             if (!await r.ReadAsync())
                 throw new KeyNotFoundException($"演员 {id} 不存在。");
-            sourceRows.Add((r.GetInt64(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2)));
+            sourceRows.Add((r.GetInt64(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2), r.GetString(3)));
         }
 
         string? mergedAliases = null;
@@ -411,23 +409,52 @@ public sealed class ActorCatalogService(
             mergedAliases = MergeAliasStrings(mergedAliases, row.Alias, name);
         }
 
+        bool anyCustomSource = sourceRows.Any(r => string.Equals(r.Source, "User", StringComparison.OrdinalIgnoreCase))
+            || input.CategoryId is > 0;
+        long? resolvedUserCategoryId = anyCustomSource ? await ResolveCategoryIdAsync(connection, (SqliteTransaction)tx, input.CategoryId) : null;
+        string fallbackNonCustomSource = sourceRows.Select(r => r.Source).FirstOrDefault(s => !string.IsNullOrWhiteSpace(s)) ?? "Scraper";
+
         string now = Now();
         long targetId = await ScalarAsync(connection, tx,
             "SELECT COALESCE(MAX(Id),0) FROM Actors WHERE Id>0 AND NormalizedName=$name",
             ("$name", normalized));
         if (targetId == 0) {
+            string insertSource = anyCustomSource ? "User" : fallbackNonCustomSource;
+            string legacySource = anyCustomSource ? "User" : fallbackNonCustomSource;
             targetId = await ScalarAsync(connection, tx, """
                 INSERT INTO Actors(Name,NormalizedName,SortName,Alias,ExternalId,LegacySource,LegacyId,Source,CategoryId,CreatedAt,UpdatedAt)
-                VALUES($name,$normalized,$name,$alias,NULL,'User',NULL,'User',$category,$at,$at);
+                VALUES($name,$normalized,$name,$alias,NULL,$legacySource,NULL,$source,$category,$at,$at);
                 SELECT last_insert_rowid();
                 """, ("$name", name), ("$normalized", normalized), ("$alias", mergedAliases),
-                ("$category", targetCategoryId), ("$at", now));
+                ("$legacySource", legacySource), ("$source", insertSource),
+                ("$category", resolvedUserCategoryId.HasValue ? resolvedUserCategoryId.Value : DBNull.Value), ("$at", now));
         } else {
-            string? targetAlias = await ScalarStringAsync(connection, tx, "SELECT COALESCE(Alias,'') FROM Actors WHERE Id=$id", ("$id", targetId));
+            string? targetAlias = null;
+            string targetSource = string.Empty;
+            long? targetExistingCategoryId = null;
+            await using (var tCmd = connection.CreateCommand()) {
+                tCmd.Transaction = (SqliteTransaction)tx;
+                tCmd.CommandText = "SELECT COALESCE(Alias,''), COALESCE(Source,''), CategoryId FROM Actors WHERE Id=$id";
+                tCmd.Parameters.AddWithValue("$id", targetId);
+                await using var tr = await tCmd.ExecuteReaderAsync();
+                if (await tr.ReadAsync()) {
+                    targetAlias = tr.GetString(0);
+                    targetSource = tr.GetString(1);
+                    targetExistingCategoryId = tr.IsDBNull(2) ? null : tr.GetInt64(2);
+                }
+            }
+            bool targetIsCustom = anyCustomSource || string.Equals(targetSource, "User", StringComparison.OrdinalIgnoreCase);
+            string finalSource = targetIsCustom
+                ? "User"
+                : (string.IsNullOrWhiteSpace(targetSource) ? fallbackNonCustomSource : targetSource);
+            long? finalCategoryId = targetIsCustom
+                ? (targetExistingCategoryId is > 0 ? targetExistingCategoryId : (resolvedUserCategoryId ?? await ResolveCategoryIdAsync(connection, (SqliteTransaction)tx, input.CategoryId)))
+                : targetExistingCategoryId;
             string? combinedAlias = MergeAliasStrings(targetAlias, mergedAliases, name);
             await ExecuteAsync(connection, tx,
-                "UPDATE Actors SET Name=$name,NormalizedName=$normalized,Alias=$alias,Source='User',CategoryId=$category,UpdatedAt=$at WHERE Id=$id",
-                ("$name", name), ("$normalized", normalized), ("$alias", combinedAlias), ("$category", targetCategoryId), ("$at", now), ("$id", targetId));
+                "UPDATE Actors SET Name=$name,NormalizedName=$normalized,Alias=$alias,Source=$source,CategoryId=$category,UpdatedAt=$at WHERE Id=$id",
+                ("$name", name), ("$normalized", normalized), ("$alias", combinedAlias), ("$source", finalSource),
+                ("$category", finalCategoryId.HasValue ? finalCategoryId.Value : DBNull.Value), ("$at", now), ("$id", targetId));
         }
 
         bool targetHasPrimaryAvatar = await ScalarAsync(connection, tx,
@@ -512,10 +539,11 @@ public sealed class ActorCatalogService(
             await ExecuteAsync(connection, tx, "DELETE FROM Actors WHERE Id=$source", ("$source", sourceId));
         }
 
+        long? auditCategoryId = anyCustomSource ? resolvedUserCategoryId : null;
         long movieCount = await ScalarAsync(connection, tx, "SELECT COUNT(DISTINCT MovieId) FROM MovieActors WHERE ActorId=$id", ("$id", targetId));
         long audit = await AuditAsync(connection, tx, "ActorMerge", "Actor", targetId,
             new { SourceActorIds = sources, Names = sourceRows.Select(s => s.Name).ToArray() },
-            new { TargetId = targetId, Name = name, Alias = mergedAliases, CategoryId = targetCategoryId });
+            new { TargetId = targetId, Name = name, Alias = mergedAliases, CategoryId = auditCategoryId });
         await tx.CommitAsync();
         LibraryCacheVersion.BumpMetadata(databasePath);
         SmartOrganizationReader.Invalidate(databasePath);
@@ -1186,7 +1214,7 @@ public sealed class ActorCatalogService(
                   FROM Actors a
                   LEFT JOIN MovieActors ma ON ma.ActorId=a.Id
                   LEFT JOIN Movies m ON m.Id=ma.MovieId
-                 WHERE a.Id>0 AND a.Source='User'
+                 WHERE a.Id>0
                  GROUP BY a.Id, a.Name, a.Alias, a.CategoryId
                  ORDER BY MovieCount DESC, a.Id ASC
                 """;
@@ -1217,38 +1245,98 @@ public sealed class ActorCatalogService(
             if (ra != rb) parent[rb] = ra;
         }
 
-        var edgeReasons = new Dictionary<int, HashSet<string>>();
-        var edgeHighConfidence = new Dictionary<int, bool>();
+        var edgeReasons = new Dictionary<long, HashSet<string>>();
+        var edgeHighConfidence = new Dictionary<long, bool>();
+        static long EdgeKey(int a, int b) => ((long)Math.Min(a, b) << 32) | (uint)Math.Max(a, b);
         void AddEdge(int i, int j, string reason, bool high)
         {
+            if (i == j) return;
             Union(i, j);
-            int key = Math.Min(i, j) * n + Math.Max(i, j);
+            long key = EdgeKey(i, j);
             if (!edgeReasons.TryGetValue(key, out var set)) edgeReasons[key] = set = new(StringComparer.Ordinal);
             set.Add(reason);
             edgeHighConfidence[key] = edgeHighConfidence.GetValueOrDefault(key) || high;
         }
 
+        var canonBuckets = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        var coreBuckets = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        var prefixBuckets = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+
         for (int i = 0; i < n; i++) {
-            for (int j = i + 1; j < n; j++) {
-                DuplicateActorNode a = actors[i];
-                DuplicateActorNode b = actors[j];
-                bool aliasPointsToOther = (b.NameCanon.Length >= 2 && a.AliasCanonSet.Contains(b.NameCanon))
-                    || (a.NameCanon.Length >= 2 && b.AliasCanonSet.Contains(a.NameCanon));
-                if (aliasPointsToOther)
-                    AddEdge(i, j, "别名指向同名演员", true);
+            DuplicateActorNode actor = actors[i];
+            if (actor.NameCanon.Length >= 2) {
+                if (!canonBuckets.TryGetValue(actor.NameCanon, out var list)) canonBuckets[actor.NameCanon] = list = [];
+                list.Add(i);
+            }
+            foreach (string aliasKey in actor.AliasCanonSet) {
+                if (aliasKey.Length < 2) continue;
+                if (!canonBuckets.TryGetValue(aliasKey, out var list)) canonBuckets[aliasKey] = list = [];
+                if (list.Count == 0 || list[^1] != i) list.Add(i);
+            }
+            if (actor.CoreKey.Length >= 2) {
+                if (!coreBuckets.TryGetValue(actor.CoreKey, out var list)) coreBuckets[actor.CoreKey] = list = [];
+                list.Add(i);
+            }
+            if (actor.CoreKey.Length >= 2) {
+                string pfx = actor.CoreKey[..2];
+                if (!prefixBuckets.TryGetValue(pfx, out var list)) prefixBuckets[pfx] = list = [];
+                list.Add(i);
+            }
+        }
 
-                bool exactOrAliasOverlap = (a.NameCanon.Length >= 2 && a.NameCanon == b.NameCanon)
-                    || a.AliasCanonSet.Overlaps(b.AliasCanonSet);
-                if (exactOrAliasOverlap)
-                    AddEdge(i, j, "规范化名称或别名重叠", true);
+        void LinkPair(int i, int j)
+        {
+            DuplicateActorNode a = actors[i];
+            DuplicateActorNode b = actors[j];
+            bool aliasPointsToOther = (b.NameCanon.Length >= 2 && a.AliasCanonSet.Contains(b.NameCanon))
+                || (a.NameCanon.Length >= 2 && b.AliasCanonSet.Contains(a.NameCanon));
+            if (aliasPointsToOther)
+                AddEdge(i, j, "别名指向同名演员", true);
 
-                bool sameCore = a.CoreKey.Length >= 2 && a.CoreKey == b.CoreKey;
-                if (sameCore)
-                    AddEdge(i, j, "去除系列/数字后缀后核心名相同", true);
+            bool exactOrAliasOverlap = (a.NameCanon.Length >= 2 && a.NameCanon == b.NameCanon)
+                || a.AliasCanonSet.Overlaps(b.AliasCanonSet);
+            if (exactOrAliasOverlap)
+                AddEdge(i, j, "规范化名称或别名重叠", true);
 
-                if (!aliasPointsToOther && !exactOrAliasOverlap && !sameCore
-                    && IsSignificantPrefixPair(a.CoreKey, b.CoreKey)) {
-                    AddEdge(i, j, "名称前缀高度相似", false);
+            bool sameCore = a.CoreKey.Length >= 2 && a.CoreKey == b.CoreKey;
+            if (sameCore)
+                AddEdge(i, j, "去除系列/数字后缀后核心名相同", true);
+        }
+
+        foreach (List<int> bucket in canonBuckets.Values) {
+            if (bucket.Count < 2) continue;
+            if (bucket.Count <= 40) {
+                for (int a = 0; a < bucket.Count; a++)
+                    for (int b = a + 1; b < bucket.Count; b++)
+                        LinkPair(bucket[a], bucket[b]);
+            } else {
+                for (int b = 1; b < bucket.Count; b++)
+                    LinkPair(bucket[0], bucket[b]);
+            }
+        }
+
+        foreach (List<int> bucket in coreBuckets.Values) {
+            if (bucket.Count < 2) continue;
+            if (bucket.Count <= 40) {
+                for (int a = 0; a < bucket.Count; a++)
+                    for (int b = a + 1; b < bucket.Count; b++)
+                        LinkPair(bucket[a], bucket[b]);
+            } else {
+                for (int b = 1; b < bucket.Count; b++)
+                    LinkPair(bucket[0], bucket[b]);
+            }
+        }
+
+        foreach (List<int> bucket in prefixBuckets.Values) {
+            if (bucket.Count < 2 || bucket.Count > 300) continue;
+            for (int a = 0; a < bucket.Count; a++) {
+                for (int b = a + 1; b < bucket.Count; b++) {
+                    int i = bucket[a], j = bucket[b];
+                    if (edgeReasons.ContainsKey(EdgeKey(i, j))) continue;
+                    DuplicateActorNode left = actors[i];
+                    DuplicateActorNode right = actors[j];
+                    if (IsSignificantPrefixPair(left.CoreKey, right.CoreKey))
+                        AddEdge(i, j, "名称前缀高度相似", false);
                 }
             }
         }
@@ -1267,9 +1355,7 @@ public sealed class ActorCatalogService(
             var reasons = new List<string>();
             for (int a = 0; a < indices.Count; a++) {
                 for (int b = a + 1; b < indices.Count; b++) {
-                    int i = Math.Min(indices[a], indices[b]);
-                    int j = Math.Max(indices[a], indices[b]);
-                    int key = i * n + j;
+                    long key = EdgeKey(indices[a], indices[b]);
                     if (edgeHighConfidence.GetValueOrDefault(key)) high = true;
                     if (edgeReasons.TryGetValue(key, out var set)) {
                         foreach (string r in set)

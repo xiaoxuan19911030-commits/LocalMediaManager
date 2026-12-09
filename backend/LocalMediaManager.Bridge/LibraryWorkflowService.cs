@@ -24,7 +24,8 @@ public sealed record LibraryCommand(
     bool Enabled,
     IReadOnlyList<LibraryFolderCommand> Folders,
     string LibraryType = nameof(LocalMediaManager.Bridge.LibraryType.Standard),
-    string SourceType = nameof(LibrarySourceType.LocalStorage));
+    string SourceType = nameof(LibrarySourceType.LocalStorage),
+    string StorageLayoutMode = "inherit");
 
 public sealed record LibraryMutationResult(long Id, bool Changed, long AuditId, string Message);
 public sealed record LibraryDeletePreview(
@@ -142,6 +143,11 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         await using var transaction = await connection.BeginTransactionAsync();
         long id = await InsertLibraryAsync(connection, transaction, clean);
         await ReplaceFoldersAsync(connection, transaction, id, clean.Folders);
+        LibraryType createdType = MediaLibraryType.Parse(clean.LibraryType);
+        string effectiveOverride = createdType == LibraryType.Standard
+            ? LibraryStorageLayoutStore.NormalizeOverride(clean.StorageLayoutMode)
+            : "inherit";
+        await LibraryStorageLayoutStore.SetOverrideAsync(connection, transaction, id, effectiveOverride);
         long auditId = await AuditAsync(connection, transaction, "LibraryCreate", "Library", id, null, clean);
         await transaction.CommitAsync();
         return new(id, true, auditId, "媒体库已创建。");
@@ -176,6 +182,10 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
              WHERE Id=$id
             """, values.ToArray());
         await ReplaceFoldersAsync(connection, transaction, libraryId, clean.Folders);
+        string effectiveOverride = parsedType == LibraryType.Standard
+            ? LibraryStorageLayoutStore.NormalizeOverride(clean.StorageLayoutMode)
+            : "inherit";
+        await LibraryStorageLayoutStore.SetOverrideAsync(connection, transaction, libraryId, effectiveOverride);
         long auditId = await AuditAsync(connection, transaction, "LibraryUpdate", "Library", libraryId, before, clean);
         await transaction.CommitAsync();
         return new(libraryId, true, auditId, "媒体库已保存。");
@@ -204,6 +214,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             ?? throw new KeyNotFoundException("媒体库不存在。");
         await using var transaction = await connection.BeginTransactionAsync();
         await ExecuteAsync(connection, transaction, "DELETE FROM Libraries WHERE Id=$id", ("$id", libraryId));
+        await LibraryStorageLayoutStore.RemoveOverrideAsync(connection, transaction, libraryId);
         long auditId = await AuditAsync(connection, transaction, "LibraryDelete", "Library", libraryId, before, new { });
         await transaction.CommitAsync();
         return new(libraryId, true, auditId, "媒体库定义已删除；影片记录和媒体文件未删除。");
@@ -2115,7 +2126,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         if (folders.Count == 0) throw new ArgumentException("媒体库至少需要一个来源文件夹。");
         string libraryType = MediaLibraryType.Parse(input.LibraryType).ToString();
         string sourceType = MediaLibrarySourceType.Parse(input.SourceType).ToString();
-        return new(name, input.Description?.Trim(), input.Enabled, folders, libraryType, sourceType);
+        string storageLayoutMode = LibraryStorageLayoutStore.NormalizeOverride(input.StorageLayoutMode);
+        return new(name, input.Description?.Trim(), input.Enabled, folders, libraryType, sourceType, storageLayoutMode);
     }
 
     private static bool IsWithinRoot(string candidate, string root)

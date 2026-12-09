@@ -32,6 +32,7 @@ import {
   DEFAULT_AI_PROVIDER_SETTINGS,
   type AiProtocolMode,
   type AiProviderSettings,
+  type AiReasoningEffortMode,
   type ProviderConnectionResult,
   type UnifiedSettings,
 } from '@/types/settings'
@@ -332,6 +333,20 @@ export function AiProviderConfigDialog({
             >
               <MenuItem value="chat_completions">Chat Completions（推荐）</MenuItem>
               <MenuItem value="responses">Responses API</MenuItem>
+            </TextField>
+            <TextField
+              select
+              size="small"
+              label="思考程度"
+              value={draft.reasoningEffort ?? 'auto'}
+              onChange={event => setDraft(prev => ({ ...prev, reasoningEffort: event.target.value as AiReasoningEffortMode }))}
+              helperText="智能分级：去噪/翻译用低推理秒出，普通补全用中，深度补全与识图用高。"
+            >
+              <MenuItem value="auto">智能按任务分级（推荐）</MenuItem>
+              <MenuItem value="low">始终低推理（最快、最省 Token）</MenuItem>
+              <MenuItem value="medium">始终中等推理</MenuItem>
+              <MenuItem value="high">始终深度推理（最慢、耗时较多）</MenuItem>
+              <MenuItem value="default">不覆盖（使用模型默认）</MenuItem>
             </TextField>
             <TextField
               size="small"
