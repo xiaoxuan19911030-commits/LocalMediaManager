@@ -245,11 +245,12 @@ public sealed class Release352BatchTests : IDisposable
     [Fact]
     public async Task GifUpgrade_HighClarity720pFilter_Default5s_And128MbGifLimit()
     {
-        Assert.Contains("fps=15", ImageWorkflowService.HighQualityGifFilter);
+        Assert.Contains("fps=12", ImageWorkflowService.HighQualityGifFilter);
         Assert.Contains("min(1280,iw)", ImageWorkflowService.HighQualityGifFilter);
         Assert.Contains("min(720,iw)", ImageWorkflowService.HighQualityGifFilter);
         Assert.Contains("palettegen=max_colors=256", ImageWorkflowService.HighQualityGifFilter);
-        Assert.Contains("paletteuse=new=1", ImageWorkflowService.HighQualityGifFilter);
+        Assert.Contains("stats_mode=diff", ImageWorkflowService.HighQualityGifFilter);
+        Assert.Contains("diff_mode=rectangle", ImageWorkflowService.HighQualityGifFilter);
         Assert.Equal(5.0, new VideoGifCaptureCommand(12.5).DurationSeconds);
         Assert.Equal(128L * 1024 * 1024, ImageUploadStaging.MaximumGifBytes);
 

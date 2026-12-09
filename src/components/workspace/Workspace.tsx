@@ -1,8 +1,11 @@
+import CropLandscapeRoundedIcon from '@mui/icons-material/CropLandscapeRounded'
+import CropPortraitRoundedIcon from '@mui/icons-material/CropPortraitRounded'
+import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import ViewListRoundedIcon from '@mui/icons-material/ViewListRounded'
 import ViewModuleRoundedIcon from '@mui/icons-material/ViewModuleRounded'
-import { Alert, Box, Button, CircularProgress, Paper, Stack, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material'
-import type { ReactNode } from 'react'
+import { Alert, Box, Button, CircularProgress, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material'
+import { useState, type ReactNode } from 'react'
 import { EmptyState } from '@/components/ProductComponents'
 
 export type WorkspaceViewMode = 'grid' | 'list'
@@ -24,6 +27,7 @@ export function WorkspacePage({
   headerSearch,
   primaryActions,
   secondaryActions,
+  moreActions,
   filters,
   activeFilterCount = 0,
   onClearFilters,
@@ -45,6 +49,7 @@ export function WorkspacePage({
   headerSearch?: ReactNode
   primaryActions?: WorkspaceAction[]
   secondaryActions?: WorkspaceAction[]
+  moreActions?: WorkspaceAction[]
   filters?: ReactNode
   activeFilterCount?: number
   onClearFilters?: () => void
@@ -60,7 +65,7 @@ export function WorkspacePage({
   pageBackground?: 'default' | 'paper'
   children?: ReactNode
 }) {
-  const hasActions = (primaryActions?.length ?? 0) > 0 || (secondaryActions?.length ?? 0) > 0
+  const hasActions = (primaryActions?.length ?? 0) > 0 || (secondaryActions?.length ?? 0) > 0 || (moreActions?.length ?? 0) > 0
   return <Box sx={pageBackground === 'paper' ? { bgcolor: 'background.paper', minHeight: '100vh' } : undefined}>
     {listToolbar ? <Paper variant="outlined" data-list-toolbar sx={{ p: 1.25, minHeight: 70, boxSizing: 'border-box', borderRadius: 2.5, mb: 1.25, width: '100%', ...(toolbarHighlighted ? { borderColor: 'primary.main' } : {}), bgcolor: (theme) => theme.palette.mode === 'dark' ? 'rgba(19,24,35,.82)' : 'rgba(255,255,255,.88)', backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)' }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: .75, flexWrap: 'wrap' }}>
@@ -74,7 +79,7 @@ export function WorkspacePage({
         {onClearFilters && activeFilterCount > 0 && <Button size="small" color="inherit" onClick={onClearFilters} sx={{ flexShrink: 0, minWidth: 40, height: 36 }}>清空</Button>}
         {(toolbarExtra || hasActions) && <Box sx={{ ml: { xs: 0, md: 'auto' }, width: { xs: '100%', md: 'auto' }, display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap', justifyContent: { xs: 'flex-start', md: 'flex-end' } }}>
           {toolbarExtra}
-          {hasActions && <WorkspaceToolbar compact primaryActions={primaryActions} secondaryActions={secondaryActions}/>}
+          {hasActions && <WorkspaceToolbar compact primaryActions={primaryActions} secondaryActions={secondaryActions} moreActions={moreActions}/>}
         </Box>}
       </Box>
     </Paper> : <Paper variant="outlined" sx={{ p: { xs: 1, md: 1.5 }, minHeight: { xs: 'auto', md: 70 }, boxSizing: 'border-box', borderRadius: 2.5, mb: { xs: 1, md: 1.25 }, bgcolor: (theme) => theme.palette.mode === 'dark' ? 'rgba(19,24,35,.82)' : 'rgba(255,255,255,.88)', backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)', width: '100%', ...(headerMaxWidth === false ? { maxWidth: 'none' } : { maxWidth: headerMaxWidth, ...(headerAlign === 'left' ? { ml: 0, mr: 'auto' } : { mx: 'auto' }) }) }}>
@@ -84,7 +89,7 @@ export function WorkspacePage({
           {description && <Typography variant="body2" color="text.secondary" sx={{ mt: .15, maxWidth: 840 }}>{description}</Typography>}
         </Box>
         {headerSearch && <Box sx={{ width: 'min(600px, 100%)', maxWidth: '100%', minWidth: 0, flex: '0 1 600px' }}>{headerSearch}</Box>}
-        <WorkspaceToolbar compact={!headerSearch} primaryActions={primaryActions} secondaryActions={secondaryActions}/>
+        <WorkspaceToolbar compact={!headerSearch} primaryActions={primaryActions} secondaryActions={secondaryActions} moreActions={moreActions}/>
       </Stack>
       {stats && <Box sx={{ mt: { xs: 0.75, md: 1 } }}>{stats}</Box>}
     </Paper>}
@@ -95,10 +100,25 @@ export function WorkspacePage({
   </Box>
 }
 
-export function WorkspaceToolbar({ primaryActions, secondaryActions, compact = false }: { primaryActions?: WorkspaceAction[]; secondaryActions?: WorkspaceAction[]; compact?: boolean }) {
-  const render = (action: WorkspaceAction) => <Button key={action.key} size="small" variant={action.variant ?? 'outlined'} color={action.color ?? 'primary'} startIcon={action.icon} onClick={action.onClick} disabled={action.disabled} sx={{ height: { xs: 32, md: 36 }, whiteSpace: 'nowrap', ...(compact && { minWidth: 0, px: .9, flexShrink: 0, '& .MuiButton-startIcon': { mr: .5, ml: 0 }, '& .MuiSvgIcon-root': { fontSize: 18 } }) }}>{action.label}</Button>
+export function WorkspaceToolbar({ primaryActions, secondaryActions, moreActions, compact = false }: { primaryActions?: WorkspaceAction[]; secondaryActions?: WorkspaceAction[]; moreActions?: WorkspaceAction[]; compact?: boolean }) {
+  const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null)
+  const buttonSx = { height: { xs: 32, md: 36 }, whiteSpace: 'nowrap', ...(compact && { minWidth: 0, px: .9, flexShrink: 0, '& .MuiButton-startIcon': { mr: .5, ml: 0 }, '& .MuiSvgIcon-root': { fontSize: 18 } }) }
+  const render = (action: WorkspaceAction) => <Button key={action.key} size="small" variant={action.variant ?? 'outlined'} color={action.color ?? 'primary'} startIcon={action.icon} onClick={action.onClick} disabled={action.disabled} sx={buttonSx}>{action.label}</Button>
   return <Stack direction="row" spacing={compact ? .75 : 1} useFlexGap sx={{ flexShrink: 0, flexWrap: compact ? { xs: 'wrap', md: 'nowrap' } : 'wrap', justifyContent: { xs: 'flex-start', md: 'flex-end' } }}>
     {primaryActions?.map(render)}
+    {moreActions && moreActions.length > 0 && (
+      <>
+        <Button size="small" variant="outlined" color="primary" startIcon={<MoreVertRoundedIcon/>} onClick={(event) => setMoreAnchor(event.currentTarget)} sx={buttonSx}>更多</Button>
+        <Menu anchorEl={moreAnchor} open={Boolean(moreAnchor)} onClose={() => setMoreAnchor(null)}>
+          {moreActions.map((action) => (
+            <MenuItem key={action.key} disabled={action.disabled} onClick={() => { setMoreAnchor(null); action.onClick() }}>
+              {action.icon && <ListItemIcon sx={{ minWidth: 32, color: action.color && action.color !== 'inherit' ? `${action.color}.main` : undefined }}>{action.icon}</ListItemIcon>}
+              <ListItemText primary={action.label} sx={action.color && action.color !== 'inherit' ? { color: `${action.color}.main` } : undefined}/>
+            </MenuItem>
+          ))}
+        </Menu>
+      </>
+    )}
     {secondaryActions?.map(render)}
   </Stack>
 }
@@ -122,9 +142,17 @@ export function refreshAction(onClick: () => void, label = '刷新'): WorkspaceA
   return { key: 'refresh', label, icon: <RefreshRoundedIcon/>, onClick }
 }
 
-export function ViewModeToggle({ value, onChange }: { value: WorkspaceViewMode; onChange: (value: WorkspaceViewMode) => void }) {
+export function ViewModeToggle({ value, onChange, secondMode = 'list' }: { value: WorkspaceViewMode; onChange: (value: WorkspaceViewMode) => void; secondMode?: 'list' | 'landscape' | 'portrait' }) {
+  const gridLabel = secondMode === 'list' ? '卡片视图' : '默认卡片（按设置）'
+  const secondLabel = secondMode === 'landscape' ? '横屏大卡视图' : secondMode === 'portrait' ? '竖版卡片视图' : '列表视图'
   return <ToggleButtonGroup exclusive size="small" value={value} onChange={(_, next) => next && onChange(next)} aria-label="视图模式">
-    <ToggleButton value="grid" aria-label="卡片视图"><ViewModuleRoundedIcon fontSize="small"/></ToggleButton>
-    <ToggleButton value="list" aria-label="列表视图"><ViewListRoundedIcon fontSize="small"/></ToggleButton>
+    <ToggleButton value="grid" aria-label={gridLabel} title={gridLabel}><ViewModuleRoundedIcon fontSize="small"/></ToggleButton>
+    <ToggleButton value="list" aria-label={secondLabel} title={secondLabel}>
+      {secondMode === 'landscape'
+        ? <CropLandscapeRoundedIcon fontSize="small"/>
+        : secondMode === 'portrait'
+          ? <CropPortraitRoundedIcon fontSize="small"/>
+          : <ViewListRoundedIcon fontSize="small"/>}
+    </ToggleButton>
   </ToggleButtonGroup>
 }

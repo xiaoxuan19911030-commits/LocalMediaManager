@@ -25,10 +25,10 @@ public sealed record VideoGifCaptureCommand(double StartSeconds, double Duration
 public sealed partial class ImageWorkflowService(string databasePath, string imageRoot, MediaStoragePathResolver pathResolver, ResourceAccessTicketService? tickets = null)
 {
     internal const string HighQualityGifFilter =
-        "fps=15,scale='if(gte(iw,ih),min(1280,iw),min(720,iw))':-2:flags=lanczos+accurate_rnd+full_chroma_int,"
+        "fps=12,scale='if(gte(iw,ih),min(1280,iw),min(720,iw))':-2:flags=lanczos+accurate_rnd+full_chroma_int,"
         + "split[s0][s1];"
-        + "[s0]palettegen=max_colors=256:reserve_transparent=0:stats_mode=single[p];"
-        + "[s1][p]paletteuse=new=1:dither=floyd_steinberg";
+        + "[s0]palettegen=max_colors=256:reserve_transparent=0:stats_mode=diff[p];"
+        + "[s1][p]paletteuse=dither=floyd_steinberg:diff_mode=rectangle";
     private static readonly HashSet<string> SupportedTypes = new(StringComparer.OrdinalIgnoreCase)
         { "Poster", "Thumbnail", "Fanart", "Preview", "Screenshot", "GeneratedCard", "GIF" };
     private string CacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "thumbnails"));

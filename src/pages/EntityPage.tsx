@@ -1,4 +1,5 @@
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
+import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded'
 import AutoFixHighRoundedIcon from '@mui/icons-material/AutoFixHighRounded'
 import CleaningServicesRoundedIcon from '@mui/icons-material/CleaningServicesRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
@@ -7,6 +8,7 @@ import DragIndicatorRoundedIcon from '@mui/icons-material/DragIndicatorRounded'
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
 import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
 import HandymanRoundedIcon from '@mui/icons-material/HandymanRounded'
+import LinkRoundedIcon from '@mui/icons-material/LinkRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import MergeTypeRoundedIcon from '@mui/icons-material/MergeTypeRounded'
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
@@ -14,13 +16,14 @@ import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SettingsSuggestRoundedIcon from '@mui/icons-material/SettingsSuggestRounded'
 import StarBorderRoundedIcon from '@mui/icons-material/StarBorderRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
-import { Alert, Box, Button, Card, CardActionArea, CardActions, CardContent, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
 import { alpha, useTheme } from '@mui/material/styles'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
 import { AutoTagBackfillDialog } from '@/components/AutoTagBackfillDialog'
 import { ActorDuplicatesDialog } from '@/components/workspace/ActorDuplicatesDialog'
+import { CustomActorsBoard, type ActorCardStyle, type CustomActorsBoardHandle, type CustomActorsBoardState } from '@/pages/CustomActorsPage'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
@@ -853,11 +856,28 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
   const customTagsRef = useRef<CustomTagsBoardHandle>(null)
   const [customTagState, setCustomTagState] = useState({ suffixBackfilling: false, mergeMode: false, selectedCount: 0 })
+  const customActorMode = actorMode && actorCategoryId === -1 && !favoriteOnly
+  const customActorsRef = useRef<CustomActorsBoardHandle>(null)
+  const [customActorState, setCustomActorState] = useState<CustomActorsBoardState>({ linkingAll: false, actorsCount: 0, selectedCount: 0, loading: false, error: '' })
+  const [actorCardStyle, setActorCardStyle] = useState<ActorCardStyle>(() => {
+    try { return window.localStorage.getItem('lmm:actor-card-style') === 'overlay' ? 'overlay' : 'below' }
+    catch { return 'below' }
+  })
+  const handleActorCardStyleChange = useCallback((next: ActorCardStyle) => {
+    setActorCardStyle(next)
+    try { window.localStorage.setItem('lmm:actor-card-style', next) } catch { /* ignore storage errors */ }
+  }, [])
+  const [pendingOpenRecommendations, setPendingOpenRecommendations] = useState(false)
+  const handlePendingRecommendationsHandled = useCallback(() => setPendingOpenRecommendations(false), [])
 
   const loadSeqRef = useRef(0)
   const load = useCallback((showLoading = true) => {
     if (customTagMode) {
       customTagsRef.current?.refresh()
+      return
+    }
+    if (customActorMode) {
+      customActorsRef.current?.refresh()
       return
     }
     const seq = ++loadSeqRef.current
@@ -867,8 +887,8 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       .then((result) => { if (seq !== loadSeqRef.current) return; if (actorMode) void prefetchActorImageTickets(result.items.map(item => item.id)); setItems(result.items); setTotal(result.total) })
       .catch((reason: Error) => { if (seq === loadSeqRef.current) setError(reason.message) })
       .finally(() => { if (seq === loadSeqRef.current) setLoading(false) })
-  }, [actorCategoryId, actorMode, customTagMode, favoriteEntityType, favoriteOnly, libraryId, page, pageSize, query, sort, type])
-  useEffect(() => { if (!customTagMode) load() }, [customTagMode, load])
+  }, [actorCategoryId, actorMode, customActorMode, customTagMode, favoriteEntityType, favoriteOnly, libraryId, page, pageSize, query, sort, type])
+  useEffect(() => { if (!customTagMode && !customActorMode) load() }, [customActorMode, customTagMode, load])
   useEffect(() => {
     if (customTagMode) return
     sessionStorage.setItem(browseStateKey, JSON.stringify({
@@ -1118,6 +1138,28 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
         <ToggleButton value="custom">自定义</ToggleButton>
       </ToggleButtonGroup>
     )}
+    {actorMode && (
+      <ToggleButtonGroup
+        exclusive
+        size="small"
+        value={actorCardStyle}
+        onChange={(_, next: ActorCardStyle | null) => { if (next) handleActorCardStyleChange(next) }}
+        aria-label="演员卡片样式"
+        sx={{
+          flexWrap: 'nowrap',
+          flex: '0 0 auto',
+          '& .MuiToggleButtonGroup-grouped': {
+            whiteSpace: 'nowrap',
+            px: 1,
+            height: { xs: 30, md: 36 },
+            fontSize: '0.78rem',
+          },
+        }}
+      >
+        <ToggleButton value="below" title="满宽大图 + 下方文字">标准卡</ToggleButton>
+        <ToggleButton value="overlay" title="满卡人像 + 底部悬浮文字">沉浸卡</ToggleButton>
+      </ToggleButtonGroup>
+    )}
   </Box>
 
   const stats = customTagMode ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
@@ -1127,13 +1169,18 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const description = customTagMode ? meta.description : actorMode ? `共 ${total} 位演员` : `共 ${total} 个${meta.noun}`
   const icon = actorMode ? <GroupsRoundedIcon/> : <LocalOfferRoundedIcon/>
   const primaryActions: WorkspaceAction[] | undefined = actorMode
-    ? [
-      { key: 'custom-actors', label: '自定义演员管理', icon: <SettingsSuggestRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/actors/custom') },
-      { key: 'duplicates', label: duplicateGroupCount > 0 ? `整理重复 (${duplicateGroupCount})` : '整理重复', icon: <AutoFixHighRoundedIcon/>, variant: 'outlined', onClick: () => setDuplicatesOpen(true) },
-      { key: 'clean-empty-actors', label: '清理空演员', icon: <CleaningServicesRoundedIcon/>, variant: 'outlined', onClick: openEmptyActorsDialog },
-      { key: 'repair', label: '检查关系', icon: <HandymanRoundedIcon/>, variant: 'outlined', onClick: repairActors },
-      { key: 'complete-profiles', label: profileCompleting ? '创建中' : '补全全部演员', icon: <GroupsRoundedIcon/>, variant: 'outlined', disabled: profileCompleting, onClick: completeActorProfiles },
-    ]
+    ? customActorMode
+      ? [
+        { key: 'create-custom-actor', label: '新建演员', icon: <AddRoundedIcon/>, variant: 'outlined', onClick: () => customActorsRef.current?.openCreate() },
+        { key: 'recommend-actors', label: '库内识别推荐', icon: <AutoAwesomeRoundedIcon/>, variant: 'outlined', onClick: () => customActorsRef.current?.openRecommendations() },
+        { key: 'link-all-custom', label: customActorState.linkingAll ? '批量关联中…' : '补全关联', icon: <LinkRoundedIcon/>, variant: 'outlined', disabled: customActorState.linkingAll || customActorState.actorsCount === 0, onClick: () => customActorsRef.current?.linkAll() },
+        { key: 'merge-custom', label: customActorState.selectedCount >= 2 ? `合并已选 (${customActorState.selectedCount})` : '合并已选', icon: <GroupsRoundedIcon/>, variant: 'outlined', disabled: customActorState.selectedCount < 2, onClick: () => customActorsRef.current?.openMerge() },
+      ]
+      : [
+        { key: 'duplicates', label: duplicateGroupCount > 0 ? `整理重复 (${duplicateGroupCount})` : '整理重复', icon: <AutoFixHighRoundedIcon/>, variant: 'outlined', onClick: () => setDuplicatesOpen(true) },
+        { key: 'recommend-actors', label: '识别推荐演员', icon: <AutoAwesomeRoundedIcon/>, variant: 'outlined', onClick: () => { setPage(1); setFavoriteOnly(false); setActorCategoryId(-1); setPendingOpenRecommendations(true) } },
+        { key: 'complete-profiles', label: profileCompleting ? '创建中' : '补全全部演员', icon: <GroupsRoundedIcon/>, variant: 'outlined', disabled: profileCompleting, onClick: completeActorProfiles },
+      ]
     : customTagMode
       ? [
         { key: 'create', label: '新建标签', icon: <AddRoundedIcon/>, variant: 'contained', onClick: () => customTagsRef.current?.openCreate() },
@@ -1144,7 +1191,14 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
         ? [{ key: 'custom-tags', label: '前往自定义标签', icon: <SettingsSuggestRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/tags?category=tags') }]
         : undefined
 
-  const allActions: WorkspaceAction[] = [...(primaryActions ?? []), refreshAction(load)]
+  const moreActions: WorkspaceAction[] | undefined = actorMode && !customActorMode
+    ? [
+      { key: 'clean-empty-actors', label: '清理空演员', icon: <CleaningServicesRoundedIcon fontSize="small"/>, onClick: openEmptyActorsDialog },
+      { key: 'repair', label: '检查关系', icon: <HandymanRoundedIcon fontSize="small"/>, onClick: repairActors },
+    ]
+    : undefined
+
+  const allActions: WorkspaceAction[] = [...(primaryActions ?? []), ...(moreActions ?? []), refreshAction(load)]
   const activeFilterCount = (query ? 1 : 0) + (sort !== 'count' ? 1 : 0) + (libraryId ? 1 : 0) + (actorCategoryId ? 1 : 0) + (favoriteOnly ? 1 : 0)
   const entityGridAndDialogs = <>
     {customTagMode && (
@@ -1156,12 +1210,29 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
         onBusyChange={setCustomTagState}
       />
     )}
-    {!customTagMode && (items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: actorMode ? { xs: 'repeat(4,minmax(0,1fr))', sm: 'repeat(5,minmax(0,1fr))', md: 'repeat(auto-fill,minmax(min(100%,150px),1fr))' } : { xs: 'repeat(2,minmax(0,1fr))', md: 'repeat(auto-fill,minmax(min(100%,155px),1fr))' }, gap: { xs: 0.65, md: 1.25 }, pb: total > pageSize ? { xs: 9, md: 10 } : 0 }}>
+    {customActorMode && (
+      <CustomActorsBoard
+        ref={customActorsRef}
+        query={query}
+        sort={sort === 'name' ? 'name' : 'count'}
+        cardStyle={actorCardStyle}
+        onTotalChange={setTotal}
+        onStateChange={setCustomActorState}
+        autoOpenRecommendations={pendingOpenRecommendations}
+        onAutoOpenHandled={handlePendingRecommendationsHandled}
+      />
+    )}
+    {!customTagMode && !customActorMode && (items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: actorMode ? { xs: 'repeat(4,minmax(0,1fr))', sm: 'repeat(5,minmax(0,1fr))', md: 'repeat(auto-fill,minmax(min(100%,150px),1fr))' } : { xs: 'repeat(2,minmax(0,1fr))', md: 'repeat(auto-fill,minmax(min(100%,155px),1fr))' }, gap: { xs: 0.65, md: 1.25 }, pb: total > pageSize ? { xs: 9, md: 10 } : 0 }}>
       {items.map((item) => <Card key={item.id} sx={{
         position: 'relative',
         display: 'flex',
         flexDirection: 'column',
         minWidth: 0,
+        ...(actorMode ? {
+          aspectRatio: '156 / 196',
+          overflow: 'hidden',
+          '&:hover .card-edit-btn, &:focus-within .card-edit-btn': { opacity: 1, pointerEvents: 'auto' },
+        } : {}),
         border: favoriteEntityType && item.isFavorite ? 1 : undefined,
         borderColor: favoriteEntityType && item.isFavorite ? 'warning.main' : undefined,
         '&:hover .card-fav-btn, &:focus-within .card-fav-btn': { opacity: 1, pointerEvents: 'auto' },
@@ -1169,13 +1240,152 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
         <CardActionArea
           onClick={() => open(item)}
           onContextMenu={favoriteEntityType ? (event) => { event.preventDefault(); event.stopPropagation(); setEntityCtxMenu({ mouseX: event.clientX, mouseY: event.clientY, item }) } : undefined}
-          sx={{ flex: 1 }}
+          sx={{ flex: 1, ...(actorMode ? { position: 'relative', width: '100%', height: '100%', display: 'block' } : {}) }}
         >
-          <CardContent sx={{ p: { xs: 0.65, md: 2 }, '&:last-child': { pb: { xs: 0.7, md: 2 } }, display: 'flex', flexDirection: actorMode ? 'column' : 'row', alignItems: 'center', gap: { xs: 0.45, md: 1.25 }, textAlign: actorMode ? 'center' : 'left' }}>
-            {actorMode ? <ResourceAvatar src={actorAvatarUrl(item.id)} alt={readable(item.name)} sx={{ width: { xs: 46, md: 82 }, height: { xs: 46, md: 82 }, bgcolor: 'action.selected' }}>{icon}</ResourceAvatar> : <Box sx={{ width: { xs: 28, md: 38 }, height: { xs: 28, md: 38 }, borderRadius: 1.5, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center', flexShrink: 0 }}>{icon}</Box>}
-            <Box sx={{ minWidth: 0, width: actorMode ? '100%' : 'auto', flex: 1 }}><Typography noWrap sx={{ fontWeight: { xs: 700, md: 800 }, fontSize: { xs: '0.75rem', md: '1rem' } }}>{readable(item.name)}</Typography><Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: { xs: '0.65rem', md: '0.75rem' } }}>{item.movieCount} 部影片</Typography></Box>
-          </CardContent>
+          {actorMode ? (
+            actorCardStyle === 'overlay' ? (
+              <>
+                <ResourceAvatar
+                  variant="square"
+                  src={actorAvatarUrl(item.id)}
+                  alt={readable(item.name)}
+                  sx={{
+                    width: '100%',
+                    height: '100%',
+                    bgcolor: 'action.selected',
+                    color: 'text.secondary',
+                    fontSize: { xs: 24, md: 36 },
+                    fontWeight: 800,
+                    '& .MuiAvatar-img': { objectFit: 'cover', objectPosition: 'center 20%' },
+                  }}
+                >
+                  {readable(item.name).slice(0, 1)}
+                </ResourceAvatar>
+                <Box
+                  sx={{
+                    position: 'absolute',
+                    inset: 0,
+                    background: 'linear-gradient(to top, rgba(0,0,0,0.84) 0%, rgba(0,0,0,0.42) 36%, rgba(0,0,0,0) 68%)',
+                    pointerEvents: 'none',
+                  }}
+                />
+                <Box
+                  sx={{
+                    position: 'absolute',
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    px: { xs: 0.75, md: 1.25 },
+                    pb: { xs: 0.65, md: 1.05 },
+                    pt: 2,
+                    textAlign: 'left',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  <Typography
+                    noWrap
+                    title={readable(item.name)}
+                    sx={{
+                      fontWeight: 800,
+                      fontSize: { xs: '0.75rem', md: '0.92rem' },
+                      lineHeight: 1.25,
+                      color: '#fff',
+                      textShadow: '0 1px 2px rgba(0,0,0,0.65)',
+                    }}
+                  >
+                    {readable(item.name)}
+                  </Typography>
+                  <Typography
+                    variant="caption"
+                    noWrap
+                    sx={{
+                      display: 'block',
+                      fontSize: { xs: '0.64rem', md: '0.72rem' },
+                      lineHeight: 1.25,
+                      mt: 0.15,
+                      color: 'rgba(255,255,255,0.84)',
+                      textShadow: '0 1px 2px rgba(0,0,0,0.6)',
+                    }}
+                  >
+                    {item.movieCount} 部影片
+                  </Typography>
+                </Box>
+              </>
+            ) : (
+              <Box sx={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column' }}>
+                <Box sx={{ position: 'relative', width: '100%', flex: '1 1 0%', minHeight: 0, overflow: 'hidden' }}>
+                  <ResourceAvatar
+                    variant="square"
+                    src={actorAvatarUrl(item.id)}
+                    alt={readable(item.name)}
+                    sx={{
+                      width: '100%',
+                      height: '100%',
+                      bgcolor: 'action.selected',
+                      color: 'text.secondary',
+                      fontSize: { xs: 24, md: 34 },
+                      fontWeight: 800,
+                      '& .MuiAvatar-img': { objectFit: 'cover', objectPosition: 'center 20%' },
+                    }}
+                  >
+                    {readable(item.name).slice(0, 1)}
+                  </ResourceAvatar>
+                </Box>
+                <Box sx={{ px: { xs: 0.65, md: 1 }, py: { xs: 0.55, md: 0.85 }, textAlign: 'center', flexShrink: 0, minWidth: 0 }}>
+                  <Typography
+                    noWrap
+                    title={readable(item.name)}
+                    sx={{ fontWeight: 800, fontSize: { xs: '0.74rem', md: '0.88rem' }, lineHeight: 1.25 }}
+                  >
+                    {readable(item.name)}
+                  </Typography>
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    noWrap
+                    sx={{ display: 'block', fontSize: { xs: '0.63rem', md: '0.72rem' }, lineHeight: 1.25, mt: 0.15 }}
+                  >
+                    {item.movieCount} 部影片
+                  </Typography>
+                </Box>
+              </Box>
+            )
+          ) : (
+            <CardContent sx={{ p: { xs: 0.65, md: 2 }, '&:last-child': { pb: { xs: 0.7, md: 2 } }, display: 'flex', flexDirection: 'row', alignItems: 'center', gap: { xs: 0.45, md: 1.25 }, textAlign: 'left' }}>
+              <Box sx={{ width: { xs: 28, md: 38 }, height: { xs: 28, md: 38 }, borderRadius: 1.5, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center', flexShrink: 0 }}>{icon}</Box>
+              <Box sx={{ minWidth: 0, flex: 1 }}><Typography noWrap sx={{ fontWeight: { xs: 700, md: 800 }, fontSize: { xs: '0.75rem', md: '1rem' } }}>{readable(item.name)}</Typography><Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: { xs: '0.65rem', md: '0.75rem' } }}>{item.movieCount} 部影片</Typography></Box>
+            </CardContent>
+          )}
         </CardActionArea>
+        {actorMode && (
+          <Tooltip title="编辑">
+            <IconButton
+              className="card-edit-btn"
+              size="small"
+              aria-label={`编辑${readable(item.name)}`}
+              onClick={(event) => { event.stopPropagation(); startEdit(item) }}
+              sx={theme => ({
+                display: { xs: 'none', md: 'inline-flex' },
+                position: 'absolute',
+                top: 6,
+                left: 6,
+                zIndex: 2,
+                width: 26,
+                height: 26,
+                p: 0,
+                bgcolor: 'rgba(15,23,42,0.56)',
+                backdropFilter: 'blur(4px)',
+                color: '#fff',
+                opacity: 0,
+                pointerEvents: 'none',
+                transition: theme.transitions.create(['opacity', 'background-color'], { duration: theme.transitions.duration.shortest }),
+                '&:hover': { opacity: 1, pointerEvents: 'auto', bgcolor: 'rgba(15,23,42,0.82)' },
+              })}
+            >
+              <EditRoundedIcon sx={{ fontSize: 15 }}/>
+            </IconButton>
+          </Tooltip>
+        )}
         {favoriteEntityType && (
           <Tooltip title={item.isFavorite ? '取消收藏' : '加入收藏'}>
             <IconButton
@@ -1185,30 +1395,30 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
               onClick={(event) => { event.stopPropagation(); toggleEntityFavorite(item) }}
               sx={theme => ({
                 position: 'absolute',
-                top: 4,
-                right: 4,
+                top: actorMode ? 6 : 4,
+                right: actorMode ? 6 : 4,
                 zIndex: 2,
-                width: 24,
-                height: 24,
+                width: actorMode ? 26 : 24,
+                height: actorMode ? 26 : 24,
                 p: 0,
-                bgcolor: 'background.paper',
-                border: 1,
+                bgcolor: actorMode ? 'rgba(15,23,42,0.56)' : 'background.paper',
+                ...(actorMode ? { backdropFilter: 'blur(4px)' } : {}),
+                border: actorMode ? 0 : 1,
                 borderColor: item.isFavorite ? 'warning.main' : 'divider',
-                color: item.isFavorite ? 'warning.main' : 'text.secondary',
+                color: item.isFavorite ? 'warning.main' : actorMode ? '#fff' : 'text.secondary',
                 opacity: item.isFavorite ? 1 : { xs: 0.72, md: 0 },
                 pointerEvents: item.isFavorite ? 'auto' : { xs: 'auto', md: 'none' },
-                transition: theme.transitions.create(['opacity', 'border-color', 'color'], { duration: theme.transitions.duration.shortest }),
-                '&:hover': { opacity: 1, pointerEvents: 'auto', color: 'warning.main', borderColor: 'warning.main', bgcolor: 'background.paper' },
+                transition: theme.transitions.create(['opacity', 'border-color', 'color', 'background-color'], { duration: theme.transitions.duration.shortest }),
+                '&:hover': { opacity: 1, pointerEvents: 'auto', color: 'warning.main', borderColor: 'warning.main', bgcolor: actorMode ? 'rgba(15,23,42,0.82)' : 'background.paper' },
               })}
             >
               {item.isFavorite ? <StarRoundedIcon sx={{ fontSize: 16 }}/> : <StarBorderRoundedIcon sx={{ fontSize: 16 }}/>}
             </IconButton>
           </Tooltip>
         )}
-        {actorMode && <CardActions sx={{ display: { xs: 'none', md: 'flex' }, justifyContent: 'flex-end', pt: 0, pb: { xs: 0.5, md: 1 }, px: { xs: 0.5, md: 1 } }}><Tooltip title="编辑"><IconButton size="small" onClick={() => startEdit(item)}><EditRoundedIcon fontSize="small"/></IconButton></Tooltip></CardActions>}
       </Card>)}
     </Box> : <EmptyState title={favoriteOnly ? '暂无收藏内容' : '没有匹配内容'} description={favoriteOnly ? `在详情页或本页点亮星标即可收藏${meta.noun}。` : '尝试清除搜索条件。'}/>)}
-    {!customTagMode && total > pageSize && <FloatingPagination page={page} totalPages={totalPages} loading={loading} onPageChange={(value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
+    {!customTagMode && !customActorMode && total > pageSize && <FloatingPagination page={page} totalPages={totalPages} loading={loading} onPageChange={(value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
     {actorMode && <Dialog open={Boolean(editItem)} onClose={() => setEditItem(null)} fullWidth maxWidth="sm"><DialogTitle>编辑演员</DialogTitle><DialogContent dividers><TextField autoFocus fullWidth margin="normal" label="名称" value={editName} onChange={(event) => setEditName(event.target.value)} slotProps={{ htmlInput: { maxLength: 100 } }}/><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 160px' }, gap: 1.5 }}><TextField label="别名" value={actorAlias} onChange={(event) => setActorAlias(event.target.value)}/><TextField select label="性别" value={actorGender} onChange={(event) => setActorGender(event.target.value)}><MenuItem value="">未设置</MenuItem><MenuItem value="0">未知</MenuItem><MenuItem value="1">男</MenuItem><MenuItem value="2">女</MenuItem></TextField><TextField label="生日" type="date" value={actorBirthDate.slice(0, 10)} onChange={(event) => setActorBirthDate(event.target.value)} slotProps={{ inputLabel: { shrink: true } }}/><TextField label="简介" multiline minRows={3} value={actorDescription} onChange={(event) => setActorDescription(event.target.value)} sx={{ gridColumn: { sm: '1 / -1' } }}/></Box></DialogContent><DialogActions><Button onClick={() => setEditItem(null)}>取消</Button><Button variant="contained" disabled={!editName.trim()} onClick={saveEdit}>保存</Button></DialogActions></Dialog>}
     <Dialog open={Boolean(actorRepair)} onClose={() => setActorRepair(undefined)} fullWidth maxWidth="sm"><DialogTitle>修复演员关系？</DialogTitle><DialogContent dividers><Alert severity="warning" sx={{ mb: 1.5 }}>将修复 {actorRepair?.affectedRelations ?? 0} 条 ActorID=0 关系。</Alert>{actorRepair?.warnings.map((warning) => <Typography key={warning} variant="body2">{warning}</Typography>)}</DialogContent><DialogActions><Button onClick={() => setActorRepair(undefined)}>取消</Button><Button color="warning" variant="contained" onClick={confirmActorRepair}>确认修复</Button></DialogActions></Dialog>
     {actorMode && <Dialog open={emptyCleanOpen} onClose={() => { if (!emptyCleanBusy) setEmptyCleanOpen(false) }} fullWidth maxWidth="sm">
@@ -1366,14 +1576,15 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
           </MenuItem>
         ))}
       </Menu>
-      {error && <Alert severity="error" sx={{ mb: 1.5 }}>{error}</Alert>}
-      {loading && items.length === 0 ? <Box sx={{ minHeight: 280, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : entityGridAndDialogs}
+      {(customActorMode ? customActorState.error : error) && <Alert severity="error" sx={{ mb: 1.5 }}>{customActorMode ? customActorState.error : error}</Alert>}
+      {!customActorMode && loading && items.length === 0 ? <Box sx={{ minHeight: 280, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : entityGridAndDialogs}
     </Box>
   }
 
   return <WorkspacePage listToolbar={!customTagMode} title={meta.title} description={description} stats={stats} headerSearch={headerSearch}
-    filters={filters} activeFilterCount={activeFilterCount} onClearFilters={clearFilters} loading={!customTagMode && loading && items.length === 0} error={error}
+    filters={filters} activeFilterCount={activeFilterCount} onClearFilters={clearFilters} loading={!customTagMode && !customActorMode && loading && items.length === 0} error={customActorMode ? customActorState.error : error}
     primaryActions={primaryActions}
+    moreActions={moreActions}
     secondaryActions={[refreshAction(load)]}>
     {entityGridAndDialogs}
   </WorkspacePage>

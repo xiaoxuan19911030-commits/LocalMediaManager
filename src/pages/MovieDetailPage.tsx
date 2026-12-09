@@ -745,11 +745,11 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, gifsCount, d
           </Stack>
         )}
       </Box>
-      }) : (
+      }) : (!onUploadForTab ? (
         <Box sx={{ flex: 1, minWidth: 0, minHeight: { xs: 78, md: 180 }, display: 'grid', placeItems: 'center', border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'action.hover' }}>
           <Typography color="text.secondary">{imageTab === 'stills' ? '暂无剧照' : imageTab === 'screenshots' ? '暂无截图' : '暂无 GIF'}</Typography>
         </Box>
-      )}
+      ) : null)}
       {onUploadForTab && (
         <Tooltip title={imageTab === 'stills' ? '上传剧照' : imageTab === 'screenshots' ? '上传截图' : '上传 GIF'} placement="top" arrow>
           <ButtonBase
@@ -1080,6 +1080,7 @@ export default function MovieDetailPage() {
   const [syncMenuAnchor, setSyncMenuAnchor] = useState<HTMLElement | null>(null)
   const [webPlayerMenuAnchor, setWebPlayerMenuAnchor] = useState<HTMLElement | null>(null)
   const [mobileMoreAnchor, setMobileMoreAnchor] = useState<HTMLElement | null>(null)
+  const [detailMoreAnchor, setDetailMoreAnchor] = useState<HTMLElement | null>(null)
   const [mobileInfoOpen, setMobileInfoOpen] = useState(false)
   const [mobileEntityFavMode, setMobileEntityFavMode] = useState(false)
   const [entityCtxMenu, setEntityCtxMenu] = useState<{ mouseX: number; mouseY: number; entityType: FavoriteEntityType; item: NamedItem } | null>(null)
@@ -3145,17 +3146,12 @@ export default function MovieDetailPage() {
           <Divider orientation="vertical" flexItem sx={{ mx: .25, my: .25, display: { xs: 'none', sm: 'block' } }}/>
           <Button variant="outlined" size="small" startIcon={<EditRoundedIcon/>} onClick={() => setMetadataEditorOpen(true)}>编辑 / NFO</Button>
           <Button variant="outlined" size="small" startIcon={<AutoAwesomeRoundedIcon/>} disabled={busy} onClick={() => setAiEnrichOpen(true)}>AI 补全</Button>
-          <Button variant="outlined" size="small" startIcon={<ImageSearchRoundedIcon/>} disabled={busy} onClick={() => setAiVisionOpen(true)}>AI 识图查番号</Button>
           <Button variant="outlined" size="small" startIcon={<CameraAltRoundedIcon/>} disabled={busy || isGeneratingScreenshots} onClick={generateScreenshots}>{screenshotButtonLabel}</Button>
           <Tooltip placement="top" title={isReadOnlyLibrary ? '只读资料库禁止重命名或移动原文件' : ''}>
             <span>
               <Button variant="outlined" size="small" startIcon={<DriveFileRenameOutlineRoundedIcon/>} disabled={busy || playableFiles.length === 0 || isReadOnlyLibrary} onClick={openRenameDialog}>重命名</Button>
             </span>
           </Tooltip>
-          {capabilities.canRevealLocalFile && <Button variant="outlined" size="small" startIcon={<FolderRoundedIcon/>} onClick={openMovieFolder}>打开目录</Button>}
-          {capabilities.canOpenLocalFolder && <Button variant="outlined" size="small" startIcon={<CameraAltRoundedIcon/>} onClick={openImageFolder}>打开图片目录</Button>}
-          {movie.numberRecognition && <Button variant="outlined" size="small" startIcon={<RefreshRoundedIcon/>} disabled={busy} onClick={reidentifyNumber}>重新识别</Button>}
-          {movie.numberRecognition && <Button variant="outlined" size="small" disabled={busy} onClick={() => { setManualNumber(movie.code || ''); setNumberDialog(true) }}>修改番号</Button>}
           <input
             ref={subtitleUploadInputRef}
             type="file"
@@ -3167,20 +3163,54 @@ export default function MovieDetailPage() {
               void handleUploadSubtitles(files).finally(() => { event.target.value = '' })
             }}
           />
-          <Tooltip placement="top" title="保存到媒体资源目录，不改动电影原目录（支持 .srt / .ass / .ssa / .vtt）">
-            <span>
-              <Button
-                variant="outlined"
-                size="small"
-                startIcon={<SubtitlesRoundedIcon/>}
-                disabled={subtitleBusy}
-                onClick={() => subtitleUploadInputRef.current?.click()}
-              >
-                {subtitleBusy ? '处理中…' : '导入字幕'}
-              </Button>
-            </span>
-          </Tooltip>
-          <Button variant="text" size="small" color="error" startIcon={<DeleteOutlineRoundedIcon/>} onClick={previewDelete} sx={{ ml: 'auto' }}>{isReadOnlyLibrary ? '仅从资料库移除' : '永久删除原始影片'}</Button>
+          <Button
+            variant="outlined"
+            size="small"
+            startIcon={<MoreVertRoundedIcon/>}
+            onClick={(event) => setDetailMoreAnchor(event.currentTarget)}
+            sx={{ ml: 'auto' }}
+          >
+            更多操作
+          </Button>
+          <Menu anchorEl={detailMoreAnchor} open={Boolean(detailMoreAnchor)} onClose={() => setDetailMoreAnchor(null)}>
+            <MenuItem disabled={subtitleBusy} onClick={() => { setDetailMoreAnchor(null); subtitleUploadInputRef.current?.click() }}>
+              <ListItemIcon sx={{ minWidth: 32 }}><SubtitlesRoundedIcon fontSize="small"/></ListItemIcon>
+              <ListItemText primary={subtitleBusy ? '导入字幕中…' : '导入字幕'}/>
+            </MenuItem>
+            <MenuItem disabled={busy} onClick={() => { setDetailMoreAnchor(null); setAiVisionOpen(true) }}>
+              <ListItemIcon sx={{ minWidth: 32 }}><ImageSearchRoundedIcon fontSize="small"/></ListItemIcon>
+              <ListItemText primary="AI 识图查番号"/>
+            </MenuItem>
+            {capabilities.canRevealLocalFile && (
+              <MenuItem onClick={() => { setDetailMoreAnchor(null); openMovieFolder() }}>
+                <ListItemIcon sx={{ minWidth: 32 }}><FolderRoundedIcon fontSize="small"/></ListItemIcon>
+                <ListItemText primary="打开目录"/>
+              </MenuItem>
+            )}
+            {capabilities.canOpenLocalFolder && (
+              <MenuItem onClick={() => { setDetailMoreAnchor(null); openImageFolder() }}>
+                <ListItemIcon sx={{ minWidth: 32 }}><CameraAltRoundedIcon fontSize="small"/></ListItemIcon>
+                <ListItemText primary="打开图片目录"/>
+              </MenuItem>
+            )}
+            {movie.numberRecognition && (
+              <MenuItem disabled={busy} onClick={() => { setDetailMoreAnchor(null); reidentifyNumber() }}>
+                <ListItemIcon sx={{ minWidth: 32 }}><RefreshRoundedIcon fontSize="small"/></ListItemIcon>
+                <ListItemText primary="重新识别"/>
+              </MenuItem>
+            )}
+            {movie.numberRecognition && (
+              <MenuItem disabled={busy} onClick={() => { setDetailMoreAnchor(null); setManualNumber(movie.code || ''); setNumberDialog(true) }}>
+                <ListItemIcon sx={{ minWidth: 32 }}><EditRoundedIcon fontSize="small"/></ListItemIcon>
+                <ListItemText primary="修改番号"/>
+              </MenuItem>
+            )}
+            <Divider/>
+            <MenuItem onClick={() => { setDetailMoreAnchor(null); previewDelete() }}>
+              <ListItemIcon sx={{ minWidth: 32 }}><DeleteOutlineRoundedIcon fontSize="small" color="error"/></ListItemIcon>
+              <ListItemText primary={isReadOnlyLibrary ? '仅从资料库移除' : '永久删除原始影片'} sx={{ color: 'error.main' }}/>
+            </MenuItem>
+          </Menu>
         </Stack>
 
         <Stack spacing={.75} sx={{ mt: 1.5, pt: 1.25, borderTop: 1, borderColor: 'divider', minWidth: 0 }}>

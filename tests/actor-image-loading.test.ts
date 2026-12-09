@@ -19,7 +19,7 @@ test('movie wall layout measurement is mounted outside the loading gate', () => 
   const wall = readFileSync(resolve(root, 'src/components/workspace/MovieWall.tsx'), 'utf8')
   const results = readFileSync(resolve(root, 'src/components/workspace/MovieResults.tsx'), 'utf8')
   assert.match(workspace, /\{layoutMeasurement\}\s*\{loading \? <WorkspaceLoading/)
-  assert.match(wall, /layoutMeasurement=\{displaySettingsReady && !initialLayoutReady && view === 'grid'/)
+  assert.match(wall, /layoutMeasurement=\{displaySettingsReady && !initialLayoutReady/)
   assert.match(results, /if \(measureOnly\) return <Box aria-hidden/)
 })
 

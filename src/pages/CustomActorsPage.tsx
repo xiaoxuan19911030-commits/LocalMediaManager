@@ -10,8 +10,6 @@ import {
   Button,
   Card,
   CardActionArea,
-  CardActions,
-  CardContent,
   Checkbox,
   CircularProgress,
   Collapse,
@@ -29,8 +27,8 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
@@ -67,19 +65,45 @@ const cleanAliasesForDisplay = (name?: string, alias?: string) => {
 }
 const recKey = (item: ActorRecommendation) => item.existingActorId ? `existing:${item.existingActorId}` : `cand:${item.name}`
 
-export default function CustomActorsPage() {
+export interface CustomActorsBoardHandle {
+  openCreate: () => void
+  openRecommendations: () => void
+  linkAll: () => void
+  openMerge: () => void
+  refresh: () => void
+}
+
+export interface CustomActorsBoardState {
+  linkingAll: boolean
+  actorsCount: number
+  selectedCount: number
+  loading: boolean
+  error: string
+}
+
+export type ActorCardStyle = 'below' | 'overlay'
+
+export interface CustomActorsBoardProps {
+  query: string
+  sort: 'count' | 'name'
+  cardStyle?: ActorCardStyle
+  onTotalChange?: (count: number) => void
+  onStateChange?: (state: CustomActorsBoardState) => void
+  autoOpenRecommendations?: boolean
+  onAutoOpenHandled?: () => void
+  onBeforeOpenActor?: () => void
+}
+
+export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActorsBoardProps>(function CustomActorsBoard(
+  { query, sort, cardStyle = 'below', onTotalChange, onStateChange, autoOpenRecommendations, onAutoOpenHandled, onBeforeOpenActor },
+  ref,
+) {
   const navigate = useNavigate()
-  const savedBrowse = useMemo(() => readCustomActorsBrowseState(), [])
-  const shouldRestoreScroll = useRef(Boolean(savedBrowse.restoreScroll && (savedBrowse.scrollY ?? 0) > 0))
-  const savedScrollY = useRef(savedBrowse.scrollY ?? 0)
   const [actors, setActors] = useState<CustomActorOption[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const setNotice = useCallback((msg: string) => { if (msg) showToast({ message: msg, severity: 'success' }) }, [])
   const setSnack = useCallback((msg: string) => { if (msg) showToast({ message: msg, severity: 'info' }) }, [])
-  const [input, setInput] = useState(savedBrowse.input ?? '')
-  const [query, setQuery] = useState(savedBrowse.query ?? '')
-  const [sort, setSort] = useState<'count' | 'name'>(savedBrowse.sort === 'name' ? 'name' : 'count')
 
   // Multi-select for manual merge
   const [batchActorIds, setBatchActorIds] = useState<number[]>([])
@@ -171,31 +195,21 @@ export default function CustomActorsPage() {
   }, [actors, query, sort])
 
   useEffect(() => {
-    window.sessionStorage.setItem(CUSTOM_ACTORS_BROWSE_KEY, JSON.stringify({
-      input,
-      query,
-      sort,
-      ...(shouldRestoreScroll.current ? { scrollY: savedScrollY.current, restoreScroll: true } : {}),
-    }))
-  }, [input, query, sort])
+    onTotalChange?.(filteredActors.length)
+  }, [filteredActors.length, onTotalChange])
 
-  useLayoutEffect(() => {
-    if (loading || !filteredActors.length || !shouldRestoreScroll.current) return
-    shouldRestoreScroll.current = false
-    const target = savedScrollY.current
-    savedScrollY.current = 0
-    scrollMainTo(target, 'auto')
-    window.sessionStorage.setItem(CUSTOM_ACTORS_BROWSE_KEY, JSON.stringify({ input, query, sort }))
-  }, [filteredActors.length, input, loading, query, sort])
+  useEffect(() => {
+    onStateChange?.({
+      linkingAll,
+      actorsCount: actors.length,
+      selectedCount: batchActorIds.length,
+      loading,
+      error,
+    })
+  }, [actors.length, batchActorIds.length, error, linkingAll, loading, onStateChange])
 
   const openActorDetail = (actorId: number) => {
-    window.sessionStorage.setItem(CUSTOM_ACTORS_BROWSE_KEY, JSON.stringify({
-      input,
-      query,
-      sort,
-      scrollY: getMainScrollTop(),
-      restoreScroll: true,
-    }))
+    onBeforeOpenActor?.()
     navigate(`/actors/${actorId}`)
   }
 
@@ -364,7 +378,7 @@ export default function CustomActorsPage() {
     setRecAliasByKey(aliasMap)
   }
 
-  const openRecommendations = () => {
+  const openRecommendations = useCallback(() => {
     recAiAbortRef.current?.abort()
     recAiAbortRef.current = null
     setRecOpen(true)
@@ -383,7 +397,13 @@ export default function CustomActorsPage() {
       })
       .catch((reason: Error) => setError(reason.message))
       .finally(() => setRecLoading(false))
-  }
+  }, [])
+
+  useEffect(() => {
+    if (!autoOpenRecommendations) return
+    openRecommendations()
+    onAutoOpenHandled?.()
+  }, [autoOpenRecommendations, onAutoOpenHandled, openRecommendations])
 
   const runRecAiFilter = async () => {
     if (recAiBusy || recommendations.length === 0) return
@@ -620,49 +640,20 @@ export default function CustomActorsPage() {
       .finally(() => setRecBusy(false))
   }
 
+  useImperativeHandle(ref, () => ({
+    openCreate,
+    openRecommendations,
+    linkAll: () => void linkAllActorsMatched(),
+    openMerge,
+    refresh: () => load(true),
+  }))
+
+  if (loading && actors.length === 0) {
+    return <Box sx={{ minHeight: 280, display: 'grid', placeItems: 'center' }}><CircularProgress /></Box>
+  }
+
   return (
-    <WorkspacePage
-      listToolbar
-      title="自定义演员"
-      description={`共 ${filteredActors.length} 位自定义演员 · 支持别名识别、去重合并与无番号影片自动前置`}
-      headerSearch={
-        <UnifiedSearchField
-          value={input}
-          onChange={setInput}
-          onSubmit={() => setQuery(input.trim())}
-          onClear={() => { setInput(''); setQuery('') }}
-          placeholder="搜索自定义演员名称或别名"
-          sx={{ width: 'min(600px, 100%)', maxWidth: '100%' }}
-        />
-      }
-      filters={
-        <TextField
-          select
-          size="small"
-          label="排序"
-          value={sort}
-          onChange={(e) => setSort(e.target.value as 'count' | 'name')}
-          sx={{ width: 132, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}
-        >
-          <MenuItem value="count">作品数量</MenuItem>
-          <MenuItem value="name">名称排序</MenuItem>
-        </TextField>
-      }
-      activeFilterCount={(query ? 1 : 0) + (sort !== 'count' ? 1 : 0)}
-      onClearFilters={() => { setInput(''); setQuery(''); setSort('count') }}
-      loading={loading}
-      error={error}
-      primaryActions={[
-        { key: 'create', label: '新建演员', icon: <AddRoundedIcon />, variant: 'outlined', onClick: openCreate },
-        { key: 'recommend', label: '库内识别推荐', icon: <AutoAwesomeRoundedIcon />, variant: 'outlined', onClick: openRecommendations },
-        { key: 'link-all', label: linkingAll ? '批量关联中…' : '一键补全关联', icon: <LinkRoundedIcon />, variant: 'outlined', disabled: linkingAll || actors.length === 0, onClick: () => void linkAllActorsMatched() },
-        { key: 'merge', label: batchActorIds.length >= 2 ? `合并已选 (${batchActorIds.length})` : '合并已选', icon: <GroupsRoundedIcon />, variant: 'outlined', disabled: batchActorIds.length < 2, onClick: openMerge },
-      ]}
-      secondaryActions={[
-        { key: 'all-actors', label: '返回全部演员', variant: 'outlined', onClick: () => navigate('/actors') },
-        refreshAction(load),
-      ]}
-    >
+    <>
       {batchActorIds.length > 0 && (
         <Alert severity="info" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => setBatchActorIds([])}>清除选择</Button>}>
           已勾选 {batchActorIds.length} 位演员。点击上方“合并已选”可合并人名并保留全部别名与关联影片。
@@ -670,7 +661,7 @@ export default function CustomActorsPage() {
       )}
 
       {filteredActors.length > 0 ? (
-        <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(min(100%,155px),1fr))', gap: 1.25 }}>
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(3,minmax(0,1fr))', sm: 'repeat(4,minmax(0,1fr))', md: 'repeat(auto-fill,minmax(min(100%,150px),1fr))' }, gap: { xs: 0.75, md: 1.25 } }}>
           {filteredActors.map((actor) => {
             const selected = batchActorIds.includes(actor.id)
             const cleanAlias = cleanAliasesForDisplay(actor.name, actor.alias)
@@ -679,10 +670,11 @@ export default function CustomActorsPage() {
                 key={actor.id}
                 sx={{
                   position: 'relative',
-                  display: 'flex',
-                  flexDirection: 'column',
+                  aspectRatio: '156 / 196',
+                  overflow: 'hidden',
                   borderColor: selected ? 'primary.main' : undefined,
-                  boxShadow: selected ? (theme) => `0 0 0 1px ${theme.palette.primary.main}` : undefined,
+                  boxShadow: selected ? (theme) => `0 0 0 2px ${theme.palette.primary.main}` : undefined,
+                  '&:hover .custom-actor-actions, &:focus-within .custom-actor-actions': { opacity: 1, pointerEvents: 'auto' },
                 }}
               >
                 <Checkbox
@@ -690,55 +682,186 @@ export default function CustomActorsPage() {
                   checked={selected}
                   onClick={(e) => e.stopPropagation()}
                   onChange={() => setBatchActorIds(curr => curr.includes(actor.id) ? curr.filter(id => id !== actor.id) : [...curr, actor.id])}
-                  sx={{ position: 'absolute', top: 4, left: 4, zIndex: 1, p: 0.5 }}
+                  sx={{
+                    position: 'absolute',
+                    top: 6,
+                    left: 6,
+                    zIndex: 2,
+                    p: 0.25,
+                    bgcolor: 'rgba(15,23,42,0.52)',
+                    backdropFilter: 'blur(4px)',
+                    borderRadius: 1,
+                    color: 'rgba(255,255,255,0.9)',
+                    '&.Mui-checked': { color: 'primary.light' },
+                    '&:hover': { bgcolor: 'rgba(15,23,42,0.78)' },
+                  }}
                 />
-                <CardActionArea onClick={() => openActorDetail(actor.id)} sx={{ flex: 1 }}>
-                  <CardContent sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1, textAlign: 'center', pt: 2.5, pb: 1 }}>
-                    <ResourceAvatar
-                      src={actorAvatarUrl(actor.id)}
-                      alt={readable(actor.name)}
-                      sx={{ width: 82, height: 82, bgcolor: 'action.selected', fontSize: 28, fontWeight: 800 }}
-                    >
-                      {readable(actor.name).slice(0, 1)}
-                    </ResourceAvatar>
-                    <Box sx={{ minWidth: 0, width: '100%' }}>
-                      <Typography noWrap title={readable(actor.name)} sx={{ fontWeight: 800 }}>
-                        {readable(actor.name)}
-                      </Typography>
-                      {cleanAlias && (
-                        <Typography noWrap variant="caption" color="text.secondary" title={cleanAlias} sx={{ display: 'block' }}>
-                          别名：{cleanAlias}
-                        </Typography>
-                      )}
-                      <Typography variant="body2" color="text.secondary">
-                        {actor.movieCount} 部影片
-                      </Typography>
-                    </Box>
-                  </CardContent>
-                </CardActionArea>
-                <CardActions sx={{ justifyContent: 'flex-end', pt: 0, px: 1, pb: 0.75 }}>
+                <Stack
+                  className="custom-actor-actions"
+                  direction="row"
+                  spacing={0.5}
+                  sx={theme => ({
+                    position: 'absolute',
+                    top: 6,
+                    right: 6,
+                    zIndex: 2,
+                    opacity: { xs: 0.9, md: 0 },
+                    pointerEvents: { xs: 'auto', md: 'none' },
+                    transition: theme.transitions.create(['opacity'], { duration: theme.transitions.duration.shortest }),
+                  })}
+                >
                   <Tooltip title="扫描关联匹配影片">
                     <span>
                       <IconButton
                         size="small"
                         disabled={linkingActorId === actor.id}
-                        onClick={() => void linkActorMatched(actor)}
+                        onClick={(e) => { e.stopPropagation(); void linkActorMatched(actor) }}
+                        sx={{ width: 26, height: 26, p: 0, bgcolor: 'rgba(15,23,42,0.56)', backdropFilter: 'blur(4px)', color: '#fff', '&:hover': { bgcolor: 'rgba(15,23,42,0.82)' } }}
                       >
-                        <LinkRoundedIcon fontSize="small" />
+                        <LinkRoundedIcon sx={{ fontSize: 15 }} />
                       </IconButton>
                     </span>
                   </Tooltip>
                   <Tooltip title="编辑">
-                    <IconButton size="small" onClick={() => openEdit(actor)}>
-                      <EditRoundedIcon fontSize="small" />
+                    <IconButton
+                      size="small"
+                      onClick={(e) => { e.stopPropagation(); openEdit(actor) }}
+                      sx={{ width: 26, height: 26, p: 0, bgcolor: 'rgba(15,23,42,0.56)', backdropFilter: 'blur(4px)', color: '#fff', '&:hover': { bgcolor: 'rgba(15,23,42,0.82)' } }}
+                    >
+                      <EditRoundedIcon sx={{ fontSize: 15 }} />
                     </IconButton>
                   </Tooltip>
                   <Tooltip title="删除">
-                    <IconButton size="small" color="error" onClick={() => requestDeleteActor(actor)}>
-                      <DeleteOutlineRoundedIcon fontSize="small" />
+                    <IconButton
+                      size="small"
+                      onClick={(e) => { e.stopPropagation(); requestDeleteActor(actor) }}
+                      sx={{ width: 26, height: 26, p: 0, bgcolor: 'rgba(15,23,42,0.56)', backdropFilter: 'blur(4px)', color: '#fda4af', '&:hover': { bgcolor: 'rgba(15,23,42,0.82)' } }}
+                    >
+                      <DeleteOutlineRoundedIcon sx={{ fontSize: 15 }} />
                     </IconButton>
                   </Tooltip>
-                </CardActions>
+                </Stack>
+                <CardActionArea onClick={() => openActorDetail(actor.id)} sx={{ position: 'relative', width: '100%', height: '100%', display: 'block' }}>
+                  {cardStyle === 'overlay' ? (
+                    <>
+                      <ResourceAvatar
+                        variant="square"
+                        src={actorAvatarUrl(actor.id)}
+                        alt={readable(actor.name)}
+                        sx={{
+                          width: '100%',
+                          height: '100%',
+                          bgcolor: 'action.selected',
+                          color: 'text.secondary',
+                          fontSize: { xs: 24, md: 36 },
+                          fontWeight: 800,
+                          '& .MuiAvatar-img': { objectFit: 'cover', objectPosition: 'center 20%' },
+                        }}
+                      >
+                        {readable(actor.name).slice(0, 1)}
+                      </ResourceAvatar>
+                      <Box
+                        sx={{
+                          position: 'absolute',
+                          inset: 0,
+                          background: 'linear-gradient(to top, rgba(0,0,0,0.86) 0%, rgba(0,0,0,0.44) 40%, rgba(0,0,0,0) 70%)',
+                          pointerEvents: 'none',
+                        }}
+                      />
+                      <Box
+                        sx={{
+                          position: 'absolute',
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          px: { xs: 0.75, md: 1.25 },
+                          pb: { xs: 0.65, md: 1.05 },
+                          pt: 2,
+                          textAlign: 'left',
+                          pointerEvents: 'none',
+                        }}
+                      >
+                        <Typography
+                          noWrap
+                          title={readable(actor.name)}
+                          sx={{
+                            fontWeight: 800,
+                            fontSize: { xs: '0.78rem', md: '0.92rem' },
+                            lineHeight: 1.25,
+                            color: '#fff',
+                            textShadow: '0 1px 2px rgba(0,0,0,0.65)',
+                          }}
+                        >
+                          {readable(actor.name)}
+                        </Typography>
+                        {cleanAlias && (
+                          <Typography
+                            noWrap
+                            variant="caption"
+                            title={cleanAlias}
+                            sx={{
+                              display: 'block',
+                              fontSize: { xs: '0.64rem', md: '0.7rem' },
+                              lineHeight: 1.25,
+                              color: 'rgba(255,255,255,0.74)',
+                              textShadow: '0 1px 2px rgba(0,0,0,0.6)',
+                            }}
+                          >
+                            {cleanAlias}
+                          </Typography>
+                        )}
+                        <Typography
+                          variant="caption"
+                          noWrap
+                          sx={{
+                            display: 'block',
+                            fontSize: { xs: '0.64rem', md: '0.72rem' },
+                            lineHeight: 1.25,
+                            mt: 0.15,
+                            color: 'rgba(255,255,255,0.84)',
+                            textShadow: '0 1px 2px rgba(0,0,0,0.6)',
+                          }}
+                        >
+                          {actor.movieCount} 部影片
+                        </Typography>
+                      </Box>
+                    </>
+                  ) : (
+                    <Box sx={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column' }}>
+                      <Box sx={{ position: 'relative', width: '100%', flex: '1 1 0%', minHeight: 0, overflow: 'hidden' }}>
+                        <ResourceAvatar
+                          variant="square"
+                          src={actorAvatarUrl(actor.id)}
+                          alt={readable(actor.name)}
+                          sx={{
+                            width: '100%',
+                            height: '100%',
+                            bgcolor: 'action.selected',
+                            color: 'text.secondary',
+                            fontSize: { xs: 24, md: 34 },
+                            fontWeight: 800,
+                            '& .MuiAvatar-img': { objectFit: 'cover', objectPosition: 'center 20%' },
+                          }}
+                        >
+                          {readable(actor.name).slice(0, 1)}
+                        </ResourceAvatar>
+                      </Box>
+                      <Box sx={{ px: { xs: 0.65, md: 1 }, py: { xs: 0.5, md: 0.75 }, textAlign: 'center', flexShrink: 0, minWidth: 0 }}>
+                        <Typography noWrap title={readable(actor.name)} sx={{ fontWeight: 800, fontSize: { xs: '0.74rem', md: '0.88rem' }, lineHeight: 1.25 }}>
+                          {readable(actor.name)}
+                        </Typography>
+                        {cleanAlias && (
+                          <Typography noWrap variant="caption" color="text.secondary" title={cleanAlias} sx={{ display: 'block', fontSize: { xs: '0.62rem', md: '0.68rem' }, lineHeight: 1.2 }}>
+                            {cleanAlias}
+                          </Typography>
+                        )}
+                        <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: { xs: '0.63rem', md: '0.72rem' }, lineHeight: 1.25 }}>
+                          {actor.movieCount} 部影片
+                        </Typography>
+                      </Box>
+                    </Box>
+                  )}
+                </CardActionArea>
               </Card>
             )
           })}
@@ -1132,6 +1255,117 @@ export default function CustomActorsPage() {
           </Button>
         </DialogActions>
       </Dialog>
+    </>
+  )
+})
+
+export default function CustomActorsPage() {
+  const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const savedBrowse = useMemo(() => readCustomActorsBrowseState(), [])
+  const shouldRestoreScroll = useRef(Boolean(savedBrowse.restoreScroll && (savedBrowse.scrollY ?? 0) > 0))
+  const savedScrollY = useRef(savedBrowse.scrollY ?? 0)
+  const [input, setInput] = useState(savedBrowse.input ?? '')
+  const [query, setQuery] = useState(savedBrowse.query ?? '')
+  const [sort, setSort] = useState<'count' | 'name'>(savedBrowse.sort === 'name' ? 'name' : 'count')
+  const [total, setTotal] = useState(0)
+  const [boardState, setBoardState] = useState<CustomActorsBoardState>({
+    linkingAll: false,
+    actorsCount: 0,
+    selectedCount: 0,
+    loading: true,
+    error: '',
+  })
+  const boardRef = useRef<CustomActorsBoardHandle>(null)
+  const recAction = searchParams.get('action') === 'recommendations'
+
+  useEffect(() => {
+    window.sessionStorage.setItem(CUSTOM_ACTORS_BROWSE_KEY, JSON.stringify({
+      input,
+      query,
+      sort,
+      ...(shouldRestoreScroll.current ? { scrollY: savedScrollY.current, restoreScroll: true } : {}),
+    }))
+  }, [input, query, sort])
+
+  useLayoutEffect(() => {
+    if (boardState.loading || !total || !shouldRestoreScroll.current) return
+    shouldRestoreScroll.current = false
+    const target = savedScrollY.current
+    savedScrollY.current = 0
+    scrollMainTo(target, 'auto')
+    window.sessionStorage.setItem(CUSTOM_ACTORS_BROWSE_KEY, JSON.stringify({ input, query, sort }))
+  }, [boardState.loading, input, query, sort, total])
+
+  const handleAutoOpenHandled = useCallback(() => {
+    const next = new URLSearchParams(searchParams)
+    next.delete('action')
+    setSearchParams(next, { replace: true })
+  }, [searchParams, setSearchParams])
+
+  const handleBeforeOpenActor = useCallback(() => {
+    window.sessionStorage.setItem(CUSTOM_ACTORS_BROWSE_KEY, JSON.stringify({
+      input,
+      query,
+      sort,
+      scrollY: getMainScrollTop(),
+      restoreScroll: true,
+    }))
+  }, [input, query, sort])
+
+  return (
+    <WorkspacePage
+      listToolbar
+      title="自定义演员"
+      description={`共 ${total} 位自定义演员 · 支持别名识别、去重合并与无番号影片自动前置`}
+      headerSearch={
+        <UnifiedSearchField
+          value={input}
+          onChange={setInput}
+          onSubmit={() => setQuery(input.trim())}
+          onClear={() => { setInput(''); setQuery('') }}
+          placeholder="搜索自定义演员名称或别名"
+          sx={{ width: 'min(600px, 100%)', maxWidth: '100%' }}
+        />
+      }
+      filters={
+        <TextField
+          select
+          size="small"
+          label="排序"
+          value={sort}
+          onChange={(e) => setSort(e.target.value as 'count' | 'name')}
+          sx={{ width: 132, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}
+        >
+          <MenuItem value="count">作品数量</MenuItem>
+          <MenuItem value="name">名称排序</MenuItem>
+        </TextField>
+      }
+      activeFilterCount={(query ? 1 : 0) + (sort !== 'count' ? 1 : 0)}
+      onClearFilters={() => { setInput(''); setQuery(''); setSort('count') }}
+      loading={false}
+      error={boardState.error}
+      primaryActions={[
+        { key: 'create', label: '新建演员', icon: <AddRoundedIcon />, variant: 'outlined', onClick: () => boardRef.current?.openCreate() },
+        { key: 'recommend', label: '库内识别推荐', icon: <AutoAwesomeRoundedIcon />, variant: 'outlined', onClick: () => boardRef.current?.openRecommendations() },
+        { key: 'link-all', label: boardState.linkingAll ? '批量关联中…' : '补全关联', icon: <LinkRoundedIcon />, variant: 'outlined', disabled: boardState.linkingAll || boardState.actorsCount === 0, onClick: () => boardRef.current?.linkAll() },
+        { key: 'merge', label: boardState.selectedCount >= 2 ? `合并已选 (${boardState.selectedCount})` : '合并已选', icon: <GroupsRoundedIcon />, variant: 'outlined', disabled: boardState.selectedCount < 2, onClick: () => boardRef.current?.openMerge() },
+      ]}
+      secondaryActions={[
+        { key: 'all-actors', label: '返回全部演员', variant: 'outlined', onClick: () => navigate('/actors') },
+        refreshAction(() => boardRef.current?.refresh()),
+      ]}
+    >
+      <CustomActorsBoard
+        ref={boardRef}
+        query={query}
+        sort={sort}
+        onTotalChange={setTotal}
+        onStateChange={setBoardState}
+        autoOpenRecommendations={recAction}
+        onAutoOpenHandled={handleAutoOpenHandled}
+        onBeforeOpenActor={handleBeforeOpenActor}
+      />
     </WorkspacePage>
   )
 }

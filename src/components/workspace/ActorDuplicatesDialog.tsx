@@ -70,6 +70,8 @@ export function ActorDuplicatesDialog({
   const [aiDupTargetNames, setAiDupTargetNames] = useState<Record<string, string>>({})
   const [aiDupProgress, setAiDupProgress] = useState<{ inspected: number; total: number } | null>(null)
   const aiDupAbortRef = useRef<AbortController | null>(null)
+  const onErrorRef = useRef(onError)
+  onErrorRef.current = onError
 
   const initDuplicateDialogState = useCallback((list: ActorDuplicateGroup[]) => {
     const selected = new Set<string>()
@@ -105,9 +107,9 @@ export function ActorDuplicatesDialog({
         setDuplicateGroups(list)
         initDuplicateDialogState(list)
       })
-      .catch((reason: Error) => onError(reason.message))
+      .catch((reason: Error) => onErrorRef.current(reason.message))
       .finally(() => setDupLoading(false))
-  }, [initDuplicateDialogState, onError, open, stopAiDuplicateScan])
+  }, [initDuplicateDialogState, open, stopAiDuplicateScan])
 
   const runAiDuplicateScan = async () => {
     if (aiDupBusy) return
@@ -183,15 +185,22 @@ export function ActorDuplicatesDialog({
     if (!targetName) return
     setDupBusy(true)
     try {
-      await bridge.mergeActors(group.actors.map(a => a.actorId), targetName)
+      const mergedIds = new Set(group.actors.map(a => a.actorId))
+      await bridge.mergeActors([...mergedIds], targetName)
       onNotice(`已合并 AI 建议分组至「${targetName}」，保留全部别名并去重关联影片。`)
       setAiDupResult(prev => prev ? { ...prev, groups: prev.groups.filter(item => aiDupGroupKey(item) !== key) } : prev)
-      const refreshed = await bridge.actorDuplicates().catch(() => [] as ActorDuplicateGroup[])
-      setDuplicateGroups(refreshed)
-      initDuplicateDialogState(refreshed)
-      onMerged(refreshed.length)
+      const nextRuleGroups = duplicateGroups.filter(item => !item.actors.some(a => mergedIds.has(a.id)))
+      setDuplicateGroups(nextRuleGroups)
+      setDupSelectedKeys(prev => {
+        const next = new Set(prev)
+        for (const g of duplicateGroups) {
+          if (g.actors.some(a => mergedIds.has(a.id))) next.delete(g.groupKey)
+        }
+        return next
+      })
+      onMerged(nextRuleGroups.length)
     } catch (reason) {
-      onError(reason instanceof Error ? reason.message : '合并 AI 建议重复演员失败。')
+      onErrorRef.current(reason instanceof Error ? reason.message : '合并 AI 建议重复演员失败。')
     } finally {
       setDupBusy(false)
     }
@@ -201,23 +210,34 @@ export function ActorDuplicatesDialog({
     if (!groups.length || dupBusy) return
     setDupBusy(true)
     let mergedGroupsCount = 0
+    const mergedKeys = new Set<string>()
+    const mergedActorIds = new Set<number>()
     try {
       for (const group of groups) {
         const targetName = (dupTargetNames[group.groupKey] ?? group.suggestedTargetName).trim()
         if (!targetName || group.actors.length < 2) continue
         await bridge.mergeActors(group.actors.map(a => a.id), targetName)
         mergedGroupsCount++
+        mergedKeys.add(group.groupKey)
+        for (const actor of group.actors) mergedActorIds.add(actor.id)
       }
       onNotice(`已完成 ${mergedGroupsCount} 组重复演员合并，已保留全部别名并去重关联影片。`)
-      const refreshed = await bridge.actorDuplicates().catch(() => [] as ActorDuplicateGroup[])
-      setDuplicateGroups(refreshed)
-      initDuplicateDialogState(refreshed)
-      onMerged(refreshed.length)
-      if (refreshed.length === 0 && !(aiDupResult && aiDupResult.groups.length > 0)) {
+      const remaining = duplicateGroups.filter(item => !mergedKeys.has(item.groupKey) && !item.actors.some(a => mergedActorIds.has(a.id)))
+      setDuplicateGroups(remaining)
+      setDupSelectedKeys(prev => {
+        const next = new Set(prev)
+        for (const k of mergedKeys) next.delete(k)
+        return next
+      })
+      setAiDupResult(prev => prev
+        ? { ...prev, groups: prev.groups.filter(item => !item.actors.some(a => mergedActorIds.has(a.actorId))) }
+        : prev)
+      onMerged(remaining.length)
+      if (remaining.length === 0 && !(aiDupResult && aiDupResult.groups.some(item => !item.actors.some(a => mergedActorIds.has(a.actorId))))) {
         onClose()
       }
     } catch (reason) {
-      onError(reason instanceof Error ? reason.message : '合并重复演员失败。')
+      onErrorRef.current(reason instanceof Error ? reason.message : '合并重复演员失败。')
     } finally {
       setDupBusy(false)
     }

@@ -3198,17 +3198,21 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
               模式 1：资源集中托管（默认 · 不碰原片）
             </Typography>
             <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
-              根目录：{remoteServerMode ? `${visibleRootPath || formatVisiblePath(mediaStorage.rootPath || '/media-storage')} > <影片编号>` : `${mediaStorage.rootPath || 'MediaStorage'}/<影片编号>/`}
+              示例路径：{remoteServerMode ? `${visibleRootPath || formatVisiblePath(mediaStorage.rootPath || '/media-storage')} > ABC-123` : `${mediaStorage.rootPath || 'MediaStorage'}/ABC-123/`}
             </Typography>
-            <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
-              <Box component="ul" sx={{ m: 0, pl: 2.5, color: 'text.secondary', '& li': { mb: 0.5 } }}>
+            <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: 'action.hover' }}>
+              <Box component="ul" sx={{ m: 0, pl: 2.25, color: 'text.secondary', '& li': { mb: 0.25 }, '& li:last-of-type': { mb: 0 } }}>
                 {[
-                  '<影片编号>-poster.jpg（海报） / -thumb.jpg（缩略图） / -fanart.jpg（背景图）',
-                  '<影片编号>-wallcrop.jpg（影片墙裁切图）',
-                  '<影片编号>-preview-01.jpg（预览图） / -screenshot-01.jpg（截图）',
-                  '<影片编号>.gif（GIF 动图） / <影片编号>.nfo（NFO 元数据）',
-                  '<影片编号>/subtitles/（托管外挂字幕，.srt / .ass / .ssa / .vtt）',
-                ].map(item => <Typography component="li" variant="body2" key={item}>{item}</Typography>)}
+                  'ABC-123-poster.jpg（海报）',
+                  'ABC-123-thumb.jpg（缩略图）',
+                  'ABC-123-fanart.jpg（背景图）',
+                  'ABC-123-wallcrop.jpg（影片墙裁切图）',
+                  'ABC-123-preview-01.jpg（预览图 / 剧照）',
+                  'ABC-123-screenshot-01.jpg（截图）',
+                  'ABC-123.gif（GIF 动图）',
+                  'ABC-123.nfo（NFO 元数据）',
+                  'subtitles/（托管外挂字幕，.srt / .ass / .ssa / .vtt）',
+                ].map(item => <Typography component="li" variant="caption" key={item} sx={{ fontSize: '0.78rem', lineHeight: 1.55 }}>{item}</Typography>)}
               </Box>
             </Paper>
           </Stack>
@@ -3216,15 +3220,21 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
             <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
               模式 2：标准一部一目录（影音一体 · 兼容 Emby / Jellyfin / Kodi / 飞牛影视）
             </Typography>
-            <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
-              <Box component="ul" sx={{ m: 0, pl: 2.5, color: 'text.secondary', '& li': { mb: 0.5 } }}>
+            <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+              示例路径：当前媒体库 / ABC-123 /
+            </Typography>
+            <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: 'action.hover' }}>
+              <Box component="ul" sx={{ m: 0, pl: 2.25, color: 'text.secondary', '& li': { mb: 0.25 }, '& li:last-of-type': { mb: 0 } }}>
                 {[
-                  '<媒体库目录>/<影片专属文件夹>/<原片名>.mp4（及同目录外挂字幕）',
-                  'poster.jpg（海报） / fanart.jpg（背景图） / thumb.jpg（缩略图）',
-                  '<原片名>.nfo（Emby / Jellyfin 标准配套 NFO）',
+                  'ABC-123.mp4（影片原文件）',
+                  'ABC-123.nfo（Emby / Jellyfin 标准配套 NFO）',
+                  'poster.jpg（海报）',
+                  'fanart.jpg（背景图）',
+                  'thumb.jpg（缩略图）',
                   'extrafanart/（剧照、预览图、截图与 GIF 动图）',
-                  '影片墙裁切图（wallcrop）仍保存在软件受控媒体资源目录，不污染媒体库文件夹',
-                ].map(item => <Typography component="li" variant="body2" key={item}>{item}</Typography>)}
+                  'ABC-123.srt（同目录外挂字幕）',
+                  '影片墙裁切图（wallcrop）仍保存在软件资源目录，不污染媒体库文件夹',
+                ].map(item => <Typography component="li" variant="caption" key={item} sx={{ fontSize: '0.78rem', lineHeight: 1.55 }}>{item}</Typography>)}
               </Box>
             </Paper>
           </Stack>

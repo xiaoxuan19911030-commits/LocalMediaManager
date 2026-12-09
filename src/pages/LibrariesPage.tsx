@@ -9,7 +9,7 @@ import PlaylistAddRoundedIcon from '@mui/icons-material/PlaylistAddRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import StorageRoundedIcon from '@mui/icons-material/StorageRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
-import { Alert, Autocomplete, Box, Button, ButtonBase, Card, CardContent, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, IconButton, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Stack, Switch, TextField, Tooltip, Typography } from '@mui/material'
+import { Alert, Autocomplete, Box, Button, ButtonBase, Card, CardContent, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, IconButton, LinearProgress, Link, ListItemIcon, ListItemText, Menu, MenuItem, Popover, Stack, Switch, TextField, Tooltip, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
@@ -414,6 +414,7 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
       subtitle: '目录合集 · 逐集浏览 · 主播/主题/AI短剧、剧集 · 自动识别外挂字幕',
     },
   ]
+  const [layoutPreviewAnchor, setLayoutPreviewAnchor] = useState<HTMLElement | null>(null)
   const folderPathsKey = editor ? editor.value.folders.map(folder => folder.path).join('\0') : ''
   const editorFoldersRef = useRef(editor?.value.folders)
   editorFoldersRef.current = editor?.value.folders
@@ -595,9 +596,70 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
             />
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75, lineHeight: 1.5 }}>
               {editor.value.storageLayoutMode === 'per_movie_folder'
-                ? '开启：同步后自动把影片原文件连同 poster / fanart / thumb / <原片>.nfo / 字幕 / extrafanart 移动到 <当前库>/<编号>/（兼容 Emby / Jellyfin / Kodi / 飞牛影视；影片墙裁切图不写入影片目录，做种目录勿开）。'
-                : '关闭（默认）：不移动原片，封面、背景图、NFO 与字幕统一保存在软件资源目录（适合 BT / PT 做种）。'}
+                ? '开启：同步后自动把原片与封面/NFO/字幕统一整理到当前媒体库的 <编号>/ 文件夹（兼容 Emby / Jellyfin / Kodi / 飞牛影视）。'
+                : '关闭（默认）：不移动原片，仅同步资源保存在软件资源目录。'}
+              {' '}
+              <Link
+                component="button"
+                type="button"
+                underline="hover"
+                onClick={(event) => setLayoutPreviewAnchor(current => current ? null : event.currentTarget)}
+                sx={{ fontSize: 'inherit', fontWeight: 600, verticalAlign: 'baseline' }}
+              >
+                目录格式
+              </Link>
             </Typography>
+            <Popover
+              open={Boolean(layoutPreviewAnchor)}
+              anchorEl={layoutPreviewAnchor}
+              onClose={() => setLayoutPreviewAnchor(null)}
+              anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
+              transformOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+              slotProps={{
+                paper: {
+                  sx: {
+                    maxWidth: 340,
+                    px: 1.5,
+                    py: 1.15,
+                    borderRadius: 2,
+                    bgcolor: theme => theme.palette.mode === 'dark' ? '#1e293b' : '#0f172a',
+                    color: '#f8fafc',
+                    boxShadow: 6,
+                  },
+                },
+              }}
+            >
+              <Box sx={{ whiteSpace: 'pre-line', fontSize: '0.78rem', lineHeight: 1.55 }}>
+                <Typography variant="caption" sx={{ display: 'block', fontWeight: 700, color: '#93c5fd', mb: 0.4 }}>
+                  {editor.value.storageLayoutMode === 'per_movie_folder'
+                    ? '示例目录：当前媒体库 / ABC-123 /'
+                    : '示例目录：软件资源目录 / ABC-123 /'}
+                </Typography>
+                {(editor.value.storageLayoutMode === 'per_movie_folder'
+                  ? [
+                    '• ABC-123.mp4（影片原文件）',
+                    '• ABC-123.nfo（NFO 元数据）',
+                    '• poster.jpg（海报）',
+                    '• fanart.jpg（背景图）',
+                    '• thumb.jpg（缩略图）',
+                    '• extrafanart/（剧照、预览图、截图与 GIF 动图）',
+                    '• ABC-123.srt（同目录外挂字幕）',
+                    '• 影片墙裁切图（wallcrop）保留在软件资源目录',
+                  ]
+                  : [
+                    '• ABC-123-poster.jpg（海报）',
+                    '• ABC-123-thumb.jpg（缩略图）',
+                    '• ABC-123-fanart.jpg（背景图）',
+                    '• ABC-123-wallcrop.jpg（影片墙裁切图）',
+                    '• ABC-123-preview-01.jpg（预览图 / 剧照）',
+                    '• ABC-123-screenshot-01.jpg（截图）',
+                    '• ABC-123.gif（GIF 动图）',
+                    '• ABC-123.nfo（NFO 元数据）',
+                    '• subtitles/（托管外挂字幕，.srt / .ass / .ssa / .vtt）',
+                  ]
+                ).join('\n')}
+              </Box>
+            </Popover>
             {existingMovieCount > 0 && previousPerMovie !== (editor.value.storageLayoutMode === 'per_movie_folder') && (
               <Alert severity={editor.value.storageLayoutMode === 'per_movie_folder' ? 'warning' : 'info'} sx={{ mt: 1 }}>
                 {editor.value.storageLayoutMode === 'per_movie_folder'

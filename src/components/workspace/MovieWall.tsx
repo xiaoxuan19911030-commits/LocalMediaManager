@@ -354,7 +354,27 @@ export function MovieWall({
   const effectiveDefaultSort = defaults.playedWithinDays ? 'played' : defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort
   const filterDirty = rating !== 'all' || metadataStatus !== (defaults.metadataStatus ?? 'all') || imageStatus !== 'all' || libraryId !== (defaults.libraryId ?? 0)
   const activeFilterCount = (query ? 1 : 0) + (sort !== effectiveDefaultSort ? 1 : 0) + (filterDirty ? 1 : 0)
-  const effectivePageSize = view === 'grid' ? adaptivePageSize : pageSize
+  const effectivePageSize = adaptivePageSize
+  const alternateViewMode = movieWallDisplay.posterOrientation === 'landscape' ? 'portrait' : 'landscape'
+  const effectiveDisplay = useMemo<MovieWallDisplaySettings>(() => (
+    view === 'list'
+      ? (movieWallDisplay.posterOrientation === 'landscape'
+          ? {
+              ...movieWallDisplay,
+              posterOrientation: 'portrait',
+              posterSize: 'medium',
+              wallImageSource: 'poster',
+              detailImageSource: 'fanart',
+            }
+          : {
+              ...movieWallDisplay,
+              posterOrientation: 'landscape',
+              posterSize: 'large',
+              wallImageSource: 'fanart',
+              detailImageSource: 'fanart',
+            })
+      : movieWallDisplay
+  ), [movieWallDisplay, view])
   const totalPages = Math.max(1, Math.ceil(total / effectivePageSize))
 
   useEffect(() => {
@@ -395,7 +415,7 @@ export function MovieWall({
 
   const load = useCallback(() => {
     movieWallDiagnostic('MOVIEWALL_LOAD_ENTER', { view, initialLayoutReady, displaySettingsReady, pageCapacity: adaptivePageSize, itemsLength: items.length })
-    if (view === 'grid' && !initialLayoutReady) {
+    if (!initialLayoutReady) {
       movieWallDiagnostic('MOVIEWALL_LOAD_BLOCKED_LAYOUT', { view, initialLayoutReady, displaySettingsReady, pageCapacity: adaptivePageSize, itemsLength: items.length })
       return
     }
@@ -649,7 +669,7 @@ export function MovieWall({
     load()
   }, [load, reloadSignal])
   useEffect(() => {
-    if (loading || error || (view === 'grid' && !initialLayoutReady) || page >= totalPages || deleteOverlays.current.size > 0) return
+    if (loading || error || !initialLayoutReady || page >= totalPages || deleteOverlays.current.size > 0) return
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
       const nextOffset = page * effectivePageSize
@@ -815,7 +835,7 @@ export function MovieWall({
     return () => window.clearTimeout(timer)
   }, [search, stateKey])
   useLayoutEffect(() => {
-    if (!shouldRestoreScroll.current || loading || error || (view === 'grid' && !initialLayoutReady) || items.length === 0) return
+    if (!shouldRestoreScroll.current || loading || error || !initialLayoutReady || items.length === 0) return
     shouldRestoreScroll.current = false
     scrollMainTo(pendingScrollY.current, 'auto')
     window.sessionStorage.setItem(stateKey, JSON.stringify(buildSavedState()))
@@ -1072,7 +1092,7 @@ export function MovieWall({
       { key: 'library', caption: '媒体库', value: labelForLibrary(libraryId, libraries) },
     ].map((item) => <FloatingFilterButton key={item.key} label={item.caption} value={item.value} minWidth={(inlineBatchBar ? { rating: 108, metadata: 118, image: 108, library: 124 } : { rating: 126, metadata: 132, image: 126, library: 142 })[item.key as 'rating' | 'metadata' | 'image' | 'library']} onClick={(event) => openMenu(event.currentTarget, item.key as MenuKind)}/>)}
     <FloatingFilterButton label="排序" value={labelForSort(sort)} minWidth={inlineBatchBar ? 116 : 132} onClick={(event) => openMenu(event.currentTarget, 'sort')}/>
-    <ViewModeToggle value={view} onChange={(next) => { setView(next); if (next === 'grid') setInitialLayoutReady(false) }}/>
+    <ViewModeToggle value={view} secondMode={alternateViewMode} onChange={(next) => { setView(next); setInitialLayoutReady(false) }}/>
     <Menu open={Boolean(menuAnchor && menuKind)} anchorEl={menuAnchor} onClose={closeMenu}>
       {menuOptions.map((item) => <MenuItem key={item.value} selected={menuKind === 'sort' ? sortBase(menuValue) === item.value : menuValue === item.value} onClick={() => menuKind && applyMenuValue(menuKind, item.value)}>
         {item.label}
@@ -1132,7 +1152,7 @@ export function MovieWall({
       }}
     />
     <Box sx={{ opacity: loading && items.length > 0 ? 0.55 : 1, transition: 'opacity .12s ease' }}>
-      <MovieResultContainer items={items} total={total} display={movieWallDisplay} view={view} selectable={selectable} selectedIds={selectedIds} onSelect={onSelect} onRatingClick={onRatingClick ?? saveRating} onContextMenu={onContextMenu} onPageCapacityChange={updatePageCapacity} measureOnly={displaySettingsReady && !initialLayoutReady && view === 'grid'} onDiagnostic={movieWallDiagnostic} onPlay={movieActions.playMovie} onOpen={openMovie} coverCropScope={visibleCoverCropScope} emptyTitle={emptyTitle} emptyDescription={emptyDescription}/>
+      <MovieResultContainer items={items} total={total} display={effectiveDisplay} view="grid" selectable={selectable} selectedIds={selectedIds} onSelect={onSelect} onRatingClick={onRatingClick ?? saveRating} onContextMenu={onContextMenu} onPageCapacityChange={updatePageCapacity} measureOnly={displaySettingsReady && !initialLayoutReady} onDiagnostic={movieWallDiagnostic} onPlay={movieActions.playMovie} onOpen={openMovie} coverCropScope={visibleCoverCropScope} emptyTitle={emptyTitle} emptyDescription={emptyDescription}/>
       {!loading && total === 0 && query.trim().length >= 2 && aiConfigured && !aiSearchResult?.usedAi && (
         <Stack direction="row" spacing={1} sx={{ mt: 1.5, justifyContent: 'center', alignItems: 'center', flexWrap: 'wrap' }}>
           <Typography variant="caption" color="text.secondary">
@@ -1188,8 +1208,8 @@ export function MovieWall({
 
   if (isMobile) {
     const mobileFilterCount = (rating !== 'all' ? 1 : 0) + (metadataStatus !== (defaults.metadataStatus ?? 'all') ? 1 : 0) + (imageStatus !== 'all' ? 1 : 0) + (libraryId !== (defaults.libraryId ?? 0) ? 1 : 0) + (sort !== effectiveDefaultSort ? 1 : 0)
-    const layoutMeasurementNode = displaySettingsReady && !initialLayoutReady && view === 'grid'
-      ? <MovieResultContainer items={[]} display={movieWallDisplay} onPageCapacityChange={updatePageCapacity} measureOnly onPlay={movieActions.playMovie} onOpen={openMovie}/>
+    const layoutMeasurementNode = displaySettingsReady && !initialLayoutReady
+      ? <MovieResultContainer items={[]} display={effectiveDisplay} onPageCapacityChange={updatePageCapacity} measureOnly onPlay={movieActions.playMovie} onOpen={openMovie}/>
       : undefined
     return <Box sx={{ minWidth: 0 }}>
       <Paper variant="outlined" data-list-toolbar sx={{ px: 1, py: 0.5, borderRadius: 2, mb: 0.75, width: '100%', boxSizing: 'border-box' }}>
@@ -1301,7 +1321,7 @@ export function MovieWall({
           </TextField>
           <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', pt: 0.5 }}>
             <Typography variant="body2" sx={{ fontWeight: 700 }}>视图模式</Typography>
-            <ViewModeToggle value={view} onChange={(next) => { setView(next); if (next === 'grid') setInitialLayoutReady(false) }}/>
+            <ViewModeToggle value={view} secondMode={alternateViewMode} onChange={(next) => { setView(next); setInitialLayoutReady(false) }}/>
           </Stack>
         </Stack>
         <Stack direction="row" spacing={1.25} sx={{ px: 2, pt: 1, borderTop: 1, borderColor: 'divider' }}>
@@ -1316,8 +1336,8 @@ export function MovieWall({
   }
 
   return <WorkspacePage listToolbar toolbarExtra={inlineBatchBar} toolbarHighlighted={Boolean(inlineBatchBar)} title={title} description={description?.(total)} stats={stats} headerSearch={headerSearch} primaryActions={actionItems} filters={filters} activeFilterCount={activeFilterCount} onClearFilters={clearAllFilters} loading={loading && items.length === 0} error={error}
-    layoutMeasurement={displaySettingsReady && !initialLayoutReady && view === 'grid'
-      ? <MovieResultContainer items={[]} display={movieWallDisplay} onPageCapacityChange={updatePageCapacity} measureOnly onPlay={movieActions.playMovie} onOpen={openMovie}/>
+    layoutMeasurement={displaySettingsReady && !initialLayoutReady
+      ? <MovieResultContainer items={[]} display={effectiveDisplay} onPageCapacityChange={updatePageCapacity} measureOnly onPlay={movieActions.playMovie} onOpen={openMovie}/>
       : undefined}>
     {wallContent}
   </WorkspacePage>
