@@ -24,7 +24,7 @@ server {
     proxy_pass http://lmm_server/health;
   }
 
-  location ~ ^/api/videos/[0-9]+(?:/media-files/[0-9]+)?/stream$ {
+  location ~ ^/api/videos/[0-9]+(?:/media-files/[0-9]+)?/stream(?:/hls/[^/]+)?$ {
     proxy_buffering off;
     proxy_request_buffering off;
     proxy_read_timeout 12h;
@@ -50,7 +50,7 @@ server {
   }
 
   location ~ ^/api/(?:videos/[0-9]+/images/[^/]+/upload|actors/[0-9]+/image/upload)$ {
-    client_max_body_size 65m;
+    client_max_body_size 130m;
     proxy_request_buffering off;
     proxy_read_timeout 180s;
     proxy_set_header X-LMM-Session "${LMM_BRIDGE_TOKEN}";
@@ -92,6 +92,7 @@ server {
     proxy_set_header X-LMM-Session "${LMM_BRIDGE_TOKEN}";
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Host $http_host;
     proxy_http_version 1.1;
     proxy_set_header Connection "";
     proxy_pass http://lmm_server/api/;

@@ -56,17 +56,19 @@ docker compose up -d
 
 ---
 
-## 4. 可选：独立部署 Amane + MetaTube 刮削器
+## 4. 可选：独立部署 Amane + MetaTube + Javinizer-Go 刮削器
 
 1. 启动 LMM 后打开 **「设置 → 插件中心」**，点击 **「下载 docker-compose.yml」**（或 **「一键复制 Compose 模板」**）。
-2. 在 NAS Docker Compose 新建独立项目 **`lmm-scraper`**（与 LMM 主项目分离）并启动。
-3. 等待几秒后查看 `<项目路径>/scraper-data/amane-data/token` 获取 Amane Token，填入插件中心保存即可。
+2. 在 NAS Docker Compose 新建独立项目 **`lmm-scraper`**（与 LMM 主项目分离）并启动。默认端口：**Amane `18086`、MetaTube `8080`、Javinizer-Go `8765`**。
+3. 等待几秒后查看 `<项目路径>/scraper-data/amane-data/token` 获取 Amane Token；Javinizer 如未自动生成 Token，可在容器终端执行 `javinizer token create` 获取。回到插件中心填入 Amane / MetaTube / Javinizer-Go 地址与 Token 并保存。
 
 ---
 
-## 5. 离线镜像导入 / 源码构建
+## 5. 镜像版本、离线导入与源码构建
 
-- **离线环境（或无法拉取 GHCR 时）**：如果你拿到了发行版附带的离线镜像包（例如 `localmediamanager-images-<版本>.tar`），先在 NAS Docker 的「本地镜像」导入（或执行 `docker load -i ...tar`）后再执行 `docker compose up -d`。
+- **默认拉取**：直接执行 `docker compose up -d`，会从 GHCR 拉取同一版本标签的三个镜像：**`localmediamanager-server`、`localmediamanager-web`、`localmediamanager-remote-edge`**。版本由 `LMM_VERSION` 控制，默认 `3.5.6`；如需固定版本，可在 `.env` 中设置 `LMM_VERSION=3.5.6`。
+- **升级**：先备份 `data/` 与 `tls/`，再执行 `docker compose pull` 和 `docker compose up -d`。
+- **离线环境（或无法拉取 GHCR 时）**：发行版附带的 `localmediamanager-images-<版本>.tar` 主要面向飞牛 fnOS FPK，**仅包含 `server`、`gateway`、`remote-edge` 三个镜像，不包含 `localmediamanager-web`**。通用 NAS 离线部署时，可先用 `docker-compose.build.yml` 构建 web 镜像，或单独导入/拉取 `localmediamanager-web` 后再启动。
 - **从源码本地构建**：
   1. 构建前端：`pnpm build:web`
   2. 构建 FFmpeg 基础运行层：`pwsh -NoProfile -File tools\build-lmm-runtime.ps1`

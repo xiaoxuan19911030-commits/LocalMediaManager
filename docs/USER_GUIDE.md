@@ -16,8 +16,9 @@
 - [四、网络代理、刮削器与 FFmpeg 配置（一键傻瓜化）](#四网络代理刮削器与-ffmpeg-配置一键傻瓜化)
   - [1. 网络代理怎么填？](#1-网络代理怎么填)
   - [2. 内置 JavBus 与演员资料源](#2-内置-javbus-与演员资料源)
-  - [3. 一键部署 Amane + MetaTube 刮削器（Windows & NAS）](#3-一键部署-amane--metatube-刮削器windows--nas)
+  - [3. 一键部署 Amane + MetaTube + Javinizer-Go 刮削器（Windows & NAS）](#3-一键部署-amane--metatube-刮削器windows--nas)
   - [4. FFmpeg 自动截图与 GIF](#4-ffmpeg-自动截图与-gif)
+- [AI 智能助手（可选）](#ai-智能助手可选)
 - [五、安全备份与卸载重装恢复说明（重要）](#五安全备份与卸载重装恢复说明重要)
 - [六、常见问题速查（FAQ）](#六常见问题速查faq)
 
@@ -59,10 +60,10 @@
    - 导入完成后，确认列表中出现同版本的 `localmediamanager-server`、`localmediamanager-gateway`、`localmediamanager-remote-edge` 三个镜像。
 2. **安装 FPK 应用**：
    - 打开飞牛 **「应用中心 → 手动安装」**，上传并安装 `localmediamanager-<版本>.fpk`。
-3. **应用内一键授权媒体目录（无需手动重启）**：
-   - 打开「本地媒体管理器」，在首页欢迎向导或 **「媒体库 → 新建媒体库 → 授权媒体目录」** 中点击授权按钮。
-   - **强烈建议一次性选择你的顶层媒体根文件夹**（例如整个影视总目录或对应存储空间根目录）。
-   - 确认后界面会自动等待 **10～20 秒**，后台完成自动挂载后直接就能新建媒体库并浏览里面所有子文件夹，**无需再自己去应用中心点停用→启动**！以后你在该根目录下新建子文件夹也会直接可见。
+3. **应用内授权媒体目录（v3.5.6 官方应用设置流程，无需手动重启）**：
+   - 打开「本地媒体管理器」，在首页欢迎向导或 **「媒体库 → 新建媒体库 → 授权媒体目录」** 中点击 **「授权媒体目录」**。
+   - 软件会自动打开飞牛官方 **「应用设置 → 可访问的文件」**；在这里添加或勾选你的**顶层媒体根文件夹**（例如整个影视总目录或对应存储空间根目录），然后点击 **「保存」**。
+   - 等待约 **10～15 秒**，回到软件点击 **「刷新目录」**（通常会自动检测并刷新列表）。**无需停用/启动应用，也无需手动重启**；此后该根目录下新增子文件夹会直接可见。
 
 ---
 
@@ -76,7 +77,7 @@
      - /volume1/movies:/media-roots/movies    # 媒体目录 1（可挂多个）
      - /volume2/videos:/media-roots/videos    # 媒体目录 2
    ```
-2. 执行 `docker compose up -d`（离线环境先执行 `docker load -i localmediamanager-images-<版本>.tar`）。
+2. 执行 `docker compose up -d`（默认从 GHCR 拉取 `server` / `web` / `remote-edge` 三个同版本镜像；离线环境请注意 fnOS 的 `localmediamanager-images-<版本>.tar` 只含 `server` / `gateway` / `remote-edge`，通用 NAS 还需自行构建或导入 `localmediamanager-web`，详见 [Docker 说明](../deploy/docker/README.md)）。
 3. 启动后，浏览器打开 **`http://<NAS_IP>:8088`** 即可使用；容器内已自带 FFmpeg。
 
 ---
@@ -106,6 +107,22 @@
 | **普通媒体库** | 无番号单部散片、自拍、主播 / 网红录像 | 不联网刮削，直接平铺展示在影片墙；支持 FFmpeg 自动截图池、手选电影封面或缩略图，支持标签、收藏与评分。 |
 | **文件夹媒体库** | 按人物、主题或系列分文件夹打包的合集 | 按顶层子文件夹折叠成「合集卡」；点进去支持按子目录分季浏览、整套重命名、批量打标、一键换合集封面。 |
 
+> [!IMPORTANT]
+> **标准影片库默认不移动原片。** 新建标准库时 **「自动归档影片」开关默认关闭**，原视频始终留在原文件夹，适合做种、只读盘或老硬盘。同步生成的资源按 **Emby / Jellyfin / Kodi / 飞牛影视** 兼容规范命名：
+>
+> - `poster.jpg`（海报）、`thumb.jpg`（缩略图）、`fanart.jpg`（背景图）
+> - `<番号>-wallcrop.jpg`（影片墙裁切图）
+> - `extrafanart/`（剧照、预览图、截图与 GIF）
+> - `<原片名>.nfo`（与原视频同名）
+> - 外挂字幕与原片同目录存放
+>
+> 关闭「自动归档影片」时，媒体库卡片右上角 **「更多 → 整理文件」** 只会就地规范资源命名，**不会移动原片**。开启后，「更多 → 整理文件」才会把影片移入 `<library>/<code>/`（即 `<媒体库>/<番号>/`），任务在后台执行、带 **SHA-256 校验**，并支持回滚。
+
+### 播放器 GIF、查重与演员
+
+- **悬浮播放器 GIF**：播放时点工具栏的 **GIF** 按钮，即可从当前位置一键截取 **3 秒 / 5 秒 / 8 秒**（另可选 10 秒）**720p 高清 GIF**，生成后自动加入影片详情页图库。
+- **重复影片**：在 **「数据问题处理 → 重复影片」** 中支持**规则查重**（番号 / 路径 / Hash）与**视觉查重**（无番号或画质对比）；可先并排对比画面，再预览确认清理。
+- **演员**：演员页提供沉浸式演员卡与收藏；支持**全库合并重复演员**。合并后的演员在重新同步或 NFO 导入时**不会重新创建**，并对短昵称、共享别名严格防误绑。
 - **来源类型怎么选**：电脑插本地硬盘 / NAS 本地磁盘选 **「本地」**；挂载的 SMB / NFS 网盘或移动网络盘务必选 **「远程挂载」**（断网或未挂载时会自动标离线并跳过清理，防误删入库记录）。
 - **开始入库**：建库保存后，直接点媒体库页面右上角的 **「增量扫描」**（支持多库一次总扫描，跨库移动文件也能保留原有评分与标签）。
 
@@ -127,40 +144,45 @@
 
 ### 2. 内置 JavBus 与演员资料源
 
-- **JavBus**：软件已内置直连，默认即可用。如果主域名连不上，点开设置里的 **「批量测通镜像池」** 一键切换到最快的可用域名；遇到人机验证提示时，再按页面说明复制浏览器 Cookie 填入即可。
+- **JavBus**：软件已内置直连与**镜像测速**，默认即可用。如果主域名连不上，点开设置里的 **「批量测通镜像池」** 一键测速并切换到最快的可用域名；遇到人机验证提示时，再按页面说明复制浏览器 Cookie 填入即可。
 - **演员资料源**：需要补充演员头像、身高/罩杯等详细档案时，可按需开启 **Minnano / Wikipedia JP**（或在接入 Amane 后优先使用 Amane 缓存）。
 
 ---
 
 ### 3. 一键部署 Amane + MetaTube 刮削器（Windows & NAS）
 
-**Amane**（多源增强刮削与演员/高画质图补全）与 **MetaTube**（高速备用刮削后端）均作为独立容器运行，**不要放进 LMM 安装目录或 `plugins` 文件夹**——它们与 LMM 主程序完全隔离（LMM 升级或卸载不会丢失它们的配置和数据，平时不用也能按需启停）。
+> 飞牛 NAS 一键部署会同时创建 **Amane + MetaTube + Javinizer-Go** 三个独立容器（统一放入独立的 `lmm-scraper` 项目）；Windows 本机一键部署目前创建 **Amane + MetaTube**，Javinizer-Go 可按场景 C 的模板手动部署后在插件中心接入。
+
+**Amane**（多源增强刮削与演员 / 高画质图补全）、**MetaTube**（高速备用刮削后端）与 **Javinizer-Go**（多站聚合：元数据、演员、封面与预览图）均作为独立容器运行，**不要放进 LMM 安装目录或 `plugins` 文件夹**——LMM 升级或卸载不会丢失它们的配置和数据，平时不用也能按需启停。默认端口：**Amane `18086`、MetaTube `8080`、Javinizer-Go `8765`**。
 
 > [!NOTE]
-> **关于新版本升级**：LMM 主程序内的「检查更新」目前只检查 LMM 本身的发布版本，不会弹窗提示第三方刮削器升级；但一键部署的 Amane（`ghcr.io/sqzw-x/amane:latest`）与 MetaTube（`ghcr.io/metatube-community/metatube-server:latest`）均跟踪 `:latest` 最新标签，在飞牛 Docker「镜像」页可看到上游新版本提示，也可以直接在 LMM 一键卡片里点击 **「更新镜像」** 一键拉新。
+> **关于新版本升级**：LMM 主程序内的「检查更新」目前只检查 LMM 本身的发布版本，不会弹窗提示第三方刮削器升级；但一键部署的 Amane（`ghcr.io/sqzw-x/amane:latest`）、MetaTube（`ghcr.io/metatube-community/metatube-server:latest`）与 Javinizer-Go（`ghcr.io/javinizer/javinizer-go:latest`）均跟踪 `:latest` 最新标签，在飞牛 Docker「镜像」页可看到上游新版本提示，也可以直接在 LMM 一键卡片里点击 **「更新镜像」** 一键拉新。
 
-#### 场景 A：Windows 纯电脑端（最傻瓜化）
-1. 在电脑上安装并启动 [**Docker Desktop**](https://www.docker.com/products/docker-desktop/)（如已安装但没开，直接在插件中心点 **「一键启动 Docker Desktop」**，软件会自动等待其就绪）。
-2. 打开 LMM **「设置 → 插件中心 → 本机 Docker 刮削服务一键部署」**：
-   - 默认端口分别为 Amane `18086`、MetaTube `8080`；如本机端口被占用，可直接在该卡片上修改端口。
+#### 场景 A：Windows 纯电脑端（Docker Desktop 最傻瓜化）
+1. 在电脑上安装并启动 [**Docker Desktop**](https://www.docker.com/products/docker-desktop/)。
+   - 如果本机已部署过刮削服务、但 Docker Desktop 没启动，**纯桌面本地模式首页会显示提示条和「一键启动 Docker」按钮**，点一下软件会自动启动并等待 Docker 就绪；也可在插件中心点 **「一键启动 Docker Desktop」**。
+2. 打开 LMM **「设置 → 插件中心 → 本机同步服务部署」**：
+   - 默认端口为 Amane `18086`、MetaTube `8080`；如本机端口被占用，可在卡片上修改可编辑的端口。
    - 如需容器走代理，填入本机代理地址（如 `http://127.0.0.1:7890`，软件会自动转换为容器可用的 `http://host.docker.internal:7890`）。
    - 点击 **「一键安装并接入」**，稍候片刻软件会自动创建容器、读取 Amane Token 并等待接口就绪，回填 `http://127.0.0.1:<端口>/` 与 Token 并自动保存接入。
    - 后续随时可在同一张卡片里点击 **启动 / 停止 / 重启 / 更新镜像 / 移除容器**（或导入 `.tar` 离线镜像）。
 
 #### 场景 B：飞牛 fnOS NAS 端（全新一键部署！）
-1. 在网页端（或已连上 NAS 的 Windows 桌面端）打开 **「设置 → 插件中心 → 一键部署 NAS 刮削服务（Amane + MetaTube）」**。
-2. 默认端口分别为 Amane `18086`、MetaTube `8080`；如需外网代理，填入局域网 HTTP 代理地址（不支持 `socks5://`）。
-3. 点击 **「一键部署并接入 NAS 刮削器」**：
-   - 后台会在 NAS 独立创建名为 **`lmm-scraper`** 的 Docker Compose 项目（注意：如果你之前自己建过同名容器 `lmm-amane` / `lmm-metatube`，请先删除旧同名容器以免冲突）；
-   - 等接口就绪后**自动获取你的 NAS 局域网 IP 与 Amane API Token**，回填 `http://<NAS_IP>:18086/`、`http://<NAS_IP>:8080/` 与 Token 并保存。
+1. 在网页端（或已连上 NAS 的 Windows 桌面端）打开 **「设置 → 插件中心 → 一键部署 NAS 同步服务（Amane + MetaTube + Javinizer）」**。
+2. 默认端口为 Amane `18086`、MetaTube `8080`、Javinizer-Go `8765`；如需外网代理，填入局域网 HTTP 代理地址（不支持 `socks5://`）。
+3. 点击 **「一键部署并接入 NAS 同步服务」**：
+   - 后台会在 NAS 独立创建名为 **`lmm-scraper`** 的 Docker Compose 项目（注意：如果你之前自己建过同名容器 `lmm-amane` / `lmm-metatube` / `lmm-javinizer`，请先删除旧同名容器以免冲突）；
+   - 等接口就绪后**自动获取你的 NAS 局域网 IP 与 Amane / Javinizer API Token**，回填 `http://<NAS_IP>:18086/`、`http://<NAS_IP>:8080/`、`http://<NAS_IP>:8765/` 与 Token 并保存。
 
 #### 场景 C：群晖 / 威联通 / 绿联等通用 NAS 手动 Compose 部署
 1. 通用 Docker NAS 在「设置 → 插件中心」可点 **「下载 docker-compose.yml」**（或展开下方完整 YAML 手动新建），在 NAS Docker Compose 新建独立项目 **`lmm-scraper`** 并启动。
-2. 启动几秒后，到项目目录下的 **`<项目路径>/scraper-data/amane-data/token`** 查看生成的一串 Token（若改过数据目录前缀 `<自定义>`，路径为 `<项目路径>/<自定义>/amane-data/token`）。
-3. 回到 LMM 插件中心展开「Amane 增强同步」和「MetaTube 同步服务」，填入 `http://<NAS_IP>:18086/`、Token 与 `http://<NAS_IP>:8080/`，点 **「测试同步」** 并保存。
+2. 启动几秒后，到项目目录下的 **`<项目路径>/scraper-data/amane-data/token`** 查看生成的一串 Token（若改过数据目录前缀 `<自定义>`，路径为 `<项目路径>/<自定义>/amane-data/token`）；Javinizer 如未自动生成 Token，可在容器终端执行 `javinizer token create` 获取。
+3. 回到 LMM 插件中心展开「Amane 增强同步」「MetaTube 同步服务」和「Javinizer-Go 同步服务」，填入 `http://<NAS_IP>:18086/`、Amane Token、`http://<NAS_IP>:8080/`、`http://<NAS_IP>:8765/` 与 Javinizer Token，点 **「测试同步」** 并保存。
 
 <details>
-<summary>手动 Docker Compose YAML 参考模板（推荐项目名：<code>lmm-scraper</code>）</summary>
+<summary>手动 Docker Compose YAML 参考模板（与软件默认生成内容一致，推荐项目名：<code>lmm-scraper</code>）</summary>
+
+以下模板对应默认端口、未启用容器代理。如果你在插件中心填写了代理，请直接重新下载/复制模板，不要只手工加一行。
 
 ```yaml
 name: lmm-scraper
@@ -175,10 +197,6 @@ services:
     environment:
       AMANE_DATA_DIR: /data
       AMANE_LOG_DIR: /data/logs
-      # 如需容器代理，取消下面三行注释并改为实际 HTTP 代理地址（勿填 socks5://）
-      # HTTP_PROXY: "http://192.168.1.50:7890"
-      # HTTPS_PROXY: "http://192.168.1.50:7890"
-      # NO_PROXY: "localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
     volumes:
       - ./scraper-data/amane-data:/data
 
@@ -193,7 +211,25 @@ services:
       PORT: "8080"
     volumes:
       - ./scraper-data/metatube-data:/config
+
+  javinizer:
+    image: ghcr.io/javinizer/javinizer-go:latest
+    container_name: lmm-javinizer
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    environment:
+      JAVINIZER_HOME: /javinizer
+      JAVINIZER_CONFIG: /javinizer/config.yaml
+      JAVINIZER_DB: /javinizer/javinizer.db
+      JAVINIZER_LOG_DIR: /javinizer/logs
+      JAVINIZER_TEMP_DIR: /javinizer/temp
+      JAVINIZER_SETUP_TRUSTED_CIDRS: "127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+    volumes:
+      - ./scraper-data/javinizer-data:/javinizer
 ```
+
+> 如需手工添加容器代理，请同时补齐 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`http_proxy`、`https_proxy`、`NO_PROXY`、`no_proxy` 七个变量；`NO_PROXY` / `no_proxy` 建议包含 `localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,host.docker.internal`。
 
 </details>
 
@@ -203,6 +239,31 @@ services:
 
 - **NAS Docker / 飞牛版**：镜像已内置 FFmpeg，开箱即用。
 - **Windows 纯电脑单机版**：未配置时默认关闭（不影响扫描与刮削）。在 **「设置 → 插件中心 → FFmpeg 截图工具」** 直接点击 **「一键下载并配置 FFmpeg」**（自动按当前设置代理下载官方构建并启用）即可生成截图池、预览图和动态 GIF 封面。
+
+---
+
+## AI 智能助手（可选）
+
+侧边栏 **「AI 智能助手」** 是可选增强模块，默认关闭。**不配置 API 时，扫描、刮削、整理、播放等全部本地功能照常使用，软件不会上传任何内容。**
+
+### 1. 配置 OpenAI / Gemini 兼容 API
+
+1. 打开侧边栏 **「AI 智能助手」**，点击 **「配置 AI 服务」**。
+2. 填写 **Base URL**、**API Key** 与 **模型名称**；支持 OpenAI / Gemini 兼容接口、OpenAI 兼容中转站及本地网关，协议可选 **Chat Completions**（推荐）或 **Responses API**。
+3. **「思考程度」** 可选智能按任务分级（推荐）、始终低 / 中 / 高推理，或不覆盖模型默认。点 **「测试连接」** 通过后，开启服务并保存。
+4. 页面会显示**今日 / 累计 Token 用量、输入 / 输出 / 思考 Token、平均耗时 / 总耗时、缓存命中、失败次数与按功能分布**，可随时重置统计。
+
+### 2. 能做什么
+
+- **生僻番号两轮深度补全**：公开检索未补齐时进行第二轮 AI 深挖；对 1～2 位字母的短番号增加影视语境与电商页面拦截，避免把商品页误当影片资料。
+- **纯中文翻译**：将外语标题与简介翻译为中文，原外语片名保留到「原片名」字段，不覆盖手工编辑。
+- **AI 辅助缩短命名**：为过长片名生成更简洁的中文展示名，保存前仍可预览。
+- **高置信度重复演员复核**：对规则查重拿不准的演员分组给出 AI 建议，确认后再合并。
+- **演员简介 / 别名补全**：补全演员生平简介与别名，减少手工录入。
+- **缺失资料补全**：问题中心的 AI 补全**默认勾选缺失项**；已有外文片名需要翻译时不会默认勾选，批量补全也会忽略历史遗留的空锁，不会覆盖非空手工锁。
+
+> [!NOTE]
+> 所有 AI 能力均为可选。只有在你配置 API 并主动发起对应任务时，软件才会把必要的文本或图片发送到你填写的 API 地址；超时、拒绝或解析失败会自动回退到原有本地 / 公开检索流程，不会覆盖手工编辑或锁定图片。
 
 ---
 
@@ -235,12 +296,12 @@ services:
 1. **飞牛安装 FPK 提示失败 / `No such image`？**
    > 请先去飞牛 **「Docker → 本地镜像」** 导入与该 FPK **版本号完全一致** 的 `localmediamanager-images-<版本>.tar`，确认 `server`、`remote-edge`、`gateway` 三个镜像都存在后再安装 FPK。
 2. **飞牛授权媒体文件夹后还是看不到，要重启应用吗？**
-   > **新版无需手动重启应用。** 请尽量直接在软件内点击 **「授权媒体目录」** 并授权顶层媒体根文件夹，界面会自动等待 **10～20 秒**完成容器挂载并直接可用；如果你是在飞牛应用中心设置页面修改权限，也会在约 **10～30 秒内**自动同步生效。
+   > **无需手动重启应用。** 在软件内点击 **「授权媒体目录」**，会打开飞牛官方 **「应用设置 → 可访问的文件」**；添加或勾选你的**顶层媒体根文件夹**并点击 **「保存」**，等待约 **10～15 秒**后回到软件点击 **「刷新目录」**（通常会自动检测到）。如果目录仍未出现，可再点一次「刷新目录」；不要通过停用/启动应用来解决。
 3. **扫描完成后有影片没有海报或信息？**
    > 确认建库类型选的是 **「标准影片库」**（普通媒体库和文件夹媒体库按设计不联网刮削），同时确认 **「设置 → 媒体资源 → 扫描后自动同步」** 已打开，且「设置 → 插件中心」中对应数据源或代理已配置并测试通过。
 4. **外网刮削超时、图片裂开？**
    > 检查「设置 → 插件中心 → 来源网络」里的代理地址是否填写正确（仅支持 `http://` / `https://`，不能填 `socks5://`）；NAS 端请务必打开代理软件的 **「允许局域网连接」**。
 5. **Windows 桌面端连接 NAS 报 SSL / 证书不信任？**
    > 按 [第二节](#二windows-桌面端连接-nas可选体验更爽) 下载 `lmm-local-ca.crt`，并务必装入 Windows 的 **「受信任的根证书颁发机构」**（装在「个人」或「当前用户自动选择」里可能会无效）。
-6. **Amane 启动了，不知道 Token 在哪里找？**
-   > 如果在 Windows 或飞牛 NAS 上使用软件内的**一键部署**，系统会自动读取并填入保存，完全不需要手动找 Token；如果是在通用 NAS 上手工用 Compose 启动，Token 在项目目录下的 `scraper-data/amane-data/token` 文件中。
+6. **Amane / Javinizer 启动了，不知道 Token 在哪里找？**
+   > 如果在 Windows 或飞牛 NAS 上使用软件内的**一键部署**，系统会自动读取并填入保存，完全不需要手动找 Token；如果是在通用 NAS 上手工用 Compose 启动，Amane Token 在项目目录下的 `scraper-data/amane-data/token` 文件中，Javinizer Token 可在容器终端执行 `javinizer token create` 获取。
