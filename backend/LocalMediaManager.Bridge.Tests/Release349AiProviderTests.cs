@@ -500,6 +500,179 @@ public sealed class Release349AiProviderTests : IDisposable
     }
 
     [Fact]
+    public async Task SuggestActorDuplicates_SupportsKnowledgeVerificationAndRetriesTransient503()
+    {
+        await ConfigureAiSettingsAsync(new AiProviderSettingsDto(
+            Enabled: true,
+            BaseUrl: "https://api.x.ai/v1",
+            ApiKey: "sk-actors-knowledge",
+            Model: "grok-4",
+            EnableWebSearch: false));
+
+        long id1, id2, id3, id4;
+        await using (var conn = new SqliteConnection($"Data Source={Database}"))
+        {
+            await conn.OpenAsync();
+            async Task<long> AddActor(string name)
+            {
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = "INSERT INTO Actors(Name, NormalizedName, CreatedAt, UpdatedAt) VALUES($n, lower($n), '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z'); SELECT last_insert_rowid();";
+                cmd.Parameters.AddWithValue("$n", name);
+                return Convert.ToInt64(await cmd.ExecuteScalarAsync());
+            }
+            id1 = await AddActor("三上悠亜");
+            id2 = await AddActor("Yua Mikami");
+            id3 = await AddActor("葵司");
+            id4 = await AddActor("葵つかさ");
+        }
+
+        var handler = new MockHandler((_, call, body) =>
+        {
+            if (call == 1)
+                return JsonResponse("""{"error":{"message":"ServiceUnavailable"}}""", HttpStatusCode.ServiceUnavailable);
+            if (body?.Contains("Verify online", StringComparison.Ordinal) == true)
+                return JsonResponse($$"""
+                    {
+                      "choices": [{
+                        "message": {
+                          "content": "{\"results\":[{\"groupIndex\":0,\"verified\":true,\"verificationMode\":\"knowledge\",\"confidence\":0.92,\"recommendedPrimaryId\":{{id1}},\"targetName\":\"三上悠亜\",\"reason\":\"公认日英罗马音同一人\"},{\"groupIndex\":1,\"verified\":false,\"verificationMode\":\"knowledge\",\"confidence\":0.95,\"reason\":\"仅同姓，无法确认\"}]}"
+                        }
+                      }]
+                    }
+                    """);
+            return JsonResponse($$"""
+                {
+                  "choices": [{
+                    "message": {
+                      "content": "{\"groups\":[{\"actorIds\":[{{id1}},{{id2}}],\"recommendedPrimaryId\":{{id1}},\"targetName\":\"三上悠亜\",\"confidence\":0.96,\"reason\":\"日英同人译名\"},{\"actorIds\":[{{id3}},{{id4}}],\"recommendedPrimaryId\":{{id3}},\"targetName\":\"葵司\",\"confidence\":0.95,\"reason\":\"疑似同姓\"}]}"
+                    }
+                  }]
+                }
+                """);
+        });
+
+        var service = new AiMetadataService(Database, new MetadataProviderSettingsService(Database),
+            new AiProviderClient((_, _) => new HttpClient(handler, false)), new AiResultCache(root));
+
+        AiActorDuplicateSuggestionResultDto result = await service.SuggestActorDuplicatesAsync();
+
+        Assert.Equal(3, handler.CallCount);
+        string verifyBody = Assert.Single(handler.RequestBodies, body => body?.Contains("Verify online", StringComparison.Ordinal) == true)!;
+        Assert.Contains("[groupIndex=1]", verifyBody);
+
+        AiActorDuplicateGroupSuggestionDto group = Assert.Single(result.Groups);
+        Assert.Equal(id1, group.RecommendedPrimaryId);
+        Assert.Equal(2, group.Actors.Count);
+        Assert.Equal(0.92, group.Confidence, 3);
+        Assert.StartsWith("模型知识核验", group.Reason);
+    }
+
+    [Fact]
+    public async Task AiActorDuplicateTaskService_PreservesPartialResultsAndFailedTaskSnapshot()
+    {
+        await ConfigureAiSettingsAsync(new AiProviderSettingsDto(
+            Enabled: true,
+            BaseUrl: "https://api.x.ai/v1",
+            ApiKey: "sk-task-partial",
+            Model: "grok-4"));
+
+        long id1, id2;
+        await using (var conn = new SqliteConnection($"Data Source={Database}"))
+        {
+            await conn.OpenAsync();
+            async Task<long> AddActor(string name)
+            {
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = "INSERT INTO Actors(Name, NormalizedName, CreatedAt, UpdatedAt) VALUES($n, lower($n), '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z'); SELECT last_insert_rowid();";
+                cmd.Parameters.AddWithValue("$n", name);
+                return Convert.ToInt64(await cmd.ExecuteScalarAsync());
+            }
+            id1 = await AddActor("三上悠亜");
+            id2 = await AddActor("Yua Mikami");
+        }
+
+        var partial = new AiActorDuplicateSuggestionResultDto(
+            "grok-4",
+            40,
+            [
+                new(
+                    id1,
+                    "三上悠亜",
+                    0.92,
+                    "模型知识核验（请人工确认）：日英罗马音同一人",
+                    [
+                        new(id1, "三上悠亜", null, 2),
+                        new(id2, "Yua Mikami", null, 1),
+                    ])
+            ],
+            1234,
+            200,
+            0,
+            40,
+            true);
+        string partialJson = JsonSerializer.Serialize(partial, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var olderCompleted = new AiActorDuplicateSuggestionResultDto(
+            "grok-4",
+            200,
+            [
+                new(
+                    id1,
+                    "旧结果",
+                    0.99,
+                    "旧任务结果",
+                    [
+                        new(id1, "三上悠亜", null, 2),
+                        new(id2, "Yua Mikami", null, 1),
+                    ])
+            ],
+            999,
+            200,
+            0,
+            200,
+            false);
+        string olderCompletedJson = JsonSerializer.Serialize(olderCompleted, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        string olderAt = DateTimeOffset.UtcNow.AddHours(-1).ToString("O");
+        await using (var conn = new SqliteConnection($"Data Source={Database}"))
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,ResultJson,ResultSummary,ErrorMessage,CreatedAt,UpdatedAt,CompletedAt)
+                VALUES('AiActorDuplicateScan','Completed','Completed',100,200,200,$olderResult,'旧任务已完成。','',$olderAt,$olderAt,$olderAt);
+                INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,ResultJson,ResultSummary,ErrorMessage,CreatedAt,UpdatedAt,CompletedAt)
+                VALUES('AiActorDuplicateScan','Failed','Failed',20,200,40,$result,'已检视 40/200 位演员，已复核 1 组疑似重复。','中转站暂时不可用（HTTP 503）',$at,$at,$at);
+                """;
+            cmd.Parameters.AddWithValue("$olderResult", olderCompletedJson);
+            cmd.Parameters.AddWithValue("$olderAt", olderAt);
+            cmd.Parameters.AddWithValue("$result", partialJson);
+            cmd.Parameters.AddWithValue("$at", at);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var handler = new MockHandler((_, _, _) => new HttpResponseMessage(HttpStatusCode.InternalServerError));
+        var service = new AiActorDuplicateTaskService(
+            Database,
+            new AiMetadataService(Database, new MetadataProviderSettingsService(Database),
+                new AiProviderClient((_, _) => new HttpClient(handler, false)), new AiResultCache(root)),
+            new TaskLogService(Database));
+
+        AiActorDuplicateLatestStateDto state = await service.GetLatestResultAsync(CancellationToken.None);
+
+        Assert.Null(state.ActiveTask);
+        Assert.NotNull(state.LatestFinishedTask);
+        Assert.Equal("Failed", state.LatestFinishedTask!.Status);
+        Assert.Contains("503", state.LatestFinishedTask.ErrorMessage ?? string.Empty);
+        Assert.Equal(40, state.LatestFinishedTask.ProgressCurrent);
+        Assert.Equal(200, state.LatestFinishedTask.ProgressTotal);
+        Assert.NotNull(state.LatestCompletedAt);
+        Assert.NotNull(state.Result);
+        AiActorDuplicateGroupSuggestionDto group = Assert.Single(state.Result!.Groups);
+        Assert.Equal(2, group.Actors.Count);
+        Assert.Equal("三上悠亜", group.TargetName);
+    }
+
+    [Fact]
     public async Task TryPickBestCandidateIndex_And_TryShortenStem_WorkAndCache()
     {
         var handler = new MockHandler((_, _, body) =>

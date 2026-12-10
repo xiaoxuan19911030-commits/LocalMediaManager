@@ -27,6 +27,8 @@ public sealed class FnosPathSelectionService
     internal const string MediaContainerRoot = "/media-roots";
     private const string AppName = "localmediamanager";
     private const string ApiSocket = "/var/run/trim_open_gateway_apiscope.socket";
+    private const string DefaultWakeMarkerPath = "/run/localmediamanager/media-auth-change";
+    private const string DefaultAuthQueryStatusPath = "/run/localmediamanager/fnos-auth-query-status.json";
     private static readonly Lazy<HttpClient> GatewayClient = new(() => {
         var handler = new SocketsHttpHandler {
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
@@ -44,6 +46,8 @@ public sealed class FnosPathSelectionService
     private readonly ConcurrentDictionary<string, string> resolvedRootDisplays = new(StringComparer.Ordinal);
     private readonly bool fnosManaged;
     private readonly string? wakeMarkerPath;
+    private readonly string? authQueryStatusPath;
+    private readonly ConcurrentDictionary<string, long> wakeSentUnixSecondsByPath = new(StringComparer.Ordinal);
 
     public FnosPathSelectionService(
         string? configuredMediaHostPaths,
@@ -53,7 +57,8 @@ public sealed class FnosPathSelectionService
             configuredMediaHostPaths,
             configuredStorageHostPaths,
             configuredHostDataPath,
-            NormalizePosixPath(configuredHostDataPath) is not null ? "/run/localmediamanager/media-auth-change" : null)
+            NormalizePosixPath(configuredHostDataPath) is not null ? DefaultWakeMarkerPath : null,
+            NormalizePosixPath(configuredHostDataPath) is not null ? DefaultAuthQueryStatusPath : null)
     {
     }
 
@@ -61,9 +66,11 @@ public sealed class FnosPathSelectionService
         string? configuredMediaHostPaths,
         string? configuredStorageHostPaths,
         string? configuredHostDataPath,
-        string? wakeMarkerPath)
+        string? wakeMarkerPath,
+        string? authQueryStatusPath = null)
     {
         this.wakeMarkerPath = string.IsNullOrWhiteSpace(wakeMarkerPath) ? null : wakeMarkerPath.Trim();
+        this.authQueryStatusPath = string.IsNullOrWhiteSpace(authQueryStatusPath) ? null : authQueryStatusPath.Trim();
         try
         {
             mediaHostRoots = JsonSerializer.Deserialize<Dictionary<string, string>>(configuredMediaHostPaths ?? "")
@@ -116,12 +123,69 @@ public sealed class FnosPathSelectionService
         string? root = mediaHostRoots.Keys.FirstOrDefault(root => IsInside(selected, root));
         if (root is null)
         {
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (wakeSentUnixSecondsByPath.TryGetValue(selected, out long wakeAt))
+            {
+                if (TryReadTokenExpiredStatus(out long failedAt)
+                    && (failedAt >= wakeAt || (now - wakeAt >= 8 && (string.IsNullOrWhiteSpace(wakeMarkerPath) || !File.Exists(wakeMarkerPath)))))
+                {
+                    wakeSentUnixSecondsByPath.TryRemove(selected, out _);
+                    return new(true, false, false, null, display, $"「{display}」已加入飞牛授权列表，但飞牛开放接口令牌已失效（HTTP 401 / 200004），无法自动热挂载。请打开飞牛「应用设置 → 可访问的文件」点击一次保存（或停用后再启用本应用），约 10～15 秒即可生效。");
+                }
+                if (!string.IsNullOrWhiteSpace(wakeMarkerPath) && !File.Exists(wakeMarkerPath) && now - wakeAt >= 20)
+                {
+                    SignalMediaAuthWake();
+                    wakeSentUnixSecondsByPath[selected] = now;
+                }
+                return new(true, false, true, null, display, "目录已由 fnOS 授权，正在自动同步挂载到容器（通常 10～20 秒自动生效）。");
+            }
             SignalMediaAuthWake();
+            wakeSentUnixSecondsByPath[selected] = now;
             return new(true, false, true, null, display, "目录已由 fnOS 授权，正在自动同步挂载到容器（通常 10～20 秒自动生效）。");
         }
+        wakeSentUnixSecondsByPath.TryRemove(selected, out _);
         string relative = selected.Length == root.Length ? "" : selected[(root.Length + 1)..];
         string serverPath = relative.Length == 0 ? mediaHostRoots[root] : $"{mediaHostRoots[root]}/{relative}";
         return new(true, true, false, serverPath, display, "目录已授权，并已转换为服务器可访问的媒体目录。");
+    }
+
+    private bool TryReadTokenExpiredStatus(out long failedAtUnixSeconds)
+    {
+        failedAtUnixSeconds = 0;
+        if (string.IsNullOrWhiteSpace(authQueryStatusPath) || !File.Exists(authQueryStatusPath))
+            return false;
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(authQueryStatusPath));
+            JsonElement root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return false;
+            if (root.TryGetProperty("ok", out JsonElement ok) && ok.ValueKind == JsonValueKind.True)
+                return false;
+            string reason = root.TryGetProperty("reason", out JsonElement reasonElement)
+                && reasonElement.ValueKind == JsonValueKind.String
+                ? reasonElement.GetString() ?? ""
+                : "";
+            bool http401 = root.TryGetProperty("http", out JsonElement httpElement)
+                && httpElement.ValueKind == JsonValueKind.Number
+                && httpElement.TryGetInt32(out int http)
+                && http == 401;
+            bool apiCode200004 = root.TryGetProperty("apiCode", out JsonElement apiCodeElement)
+                && apiCodeElement.ValueKind == JsonValueKind.Number
+                && apiCodeElement.TryGetInt32(out int apiCode)
+                && apiCode == 200004;
+            if (!reason.Equals("token-expired", StringComparison.OrdinalIgnoreCase) && !http401 && !apiCode200004)
+                return false;
+            if (root.TryGetProperty("time", out JsonElement timeElement)
+                && timeElement.ValueKind == JsonValueKind.Number
+                && timeElement.TryGetInt64(out long time))
+                failedAtUnixSeconds = time;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private void SignalMediaAuthWake()

@@ -17,7 +17,7 @@ public sealed record CustomActorCreateCommand(
     long? CategoryId = null,
     IReadOnlyList<long>? LinkMovieIds = null,
     bool AutoLinkMatchedMovies = false);
-public sealed record CustomActorOptionDto(long Id, string Name, string? Alias, long MovieCount, long CategoryId, string? ImageUrl);
+public sealed record CustomActorOptionDto(long Id, string Name, string? Alias, long MovieCount, long CategoryId, string? ImageUrl, bool IsFavorite = false);
 public sealed record ActorCategoryDto(long Id, string Name, int SortOrder, bool IsSystem, IReadOnlyList<CustomActorOptionDto> Actors);
 public sealed record ActorMergeCommand(IReadOnlyList<long> SourceActorIds, string TargetName, long? CategoryId = null);
 public sealed record ActorMergeMutationResult(bool Changed, long AuditId, string Message, long TargetId, long MovieCount);
@@ -125,10 +125,14 @@ public sealed class ActorCatalogService(
         foreach (var category in categories) actorsByCategory[category.Id] = [];
 
         bool hasImageAssets = await SqlitePriority.TableExistsAsync(connection, "ImageAssets");
+        bool hasFavorites = await SqlitePriority.TableExistsAsync(connection, "UserEntityFavorites");
+        string favoriteExpr = hasFavorites
+            ? "EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType='actor' AND f.EntityId=a.Id)"
+            : "0";
         string prefix = string.IsNullOrWhiteSpace(bridgeUrl) ? string.Empty : bridgeUrl.TrimEnd('/');
         await using (var command = connection.CreateCommand()) {
             command.CommandText = $"""
-                SELECT a.Id, a.Name, a.Alias, a.CategoryId, COUNT(DISTINCT CASE WHEN {ActiveMovieExistsSql} THEN m.Id END) AS MovieCount
+                SELECT a.Id, a.Name, a.Alias, a.CategoryId, COUNT(DISTINCT CASE WHEN {ActiveMovieExistsSql} THEN m.Id END) AS MovieCount, {favoriteExpr} AS IsFavorite
                   FROM Actors a
                   LEFT JOIN MovieActors ma ON ma.ActorId=a.Id
                   LEFT JOIN Movies m ON m.Id=ma.MovieId
@@ -143,12 +147,13 @@ public sealed class ActorCatalogService(
                 string? alias = MergeAliasStrings(rawAlias, null, name);
                 long categoryId = reader.IsDBNull(3) ? fallbackCategoryId : reader.GetInt64(3);
                 long movieCount = reader.GetInt64(4);
+                bool isFavorite = reader.GetInt64(5) == 1;
                 if (!actorsByCategory.TryGetValue(categoryId, out var list))
                     list = actorsByCategory[fallbackCategoryId];
                 string? imageUrl = hasImageAssets || !string.IsNullOrEmpty(prefix)
                     ? $"{prefix}/api/actors/{id}/image?variant=thumbnail"
                     : null;
-                list.Add(new(id, name, alias, movieCount, categoryId, imageUrl));
+                list.Add(new(id, name, alias, movieCount, categoryId, imageUrl, isFavorite));
             }
         }
 
@@ -601,6 +606,15 @@ public sealed class ActorCatalogService(
                 while (await mr.ReadAsync()) unlinkedMovieIds.Add(mr.GetInt64(0));
             }
             await ExecuteAsync(connection, tx, "DELETE FROM MovieActors WHERE ActorId=$id", ("$id", actorId));
+            if (unlinkedMovieIds.Count > 0
+                && await SqlitePriority.TableExistsAsync(connection, "MovieManualEdits", transaction: tx as SqliteTransaction)) {
+                await ExecuteAsync(connection, tx, """
+                    DELETE FROM MovieManualEdits
+                     WHERE FieldName='Actors'
+                       AND MovieId IN (SELECT value FROM json_each($movieIds))
+                       AND NOT EXISTS (SELECT 1 FROM MovieActors ma WHERE ma.MovieId = MovieManualEdits.MovieId)
+                    """, ("$movieIds", JsonSerializer.Serialize(unlinkedMovieIds)));
+            }
         }
         await ExecuteAsync(connection, tx, "DELETE FROM Actors WHERE Id=$id", ("$id", actorId));
         if (await SqlitePriority.TableExistsAsync(connection, "UserEntityFavorites", transaction: tx as SqliteTransaction))
@@ -1302,6 +1316,21 @@ public sealed class ActorCatalogService(
                 && a.NameCanon.Length >= 2 && b.AliasCanonSet.Contains(a.NameCanon);
             if (mutualAlias)
                 AddEdge(i, j, "双方别名互相指向", true);
+
+            if (!mutualAlias) {
+                // 常见重复：一边刮过资料带别名、另一边从未刮过（别名为空）。仅在对方是完整名时低置信度提示，
+                // 避免把 Mina / TINA / しおん 之类短昵称误合并。
+                bool aPointsToB = b.NameCanon.Length >= 2
+                    && a.AliasCanonSet.Contains(b.NameCanon)
+                    && b.AliasCanonSet.Count == 0
+                    && IsFullActorNameForOneWayAlias(b.Name, b.NameCanon);
+                bool bPointsToA = a.NameCanon.Length >= 2
+                    && b.AliasCanonSet.Contains(a.NameCanon)
+                    && a.AliasCanonSet.Count == 0
+                    && IsFullActorNameForOneWayAlias(a.Name, a.NameCanon);
+                if (aPointsToB || bPointsToA)
+                    AddEdge(i, j, "单向别名指向待确认", false);
+            }
         }
 
         foreach (List<int> bucket in canonBuckets.Values) {
@@ -1353,9 +1382,13 @@ public sealed class ActorCatalogService(
 
             List<DuplicateActorNode> members = indices.Select(idx => actors[idx]).ToList();
             DuplicateActorNode suggested = members
-                .OrderByDescending(candidate => members.Count(other => other.Id != candidate.Id && candidate.NameCanon.Length >= 2 && other.AliasCanonSet.Contains(candidate.NameCanon)))
+                .OrderByDescending(candidate => candidate.MovieCount)
+                .ThenByDescending(candidate => HasCjkChar(candidate.Name) ? 1 : 0)
+                .ThenByDescending(candidate => members.Count(other => other.Id != candidate.Id && candidate.NameCanon.Length >= 2 && other.AliasCanonSet.Contains(candidate.NameCanon)))
+                .ThenByDescending(candidate => string.IsNullOrWhiteSpace(candidate.ImageUrl) ? 0 : 1)
+                .ThenByDescending(candidate => candidate.AliasCanonSet.Count)
+                .ThenBy(candidate => candidate.Name.Any(char.IsWhiteSpace) ? 1 : 0)
                 .ThenBy(candidate => UncodedTitleCleaner.CleanFolderCreatorName(candidate.Name).Length)
-                .ThenByDescending(candidate => candidate.MovieCount)
                 .ThenBy(candidate => candidate.Id)
                 .First();
 
@@ -1942,6 +1975,34 @@ public sealed class ActorCatalogService(
         string cleaned = UncodedTitleCleaner.CleanFolderCreatorName(value);
         string core = CanonicalKey(cleaned);
         return core.Length > 0 ? core : CanonicalKey(value);
+    }
+
+    private static bool HasCjkChar(string value)
+    {
+        foreach (char ch in value) {
+            if ((ch >= '\u3040' && ch <= '\u309F')
+                || (ch >= '\u30A0' && ch <= '\u30FF')
+                || (ch >= '\u3400' && ch <= '\u4DBF')
+                || (ch >= '\u4E00' && ch <= '\u9FFF'))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsFullActorNameForOneWayAlias(string name, string nameCanon)
+    {
+        if (nameCanon.Length < 3) return false;
+        bool hasHan = false;
+        bool hasKana = false;
+        foreach (char ch in name) {
+            if (ch is >= '\u3400' and <= '\u4DBF' || ch is >= '\u4E00' and <= '\u9FFF')
+                hasHan = true;
+            else if (ch is >= '\u3040' and <= '\u30FF')
+                hasKana = true;
+        }
+        if (hasHan) return nameCanon.Length >= 3;
+        if (hasKana) return nameCanon.Length >= 4;
+        return (name.Trim().Any(char.IsWhiteSpace) && nameCanon.Length >= 6) || nameCanon.Length >= 8;
     }
 
     internal static string[] SplitAliases(string? raw) =>

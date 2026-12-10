@@ -1507,7 +1507,7 @@ public sealed class AiMetadataService(
         CancellationToken cancellationToken = default)
     {
         (AiProviderSettingsDto cfg, ProviderNetworkSettingsDto network) = await ReadRequiredSettingsAsync().ConfigureAwait(false);
-        int boundedLimit = Math.Clamp(limit, 20, 200);
+        int boundedLimit = Math.Clamp(limit, 20, 250);
         List<AiActorDuplicateItemDto> allActors = await LoadAllActorsForDuplicateScanAsync(query, cancellationToken).ConfigureAwait(false);
         List<AiActorDuplicateItemDto> orderedActors = ClusterActorsForDuplicateScan(allActors);
         int safeOffset = Math.Clamp(offset, 0, orderedActors.Count);
@@ -1518,8 +1518,7 @@ public sealed class AiMetadataService(
             return new(cfg.Model, actors.Count, [], 0, orderedActors.Count, safeOffset, nextOffset, hasMore);
 
         var actorById = actors.ToDictionary(a => a.ActorId);
-        string actorLines = string.Join("\n", actors.Select(a =>
-            $"- id={a.ActorId} | name={a.Name} | alias={a.Alias ?? ""} | movies={a.MovieCount}"));
+        string actorLines = string.Join("\n", actors.Select(a => $"{a.ActorId}|{a.Name}|{a.Alias ?? ""}|{a.MovieCount}"));
 
         string systemPrompt = """
             You are an actor identity verifier for a personal media library.
@@ -1542,12 +1541,11 @@ public sealed class AiMetadataService(
             }
             """;
 
-        AiCallResult call = await client.CompleteJsonAsync(
+        AiCallResult call = await CompleteJsonWithTransientRetryAsync(
             cfg,
             network,
             systemPrompt,
             $"Candidate actors:\n{actorLines}",
-            images: null,
             allowWebSearch: false,
             cancellationToken: cancellationToken,
             taskTier: AiReasoningTaskTier.Medium,
@@ -1601,89 +1599,121 @@ public sealed class AiMetadataService(
         }
 
         var confirmedGroups = new List<AiActorDuplicateGroupSuggestionDto>();
-        long verifyElapsedMs = 0;
+        var groupsToVerify = new List<AiActorDuplicateGroupSuggestionDto>();
         foreach (AiActorDuplicateGroupSuggestionDto group in resultGroups)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            bool trivialNameMatch = IsTrivialActorDuplicateNameMatch(group.Actors);
-            if (trivialNameMatch && group.Confidence >= 0.99)
-            {
+            if (IsTrivialActorDuplicateNameMatch(group.Actors) && group.Confidence >= 0.98)
                 confirmedGroups.Add(group);
-                continue;
-            }
+            else
+                groupsToVerify.Add(group);
+        }
 
-            string verificationLines = string.Join("\n", group.Actors.Select(a =>
-                $"- id={a.ActorId} | name={a.Name} | aliases={a.Alias ?? ""} | movies={a.MovieCount}"));
+        long verifyElapsedMs = 0;
+        void ApplyVerification(JsonElement verified, AiActorDuplicateGroupSuggestionDto group)
+        {
+            if (verified.ValueKind != JsonValueKind.Object) return;
+            if (!verified.TryGetProperty("verified", out JsonElement verifiedEl) || verifiedEl.ValueKind != JsonValueKind.True)
+                return;
+            if (verified.TryGetProperty("conflict", out JsonElement conflictEl) && conflictEl.ValueKind == JsonValueKind.True)
+                return;
+
+            double confirmedConfidence = Math.Clamp(TryGetDouble(verified, "confidence"), 0, 1);
+            string verificationMode = CleanText(TryGetString(verified, "verificationMode")).ToLowerInvariant();
+            if (verificationMode is not ("web" or "knowledge"))
+                verificationMode = cfg.EnableWebSearch ? "web" : "knowledge";
+            double requiredConfidence = string.Equals(verificationMode, "web", StringComparison.Ordinal) ? 0.95 : 0.90;
+            if (confirmedConfidence < requiredConfidence) return;
+
+            var memberIds = group.Actors.Select(a => a.ActorId).ToHashSet();
+            long confirmedPrimary = verified.TryGetProperty("recommendedPrimaryId", out JsonElement primaryEl)
+                && primaryEl.TryGetInt64(out long parsedPrimary) && memberIds.Contains(parsedPrimary)
+                ? parsedPrimary
+                : group.RecommendedPrimaryId;
+            string confirmedTargetName = CleanText(TryGetString(verified, "targetName"));
+            if (string.IsNullOrWhiteSpace(confirmedTargetName))
+                confirmedTargetName = group.TargetName;
+            string confirmedReason = CleanText(TryGetString(verified, "reason"));
+            if (string.IsNullOrWhiteSpace(confirmedReason))
+                confirmedReason = group.Reason;
+            if (string.Equals(verificationMode, "knowledge", StringComparison.Ordinal)
+                && !confirmedReason.StartsWith("模型知识核验", StringComparison.Ordinal)
+                && !confirmedReason.StartsWith("联网核验", StringComparison.Ordinal))
+                confirmedReason = $"模型知识核验（请人工确认）：{confirmedReason}";
+
+            confirmedGroups.Add(new(
+                confirmedPrimary,
+                confirmedTargetName,
+                confirmedConfidence,
+                confirmedReason,
+                group.Actors.OrderByDescending(a => a.ActorId == confirmedPrimary).ThenByDescending(a => a.MovieCount).ToArray()));
+        }
+
+        foreach (AiActorDuplicateGroupSuggestionDto[] batch in groupsToVerify.Chunk(12))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string verificationLines = string.Join("\n", batch.Select((group, index) =>
+            {
+                string memberLines = string.Join("\n", group.Actors.Select(a =>
+                    $"- id={a.ActorId} | name={a.Name} | aliases={a.Alias ?? ""} | movies={a.MovieCount}"));
+                return $"[groupIndex={index}] pass1TargetName=\"{group.TargetName}\" pass1Confidence={group.Confidence:0.00} recommendedPrimaryId={group.RecommendedPrimaryId}\n{memberLines}";
+            }));
+
             string verificationPrompt = $$"""
-                Verify online whether ALL of the following actor records are 100% confirmed to be the EXACT same real person.
-                Accept only official stage-name changes, official aliases, or an official profile that explicitly links the names.
-                Names that are merely similar, shared nicknames, generic transliterations, namesakes, or unverified fan claims must be rejected.
-                If dates, profiles, filmographies, or other authoritative sources conflict, set "verified" to false.
-                Pass 1 grouped them as "{{group.TargetName}}" with confidence {{group.Confidence:0.00}}; do not trust Pass 1 without independent evidence.
+                Verify online when the current model supports real-time web retrieval.
+                The candidate groups below were grouped by Pass 1; independently verify whether ALL actor records in each group are the EXACT same real person.
+                Rules:
+                1. If the current model supports real-time online retrieval, prefer authoritative online sources and set "verificationMode": "web".
+                2. If the current relay/model does NOT support web access or cannot perform online retrieval, do NOT reject a well-known official stage-name change, official alias, or an exact Japanese/Chinese/English romanization of the same person (for example 三上悠亜 and Yua Mikami) just because the web is unavailable. Carefully verify with solid existing knowledge, set "verificationMode": "knowledge", and set "verified": true only when highly confident (confidence >= 0.90) that they are the same real person. Never fabricate online sources.
+                3. If you are uncertain, if the names only share a surname, a short nickname, a generic transliteration, a namesake, or if sources/profiles conflict, set "verified": false.
+                Pass 1 target names and confidence are hints only; do not trust Pass 1 without independent verification.
                 The "reason" must be concise Simplified Chinese (简体中文).
                 Reply strictly with valid JSON:
-                {
-                  "verified": true,
-                  "confidence": 0.99,
-                  "recommendedPrimaryId": {{group.RecommendedPrimaryId}},
-                  "targetName": "preferred canonical name",
-                  "reason": "简体中文核验理由"
-                }
-                If NOT 100% certain, reply {"verified": false, "confidence": 0.0, "reason": "简体中文原因"}.
+                {"results":[{"groupIndex":0,"verified":true,"verificationMode":"web","confidence":0.99,"recommendedPrimaryId":1,"targetName":"preferred canonical name","reason":"简体中文核验理由"}]}
 
-                Actor records:
+                Candidate groups:
                 {{verificationLines}}
                 """;
 
-            AiCallResult verifyCall = await client.CompleteJsonAsync(
+            AiCallResult verifyCall = await CompleteJsonWithTransientRetryAsync(
                 cfg,
                 network,
-                "You are a strict real-person identity verifier. Never guess. Only confirm identity from authoritative online evidence.",
+                "You are a strict real-person identity verifier. Never guess. Prefer authoritative online evidence; if the current relay/model cannot access the web, carefully use solid existing knowledge and never fabricate sources.",
                 verificationPrompt,
-                images: null,
-                allowWebSearch: true,
+                allowWebSearch: cfg.EnableWebSearch,
                 cancellationToken: cancellationToken,
-                taskTier: AiReasoningTaskTier.High,
+                taskTier: AiReasoningTaskTier.Medium,
                 feature: "actor_duplicates_verify").ConfigureAwait(false);
             verifyElapsedMs += verifyCall.ElapsedMs;
-            if (!verifyCall.Success || string.IsNullOrWhiteSpace(verifyCall.JsonText))
+            if (!verifyCall.Success)
+                throw new InvalidOperationException(verifyCall.ErrorMessage ?? "AI 演员查重复核失败。");
+            if (string.IsNullOrWhiteSpace(verifyCall.JsonText))
                 continue;
 
             try
             {
                 using JsonDocument verifyDoc = JsonDocument.Parse(verifyCall.JsonText, new JsonDocumentOptions { AllowTrailingCommas = true });
-                JsonElement verified = verifyDoc.RootElement;
-                if (verified.ValueKind != JsonValueKind.Object) continue;
-                if (!verified.TryGetProperty("verified", out JsonElement verifiedEl) || verifiedEl.ValueKind != JsonValueKind.True)
+                JsonElement root = verifyDoc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) continue;
+                // 兼容旧测试/单组模型输出：本批只有 1 组时允许根对象直接返回 verified。
+                if (batch.Length == 1 && root.TryGetProperty("verified", out _))
+                {
+                    ApplyVerification(root, batch[0]);
                     continue;
-                if (verified.TryGetProperty("conflict", out JsonElement conflictEl) && conflictEl.ValueKind == JsonValueKind.True)
+                }
+                if (!root.TryGetProperty("results", out JsonElement resultsEl) || resultsEl.ValueKind != JsonValueKind.Array)
                     continue;
-
-                double confirmedConfidence = Math.Clamp(TryGetDouble(verified, "confidence"), 0, 1);
-                if (confirmedConfidence < 0.98) continue;
-
-                var memberIds = group.Actors.Select(a => a.ActorId).ToHashSet();
-                long confirmedPrimary = verified.TryGetProperty("recommendedPrimaryId", out JsonElement primaryEl)
-                    && primaryEl.TryGetInt64(out long parsedPrimary) && memberIds.Contains(parsedPrimary)
-                    ? parsedPrimary
-                    : group.RecommendedPrimaryId;
-                string confirmedTargetName = CleanText(TryGetString(verified, "targetName"));
-                if (string.IsNullOrWhiteSpace(confirmedTargetName))
-                    confirmedTargetName = group.TargetName;
-                string confirmedReason = CleanText(TryGetString(verified, "reason"));
-                if (string.IsNullOrWhiteSpace(confirmedReason))
-                    confirmedReason = group.Reason;
-
-                confirmedGroups.Add(new(
-                    confirmedPrimary,
-                    confirmedTargetName,
-                    confirmedConfidence,
-                    confirmedReason,
-                    group.Actors.OrderByDescending(a => a.ActorId == confirmedPrimary).ThenByDescending(a => a.MovieCount).ToArray()));
+                foreach (JsonElement item in resultsEl.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    if (!item.TryGetProperty("groupIndex", out JsonElement indexEl) || !indexEl.TryGetInt32(out int groupIndex)
+                        || groupIndex < 0 || groupIndex >= batch.Length)
+                        continue;
+                    ApplyVerification(item, batch[groupIndex]);
+                }
             }
             catch (JsonException)
             {
-                // Invalid verification output cannot satisfy the 100% certainty gate.
+                // Invalid verification output cannot satisfy the certainty gate.
             }
         }
 
@@ -1720,6 +1750,60 @@ public sealed class AiMetadataService(
             result.Append(ch);
         }
         return result.ToString();
+    }
+
+    private static bool IsTransientAiError(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return false;
+        return message.Contains("503", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("429", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("ServiceUnavailable", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("TooManyRequests", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("overloaded", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("timeout", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("timed out", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("超时", StringComparison.Ordinal)
+            || message.Contains("暂时不可用", StringComparison.Ordinal)
+            || message.Contains("rate limit", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<AiCallResult> CompleteJsonWithTransientRetryAsync(
+        AiProviderSettingsDto cfg,
+        ProviderNetworkSettingsDto network,
+        string systemPrompt,
+        string userPrompt,
+        bool allowWebSearch,
+        CancellationToken cancellationToken,
+        AiReasoningTaskTier taskTier,
+        string feature)
+    {
+        AiCallResult call = await client.CompleteJsonAsync(
+            cfg,
+            network,
+            systemPrompt,
+            userPrompt,
+            images: null,
+            allowWebSearch: allowWebSearch,
+            cancellationToken: cancellationToken,
+            taskTier: taskTier,
+            feature: feature).ConfigureAwait(false);
+        int[] retryDelaysMs = [2000, 5000];
+        for (int attempt = 0; attempt < retryDelaysMs.Length && !call.Success && IsTransientAiError(call.ErrorMessage); attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await Task.Delay(retryDelaysMs[attempt], cancellationToken).ConfigureAwait(false);
+            call = await client.CompleteJsonAsync(
+                cfg,
+                network,
+                systemPrompt,
+                userPrompt,
+                images: null,
+                allowWebSearch: allowWebSearch,
+                cancellationToken: cancellationToken,
+                taskTier: taskTier,
+                feature: feature).ConfigureAwait(false);
+        }
+        return call;
     }
 
     public async Task<AiActorRecommendationFilterResultDto> FilterActorRecommendationsAsync(

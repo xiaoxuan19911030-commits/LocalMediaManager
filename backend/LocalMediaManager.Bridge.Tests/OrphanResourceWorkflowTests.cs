@@ -393,11 +393,14 @@ public sealed partial class SafeDeleteWorkflowTests
         string mediaStorage = Path.Combine(root, "MediaStorage");
         Directory.CreateDirectory(Path.Combine(mediaStorage, "MOVIE-77"));
         string generatedLeftover = Path.Combine(mediaStorage, "MOVIE-77", "MOVIE-77-screenshot-08-generated-20261122074858991.jpg");
+        string embyGeneratedLeftover = Path.Combine(mediaStorage, "MOVIE-77", "extrafanart", "MOVIE-77-screenshot-08-generated-20261122074858992.jpg");
         string controlledUnknown = Path.Combine(mediaStorage, "mystery-user-file.jpg");
         string outsideRoot = Path.Combine(root, "outside", "outside.jpg");
         string outOfRootHistory = "/data/MediaStorage/Previews/259LUXU-1624/01.jpg";
         string protectedOutOfRoot = "/data/MediaStorage/Previews/259LUXU-1624/02.jpg";
         await File.WriteAllTextAsync(generatedLeftover, "generated");
+        Directory.CreateDirectory(Path.GetDirectoryName(embyGeneratedLeftover)!);
+        await File.WriteAllTextAsync(embyGeneratedLeftover, "generated-emby");
         await File.WriteAllTextAsync(controlledUnknown, "controlled-possible");
         Directory.CreateDirectory(Path.GetDirectoryName(outsideRoot)!);
         await File.WriteAllTextAsync(outsideRoot, "outside");
@@ -431,6 +434,7 @@ public sealed partial class SafeDeleteWorkflowTests
             // Generated leftover is auto-classified Confirmed even without OriginalMovieId
             var confirmed = await service.OrphanPageAsync(null, "Confirmed", 100, 0);
             Assert.Contains(confirmed.Items, i => i.Path == generatedLeftover);
+            Assert.Contains(confirmed.Items, i => i.Path == embyGeneratedLeftover);
 
             // Arbitrary unknown file stays Possible
             var possible = await service.OrphanPageAsync(null, "Possible", 100, 0);

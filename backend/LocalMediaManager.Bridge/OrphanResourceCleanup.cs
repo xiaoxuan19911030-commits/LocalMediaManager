@@ -756,28 +756,31 @@ public sealed partial class SafeDeleteWorkflowService
             foreach (string root in managedRoots) {
                 foreach (string folder in folders) {
                     token.ThrowIfCancellationRequested();
-                    string subDir = Path.Combine(root, folder, "subtitles");
-                    string fullSubDir;
-                    try { fullSubDir = Path.GetFullPath(subDir); }
-                    catch { continue; }
-                    if (!scannedSubtitleDirs.Add(fullSubDir) || !Directory.Exists(fullSubDir)) continue;
-                    try {
-                        var dirInfo = new DirectoryInfo(fullSubDir);
-                        if ((dirInfo.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-                        foreach (FileInfo file in dirInfo.EnumerateFiles()) {
-                            token.ThrowIfCancellationRequested();
-                            if ((file.Attributes & FileAttributes.ReparsePoint) != 0 || file.LinkTarget is not null) continue;
-                            if (!ManagedSubtitleExtensions.Contains(file.Extension)) continue;
-                            if (protectedPathSet.Count > 0 && MediaMutationGuard.Aliases(file.FullName).Any(protectedPathSet.Contains))
-                                continue;
-                            try {
-                                File.Delete(file.FullName);
-                            } catch (OperationCanceledException) { throw; }
-                            catch { }
-                        }
-                        TryPruneEmptyManagedDirectories(Path.Combine(fullSubDir, ".prune"), managedRoots);
-                    } catch (OperationCanceledException) { throw; }
-                    catch { }
+                    // Managed subtitles may still sit in the legacy "subtitles" subdir or,
+                    // since the Emby layout, directly beside the movie resources.
+                    foreach (string subDir in new[] { Path.Combine(root, folder, "subtitles"), Path.Combine(root, folder) }) {
+                        string fullSubDir;
+                        try { fullSubDir = Path.GetFullPath(subDir); }
+                        catch { continue; }
+                        if (!scannedSubtitleDirs.Add(fullSubDir) || !Directory.Exists(fullSubDir)) continue;
+                        try {
+                            var dirInfo = new DirectoryInfo(fullSubDir);
+                            if ((dirInfo.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                            foreach (FileInfo file in dirInfo.EnumerateFiles()) {
+                                token.ThrowIfCancellationRequested();
+                                if ((file.Attributes & FileAttributes.ReparsePoint) != 0 || file.LinkTarget is not null) continue;
+                                if (!ManagedSubtitleExtensions.Contains(file.Extension)) continue;
+                                if (protectedPathSet.Count > 0 && MediaMutationGuard.Aliases(file.FullName).Any(protectedPathSet.Contains))
+                                    continue;
+                                try {
+                                    File.Delete(file.FullName);
+                                } catch (OperationCanceledException) { throw; }
+                                catch { }
+                            }
+                            TryPruneEmptyManagedDirectories(Path.Combine(fullSubDir, ".prune"), managedRoots);
+                        } catch (OperationCanceledException) { throw; }
+                        catch { }
+                    }
                 }
             }
         }

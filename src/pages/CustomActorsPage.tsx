@@ -4,6 +4,8 @@ import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
 import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
 import LinkRoundedIcon from '@mui/icons-material/LinkRounded'
+import StarBorderRoundedIcon from '@mui/icons-material/StarBorderRounded'
+import StarRoundedIcon from '@mui/icons-material/StarRounded'
 import {
   Alert,
   Box,
@@ -213,6 +215,21 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
   const openActorDetail = (actorId: number) => {
     onBeforeOpenActor?.()
     navigate(`/actors/${actorId}`)
+  }
+
+  const toggleFavorite = (actor: CustomActorOption) => {
+    const nextFavorite = !actor.isFavorite
+    const prevActors = actors
+    setActors(current => current.map(item => item.id === actor.id ? { ...item, isFavorite: nextFavorite } : item))
+    bridge.setEntityFavorite('actor', actor.id, nextFavorite)
+      .then((res) => {
+        setActors(current => current.map(item => item.id === actor.id ? { ...item, isFavorite: res.favorite } : item))
+        showToast({ message: nextFavorite ? `已收藏演员「${actor.name}」` : `已取消收藏演员「${actor.name}」`, severity: 'success' })
+      })
+      .catch((reason: Error) => {
+        setActors(prevActors)
+        showToast({ message: reason.message, severity: 'error' })
+      })
   }
 
   const openCreate = () => {
@@ -683,7 +700,6 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(3,minmax(0,1fr))', sm: 'repeat(4,minmax(0,1fr))', md: 'repeat(auto-fill,minmax(min(100%,150px),1fr))' }, gap: { xs: 0.75, md: 1.25 } }}>
           {filteredActors.map((actor) => {
             const selected = batchActorIds.includes(actor.id)
-            const cleanAlias = cleanAliasesForDisplay(actor.name, actor.alias)
             return (
               <Card
                 key={actor.id}
@@ -693,7 +709,7 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
                   overflow: 'hidden',
                   borderColor: selected ? 'primary.main' : undefined,
                   boxShadow: selected ? (theme) => `0 0 0 2px ${theme.palette.primary.main}` : undefined,
-                  '&:hover .custom-actor-actions, &:focus-within .custom-actor-actions': { opacity: 1, pointerEvents: 'auto' },
+                  '&:hover .custom-actor-actions, &:focus-within .custom-actor-actions, &:hover .card-fav-btn, &:focus-within .card-fav-btn': { opacity: 1, pointerEvents: 'auto' },
                 }}
               >
                 {mergeMode && (
@@ -750,6 +766,32 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
                     </IconButton>
                   </Tooltip>
                 </Stack>
+                <Tooltip title={actor.isFavorite ? '取消收藏' : '加入收藏'}>
+                  <IconButton
+                    className="card-fav-btn"
+                    size="small"
+                    aria-label={actor.isFavorite ? `取消收藏${actor.name}` : `收藏${actor.name}`}
+                    onClick={(e) => { e.stopPropagation(); toggleFavorite(actor) }}
+                    sx={theme => ({
+                      position: 'absolute',
+                      top: 6,
+                      right: 6,
+                      zIndex: 2,
+                      width: 26,
+                      height: 26,
+                      p: 0,
+                      bgcolor: 'rgba(15,23,42,0.56)',
+                      backdropFilter: 'blur(4px)',
+                      color: actor.isFavorite ? 'warning.main' : '#fff',
+                      opacity: actor.isFavorite ? 1 : { xs: 0.72, md: 0 },
+                      pointerEvents: actor.isFavorite ? 'auto' : { xs: 'auto', md: 'none' },
+                      transition: theme.transitions.create(['opacity', 'background-color'], { duration: theme.transitions.duration.shortest }),
+                      '&:hover': { opacity: 1, pointerEvents: 'auto', color: 'warning.main', bgcolor: 'rgba(15,23,42,0.82)' },
+                    })}
+                  >
+                    {actor.isFavorite ? <StarRoundedIcon sx={{ fontSize: 16 }} /> : <StarBorderRoundedIcon sx={{ fontSize: 16 }} />}
+                  </IconButton>
+                </Tooltip>
                 <CardActionArea
                   onClick={() => {
                     if (mergeMode) {
@@ -805,22 +847,6 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
                         >
                           {readable(actor.name)}
                         </Typography>
-                        {cleanAlias && (
-                          <Typography
-                            noWrap
-                            variant="caption"
-                            title={cleanAlias}
-                            sx={{
-                              display: 'block',
-                              fontSize: { xs: '0.62rem', md: '0.68rem' },
-                              lineHeight: 1.2,
-                              color: 'rgba(255,255,255,0.8)',
-                              textShadow: '0 1px 2px rgba(0,0,0,0.6)',
-                            }}
-                          >
-                            {cleanAlias}
-                          </Typography>
-                        )}
                         <Typography
                           variant="caption"
                           noWrap
@@ -857,16 +883,11 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
                           {readable(actor.name).slice(0, 1)}
                         </ResourceAvatar>
                       </Box>
-                      <Box sx={{ px: { xs: 0.65, md: 1 }, py: { xs: 0.5, md: 0.75 }, textAlign: 'center', flexShrink: 0, minWidth: 0 }}>
+                      <Box sx={{ px: { xs: 0.65, md: 1 }, py: { xs: 0.55, md: 0.85 }, textAlign: 'center', flexShrink: 0, minWidth: 0 }}>
                         <Typography noWrap title={readable(actor.name)} sx={{ fontWeight: 800, fontSize: { xs: '0.74rem', md: '0.88rem' }, lineHeight: 1.25 }}>
                           {readable(actor.name)}
                         </Typography>
-                        {cleanAlias && (
-                          <Typography noWrap variant="caption" color="text.secondary" title={cleanAlias} sx={{ display: 'block', fontSize: { xs: '0.62rem', md: '0.68rem' }, lineHeight: 1.2 }}>
-                            {cleanAlias}
-                          </Typography>
-                        )}
-                        <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: { xs: '0.63rem', md: '0.72rem' }, lineHeight: 1.25 }}>
+                        <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: { xs: '0.63rem', md: '0.72rem' }, lineHeight: 1.25, mt: 0.15 }}>
                           {actor.movieCount} 部影片
                         </Typography>
                       </Box>

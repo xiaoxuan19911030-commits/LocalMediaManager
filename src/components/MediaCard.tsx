@@ -82,7 +82,7 @@ export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onP
       const rowGap = Number.parseFloat(styles.rowGap) || gap
       const gridRect = grid.getBoundingClientRect()
       const cardRect = card.getBoundingClientRect()
-      const nominalCardHeight = cardRect.width > 0 ? cardRect.width * aspectRatio + 114 : cardRect.height
+      const nominalCardHeight = cardRect.width > 0 ? cardRect.width * aspectRatio + 84 : cardRect.height
       const main = grid.closest('main')
       const scrollTop = main ? main.scrollTop : window.scrollY
       const stableTop = Math.max(0, gridRect.top + scrollTop)
@@ -368,9 +368,9 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
           </Tooltip>
         </Box>
       </Box>
-      <CardContent sx={isMobile ? { p: 0.55, '&:last-child': { pb: 0.6 } } : { p: 1.1, '&:last-child': { pb: 1.1 } }}>
-        <Tooltip title={primaryText} placement="top"><Typography noWrap align="center" sx={isMobile ? { fontWeight: 700, fontSize: '0.74rem', lineHeight: 1.25 } : { fontWeight: 800, fontSize: '1rem' }}>{isCollection ? primaryText : (item.code || `#${item.dataId}`)}</Typography></Tooltip>
-        <Tooltip title={secondaryTitle || primaryText} placement="top"><Typography variant="caption" color="text.secondary" noWrap align="center" sx={{ display: 'block', mt: isMobile ? .1 : .15, minHeight: isMobile ? 14 : 18, ...(isMobile ? { fontSize: '0.65rem', lineHeight: 1.2 } : {}) }}>{secondaryTitle || '\u00A0'}</Typography></Tooltip>
+      <CardContent sx={isMobile ? { p: 0.55, '&:last-child': { pb: 0.6 } } : { px: 1, pt: 0.65, pb: 0.65, '&:last-child': { pb: 0.65 } }}>
+        <Tooltip title={primaryText} placement="top"><Typography noWrap align="center" sx={isMobile ? { fontWeight: 700, fontSize: '0.74rem', lineHeight: 1.25 } : { fontWeight: 800, fontSize: '0.94rem', lineHeight: 1.25 }}>{isCollection ? primaryText : (item.code || `#${item.dataId}`)}</Typography></Tooltip>
+        <Tooltip title={secondaryTitle || primaryText} placement="top"><Typography variant="caption" color="text.secondary" noWrap align="center" sx={{ display: 'block', mt: isMobile ? .1 : .1, minHeight: isMobile ? 14 : 15, ...(isMobile ? { fontSize: '0.65rem', lineHeight: 1.2 } : { lineHeight: 1.25 }) }}>{secondaryTitle || '\u00A0'}</Typography></Tooltip>
         {isMobile ? (
           <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: .25, mt: .2, px: .1 }}>
             <Typography variant="caption" color="text.secondary" noWrap sx={{ fontSize: '0.64rem' }}>
@@ -384,7 +384,7 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
           </Box>
         ) : (
           <Box>
-            <Typography variant="body2" color="text.secondary" noWrap align="center" sx={{ mt: .45, fontSize: '.875rem' }}>
+            <Typography variant="body2" color="text.secondary" noWrap align="center" sx={{ mt: .2, fontSize: '0.78rem', lineHeight: 1.25 }}>
               {isCollection
                 ? `${item.importedAt?.slice(0, 10) || '日期未知'}${item.folderTotalBytes ? ` · ${formatBytes(item.folderTotalBytes)}` : ''}`
                 : (item.releaseDate?.slice(0, 10) || item.importedAt?.slice(0, 10) || '日期未知')}
@@ -392,7 +392,7 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
             <Box onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} sx={{ display: 'flex', justifyContent: 'center' }}>
               <Tooltip title={onRatingClick && !isCollection ? '收藏评分：点击 1–5 星自动加入「我的收藏」' : ''}>
                 <Box sx={{ display: 'inline-flex' }}>
-                  <Rating size="medium" readOnly={!onRatingClick || isCollection} value={Math.max(0, Math.min(5, item.grade))} onChange={(_, value) => onRatingClick?.(item, value)} sx={{ mt: .5, display: 'flex', '& .MuiRating-icon': { mx: .08, fontSize: '1.35rem' } }} />
+                  <Rating size="medium" readOnly={!onRatingClick || isCollection} value={Math.max(0, Math.min(5, item.grade))} onChange={(_, value) => onRatingClick?.(item, value)} sx={{ mt: .2, display: 'flex', '& .MuiRating-icon': { mx: .05, fontSize: '1.15rem' } }} />
                 </Box>
               </Tooltip>
             </Box>

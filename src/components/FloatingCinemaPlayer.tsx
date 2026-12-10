@@ -1944,6 +1944,7 @@ export function FloatingCinemaPlayer({
                 borderRadius: '7px',
                 fontSize: 12,
                 fontWeight: 700,
+                fontFamily: 'inherit',
                 lineHeight: 1,
                 color: 'rgba(255,255,255,0.95)',
                 textShadow: '0 1px 3px rgba(0,0,0,0.65)',
@@ -1975,6 +1976,7 @@ export function FloatingCinemaPlayer({
                   borderRadius: '7px 0 0 7px',
                   fontSize: 12,
                   fontWeight: 700,
+                  fontFamily: 'inherit',
                   lineHeight: 1,
                   color: 'rgba(255,255,255,0.95)',
                   textShadow: '0 1px 3px rgba(0,0,0,0.65)',
@@ -2006,15 +2008,16 @@ export function FloatingCinemaPlayer({
                   justifyContent: 'center',
                   px: 0.45,
                   borderRadius: '0 7px 7px 0',
-                  fontSize: 11.5,
+                  fontSize: 12,
                   fontWeight: 700,
+                  fontFamily: 'inherit',
                   lineHeight: 1,
                   color: 'rgba(255,255,255,0.82)',
                   textShadow: '0 1px 3px rgba(0,0,0,0.65)',
                   '&:hover': { bgcolor: 'rgba(255,255,255,0.18)', color: '#fff' },
                 }}
               >
-                {`${gifDuration}s`}
+                <Box component="span" sx={{ lineHeight: 1, fontVariantNumeric: 'tabular-nums' }}>{`${gifDuration}s`}</Box>
               </ButtonBase>
 
               {gifMenuOpen && (
@@ -2103,6 +2106,7 @@ export function FloatingCinemaPlayer({
                   borderRadius: '7px',
                   fontSize: 12,
                   fontWeight: 700,
+                  fontFamily: 'inherit',
                   lineHeight: 1,
                   color: activeSubtitleIndex >= 0 ? '#fff' : 'rgba(255,255,255,0.92)',
                   bgcolor: activeSubtitleIndex >= 0 ? 'rgba(46, 134, 255, 0.78)' : 'transparent',
@@ -2211,7 +2215,7 @@ export function FloatingCinemaPlayer({
               )}
             </Box>
 
-            <Box sx={{ position: 'relative' }}>
+            <Box sx={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
               <ButtonBase
                 title="切换播放倍速"
                 aria-label="切换播放倍速"
@@ -2229,13 +2233,14 @@ export function FloatingCinemaPlayer({
                   borderRadius: '7px',
                   fontSize: 12,
                   fontWeight: 700,
+                  fontFamily: 'inherit',
                   lineHeight: 1,
                   color: 'rgba(255,255,255,0.95)',
                   textShadow: '0 1px 3px rgba(0,0,0,0.65)',
                   '&:hover': { bgcolor: 'rgba(255,255,255,0.18)', color: '#fff' },
                 }}
               >
-                {`${playbackRate}x`}
+                <Box component="span" sx={{ lineHeight: 1, fontVariantNumeric: 'tabular-nums' }}>{`${playbackRate}x`}</Box>
               </ButtonBase>
 
               {speedMenuOpen && (

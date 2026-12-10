@@ -47,6 +47,7 @@ class SyncError(Exception):
 
 AUTH_CACHE_NAME = 'fnos-authorized-media-paths'
 LEGACY_AUTH_CACHE_NAME = 'fnos-authorized-media-path'
+AUTH_QUERY_STATUS_NAME = 'fnos-auth-query-status.json'
 MEDIA_CONTAINER_ROOT = '/media-roots'
 MEDIA_STORAGE_CONTAINER_ROOT = '/media-storage'
 BACKUP_STORAGE_CONTAINER_ROOT = '/backup-storage'
@@ -272,6 +273,20 @@ def query():
     cache_root = os.environ.get('TRIM_PKGVAR', '')
     cache = os.path.join(cache_root, 'run', AUTH_CACHE_NAME) if cache_root else ''
 
+    def write_query_status(ok, reason='', http_status=0, api_code=None):
+        status_path = os.path.join(cache_root, 'run', AUTH_QUERY_STATUS_NAME) if cache_root else ''
+        if not status_path:
+            return
+        payload = json.dumps({'ok': bool(ok), 'reason': str(reason or ''), 'http': int(http_status or 0),
+                              'apiCode': api_code, 'time': int(time.time())}, separators=(',', ':')) + '\n'
+        try:
+            # 0o644: the Server container runs as APP_UID=1654 while this
+            # controller often runs as root, so the status must remain readable
+            # across container identities. It never contains a token or path.
+            atomic_if_changed(status_path, payload, 0o644)
+        except OSError:
+            pass
+
     def read_cache():
         if not cache:
             return []
@@ -314,6 +329,7 @@ def query():
             return None
 
     if not token:
+        write_query_status(False, reason='missing-cred', http_status=0, api_code=None)
         env_paths = read_env_paths()
         if env_paths:
             print('auth-query-fallback reason=missing-cred source=env-paths count=%d' % len(env_paths), file=sys.stderr)
@@ -331,18 +347,21 @@ def query():
         status, data = unix_request(API_SOCKET, '/api/v1/trimapp', 'POST', body, token)
         paths = parse_paths(status, data)
     except (OSError, TimeoutError, http.client.HTTPException, ValueError, SyncError) as exc:
+        api_code_int = None
         if status is not None:
-            api_code = 'unknown'
             try:
                 payload = json.loads(data)
                 if isinstance(payload, dict) and type(payload.get('code')) is int:
-                    api_code = str(payload['code'])
+                    api_code_int = payload['code']
             except (ValueError, TypeError):
                 pass
+            api_code = 'unknown' if api_code_int is None else str(api_code_int)
             print('auth-query-fallback reason=api-error http=%s api_code=%s' % (status, api_code), file=sys.stderr)
         else:
             reason = str(exc) if isinstance(exc, SyncError) else type(exc).__name__
             print('auth-query-fallback reason=%s' % reason, file=sys.stderr)
+        query_reason = 'token-expired' if (status == 401 or api_code_int == 200004) else 'api-error'
+        write_query_status(False, reason=query_reason, http_status=status or 0, api_code=api_code_int)
         env_paths = read_env_paths()
         if env_paths:
             write_cache(env_paths)
@@ -355,6 +374,7 @@ def query():
     # A successful official response is the only event allowed to replace or
     # clear persisted authorization. Empty paths explicitly revoke access.
     write_cache(paths)
+    write_query_status(True, reason='', http_status=200, api_code=0)
     return paths
 
 
@@ -1077,6 +1097,13 @@ def promote_auth_change(controller):
                     pass
             actual_mounts = _container_media_mounts(server)
             expected_mounts = _expected_media_mounts(paths)
+            query_warning = getattr(controller, '_last_query_warning', '') or ''
+            if forced_wake and ('http=401' in query_warning or 'api_code=200004' in query_warning or 'missing-cred' in query_warning):
+                woken_worker = False
+                if worker_running():
+                    request_worker_wake()
+                    woken_worker = True
+                diagnostic('auth-paths-change=token-unavailable forced=1 woke_worker=%d' % (1 if woken_worker else 0))
             if state == 'synchronized' and actual_mounts == expected_mounts:
                 return False
             controller.status('staged-awaiting-platform-start')

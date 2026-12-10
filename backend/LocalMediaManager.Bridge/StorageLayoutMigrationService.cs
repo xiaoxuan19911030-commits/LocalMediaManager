@@ -878,6 +878,8 @@ public sealed class StorageLayoutMigrationService(
                     foreach (ImageRow img in images)
                     {
                         if (!File.Exists(img.FilePath)) continue;
+                        // Wallcrop cache files carry anti-cache timestamps; never rename them in place.
+                        if (img.ImageType == "GeneratedCard" && IsUnderRoot(img.FilePath, mediaStorageRoot)) continue;
                         string ext = Path.GetExtension(img.FilePath);
                         if (string.IsNullOrWhiteSpace(ext)) ext = ".jpg";
                         int? idx = img.ImageType is "Preview" or "Screenshot" ? img.IndexNumber : null;
@@ -913,7 +915,7 @@ public sealed class StorageLayoutMigrationService(
                     string? subtitleTargetDir = targetMovieDir ?? Path.GetDirectoryName(primaryVideo.FilePath);
                     if (!string.IsNullOrWhiteSpace(subtitleTargetDir))
                     {
-                        foreach (string oldSubDir in GetCentralizedSubtitleDirs(mediaStorageRoot, movieId, code))
+                        foreach (string oldSubDir in GetAllCentralizedSubtitleDirs(mediaStorageRoot, movieId, code))
                         {
                             if (!Directory.Exists(oldSubDir)) continue;
                             foreach (string subFile in Directory.EnumerateFiles(oldSubDir))
@@ -932,46 +934,77 @@ public sealed class StorageLayoutMigrationService(
             }
             else
             {
-                // Reverse migration: per_movie_folder -> centralized (videos stay untouched!)
+                // Centralized normalization: videos and companion subtitles stay untouched.
+                // Only the software resource directory is inspected and renamed to Emby layout.
                 var mediaMovie = new MediaStorageMovie(movieId, code, title);
+                string effectiveVideoStem = Path.GetFileNameWithoutExtension(primaryVideo.FilePath);
+                var synthCtx = new MovieStorageContext(
+                    mediaMovie,
+                    "centralized",
+                    primaryVideo.FilePath,
+                    null,
+                    effectiveVideoStem,
+                    matchedRoot,
+                    libraryId);
+                string centralizedMovieDir = Path.Combine(mediaStorageRoot, SafeSegment(MetadataNamingPolicy.NormalizeMovieNumber(code, movieId)));
+
                 var plannedDestSeen = new HashSet<string>(PathCmp);
                 foreach (ImageRow img in images)
                 {
                     if (!File.Exists(img.FilePath)) continue;
-                    if (IsUnderRoot(img.FilePath, mediaStorageRoot)) continue;
+                    // Keep already-centralized wallcrop files under their anti-cache-suffixed name.
+                    if (img.ImageType == "GeneratedCard" && IsUnderRoot(img.FilePath, mediaStorageRoot)) continue;
                     string ext = Path.GetExtension(img.FilePath);
                     if (string.IsNullOrWhiteSpace(ext)) ext = ".jpg";
                     int? idx = img.ImageType is "Preview" or "Screenshot" ? img.IndexNumber : null;
                     string? suffix = img.ImageType is "Poster" or "Fanart" or "Thumbnail" or "GIF" && img.IndexNumber > 1
                         ? img.IndexNumber.ToString("00")
                         : null;
-                    string destPath = pathResolver.ResolveForMovie(storageSettings, mediaMovie, img.ImageType, ext, idx, suffix).FullPath;
+                    string destPath = pathResolver.ResolveForMovie(storageSettings, synthCtx, img.ImageType, ext, idx, suffix).FullPath;
                     if (!plannedDestSeen.Add(destPath)) continue;
                     if (!PathCmp.Equals(img.FilePath, destPath))
                     {
                         if (File.Exists(destPath) && !FilesEqual(img.FilePath, destPath))
                             conflict ??= $"目标集中存储已存在不同图片：{Path.GetFileName(destPath)}";
                         assetCopies.Add(new(img.Id, "Image", img.FilePath, destPath));
-                        if (sampleMoves.Count < 4) sampleMoves.Add($"图片 → {Path.GetFileName(destPath)}");
+                        if (sampleMoves.Count < 4) sampleMoves.Add($"图片: {Path.GetFileName(img.FilePath)} → {Path.GetRelativePath(mediaStorageRoot, destPath)}");
                     }
                 }
 
                 string? srcNfo = !string.IsNullOrWhiteSpace(movieNfoPath) && File.Exists(movieNfoPath)
                     ? movieNfoPath
                     : nfoDocs.Select(d => d.FilePath).FirstOrDefault(File.Exists);
-                if (!string.IsNullOrWhiteSpace(srcNfo) && !IsUnderRoot(srcNfo, mediaStorageRoot))
+                if (!string.IsNullOrWhiteSpace(srcNfo))
                 {
-                    string destNfo = pathResolver.ResolveForMovie(storageSettings, mediaMovie, "NFO", ".nfo").FullPath;
+                    string destNfo = pathResolver.ResolveForMovie(storageSettings, synthCtx, "NFO", ".nfo").FullPath;
                     if (!PathCmp.Equals(srcNfo, destNfo))
                     {
                         if (File.Exists(destNfo) && !FilesEqual(srcNfo, destNfo))
                             conflict ??= $"目标集中存储已存在不同 NFO：{Path.GetFileName(destNfo)}";
                         assetCopies.Add(new(null, "NFO", srcNfo, destNfo));
-                        if (sampleMoves.Count < 4) sampleMoves.Add($"NFO → {Path.GetFileName(destNfo)}");
+                        if (sampleMoves.Count < 4) sampleMoves.Add($"NFO: {Path.GetFileName(srcNfo)} → {Path.GetRelativePath(mediaStorageRoot, destNfo)}");
                     }
                 }
 
-                // Reverse migration leaves videos and companion subtitles beside them untouched.
+                // Legacy managed subtitles under <root>/<folder>/subtitles/ move up beside the resources.
+                // Stage 4 deletes the superseded copy and prunes the now-empty "subtitles" subdir.
+                foreach (string legacySubDir in GetLegacyCentralizedSubtitleDirs(mediaStorageRoot, movieId, code))
+                {
+                    if (!Directory.Exists(legacySubDir)) continue;
+                    foreach (string subFile in Directory.EnumerateFiles(legacySubDir))
+                    {
+                        if (!ManagedSubtitleExts.Contains(Path.GetExtension(subFile))) continue;
+                        string destSub = Path.Combine(centralizedMovieDir, Path.GetFileName(subFile));
+                        if (PathCmp.Equals(subFile, destSub)) continue;
+                        if (File.Exists(destSub) && !FilesEqual(subFile, destSub))
+                        {
+                            conflict ??= $"目标集中存储已存在不同字幕：{Path.GetFileName(destSub)}";
+                            continue;
+                        }
+                        assetCopies.Add(new(null, "Subtitle", subFile, destSub));
+                        if (sampleMoves.Count < 4) sampleMoves.Add($"字幕: {Path.GetFileName(subFile)} → {Path.GetRelativePath(mediaStorageRoot, destSub)}");
+                    }
+                }
             }
 
             bool hasWork = videoMoves.Count > 0 || assetCopies.Count > 0 || subMoves.Count > 0;
@@ -997,7 +1030,9 @@ public sealed class StorageLayoutMigrationService(
         if (targetMode == "per_movie_folder" && includeVideos)
             warnings.Add("将把媒体库根目录内散落的视频文件移动到各自「<编号>/」子目录，并自动迁移海报、背景图、NFO 与字幕。BT/PT 做种库请勿开启此模式。");
         else if (targetMode == "centralized")
-            warnings.Add("切回「资源集中托管」时，原视频与同目录字幕保持原地不动，仅将图片与 NFO 搬回集中媒体资源目录。");
+            warnings.Add(currentEffectiveMode == "centralized"
+                ? "当前库未开启移动原片，原视频与原目录保持不动；仅检查并规范软件资源目录中命名或位置不规范的图片、NFO 与托管字幕。"
+                : "切回「不移动原片」时，原视频与同目录字幕保持原地不动，仅将图片、NFO 与托管字幕按 Emby 规范归位至软件资源目录。");
 
         string fp = ComputeFingerprint(moviePlans);
         return new(libraryId, libraryName, currentEffectiveMode, targetMode, includeVideos, mediaStorageRoot, libraryRoots, moviePlans, warnings, fp);
@@ -1022,11 +1057,27 @@ public sealed class StorageLayoutMigrationService(
         return Convert.ToHexString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(sb.ToString())));
     }
 
-    private static IEnumerable<string> GetCentralizedSubtitleDirs(string mediaStorageRoot, long movieId, string code)
+    private static IEnumerable<string> GetLegacyCentralizedSubtitleDirs(string mediaStorageRoot, long movieId, string code)
     {
         string folder = SafeSegment(MetadataNamingPolicy.NormalizeMovieNumber(code, movieId));
         yield return Path.Combine(mediaStorageRoot, folder, "subtitles");
         yield return Path.Combine(mediaStorageRoot, $"MOVIE-{movieId}", "subtitles");
+    }
+
+    private static IEnumerable<string> GetAllCentralizedSubtitleDirs(string mediaStorageRoot, long movieId, string code)
+    {
+        string folder = SafeSegment(MetadataNamingPolicy.NormalizeMovieNumber(code, movieId));
+        var seen = new HashSet<string>(PathCmp);
+        foreach (string dir in new[]
+        {
+            Path.Combine(mediaStorageRoot, folder),
+            Path.Combine(mediaStorageRoot, folder, "subtitles"),
+            Path.Combine(mediaStorageRoot, $"MOVIE-{movieId}"),
+            Path.Combine(mediaStorageRoot, $"MOVIE-{movieId}", "subtitles"),
+        })
+        {
+            if (seen.Add(dir)) yield return dir;
+        }
     }
 
     private static string? MatchLongestRoot(string path, IReadOnlyList<string> roots)

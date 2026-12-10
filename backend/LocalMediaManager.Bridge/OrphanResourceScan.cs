@@ -27,6 +27,9 @@ public sealed partial class SafeDeleteWorkflowService
     [GeneratedRegex(@"^(?<folder>[^/]+)/\k<folder>-(?:screenshot|poster|fanart|preview|wallcrop|card|generatedcard|gif)(?:-[^/]*)?-(?:generated|crop-[a-z0-9_-]+)-\d{14,17}\.(?:jpg|jpeg|png|webp|gif)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex GeneratedAssetRelPathRegex();
 
+    [GeneratedRegex(@"^(?<folder>[^/]+)/(?:(?:poster|fanart|thumb)|extrafanart/(?:\k<folder>-(?:screenshot|preview)|\k<folder>))(?:-[^/]*)?-(?:generated|crop-[a-z0-9_-]+)-\d{14,17}\.(?:jpg|jpeg|png|webp|gif)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex GeneratedEmbyAssetRelPathRegex();
+
     [GeneratedRegex(@"^WallCrops/(?<folder>[^/]+)-(?:card|generatedcard|crop)-[^/]*-crop-[a-z0-9_-]+-\d{14,17}\.(?:jpg|jpeg|png|webp)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex GeneratedWallCropRelPathRegex();
 
@@ -54,6 +57,7 @@ public sealed partial class SafeDeleteWorkflowService
 
         string relative = Path.GetRelativePath(matchingRoot, normalizedFull).Replace('\\', '/');
         Match match = GeneratedAssetRelPathRegex().Match(relative);
+        if (!match.Success) match = GeneratedEmbyAssetRelPathRegex().Match(relative);
         if (!match.Success) match = GeneratedWallCropRelPathRegex().Match(relative);
         if (!match.Success) return false;
 

@@ -24,7 +24,8 @@ public sealed record AiActorDuplicateStartResultDto(
 public sealed record AiActorDuplicateLatestStateDto(
     AiActorDuplicateTaskSnapshotDto? ActiveTask,
     string? LatestCompletedAt,
-    AiActorDuplicateSuggestionResultDto? Result);
+    AiActorDuplicateSuggestionResultDto? Result,
+    AiActorDuplicateTaskSnapshotDto? LatestFinishedTask = null);
 
 public sealed record AiActorDuplicateTaskPayload(string? Query);
 
@@ -34,7 +35,7 @@ public sealed class AiActorDuplicateTaskService(
     TaskLogService logs) : BackgroundService
 {
     private const string TaskType = "AiActorDuplicateScan";
-    private const int PageSize = 100;
+    private const int PageSize = 180;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
     private readonly SemaphoreSlim startGate = new(1, 1);
@@ -84,26 +85,46 @@ public sealed class AiActorDuplicateTaskService(
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, ct);
         AiActorDuplicateTaskSnapshotDto? active = await ReadActiveSnapshotAsync(connection, ct);
 
-        string? completedAt = null;
-        string? resultJson = null;
-        await using (SqliteCommand completed = connection.CreateCommand())
+        // 运行中任务也读取已落盘的阶段结果，弹窗轮询时可以实时展示已扫出的分组。
+        string? activeResultJson = active is null
+            ? null
+            : await ScalarTextAsync(connection,
+                "SELECT ResultJson FROM Tasks WHERE Id=$id AND TaskType=$type",
+                ("$id", active.Id), ("$type", TaskType));
+
+        string? latestFinishedAt = null;
+        string? latestFinishedResultJson = null;
+        AiActorDuplicateTaskSnapshotDto? latestFinishedTask = null;
+        await using (SqliteCommand finished = connection.CreateCommand())
         {
-            completed.CommandText = """
-                SELECT COALESCE(CompletedAt,UpdatedAt), ResultJson
+            finished.CommandText = """
+                SELECT Id,Status,COALESCE(CompletedItems,0),COALESCE(TotalItems,0),COALESCE(ResultSummary,''),COALESCE(ErrorMessage,''),
+                       COALESCE(CompletedAt,UpdatedAt),ResultJson
                   FROM Tasks
-                 WHERE TaskType=$type AND Status='Completed' AND ResultJson IS NOT NULL
+                 WHERE TaskType=$type
+                   AND Status IN ('Completed','CompletedWithErrors','CompletedWithWarnings','Failed','Cancelled')
                  ORDER BY COALESCE(CompletedAt,UpdatedAt) DESC, Id DESC
                  LIMIT 1
                 """;
-            completed.Parameters.AddWithValue("$type", TaskType);
-            await using SqliteDataReader reader = await completed.ExecuteReaderAsync(ct);
+            finished.Parameters.AddWithValue("$type", TaskType);
+            await using SqliteDataReader reader = await finished.ExecuteReaderAsync(ct);
             if (await reader.ReadAsync(ct))
             {
-                completedAt = reader.IsDBNull(0) ? null : reader.GetString(0);
-                resultJson = reader.IsDBNull(1) ? null : reader.GetString(1);
+                latestFinishedTask = new(
+                    reader.GetInt64(0),
+                    reader.GetString(1),
+                    reader.GetInt32(2),
+                    reader.GetInt32(3),
+                    reader.IsDBNull(4) ? null : reader.GetString(4),
+                    reader.IsDBNull(5) ? null : reader.GetString(5));
+                latestFinishedAt = reader.IsDBNull(6) ? null : reader.GetString(6);
+                latestFinishedResultJson = reader.IsDBNull(7) ? null : reader.GetString(7);
             }
         }
 
+        // 运行中只显示当前任务的阶段结果，不混用旧任务；结束后显示最近一次已结束任务
+        // （包括 Failed/Cancelled 前已落盘的部分结果）。
+        string? resultJson = active is not null ? activeResultJson : latestFinishedResultJson;
         AiActorDuplicateSuggestionResultDto? result = null;
         if (!string.IsNullOrWhiteSpace(resultJson))
         {
@@ -112,7 +133,7 @@ public sealed class AiActorDuplicateTaskService(
         }
         if (result is not null)
             result = await FilterExistingActorGroupsAsync(connection, result, ct);
-        return new(active, completedAt, result);
+        return new(active, latestFinishedAt, result, latestFinishedTask);
     }
 
     public async Task<TaskMutationResult> CancelAsync(long id)
@@ -173,8 +194,8 @@ public sealed class AiActorDuplicateTaskService(
     {
         string? query = await ReadQueryAsync(id, token);
         int total = await CountActorsAsync(query, token);
-        await logs.WriteAsync(id, "Info", "开始 AI 演员查重；高置信度分组会联网复核是否为同一真人。", token);
-        await UpdateProgressAsync(id, total, 0, "正在检视演员并联网复核…", token);
+        await logs.WriteAsync(id, "Info", "开始 AI 演员查重；高置信度分组会进行批量复核是否为同一真人。", token);
+        await UpdateProgressAsync(id, total, 0, "正在检视演员并批量复核…", token);
 
         var groups = new List<AiActorDuplicateGroupSuggestionDto>();
         var seenSignatures = new HashSet<string>(StringComparer.Ordinal);
@@ -202,8 +223,19 @@ public sealed class AiActorDuplicateTaskService(
             }
 
             int current = Math.Min(total, Math.Max(offset, page.NextOffset));
-            string summary = $"已检视 {current}/{Math.Max(total, current)} 位演员，确认 {groups.Count} 组 100% 同一真人重复。";
-            await UpdateProgressAsync(id, Math.Max(total, current), current, summary, token);
+            int totalForSummary = Math.Max(total, current);
+            string summary = $"已检视 {current}/{totalForSummary} 位演员，已复核 {groups.Count} 组疑似重复。";
+            var partialResult = new AiActorDuplicateSuggestionResultDto(
+                model,
+                inspected,
+                groups.ToArray(),
+                elapsedMs,
+                totalForSummary,
+                offset,
+                current,
+                page.HasMore);
+            await UpdateProgressAsync(id, totalForSummary, current, summary, token, partialResult);
+            await logs.WriteAsync(id, "Info", summary, token);
 
             if (!page.HasMore || page.InspectedActors == 0 || page.NextOffset <= offset) break;
             offset = page.NextOffset;
@@ -218,7 +250,7 @@ public sealed class AiActorDuplicateTaskService(
             0,
             offset,
             false);
-        string finalSummary = $"已检视 {inspected}/{Math.Max(total, inspected)} 位演员，确认 {groups.Count} 组 100% 同一真人重复。";
+        string finalSummary = $"已检视 {inspected}/{Math.Max(total, inspected)} 位演员，已复核 {groups.Count} 组疑似重复。";
         await CompleteAsync(id, result, Math.Max(total, inspected), finalSummary);
     }
 
@@ -259,17 +291,20 @@ public sealed class AiActorDuplicateTaskService(
             throw new OperationCanceledException(token);
     }
 
-    private async Task UpdateProgressAsync(long id, int total, int current, string summary, CancellationToken token)
+    private async Task UpdateProgressAsync(long id, int total, int current, string summary, CancellationToken token,
+        AiActorDuplicateSuggestionResultDto? partialResult = null)
     {
         double progress = total <= 0 ? 0 : Math.Round(Math.Clamp(current * 100d / total, 0, 100), 2);
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
         await ExecuteAsync(connection, """
             UPDATE Tasks
                SET Status='Running',Stage='Running',Progress=$progress,TotalItems=$total,CompletedItems=$current,
-                   ResultSummary=$summary,UpdatedAt=$at
+                   ResultSummary=$summary,ResultJson=COALESCE($result,ResultJson),UpdatedAt=$at
              WHERE Id=$id AND TaskType=$type AND Status IN ('Preparing','Running')
             """, token, ("$progress", progress), ("$total", total), ("$current", current),
-            ("$summary", summary), ("$at", Now()), ("$id", id), ("$type", TaskType));
+            ("$summary", summary),
+            ("$result", partialResult is null ? null : JsonSerializer.Serialize(partialResult, JsonOptions)),
+            ("$at", Now()), ("$id", id), ("$type", TaskType));
     }
 
     private async Task CompleteAsync(long id, AiActorDuplicateSuggestionResultDto result, int total, string summary)

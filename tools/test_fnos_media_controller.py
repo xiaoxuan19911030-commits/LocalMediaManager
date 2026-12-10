@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 from pathlib import Path
 import tempfile
 import unittest
@@ -464,6 +465,37 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual(m.query(), [str(authorized)])
         self.assertEqual((state / 'run/fnos-authorized-media-paths').read_text(), str(authorized) + '\n')
 
+    def test_query_writes_sanitized_auth_query_status_for_success_and_token_expired(self):
+        state = self.root / 'state'
+        authorized = '/vol1/1000/Secret Media'
+        status_path = state / 'run/fnos-auth-query-status.json'
+        secret = 'secret-token-status-test'
+        with (patch.dict(m.os.environ, {'TRIM_PKGVAR': str(state), 'TRIM_API_TOKEN': secret,
+                                       'TRIM_DATA_ACCESSIBLE_PATHS': '', 'TRIM_DATA_SHARE_PATHS': ''}, clear=False),
+              patch.object(m, 'unix_request', return_value=(200, self.response([authorized]).encode()))):
+            self.assertEqual(m.query(), [authorized])
+        payload = json.loads(status_path.read_text(encoding='utf-8'))
+        self.assertIs(payload['ok'], True)
+        self.assertEqual(payload['http'], 200)
+        self.assertEqual(payload['apiCode'], 0)
+        self.assertEqual(stat.S_IMODE(status_path.stat().st_mode) & 0o644, 0o644)
+        content = status_path.read_text(encoding='utf-8')
+        self.assertNotIn(secret, content)
+        self.assertNotIn(authorized, content)
+
+        with (patch.dict(m.os.environ, {'TRIM_PKGVAR': str(state), 'TRIM_API_TOKEN': secret,
+                                       'TRIM_DATA_ACCESSIBLE_PATHS': '', 'TRIM_DATA_SHARE_PATHS': ''}, clear=False),
+              patch.object(m, 'unix_request', return_value=(401, b'{"code":200004,"msg":"expired"}'))):
+            self.assertEqual(m.query(), [authorized])
+        payload = json.loads(status_path.read_text(encoding='utf-8'))
+        self.assertIs(payload['ok'], False)
+        self.assertEqual(payload['reason'], 'token-expired')
+        self.assertEqual(payload['http'], 401)
+        self.assertEqual(payload['apiCode'], 200004)
+        content = status_path.read_text(encoding='utf-8')
+        self.assertNotIn(secret, content)
+        self.assertNotIn(authorized, content)
+
     def test_official_query_accepts_authorized_roots_not_visible_to_package_user(self):
         state = self.root / 'state'
         paths = ['/vol1/1000/one', '/vol3/1000/two', '/vol3/1000/three']
@@ -541,17 +573,22 @@ class ControllerTests(unittest.TestCase):
         changed.mkdir()
         state = self.root / 'state'
         cache = state / 'run/fnos-authorized-media-paths'
+
+        def cache_writes(atomic_write):
+            # The auth-query status is a separate, intentionally refreshed file.
+            return [call for call in atomic_write.call_args_list if call.args and call.args[0] == str(cache)]
+
         with patch.dict(m.os.environ, {'TRIM_PKGVAR': str(state), 'TRIM_API_TOKEN': 'token'}, clear=False):
             with patch.object(m, 'unix_request', return_value=(200, self.response([str(authorized)]).encode())):
                 self.assertEqual(m.query(), [str(authorized)])
             with (patch.object(m, 'unix_request', return_value=(200, self.response([str(authorized)]).encode())),
                   patch.object(m, 'atomic', wraps=m.atomic) as atomic_write):
                 self.assertEqual(m.query(), [str(authorized)])
-                self.assertEqual(atomic_write.call_count, 0)
+                self.assertEqual(cache_writes(atomic_write), [])
             with (patch.object(m, 'unix_request', return_value=(200, self.response([str(changed)]).encode())),
                   patch.object(m, 'atomic', wraps=m.atomic) as atomic_write):
                 self.assertEqual(m.query(), [str(changed)])
-                self.assertEqual(atomic_write.call_count, 1)
+                self.assertEqual(len(cache_writes(atomic_write)), 1)
             with patch.object(m, 'unix_request', return_value=(200, self.response([]).encode())):
                 self.assertEqual(m.query(), [])
             self.assertFalse(cache.exists())
@@ -1092,6 +1129,26 @@ class ControllerTests(unittest.TestCase):
                 self.assertTrue(m.promote_auth_change(self.c))
                 self.assertEqual(self.c.sync_state(), 'staged-awaiting-platform-start')
                 self.assertFalse(marker.exists())
+
+    def test_promote_auth_change_wakes_running_daemon_when_forced_poll_hits_401(self):
+        self.c.paths = ['/one']
+        self.c.reconcile()
+        self.assertEqual(self.c.sync_state(), 'synchronized')
+        run_dir = Path(self.c.var) / 'run'
+        run_dir.mkdir(parents=True, exist_ok=True)
+        marker = run_dir / m.MEDIA_AUTH_CHANGE_MARKER
+        marker.write_text('2026-12-04T00:00:00Z', encoding='utf-8')
+        self.c._last_query_warning = 'auth-query-fallback reason=api-error http=401 api_code=200004'
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.object(m.os, 'geteuid', return_value=0),
+              patch.dict(os.environ, {'TRIM_PKGVAR': self.c.var}),
+              patch.object(m, 'worker_running', return_value=True),
+              patch.object(m, 'request_worker_wake') as wake,
+              patch.object(m, 'diagnostic') as diagnostic):
+            self.assertFalse(m.promote_auth_change(self.c))
+        wake.assert_called_once()
+        diagnostic.assert_any_call('auth-paths-change=token-unavailable forced=1 woke_worker=1')
+        self.assertFalse(marker.exists())
 
     def test_dispatch_scraper_deploy_only_spawns_detached_helper_for_root_when_requested(self):
         run_dir = Path(self.c.var) / 'run'

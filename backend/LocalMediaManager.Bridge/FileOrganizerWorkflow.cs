@@ -881,10 +881,6 @@ public sealed class FileOrganizerService(
                 await ExecuteAsync(connection, transaction,
                     "UPDATE Movies SET Title=$title, SortTitle=$title, UpdatedAt=$at WHERE Id=$movie",
                     ("$title", cleanTitle), ("$at", now), ("$movie", row.MovieId));
-                if (await SqlitePriority.TableExistsAsync(connection, "MovieManualEdits", transaction: (SqliteTransaction)transaction))
-                    await ExecuteAsync(connection, transaction,
-                        "INSERT OR REPLACE INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES($movie,'Title',$at)",
-                        ("$movie", row.MovieId), ("$at", now));
                 metadataUpdated = true;
             }
             if (syncCleanTitles && (meta?.ClearDirtyCode ?? false)
@@ -903,10 +899,6 @@ public sealed class FileOrganizerService(
                 await ExecuteAsync(connection, transaction,
                     "INSERT OR IGNORE INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES($movie,$actor,'',$order)",
                     ("$movie", row.MovieId), ("$actor", meta.DetectedActorId.Value), ("$order", nextOrder));
-                if (await SqlitePriority.TableExistsAsync(connection, "MovieManualEdits", transaction: (SqliteTransaction)transaction))
-                    await ExecuteAsync(connection, transaction,
-                        "INSERT OR REPLACE INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES($movie,'Actors',$at)",
-                        ("$movie", row.MovieId), ("$at", now));
                 metadataUpdated = true;
             }
 

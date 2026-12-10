@@ -542,9 +542,115 @@ public sealed class StorageLayoutPerMovieFolderTests : IDisposable
 
         Assert.True(File.Exists(Path.Combine(targetM1Dir, "ABC-101-CD1.mp4")));
         Assert.True(File.Exists(Path.Combine(targetM1Dir, "ABC-101-CD1.srt")));
-        Assert.True(File.Exists(Path.Combine(MediaStorageRoot, "ABC-101", "ABC-101-poster.png")));
-        Assert.True(File.Exists(Path.Combine(MediaStorageRoot, "ABC-101", "ABC-101.nfo")));
+        Assert.True(File.Exists(Path.Combine(MediaStorageRoot, "ABC-101", "poster.png")));
+        Assert.True(File.Exists(Path.Combine(MediaStorageRoot, "ABC-101", "ABC-101-CD1.nfo")));
         Assert.Equal("centralized", (await ProductReader.ReadLibrariesAsync(Database)).Single(l => l.Id == lib.Id).EffectiveStorageLayoutMode);
+    }
+
+    [Fact]
+    public async Task CentralizedLayoutNormalizesMediaResourcesWithoutMovingVideos()
+    {
+        var resolver = CreateResolver();
+        var libService = CreateLibraryService();
+        string libRoot = Path.Combine(root, "lib-central-normalize");
+        Directory.CreateDirectory(libRoot);
+        LibraryMutationResult lib = await libService.CreateLibraryAsync(new("CentralNormalize", null, true, [new(libRoot)], "Standard", "LocalStorage", "centralized"));
+
+        string videoPath = Path.Combine(libRoot, "ABC-123-C.mp4");
+        string companionSub = Path.Combine(libRoot, "ABC-123-C.srt");
+        await File.WriteAllBytesAsync(videoPath, [7, 8, 9]);
+        await File.WriteAllTextAsync(companionSub, "1\n00:00:01,000 --> 00:00:02,000\nCompanion\n");
+
+        string movieDir = Path.Combine(MediaStorageRoot, "ABC-123");
+        string legacySubDir = Path.Combine(movieDir, "subtitles");
+        Directory.CreateDirectory(legacySubDir);
+        string oldPoster = Path.Combine(movieDir, "ABC-123-poster.jpg");
+        string oldPreview = Path.Combine(movieDir, "ABC-123-preview-01.jpg");
+        string oldNfo = Path.Combine(movieDir, "ABC-123.nfo");
+        string oldManagedSub = Path.Combine(legacySubDir, "ABC-123-C.zh.srt");
+        byte[] posterBytes = CreatePng(40, 60, SKColors.Teal);
+        byte[] previewBytes = CreatePng(64, 40, SKColors.SteelBlue);
+        await File.WriteAllBytesAsync(oldPoster, posterBytes);
+        await File.WriteAllBytesAsync(oldPreview, previewBytes);
+        await File.WriteAllTextAsync(oldNfo, "<movie><title>ABC-123</title></movie>");
+        await File.WriteAllTextAsync(oldManagedSub, "1\n00:00:01,000 --> 00:00:02,000\nManaged\n");
+
+        long movieId;
+        await using (var conn = new SqliteConnection($"Data Source={Database}"))
+        {
+            await conn.OpenAsync();
+            const string now = "2026-12-09T10:00:00Z";
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO Movies(Code,Title,NfoPath,IsScraped,ScrapeStatus,CreatedAt,UpdatedAt,ImportedAt)
+                VALUES('ABC-123','Normalize Me',$nfo,1,'done',$at,$at,$at);
+                SELECT last_insert_rowid();
+                """;
+            cmd.Parameters.AddWithValue("$nfo", oldNfo);
+            cmd.Parameters.AddWithValue("$at", now);
+            movieId = Convert.ToInt64(await cmd.ExecuteScalarAsync());
+
+            await using var assetCmd = conn.CreateCommand();
+            assetCmd.CommandText = """
+                INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt)
+                VALUES($m,$lib,$video,lower($video),'ABC-123-C.mp4','.mp4',3,'Video','Standard',1,'Present',$at,$at);
+                INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,IsLocked,Ownership,CreatedAt,UpdatedAt) VALUES($m,'Poster',$poster,1,0,'Provider',$at,$at);
+                INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,IsLocked,Ownership,CreatedAt,UpdatedAt) VALUES($m,'Preview',$preview,0,0,'Provider',$at,$at);
+                INSERT INTO NfoDocuments(MovieId,FilePath,Ownership,IsLocked,CreatedAt,UpdatedAt) VALUES($m,$nfo,'Provider',0,$at,$at);
+                """;
+            assetCmd.Parameters.AddWithValue("$m", movieId);
+            assetCmd.Parameters.AddWithValue("$lib", lib.Id);
+            assetCmd.Parameters.AddWithValue("$video", videoPath);
+            assetCmd.Parameters.AddWithValue("$poster", oldPoster);
+            assetCmd.Parameters.AddWithValue("$preview", oldPreview);
+            assetCmd.Parameters.AddWithValue("$nfo", oldNfo);
+            assetCmd.Parameters.AddWithValue("$at", now);
+            await assetCmd.ExecuteNonQueryAsync();
+        }
+
+        var migration = new StorageLayoutMigrationService(Database, resolver, new TaskLogService(Database));
+        StorageLayoutMigrationPreviewDto preview = await migration.PreviewAsync(new(lib.Id, "centralized", false));
+        Assert.Equal(1, preview.ActionableMovies);
+        Assert.Equal(0, preview.ConflictMovies);
+        Assert.Equal(0, preview.VideoMoves);
+
+        StorageLayoutMigrationLaunchResult launch = await migration.ExecuteConfirmedAsync(new(lib.Id, "centralized", false, preview.ConfirmationToken));
+        await migration.ExecuteTaskAsync(launch.TaskId, CancellationToken.None);
+
+        // 1. Original video and its companion subtitle stay exactly where they were.
+        Assert.True(File.Exists(videoPath));
+        Assert.True(File.Exists(companionSub));
+        Assert.False(Directory.Exists(Path.Combine(libRoot, "ABC-123")));
+
+        // 2. Resources are normalized to Emby names; legacy files and the empty subtitles/ dir are gone.
+        string newPoster = Path.Combine(movieDir, "poster.jpg");
+        string newPreview = Path.Combine(movieDir, "extrafanart", "ABC-123-preview-01.jpg");
+        string newNfo = Path.Combine(movieDir, "ABC-123-C.nfo");
+        string newManagedSub = Path.Combine(movieDir, "ABC-123-C.zh.srt");
+        Assert.Equal(posterBytes, await File.ReadAllBytesAsync(newPoster));
+        Assert.Equal(previewBytes, await File.ReadAllBytesAsync(newPreview));
+        Assert.True(File.Exists(newNfo));
+        Assert.True(File.Exists(newManagedSub));
+        Assert.False(File.Exists(oldPoster));
+        Assert.False(File.Exists(oldPreview));
+        Assert.False(File.Exists(oldNfo));
+        Assert.False(File.Exists(oldManagedSub));
+        Assert.False(Directory.Exists(legacySubDir));
+
+        await using (var conn = new SqliteConnection($"Data Source={Database}"))
+        {
+            await conn.OpenAsync();
+            Assert.Equal(videoPath, await TextAsync(conn, $"SELECT FilePath FROM MediaFiles WHERE MovieId={movieId}"));
+            Assert.Equal(newPoster, await TextAsync(conn, $"SELECT FilePath FROM Images WHERE MovieId={movieId} AND ImageType='Poster'"));
+            Assert.Equal(newPreview, await TextAsync(conn, $"SELECT FilePath FROM Images WHERE MovieId={movieId} AND ImageType='Preview'"));
+            Assert.Equal(newNfo, await TextAsync(conn, $"SELECT NfoPath FROM Movies WHERE Id={movieId}"));
+            Assert.Equal(newNfo, await TextAsync(conn, $"SELECT FilePath FROM NfoDocuments WHERE MovieId={movieId}"));
+            Assert.Equal("Completed", await TextAsync(conn, $"SELECT Status FROM Tasks WHERE Id={launch.TaskId}"));
+        }
+
+        // 3. Running the same normalization again finds nothing to do.
+        StorageLayoutMigrationPreviewDto again = await migration.PreviewAsync(new(lib.Id, "centralized", false));
+        Assert.Equal(0, again.ActionableMovies);
     }
 
     [Fact]
@@ -810,7 +916,7 @@ public sealed class StorageLayoutPerMovieFolderTests : IDisposable
 
         Assert.True(File.Exists(looseVideo));
         Assert.False(Directory.Exists(Path.Combine(libRoot, "STAY-001")));
-        Assert.True(File.Exists(Path.Combine(MediaStorageRoot, "STAY-001", "STAY-001-poster.png")));
+        Assert.True(File.Exists(Path.Combine(MediaStorageRoot, "STAY-001", "poster.png")));
         Assert.True(File.Exists(Path.Combine(MediaStorageRoot, "STAY-001", "STAY-001.nfo")));
     }
 }

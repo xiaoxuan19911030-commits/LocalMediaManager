@@ -193,7 +193,9 @@ public sealed class VideoSubtitleServiceTests : IDisposable
             Assert.Equal("managed", track.Source);
             Assert.True(track.Deletable);
             Assert.Equal("custom.chs.srt", track.FileName);
-            Assert.True(File.Exists(Path.Combine(imageRoot, "SSIS-108", "subtitles", "custom.chs.srt")));
+            // Emby layout: managed subtitles live directly in the movie resource root, no "subtitles" subdir.
+            Assert.True(File.Exists(Path.Combine(imageRoot, "SSIS-108", "custom.chs.srt")));
+            Assert.False(Directory.Exists(Path.Combine(imageRoot, "SSIS-108", "subtitles")));
         }
 
         // Duplicate filename auto-renames cleanly without overwriting
@@ -220,7 +222,15 @@ public sealed class VideoSubtitleServiceTests : IDisposable
 
         VideoSubtitleListDto afterDelete = await service.DeleteManagedSubtitleAsync(501, 601, "custom.chs-2.srt", CancellationToken.None);
         Assert.Single(afterDelete.Items);
-        Assert.False(File.Exists(Path.Combine(imageRoot, "SSIS-108", "subtitles", "custom.chs-2.srt")));
+        Assert.False(File.Exists(Path.Combine(imageRoot, "SSIS-108", "custom.chs-2.srt")));
+
+        // Legacy managed subtitles left in <root>/<编号>/subtitles/ stay readable after the Emby rename.
+        string legacyDir = Path.Combine(imageRoot, "SSIS-108", "subtitles");
+        Directory.CreateDirectory(legacyDir);
+        string legacySub = Path.Combine(legacyDir, "legacy.chs.srt");
+        await File.WriteAllTextAsync(legacySub, "1\n00:00:03,000 --> 00:00:04,000\n旧字幕\n");
+        VideoSubtitleListDto withLegacy = await service.ListAsync(501, 601, CancellationToken.None);
+        Assert.Contains(withLegacy.Items, t => t.FileName == "legacy.chs.srt" && t.Source == "managed");
     }
 
     [Fact]
@@ -323,15 +333,16 @@ public sealed class VideoSubtitleServiceTests : IDisposable
         Assert.Equal(0, copySummary.Failed);
         Assert.True(File.Exists(cd1Sub));
         Assert.True(File.Exists(abpSub));
-        Assert.True(File.Exists(Path.Combine(imageRoot, "SSIS-200", "subtitles", "SSIS-200-CD1.chs.srt")));
-        Assert.True(File.Exists(Path.Combine(imageRoot, "SSIS-200", "subtitles", "SSIS-200-CD2.chs.srt")));
-        Assert.True(File.Exists(Path.Combine(imageRoot, "ABP-300", "subtitles", "[Team]ABP-300.ass")));
+        Assert.True(File.Exists(Path.Combine(imageRoot, "SSIS-200", "SSIS-200-CD1.chs.srt")));
+        Assert.True(File.Exists(Path.Combine(imageRoot, "SSIS-200", "SSIS-200-CD2.chs.srt")));
+        Assert.True(File.Exists(Path.Combine(imageRoot, "ABP-300", "[Team]ABP-300.ass")));
+        Assert.False(Directory.Exists(Path.Combine(imageRoot, "SSIS-200", "subtitles")));
 
         // Second copy run skips identical managed files without creating -2 copies
         SubtitleAutoManageSummary secondCopy = await subtitleService.AutoManageSidecarSubtitlesForLibrariesAsync([1], CancellationToken.None);
         Assert.Equal(0, secondCopy.Copied);
         Assert.Equal(5, secondCopy.Skipped);
-        Assert.DoesNotContain(Directory.GetFiles(Path.Combine(imageRoot, "ABP-300", "subtitles")), f => f.Contains("-2."));
+        Assert.DoesNotContain(Directory.GetFiles(Path.Combine(imageRoot, "ABP-300")), f => f.Contains("-2."));
 
         // ListAsync deduplicates identical sidecar+managed and prioritizes matching part first
         VideoSubtitleListDto cd2List = await subtitleService.ListAsync(701, 802, CancellationToken.None);
@@ -420,7 +431,7 @@ public sealed class VideoSubtitleServiceTests : IDisposable
         // First scan with auto-manage OFF imports movie without copying subtitle
         ScanLaunchResult scan1 = await libraryService.StartScanAsync(lib.Id, new(FullScan: true, AutoSync: false));
         Assert.True(await libraryService.RunQueuedScanForTestsAsync(scan1.TaskId));
-        Assert.False(File.Exists(Path.Combine(imageRoot, "CAWD-500", "subtitles", "CAWD-500.chs.srt")));
+        Assert.False(File.Exists(Path.Combine(imageRoot, "CAWD-500", "CAWD-500.chs.srt")));
 
         // Turn ON copy mode and rescan even though video file is unchanged
         UnifiedSettingsDto updated = await coordinator.ReadAsync();
@@ -434,7 +445,7 @@ public sealed class VideoSubtitleServiceTests : IDisposable
 
         ScanLaunchResult scan2 = await libraryService.StartScanAsync(lib.Id, new(FullScan: false, AutoSync: false));
         Assert.True(await libraryService.RunQueuedScanForTestsAsync(scan2.TaskId));
-        Assert.True(File.Exists(Path.Combine(imageRoot, "CAWD-500", "subtitles", "CAWD-500.chs.srt")));
+        Assert.True(File.Exists(Path.Combine(imageRoot, "CAWD-500", "CAWD-500.chs.srt")));
         Assert.True(File.Exists(sub1));
     }
 

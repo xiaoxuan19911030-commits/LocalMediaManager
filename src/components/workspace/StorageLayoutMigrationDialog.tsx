@@ -63,6 +63,9 @@ export function StorageLayoutMigrationDialog({
     setError('')
   }, [open, libraryId, initialTargetMode])
 
+  // A locked target always follows the library's current effective layout mode.
+  const effectiveTargetMode: MediaStorageLayoutMode = lockedTarget ? initialTargetMode : targetMode
+
   useEffect(() => {
     if (!open || !libraryId) return
     let active = true
@@ -71,20 +74,20 @@ export function StorageLayoutMigrationDialog({
     setPreview(undefined)
     void bridge.previewStorageLayoutMigration({
       libraryId,
-      targetMode,
-      includeVideos: targetMode === 'per_movie_folder',
+      targetMode: effectiveTargetMode,
+      includeVideos: effectiveTargetMode === 'per_movie_folder',
     })
       .then((res) => {
         if (active) setPreview(res)
       })
       .catch((reason: Error) => {
-        if (active) setError(reason.message || '生成目录迁移预检失败。')
+        if (active) setError(reason.message || '生成文件整理预检失败。')
       })
       .finally(() => {
         if (active) setPreviewing(false)
       })
     return () => { active = false }
-  }, [open, libraryId, targetMode])
+  }, [open, libraryId, effectiveTargetMode])
 
   const runExecute = async () => {
     if (!preview || executing) return
@@ -119,16 +122,16 @@ export function StorageLayoutMigrationDialog({
     <Dialog open={open} onClose={executing ? undefined : onClose} maxWidth="sm" fullWidth>
       <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
         <FolderCopyRoundedIcon color="primary"/>
-        <span>{libraryName ? `整理「${libraryName}」目录结构` : '整理媒体库目录结构'}</span>
+        <span>{libraryName ? `整理「${libraryName}」文件` : '整理媒体库文件'}</span>
       </DialogTitle>
 
       <DialogContent dividers>
         <Stack spacing={1.75}>
           {lockedTarget ? (
             <Typography variant="body2" color="text.secondary">
-              {targetMode === 'per_movie_folder'
-                ? '将把当前库已有影片原文件连同图片、NFO 与字幕移动归档至各自「<编号>/」目录。'
-                : '将把当前库图片与 NFO 搬回软件集中目录，原影片和同目录字幕保持不动。'}
+              {effectiveTargetMode === 'per_movie_folder'
+                ? '当前库已开启「一部一目录（移动影片源文件）」，将扫描并把未归位的视频原文件连同图片、NFO 与字幕移动整理至各自「<编号>/」规范目录。'
+                : '当前库未开启移动影片，原视频与原目录保持不动；将检查软件资源目录中的图片、NFO 与托管字幕，把命名或位置不规范的文件整理为 Emby 规范格式。'}
             </Typography>
           ) : (
             <TextField
@@ -149,7 +152,7 @@ export function StorageLayoutMigrationDialog({
           {previewing && (
             <Stack direction="row" spacing={1.25} sx={{ py: 2.5, alignItems: 'center', justifyContent: 'center' }}>
               <CircularProgress size={18}/>
-              <Typography variant="body2" color="text.secondary">正在扫描需要迁移的文件…</Typography>
+              <Typography variant="body2" color="text.secondary">正在扫描需要整理的文件…</Typography>
             </Stack>
           )}
 
@@ -160,8 +163,8 @@ export function StorageLayoutMigrationDialog({
               ))}
 
               <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
-                <Chip size="small" color="primary" label={`待迁移 ${preview.actionableMovies} 部`}/>
-                <Chip size="small" color="success" variant="outlined" label={`已合规 ${preview.alreadyCompliantMovies} 部`}/>
+                <Chip size="small" color="primary" label={`待整理 ${preview.actionableMovies} 部`}/>
+                <Chip size="small" color="success" variant="outlined" label={`已规范 ${preview.alreadyCompliantMovies} 部`}/>
                 {preview.videoMoves > 0 && <Chip size="small" variant="outlined" label={`移动视频 ${preview.videoMoves}`}/>}
                 {preview.conflictMovies > 0 && <Chip size="small" color="error" label={`冲突 ${preview.conflictMovies} 部`}/>}
               </Stack>
@@ -174,7 +177,11 @@ export function StorageLayoutMigrationDialog({
               )}
 
               {alreadyCompliantOnly ? (
-                <Alert severity="success">当前库所有影片已符合目标目录结构，无需迁移。</Alert>
+                <Alert severity="success">
+                  {effectiveTargetMode === 'per_movie_folder'
+                    ? '当前库所有影片与资源均已符合「一部一目录」规范，无需整理。'
+                    : '当前库所有媒体资源均已符合 Emby 规范，无需整理。'}
+                </Alert>
               ) : (
                 <Paper variant="outlined" sx={{ maxHeight: 240, overflowY: 'auto', borderRadius: 1.5 }}>
                   {preview.items.map((item, idx) => (
@@ -223,7 +230,7 @@ export function StorageLayoutMigrationDialog({
               disabled={!preview || previewing || executing || (preview.conflictMovies > 0 && !skipConflicts)}
               onClick={() => void runExecute()}
             >
-              {executing ? '创建任务中…' : preview ? `确认创建迁移任务 (${preview.actionableMovies} 部)` : '预览中…'}
+              {executing ? '启动中…' : '开始整理'}
             </Button>
           </>
         )}

@@ -590,7 +590,9 @@ public sealed class FilenameSuffixTagService
             string primaryFolder = SafeMovieStorageSegment(MetadataNamingPolicy.NormalizeMovieNumber(movieCode, movieId));
             string[] candidates =
             [
+                Path.Combine(mediaStorageRoot, primaryFolder),
                 Path.Combine(mediaStorageRoot, primaryFolder, "subtitles"),
+                Path.Combine(mediaStorageRoot, $"MOVIE-{movieId}"),
                 Path.Combine(mediaStorageRoot, $"MOVIE-{movieId}", "subtitles"),
             ];
             foreach (string dir in candidates.Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal))

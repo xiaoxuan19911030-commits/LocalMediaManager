@@ -3158,7 +3158,7 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
       action={
         <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
           <Button size="small" variant="text" color="inherit" onClick={() => setLayoutDialogOpen(true)}>目录结构</Button>
-          <HelpTip heading="两种目录结构说明" title={'【集中托管模式】所有资源放在 <媒体资源根目录>/<影片编号>/ 下，不碰原片。\n【一部一目录模式】在标准库影片目录内按 <番号/片名>/ 存放原片、poster/fanart/thumb、extrafanart/、字幕与 <原片名>.nfo；wallcrop 仍集中保存在软件目录。'} />
+          <HelpTip heading="两种目录结构说明" title={'【集中托管模式】不碰原片，所有资源按 Emby / 飞牛规范保存在 <媒体资源根目录>/<影片编号>/ 下，后续放入影片即可直接识别。\n【一部一目录模式】在标准库影片目录内按 <番号/片名>/ 存放原片、poster/fanart/thumb、extrafanart/、字幕与 <原片名>.nfo；wallcrop 仍保存在软件资源目录。'} />
         </Stack>
       }
     >
@@ -3203,15 +3203,13 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
             <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: 'action.hover' }}>
               <Box component="ul" sx={{ m: 0, pl: 2.25, color: 'text.secondary', '& li': { mb: 0.25 }, '& li:last-of-type': { mb: 0 } }}>
                 {[
-                  'ABC-123-poster.jpg（海报）',
-                  'ABC-123-thumb.jpg（缩略图）',
-                  'ABC-123-fanart.jpg（背景图）',
+                  'poster.jpg（海报）',
+                  'thumb.jpg（缩略图）',
+                  'fanart.jpg（背景图）',
                   'ABC-123-wallcrop.jpg（影片墙裁切图）',
-                  'ABC-123-preview-01.jpg（预览图 / 剧照）',
-                  'ABC-123-screenshot-01.jpg（截图）',
-                  'ABC-123.gif（GIF 动图）',
-                  'ABC-123.nfo（NFO 元数据）',
-                  'subtitles/（托管外挂字幕，.srt / .ass / .ssa / .vtt）',
+                  'extrafanart/（剧照、预览图、截图与 GIF 动图）',
+                  'ABC-123.nfo（NFO 元数据，对齐原视频名）',
+                  'ABC-123.srt（托管外挂字幕，同目录存放，兼容读取旧 subtitles/）',
                 ].map(item => <Typography component="li" variant="caption" key={item} sx={{ fontSize: '0.78rem', lineHeight: 1.55 }}>{item}</Typography>)}
               </Box>
             </Paper>

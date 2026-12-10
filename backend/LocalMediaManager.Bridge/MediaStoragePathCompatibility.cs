@@ -108,32 +108,52 @@ public static class MediaStoragePathCompatibility
             return false;
 
         string directory = Path.GetFullPath(Path.Combine(root, code));
-        if (!filesByDirectory.TryGetValue(directory, out List<string>? dirFiles) || dirFiles.Count == 0)
-            return false;
+        filesByDirectory.TryGetValue(directory, out List<string>? dirFiles);
+        dirFiles ??= [];
 
         string exact = Path.Combine(directory, file);
         if (allFiles.Contains(exact)) return true;
+        if (MatchesPerMovieAsset(type, stem, Path.GetExtension(file), dirFiles)) return true;
 
-        string extension = Path.GetExtension(file);
-        foreach (string candidate in dirFiles)
+        // New Emby layout keeps previews / screenshots / GIFs under <code>/extrafanart/.
+        if (type is "Preview" or "Screenshot" or "GIF")
         {
-            string fileName = Path.GetFileName(candidate);
-            string candExt = Path.GetExtension(fileName);
-            string candStem = Path.GetFileNameWithoutExtension(fileName);
-            bool matched = type switch
-            {
-                "Preview" when IsDigits(stem) => candStem.EndsWith($"-preview-{stem}", StringComparison.OrdinalIgnoreCase),
-                "Screenshot" when IsDigits(stem) => candStem.EndsWith($"-screenshot-{stem}", StringComparison.OrdinalIgnoreCase),
-                "Poster" => candStem.EndsWith("-poster", StringComparison.OrdinalIgnoreCase),
-                "Fanart" => candStem.EndsWith("-fanart", StringComparison.OrdinalIgnoreCase),
-                "Thumbnail" => candStem.EndsWith("-thumb", StringComparison.OrdinalIgnoreCase),
-                "GeneratedCard" => candStem.EndsWith("-wallcrop", StringComparison.OrdinalIgnoreCase),
-                _ => candStem.Contains(stem, StringComparison.OrdinalIgnoreCase) && candExt.Equals(extension, StringComparison.OrdinalIgnoreCase),
-            };
-            if (matched) return true;
+            string extraDir = Path.Combine(directory, "extrafanart");
+            if (filesByDirectory.TryGetValue(extraDir, out List<string>? extraFiles) && extraFiles.Count > 0
+                && MatchesPerMovieAsset(type, stem, Path.GetExtension(file), extraFiles)) return true;
         }
         return false;
     }
+
+    private static bool MatchesPerMovieAsset(string? type, string stem, string extension, IReadOnlyList<string> dirFiles) =>
+        FindMatchingAsset(type, stem, extension, dirFiles) is not null;
+
+    private static string? FindMatchingAsset(string? type, string stem, string extension, IEnumerable<string> dirFiles)
+    {
+        string[] patterns = AssetPatterns(type, stem, extension);
+        foreach (string candidate in dirFiles.OrderBy(value => value, StringComparer.OrdinalIgnoreCase))
+        {
+            string name = Path.GetFileName(candidate);
+            foreach (string pattern in patterns)
+            {
+                if (System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(pattern, name, ignoreCase: true))
+                    return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static string[] AssetPatterns(string? type, string stem, string extension) => type switch
+    {
+        "Preview" when IsDigits(stem) => [$"*-preview-{stem}{extension}", $"*-preview-{stem}.*"],
+        "Screenshot" when IsDigits(stem) => [$"*-screenshot-{stem}{extension}", $"*-screenshot-{stem}.*"],
+        // New Emby names (poster.jpg) first, then the legacy "<code>-poster.jpg" shape.
+        "Poster" => [$"poster{extension}", "poster.*", $"*-poster{extension}", "*-poster.*"],
+        "Fanart" => [$"fanart{extension}", "fanart.*", $"*-fanart{extension}", "*-fanart.*"],
+        "Thumbnail" => [$"thumb{extension}", "thumb.*", $"*-thumb{extension}", "*-thumb.*"],
+        "GeneratedCard" => [$"*-wallcrop{extension}", "*-wallcrop.*"],
+        _ => [$"*{stem}*{extension}"]
+    };
 
     private static bool IsForeignWindowsPathOnUnix(string path) =>
         !OperatingSystem.IsWindows() && path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && (path[2] == '\\' || path[2] == '/');
@@ -172,11 +192,7 @@ public static class MediaStoragePathCompatibility
         string extension = Path.GetExtension(file);
 
         IReadOnlyList<string>? dirFiles = perMovieDirectoryFiles is not null ? perMovieDirectoryFiles(directory) : null;
-        if (perMovieDirectoryFiles is not null)
-        {
-            if (dirFiles is null || dirFiles.Count == 0) return null;
-        }
-        else
+        if (perMovieDirectoryFiles is null)
         {
             if (!Directory.Exists(directory)) return null;
             if (File.Exists(exact)) return exact;
@@ -188,26 +204,40 @@ public static class MediaStoragePathCompatibility
         }
 
         StringComparer fileComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-        string? exactMatch = dirFiles.FirstOrDefault(candidate => fileComparer.Equals(Path.GetFileName(candidate), file));
-        if (exactMatch is not null) return exactMatch;
+        if (dirFiles is { Count: > 0 })
+        {
+            string? exactMatch = dirFiles.FirstOrDefault(candidate => fileComparer.Equals(Path.GetFileName(candidate), file));
+            if (exactMatch is not null) return exactMatch;
 
-        string[] ordered = dirFiles.OrderBy(value => value, StringComparer.OrdinalIgnoreCase).ToArray();
-        string[] patterns = type switch
+            string? matched = FindMatchingAsset(type, stem, extension, dirFiles);
+            if (matched is not null) return matched;
+        }
+
+        // New Emby layout keeps previews / screenshots / GIFs under <code>/extrafanart/.
+        if (type is "Preview" or "Screenshot" or "GIF")
         {
-            "Preview" when IsDigits(stem) => [$"*-preview-{stem}{extension}", $"*-preview-{stem}.*"],
-            "Screenshot" when IsDigits(stem) => [$"*-screenshot-{stem}{extension}", $"*-screenshot-{stem}.*"],
-            "Poster" => [$"*-poster{extension}", "*-poster.*"],
-            "Fanart" => [$"*-fanart{extension}", "*-fanart.*"],
-            "Thumbnail" => [$"*-thumb{extension}", "*-thumb.*"],
-            "GeneratedCard" => [$"*-wallcrop{extension}", "*-wallcrop.*"],
-            _ => [$"*{stem}*{extension}"]
-        };
-        foreach (string pattern in patterns)
-        {
-            foreach (string candidate in ordered)
+            string extraDir = Path.Combine(directory, "extrafanart");
+            IReadOnlyList<string>? extraFiles;
+            if (perMovieDirectoryFiles is not null)
             {
-                if (System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(pattern, Path.GetFileName(candidate), ignoreCase: true))
-                    return candidate;
+                extraFiles = perMovieDirectoryFiles(extraDir);
+            }
+            else
+            {
+                try
+                {
+                    extraFiles = Directory.Exists(extraDir)
+                        ? Directory.EnumerateFiles(extraDir, "*", SearchOption.TopDirectoryOnly).ToArray()
+                        : null;
+                }
+                catch (Exception) { extraFiles = null; }
+            }
+            if (extraFiles is { Count: > 0 })
+            {
+                string? extraExact = extraFiles.FirstOrDefault(candidate => fileComparer.Equals(Path.GetFileName(candidate), file));
+                if (extraExact is not null) return extraExact;
+                string? extraMatch = FindMatchingAsset(type, stem, extension, extraFiles);
+                if (extraMatch is not null) return extraMatch;
             }
         }
         return null;

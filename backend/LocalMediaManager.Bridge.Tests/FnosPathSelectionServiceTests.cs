@@ -103,4 +103,38 @@ public sealed class FnosPathSelectionServiceTests
             try { Directory.Delete(tempRun, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public async Task UnmountedFnosFolderFastFailsWhenAuthQueryReportsTokenExpiredAfterWake()
+    {
+        string tempRun = Path.Combine(Path.GetTempPath(), $"lmm-fnos-auth-status-{Guid.NewGuid():N}");
+        string markerPath = Path.Combine(tempRun, "media-auth-change");
+        string statusPath = Path.Combine(tempRun, "fnos-auth-query-status.json");
+        try
+        {
+            var service = new FnosPathSelectionService(
+                configuredMediaHostPaths: "",
+                configuredStorageHostPaths: null,
+                configuredHostDataPath: "/vol1/1000/@appdata/localmediamanager/data",
+                wakeMarkerPath: markerPath,
+                authQueryStatusPath: statusPath);
+
+            FnosMediaPathSelectionDto first = await service.ResolveSelectedHostPathAsync("/vol3/1000/迅雷下载", CancellationToken.None);
+            Assert.True(first.RequiresRemount);
+            Assert.True(File.Exists(markerPath));
+
+            long failedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1;
+            File.WriteAllText(statusPath, $"{{\"ok\":false,\"reason\":\"token-expired\",\"http\":401,\"apiCode\":200004,\"time\":{failedAt}}}");
+
+            FnosMediaPathSelectionDto second = await service.ResolveSelectedHostPathAsync("/vol3/1000/迅雷下载", CancellationToken.None);
+            Assert.False(second.Accessible);
+            Assert.False(second.RequiresRemount);
+            Assert.Contains("应用设置", second.Message);
+            Assert.Contains("401", second.Message);
+        }
+        finally
+        {
+            try { Directory.Delete(tempRun, recursive: true); } catch { }
+        }
+    }
 }

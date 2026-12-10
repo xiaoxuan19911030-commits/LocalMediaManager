@@ -72,6 +72,7 @@ export function ActorDuplicatesDialog({
   const [dupBusy, setDupBusy] = useState(false)
   const [aiStatus, setAiStatus] = useState<AiProviderStatus>()
   const [aiTask, setAiTask] = useState<AiActorDuplicateTaskSnapshot>()
+  const [aiLastFinishedTask, setAiLastFinishedTask] = useState<AiActorDuplicateTaskSnapshot>()
   const [aiDupRequestBusy, setAiDupRequestBusy] = useState(false)
   const [aiDupError, setAiDupError] = useState('')
   const [aiDupResult, setAiDupResult] = useState<AiActorDuplicateSuggestionResult>()
@@ -93,20 +94,22 @@ export function ActorDuplicatesDialog({
   }, [])
 
   const applyAiLatestState = useCallback((state: AiActorDuplicateLatestState) => {
-    const activeTask = state.activeTask ?? undefined
-    setAiTask(activeTask)
-    if (activeTask) return
+    setAiTask(state.activeTask ?? undefined)
+    setAiLastFinishedTask(state.latestFinishedTask ?? undefined)
     const result = state.result
-    if (!result) return
-    setAiDupResult(result)
-    setAiDupTargetNames((prev) => {
-      const next = { ...prev }
-      for (const group of result.groups) {
-        const key = aiDupGroupKey(group)
-        if (!next[key]) next[key] = group.targetName || group.actors[0]?.name || ''
-      }
-      return next
-    })
+    if (result) {
+      setAiDupResult(result)
+      setAiDupTargetNames((prev) => {
+        const next = { ...prev }
+        for (const group of result.groups) {
+          const key = aiDupGroupKey(group)
+          if (!next[key]) next[key] = group.targetName || group.actors[0]?.name || ''
+        }
+        return next
+      })
+    } else {
+      setAiDupResult(undefined)
+    }
   }, [])
 
   useEffect(() => {
@@ -114,6 +117,7 @@ export function ActorDuplicatesDialog({
     let cancelled = false
     setDupLoading(true)
     setAiTask(undefined)
+    setAiLastFinishedTask(undefined)
     setAiDupRequestBusy(false)
     setAiDupError('')
     setAiDupResult(undefined)
@@ -157,6 +161,7 @@ export function ActorDuplicatesDialog({
     if (aiDupBusy || aiDupRequestBusy) return
     setAiDupRequestBusy(true)
     setAiDupError('')
+    setAiLastFinishedTask(undefined)
     setAiDupResult(undefined)
     setAiDupTargetNames({})
     try {
@@ -263,7 +268,7 @@ export function ActorDuplicatesDialog({
       <DialogContent dividers>
         <Stack spacing={1.5}>
           <Typography variant="body2" color="text.secondary">
-            全库扫描全部演员（含刮削演员与自定义演员），按规范化主名一致、核心名一致或双向别名互指检测，避免短昵称误合并。高置信度分组已默认勾选，请核对后再勾选合并。
+            全库扫描全部演员（含刮削演员与自定义演员），按规范化主名一致、核心名一致、双向别名互指（默认勾选）以及完整名/空别名单向指向（默认不勾选）检测，避免短昵称误合并。
           </Typography>
           {dupLoading ? (
             <Typography variant="body2" color="text.secondary" sx={{ py: 3, textAlign: 'center' }}>正在扫描全库演员列表…</Typography>
@@ -293,7 +298,7 @@ export function ActorDuplicatesDialog({
                           }
                           label={
                             <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-                              <StatusBadge tone={group.highConfidence ? 'warning' : 'info'} label={group.highConfidence ? '高置信度重复' : '前缀相似待确认'} />
+                              <StatusBadge tone={group.highConfidence ? 'warning' : 'info'} label={group.highConfidence ? '高置信度重复' : '单向别名待确认'} />
                               <Typography variant="caption" color="text.secondary">{group.reason}</Typography>
                             </Stack>
                           }
@@ -352,7 +357,7 @@ export function ActorDuplicatesDialog({
             <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
               <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
                 <AutoAwesomeRoundedIcon fontSize="small" color="primary"/>
-                <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>AI 识别马甲 / 日英译名重复（联网 100% 复核）</Typography>
+                <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>AI 识别马甲 / 日英译名重复（支持联网与模型知识复核）</Typography>
               </Stack>
               <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
                 {!aiStatus?.configured && (
@@ -383,6 +388,16 @@ export function ActorDuplicatesDialog({
               </Stack>
             </Stack>
             {aiTask?.summary && aiDupBusy && <Alert severity="info">{aiTask.summary}</Alert>}
+            {!aiDupBusy && aiLastFinishedTask?.status === 'Failed' && (
+              <Alert severity="error">
+                上次 AI 查重失败：{aiLastFinishedTask.errorMessage || aiLastFinishedTask.summary || '未知错误'}{aiDupResult?.groups.length ? '（下方保留了中断前已扫出的部分结果）' : ''}
+              </Alert>
+            )}
+            {!aiDupBusy && aiLastFinishedTask?.status === 'Cancelled' && (
+              <Alert severity="warning">
+                上次 AI 查重已手动停止（已检视 {aiLastFinishedTask.progressCurrent}/{aiLastFinishedTask.progressTotal} 位演员）。
+              </Alert>
+            )}
             {aiDupError && <Alert severity="error">{aiDupError}</Alert>}
             {aiDupResult && (
               <Stack spacing={1}>
@@ -400,9 +415,9 @@ export function ActorDuplicatesDialog({
                 {aiDupResult.groups.length === 0 ? (
                   aiDupBusy ? (
                     <Alert severity="info">正在继续分批检视剩余演员，暂未发现可合并重复组…</Alert>
-                  ) : (
+                  ) : (!aiLastFinishedTask || aiLastFinishedTask.status === 'Completed') ? (
                     <Alert severity="success">AI 未发现额外可合并的中/日/英马甲或同人重复组。</Alert>
-                  )
+                  ) : null
                 ) : (
                   <Stack spacing={1} sx={{ maxHeight: '35vh', overflowY: 'auto', pr: 0.5 }}>
                     {aiDupResult.groups.map((group) => {

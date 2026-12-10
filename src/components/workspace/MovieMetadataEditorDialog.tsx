@@ -55,6 +55,14 @@ const LIBRARY_LABELS: Record<string, string> = {
   Folder: '文件夹库',
 }
 
+const isEmptyLockValue = (value: unknown): boolean => {
+  if (value === null || value === undefined) return true
+  if (typeof value === 'string') return value.trim().length === 0
+  if (Array.isArray(value)) return value.length === 0
+  if (typeof value === 'number') return value <= 0
+  return false
+}
+
 interface EditorDraft {
   code: string
   title: string
@@ -342,14 +350,21 @@ export function MovieMetadataEditorDialog({
 
   const updateField = <K extends keyof EditorDraft>(key: K, value: EditorDraft[K], lockKey?: string) => {
     setDraft((prev) => (prev ? { ...prev, [key]: value } : prev))
-    if (lockKey && baseline && JSON.stringify(value) !== JSON.stringify(baseline[key])) {
-      setLocks((prev) => {
-        if (prev.has(lockKey)) return prev
-        const next = new Set(prev)
+    if (!lockKey) return
+    setLocks((prev) => {
+      const next = new Set(prev)
+      if (isEmptyLockValue(value)) {
+        if (!next.has(lockKey)) return prev
+        next.delete(lockKey)
+        return next
+      }
+      if (baseline && JSON.stringify(value) !== JSON.stringify(baseline[key])) {
+        if (next.has(lockKey)) return prev
         next.add(lockKey)
         return next
-      })
-    }
+      }
+      return prev
+    })
   }
 
   const toggleLock = (lockKey: string) => {
@@ -538,8 +553,10 @@ export function MovieMetadataEditorDialog({
       tags: nextTags,
     }
     const effectiveLocks = new Set(locks)
-    if (baseline && JSON.stringify(nextActors) !== JSON.stringify(baseline.actors)) effectiveLocks.add('Actors')
-    if (baseline && JSON.stringify(nextGenres) !== JSON.stringify(baseline.genres)) effectiveLocks.add('Genres')
+    if (nextActors.length === 0) effectiveLocks.delete('Actors')
+    else if (baseline && JSON.stringify(nextActors) !== JSON.stringify(baseline.actors)) effectiveLocks.add('Actors')
+    if (nextGenres.length === 0) effectiveLocks.delete('Genres')
+    else if (baseline && JSON.stringify(nextGenres) !== JSON.stringify(baseline.genres)) effectiveLocks.add('Genres')
     if (!effectiveDraft.title.trim() && !effectiveDraft.code.trim()) {
       setError('请至少填写影片标题或番号。')
       return

@@ -26,21 +26,51 @@ public sealed class MediaStoragePathResolverTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("Poster", "ABC-123-poster.jpg")]
-    [InlineData("Thumbnail", "ABC-123-thumb.jpg")]
-    [InlineData("Fanart", "ABC-123-fanart.jpg")]
-    [InlineData("GeneratedCard", "ABC-123-wallcrop.jpg")]
-    [InlineData("Preview", "ABC-123-preview-02.jpg")]
-    [InlineData("Screenshot", "ABC-123-screenshot-02.jpg")]
-    [InlineData("GIF", "ABC-123.gif")]
-    [InlineData("NFO", "ABC-123.nfo")]
-    public async Task ResolvesAllResourcesUnderMovieFolder(string type, string fileName)
+    [InlineData("Poster", "", "poster.jpg", null)]
+    [InlineData("Thumbnail", "", "thumb.jpg", null)]
+    [InlineData("Fanart", "", "fanart.jpg", null)]
+    [InlineData("GeneratedCard", "", "ABC-123-wallcrop.jpg", null)]
+    [InlineData("Preview", "extrafanart", "ABC-123-preview-02.jpg", 2)]
+    [InlineData("Screenshot", "extrafanart", "ABC-123-screenshot-02.jpg", 2)]
+    [InlineData("GIF", "extrafanart", "ABC-123.gif", null)]
+    [InlineData("NFO", "", "ABC-123.nfo", null)]
+    public async Task ResolvesAllResourcesUnderMovieFolder(string type, string subDir, string fileName, int? index)
     {
         string extension = type is "GIF" ? ".gif" : type is "NFO" ? ".nfo" : ".jpg";
-        int? index = type is "Preview" or "Screenshot" ? 2 : null;
         MediaStorageResourcePath result = await Resolver().ResolveForMovieAsync(1, type, extension, index);
-        Assert.Equal(Path.Combine(MediaRoot, "ABC-123", fileName), result.FullPath);
+        string expected = string.IsNullOrEmpty(subDir)
+            ? Path.Combine(MediaRoot, "ABC-123", fileName)
+            : Path.Combine(MediaRoot, "ABC-123", subDir, fileName);
+        Assert.Equal(expected, result.FullPath);
         Assert.Equal("ABC-123", result.MovieFolder);
+    }
+
+    [Fact]
+    public async Task ManagedSubtitlesLiveInMovieRootAndLegacySubtitlesDirectoryStaysReadable()
+    {
+        string movieDir = Path.Combine(MediaRoot, "ABC-123");
+        string legacySubDir = Path.Combine(movieDir, "subtitles");
+        Directory.CreateDirectory(legacySubDir);
+        string rootSub = Path.Combine(movieDir, "ABC-123-C.zh.srt");
+        string legacySub = Path.Combine(legacySubDir, "ABC-123-C.chs.srt");
+        await File.WriteAllTextAsync(rootSub, "1\n");
+        await File.WriteAllTextAsync(legacySub, "1\n");
+
+        MediaStoragePathResolver resolver = Resolver();
+        Assert.Equal(movieDir, await resolver.ResolveMovieSubtitleDirectoryAsync(1));
+
+        IReadOnlyList<string> dirs = await resolver.ResolveMovieSubtitleDirectoriesAsync(1);
+        Assert.Equal(movieDir, dirs[0]);
+        Assert.Contains(Path.Combine(movieDir, "subtitles"), dirs);
+        Assert.Contains(Path.Combine(MediaRoot, "MOVIE-1"), dirs);
+        Assert.Contains(Path.Combine(MediaRoot, "MOVIE-1", "subtitles"), dirs);
+
+        // New Emby location (movie root) and the legacy managed subtitles/ subdir are both readable.
+        string[] readableFiles = dirs
+            .SelectMany(dir => Directory.Exists(dir) ? Directory.GetFiles(dir) : Array.Empty<string>())
+            .ToArray();
+        Assert.Contains(rootSub, readableFiles);
+        Assert.Contains(legacySub, readableFiles);
     }
 
     [Fact]
@@ -48,7 +78,7 @@ public sealed class MediaStoragePathResolverTests : IAsyncLifetime
     {
         string dockerRoot = Path.Combine(root, "docker-volume", "MediaStorage");
         MediaStorageResourcePath result = await new MediaStoragePathResolver(Database, InstallRoot, dockerRoot).ResolveForMovieAsync(1, "Poster", ".png");
-        Assert.Equal(Path.Combine(dockerRoot, "ABC-123", "ABC-123-poster.png"), result.FullPath);
+        Assert.Equal(Path.Combine(dockerRoot, "ABC-123", "poster.png"), result.FullPath);
     }
 
     [Fact]

@@ -337,7 +337,24 @@ public sealed class MovieMetadataEditorService(
         string[] actors = CleanList(command.Actors);
         string[] genres = CleanList(command.Genres);
         string[] tags = CleanList(command.Tags);
-        string[] lockedFields = CleanLockedFields(command.LockedFields);
+        string[] lockedFields = CleanLockedFields(command.LockedFields)
+            .Where(field => field switch
+            {
+                "Code" => !string.IsNullOrWhiteSpace(code),
+                "Title" => !string.IsNullOrWhiteSpace(title),
+                "OriginalTitle" => !string.IsNullOrWhiteSpace(originalTitle),
+                "ReleaseDate" => !string.IsNullOrWhiteSpace(releaseDate),
+                "DurationSeconds" => durationSeconds > 0,
+                "ProviderRating" => providerRating is > 0,
+                "Studio" => !string.IsNullOrWhiteSpace(studio) || !string.IsNullOrWhiteSpace(publisher),
+                "Director" => !string.IsNullOrWhiteSpace(director),
+                "Series" => !string.IsNullOrWhiteSpace(series),
+                "Description" => !string.IsNullOrWhiteSpace(description),
+                "Actors" => actors.Length > 0,
+                "Genres" => genres.Length > 0,
+                _ => true,
+            })
+            .ToArray();
 
         using IDisposable foreground = SqlitePriority.EnterForeground();
         string[] savedLocks;

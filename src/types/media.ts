@@ -18,6 +18,7 @@ export interface AiActorDuplicateLatestState {
   activeTask?: AiActorDuplicateTaskSnapshot | null
   latestCompletedAt?: string | null
   result?: AiActorDuplicateSuggestionResult | null
+  latestFinishedTask?: AiActorDuplicateTaskSnapshot | null
 }
 
 export interface TagOption { id: number; name: string; movieCount: number; isRating: boolean; categoryId: number }
@@ -476,7 +477,7 @@ export interface EntityCard { id: number; name: string; movieCount: number; imag
 export interface TypedEntityCard extends EntityCard { entityType: string }
 export interface ActorProfileFieldSource { source: string; updatedAt: string; userEdited: boolean }
 export interface ActorDetail { id: number; name: string; alias?: string; gender?: number; birthDate?: string; description?: string; heightCm?: number; cup?: string; birthPlace?: string; activityPeriod?: string; source?: string; categoryId?: number; avatarFetchStatus?: string; avatarFetchReason?: string; measurements?: string; bloodType?: string; debutDate?: string; sourceUrl?: string; fieldSources?: Record<string, ActorProfileFieldSource>; isFavorite?: boolean }
-export interface CustomActorOption { id: number; name: string; alias?: string; movieCount: number; categoryId: number; imageUrl?: string }
+export interface CustomActorOption { id: number; name: string; alias?: string; movieCount: number; categoryId: number; imageUrl?: string; isFavorite?: boolean }
 export interface ActorCategory { id: number; name: string; sortOrder: number; isSystem: boolean; actors: CustomActorOption[] }
 export interface ActorRecommendation {
   name: string

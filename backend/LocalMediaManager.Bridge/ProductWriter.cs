@@ -528,7 +528,12 @@ public sealed class ProductWriter(string databasePath)
         foreach (long actorId in actors)
             await ExecuteAsync(connection, transaction, "INSERT INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES($movie,$actor,'',$order)", ("$movie", movieId), ("$actor", actorId), ("$order", order++));
         if (await TableExistsAsync(connection, transaction, "MovieManualEdits"))
-            await ExecuteAsync(connection, transaction, "INSERT OR REPLACE INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES($movie,'Actors',$at)", ("$movie", movieId), ("$at", Now()));
+        {
+            if (actors.Length > 0)
+                await ExecuteAsync(connection, transaction, "INSERT OR REPLACE INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES($movie,'Actors',$at)", ("$movie", movieId), ("$at", Now()));
+            else
+                await ExecuteAsync(connection, transaction, "DELETE FROM MovieManualEdits WHERE MovieId=$movie AND FieldName='Actors'", ("$movie", movieId));
+        }
         long audit = await AuditAsync(connection, transaction, "MovieActors", "Movie", movieId, before, actors);
         await transaction.CommitAsync();
         LibraryCacheVersion.BumpMetadata(databasePath);

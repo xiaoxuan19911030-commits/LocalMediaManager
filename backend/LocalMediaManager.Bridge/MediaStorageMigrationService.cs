@@ -50,21 +50,28 @@ internal sealed class MediaStorageMigrationService
 
         foreach (DirectoryInfo movieDir in movieDirs)
         {
+            if (movieDir.Name.StartsWith('.')) continue;
             if ((movieDir.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+            AddManagedSubtitleFiles(movieDir, files);
             DirectoryInfo subDir = new(Path.Combine(movieDir.FullName, "subtitles"));
-            if (!subDir.Exists || (subDir.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-            try
-            {
-                foreach (FileInfo file in subDir.EnumerateFiles())
-                {
-                    if ((file.Attributes & FileAttributes.ReparsePoint) != 0 || file.LinkTarget is not null) continue;
-                    if (!ManagedSubtitleExtensions.Contains(file.Extension)) continue;
-                    files.Add(file.FullName);
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            if (subDir.Exists && (subDir.Attributes & FileAttributes.ReparsePoint) == 0)
+                AddManagedSubtitleFiles(subDir, files);
         }
         return files;
+    }
+
+    private static void AddManagedSubtitleFiles(DirectoryInfo directory, List<string> files)
+    {
+        try
+        {
+            foreach (FileInfo file in directory.EnumerateFiles())
+            {
+                if ((file.Attributes & FileAttributes.ReparsePoint) != 0 || file.LinkTarget is not null) continue;
+                if (!ManagedSubtitleExtensions.Contains(file.Extension)) continue;
+                files.Add(file.FullName);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     private static async Task<List<PathRow>> ReadRowsAsync(SqliteConnection connection, SqliteTransaction transaction, string root, CancellationToken token)

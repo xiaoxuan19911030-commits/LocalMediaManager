@@ -311,9 +311,9 @@ export default function LibrariesPage() {
           </MenuItem>,
         ] : []),
         ...(cardMenu.library.libraryType === 'Standard' ? [
-          <MenuItem key="layout-migrate" onClick={() => { const lib = cardMenu.library; setCardMenu(undefined); setMigrationTarget({ libraryId: lib.id, libraryName: lib.name, targetMode: lib.effectiveStorageLayoutMode === 'per_movie_folder' ? 'per_movie_folder' : 'centralized', lockedTarget: false }) }}>
+          <MenuItem key="layout-migrate" onClick={() => { const lib = cardMenu.library; setCardMenu(undefined); setMigrationTarget({ libraryId: lib.id, libraryName: lib.name, targetMode: lib.effectiveStorageLayoutMode === 'per_movie_folder' ? 'per_movie_folder' : 'centralized', lockedTarget: true }) }}>
             <ListItemIcon sx={{ minWidth: 32 }}><FolderCopyRoundedIcon fontSize="small"/></ListItemIcon>
-            <ListItemText primary="整理已有影片目录…"/>
+            <ListItemText primary="整理文件"/>
           </MenuItem>,
         ] : []),
         <MenuItem key="purge-missing" disabled={(cardMenu.library.missingCount === 0 && (cardMenu.library.missingFileCount ?? cardMenu.library.missingCount) === 0) || busy} onClick={() => { const lib = cardMenu.library; setCardMenu(undefined); setPurgeMissingLibrary({ id: lib.id, name: lib.name }) }}>
@@ -597,7 +597,7 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75, lineHeight: 1.5 }}>
               {editor.value.storageLayoutMode === 'per_movie_folder'
                 ? '开启：同步后自动把原片与封面/NFO/字幕统一整理到当前媒体库的 <编号>/ 文件夹（兼容 Emby / Jellyfin / Kodi / 飞牛影视）。'
-                : '关闭（默认）：不移动原片，仅同步资源保存在软件资源目录。'}
+                : '关闭（默认）：不移动原片，同步资源按 Emby 规范保存在软件资源目录（后续放入影片即可直接识别）。'}
               {' '}
               <Link
                 component="button"
@@ -647,15 +647,14 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
                     '• 影片墙裁切图（wallcrop）保留在软件资源目录',
                   ]
                   : [
-                    '• ABC-123-poster.jpg（海报）',
-                    '• ABC-123-thumb.jpg（缩略图）',
-                    '• ABC-123-fanart.jpg（背景图）',
+                    '• poster.jpg（海报）',
+                    '• thumb.jpg（缩略图）',
+                    '• fanart.jpg（背景图）',
                     '• ABC-123-wallcrop.jpg（影片墙裁切图）',
-                    '• ABC-123-preview-01.jpg（预览图 / 剧照）',
-                    '• ABC-123-screenshot-01.jpg（截图）',
-                    '• ABC-123.gif（GIF 动图）',
-                    '• ABC-123.nfo（NFO 元数据）',
-                    '• subtitles/（托管外挂字幕，.srt / .ass / .ssa / .vtt）',
+                    '• extrafanart/（剧照、预览图、截图与 GIF 动图）',
+                    '• ABC-123.nfo（NFO 元数据，对齐原视频名）',
+                    '• ABC-123.srt（托管外挂字幕，同目录存放）',
+                    '• 与 Emby / Jellyfin / Kodi / 飞牛影视规范一致，后续放入影片即可直接识别',
                   ]
                 ).join('\n')}
               </Box>

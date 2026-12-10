@@ -115,6 +115,49 @@ public sealed class MovieMetadataEditorTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SaveDropsLocksForClearedFieldsAndEmptyMovieActorsClearsActorsLock()
+    {
+        MovieMetadataEditorService service = CreateService();
+        MovieMetadataEditorSaveResult saved = await service.SaveAsync(1, new MovieMetadataEditorSaveCommand(
+            Code: "SONE-248",
+            Title: "保留标题",
+            OriginalTitle: "保留原名",
+            ReleaseDate: "2024-06-25",
+            RuntimeMinutes: 120,
+            ProviderRating: 8.0,
+            UserRating: null,
+            ClearUserRating: false,
+            Studio: "S1",
+            Director: "保留导演",
+            Series: "保留系列",
+            Publisher: null,
+            Description: "",
+            Actors: [],
+            Genres: [],
+            Tags: [],
+            LockedFields: ["Title", "Description", "Actors", "Genres"],
+            WriteNfo: false,
+            NfoPolicy: "none"));
+
+        Assert.Equal(["Title"], saved.LockedFields);
+        await using (SqliteConnection verify = await Open()) {
+            Assert.Equal(1L, await Scalar(verify, "SELECT COUNT(*) FROM MovieManualEdits WHERE MovieId=1"));
+            Assert.Equal(1L, await Scalar(verify, "SELECT COUNT(*) FROM MovieManualEdits WHERE MovieId=1 AND FieldName='Title'"));
+            Assert.Equal(0L, await Scalar(verify, "SELECT COUNT(*) FROM MovieManualEdits WHERE MovieId=1 AND FieldName IN ('Description','Actors','Genres')"));
+        }
+
+        ProductWriter writer = new(Database);
+        await writer.SetMovieActorsAsync(1, new([10]));
+        await using (SqliteConnection verify = await Open()) {
+            Assert.Equal(1L, await Scalar(verify, "SELECT COUNT(*) FROM MovieManualEdits WHERE MovieId=1 AND FieldName='Actors'"));
+        }
+        await writer.SetMovieActorsAsync(1, new([]));
+        await using (SqliteConnection verify = await Open()) {
+            Assert.Equal(0L, await Scalar(verify, "SELECT COUNT(*) FROM MovieManualEdits WHERE MovieId=1 AND FieldName='Actors'"));
+        }
+    }
+
+    [Fact]
     public async Task ProtectedUserNfoRespectsSeparateOverwriteAndNonePolicies()
     {
         string existingNfo = Path.ChangeExtension(MediaFile, ".nfo");

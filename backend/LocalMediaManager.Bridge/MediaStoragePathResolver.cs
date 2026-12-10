@@ -232,9 +232,13 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         string movieNumber = SafePathSegment(MetadataNamingPolicy.NormalizeMovieNumber(movie.Code, movie.Id));
         string normalizedExtension = NormalizeExtension(extension);
         string movieFolder = movieNumber;
-        string fileName = ResourceFileName(normalizedType, movieNumber, normalizedExtension, index, uniqueSuffix);
-        string fullPath = Path.Combine(settings.RootPath, movieFolder, fileName);
-        return new(normalizedType, movieFolder, movieFolder, fileName, fullPath);
+        (string subDir, string fileName) = ResolveEmbyFolderRelativePath(
+            normalizedType, movieNumber, videoStem: null, normalizedExtension, index, uniqueSuffix);
+        string directory = string.IsNullOrEmpty(subDir) ? movieFolder : Path.Combine(movieFolder, subDir);
+        string fullPath = string.IsNullOrEmpty(subDir)
+            ? Path.Combine(settings.RootPath, movieFolder, fileName)
+            : Path.Combine(settings.RootPath, movieFolder, subDir, fileName);
+        return new(normalizedType, directory, movieFolder, fileName, fullPath);
     }
 
     public MediaStorageResourcePath ResolveForMovie(
@@ -246,34 +250,30 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         string? uniqueSuffix = null)
     {
         string normalizedType = NormalizeResourceType(resourceType);
-        // LMM-internal wallcrop cache ALWAYS stays inside MediaStorageRoot so it never pollutes user movie folders.
+        string movieNumber = SafePathSegment(MetadataNamingPolicy.NormalizeMovieNumber(ctx.Movie.Code, ctx.Movie.Id));
+        string normalizedExtension = NormalizeExtension(extension);
+
+        // LMM-internal wallcrop cache and every centralized resource always live in
+        // <MediaStorageRoot>/<movieNumber>/ using the Emby/Jellyfin/Kodi naming.
         if (normalizedType == "GeneratedCard"
             || !string.Equals(ctx.EffectiveLayoutMode, "per_movie_folder", StringComparison.OrdinalIgnoreCase)
             || string.IsNullOrWhiteSpace(ctx.PrimaryVideoPath))
         {
-            return ResolveForMovie(settings, ctx.Movie, resourceType, extension, index, uniqueSuffix);
+            (string subDir, string fileName) = ResolveEmbyFolderRelativePath(
+                normalizedType, movieNumber, ctx.VideoFileStem, normalizedExtension, index, uniqueSuffix);
+            string directory = string.IsNullOrEmpty(subDir) ? movieNumber : Path.Combine(movieNumber, subDir);
+            string fullPath = string.IsNullOrEmpty(subDir)
+                ? Path.Combine(settings.RootPath, movieNumber, fileName)
+                : Path.Combine(settings.RootPath, movieNumber, subDir, fileName);
+            return new(normalizedType, directory, movieNumber, fileName, fullPath);
         }
-
-        string movieNumber = SafePathSegment(MetadataNamingPolicy.NormalizeMovieNumber(ctx.Movie.Code, ctx.Movie.Id));
-        string normalizedExtension = NormalizeExtension(extension);
-        string suffix = string.IsNullOrWhiteSpace(uniqueSuffix) ? "" : "-" + SafePathSegment(uniqueSuffix);
 
         if (!string.IsNullOrWhiteSpace(ctx.DedicatedMovieDirectory))
         {
             string baseDir = ctx.DedicatedMovieDirectory!;
             string folderName = Path.GetFileName(baseDir);
-            string stem = !string.IsNullOrWhiteSpace(ctx.VideoFileStem) ? SafePathSegment(ctx.VideoFileStem) : movieNumber;
-            (string subDir, string fileName) = normalizedType switch
-            {
-                "Poster" => ("", "poster" + suffix + normalizedExtension),
-                "Fanart" => ("", "fanart" + suffix + normalizedExtension),
-                "Thumbnail" => ("", "thumb" + suffix + normalizedExtension),
-                "NFO" => ("", stem + ".nfo"),
-                "Preview" => ("extrafanart", movieNumber + "-preview-" + Math.Max(1, index ?? 1).ToString("00") + suffix + normalizedExtension),
-                "Screenshot" => ("extrafanart", movieNumber + "-screenshot-" + Math.Max(1, index ?? 1).ToString("00") + suffix + normalizedExtension),
-                "GIF" => ("extrafanart", movieNumber + suffix + ".gif"),
-                _ => ("", movieNumber + suffix + normalizedExtension),
-            };
+            (string subDir, string fileName) = ResolveEmbyFolderRelativePath(
+                normalizedType, movieNumber, ctx.VideoFileStem, normalizedExtension, index, uniqueSuffix);
             string fullPath = string.IsNullOrEmpty(subDir)
                 ? Path.Combine(baseDir, fileName)
                 : Path.Combine(baseDir, subDir, fileName);
@@ -344,7 +344,8 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         }
         MediaStorageSettingsDto settings = await GetSettingsAsync(cancellationToken);
         string movieFolder = SafePathSegment(MetadataNamingPolicy.NormalizeMovieNumber(ctx.Movie.Code, ctx.Movie.Id));
-        return Path.Combine(settings.RootPath, movieFolder, "subtitles");
+        // Emby-compatible: managed subtitles live beside the resources in <Root>/<编号>/, no "subtitles" subdir.
+        return Path.Combine(settings.RootPath, movieFolder);
     }
 
     public async Task<IReadOnlyList<string>> ResolveMovieSubtitleDirectoriesAsync(long movieId, CancellationToken cancellationToken = default)
@@ -352,10 +353,8 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         MovieStorageContext ctx = await ResolveMovieContextAsync(movieId, cancellationToken);
         MediaStorageSettingsDto settings = await GetSettingsAsync(cancellationToken);
         string primaryFolder = SafePathSegment(MetadataNamingPolicy.NormalizeMovieNumber(ctx.Movie.Code, ctx.Movie.Id));
-        string primaryDir = Path.Combine(settings.RootPath, primaryFolder, "subtitles");
-        string fallbackDir = Path.Combine(settings.RootPath, $"MOVIE-{movieId}", "subtitles");
         var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        var dirs = new List<string>(3);
+        var dirs = new List<string>(5);
         if (string.Equals(ctx.EffectiveLayoutMode, "per_movie_folder", StringComparison.OrdinalIgnoreCase)
             && !string.IsNullOrWhiteSpace(ctx.PrimaryVideoPath))
         {
@@ -363,8 +362,16 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
             if (!string.IsNullOrWhiteSpace(videoDir) && seen.Add(Path.GetFullPath(videoDir)))
                 dirs.Add(videoDir);
         }
-        if (seen.Add(Path.GetFullPath(primaryDir))) dirs.Add(primaryDir);
-        if (seen.Add(Path.GetFullPath(fallbackDir))) dirs.Add(fallbackDir);
+        foreach (string candidate in new[]
+        {
+            Path.Combine(settings.RootPath, primaryFolder),
+            Path.Combine(settings.RootPath, primaryFolder, "subtitles"),
+            Path.Combine(settings.RootPath, $"MOVIE-{movieId}"),
+            Path.Combine(settings.RootPath, $"MOVIE-{movieId}", "subtitles"),
+        })
+        {
+            if (seen.Add(Path.GetFullPath(candidate))) dirs.Add(candidate);
+        }
         return dirs;
     }
 
@@ -463,12 +470,19 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         string? dedicatedDir = null;
         string? videoStem = null;
 
+        // Extracted for every layout: centralized NFO/resources must align to the real video
+        // stem (e.g. ABC-123-C.nfo) instead of only the movie number.
+        if (!string.IsNullOrWhiteSpace(primaryVideoPath))
+        {
+            try { videoStem = Path.GetFileNameWithoutExtension(Path.GetFullPath(primaryVideoPath)); }
+            catch { }
+        }
+
         if (effectiveMode == "per_movie_folder" && !string.IsNullOrWhiteSpace(primaryVideoPath))
         {
             try
             {
                 string fullVideo = Path.GetFullPath(primaryVideoPath);
-                videoStem = Path.GetFileNameWithoutExtension(fullVideo);
                 string? videoDirRaw = Path.GetDirectoryName(fullVideo);
                 if (!string.IsNullOrWhiteSpace(videoDirRaw))
                 {
@@ -626,6 +640,36 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         "screenshot" or "screen" => "Screenshot",
         _ => "Poster",
     };
+
+    /// <summary>
+    /// Emby / Jellyfin / Kodi / 飞牛影视 canonical names for a single movie folder.
+    /// Shared by the per-library context resolver and the plain movie resolver so both
+    /// always agree. <c>ResourceFileName</c> stays in use for loose/shared directories
+    /// where movie-number prefixes are required to avoid collisions.
+    /// </summary>
+    internal static (string SubDir, string FileName) ResolveEmbyFolderRelativePath(
+        string normalizedType,
+        string movieNumber,
+        string? videoStem,
+        string normalizedExtension,
+        int? index,
+        string? uniqueSuffix)
+    {
+        string suffix = string.IsNullOrWhiteSpace(uniqueSuffix) ? "" : "-" + SafePathSegment(uniqueSuffix);
+        string stem = !string.IsNullOrWhiteSpace(videoStem) ? SafePathSegment(videoStem) : movieNumber;
+        return normalizedType switch
+        {
+            "Poster" => ("", "poster" + suffix + normalizedExtension),
+            "Fanart" => ("", "fanart" + suffix + normalizedExtension),
+            "Thumbnail" => ("", "thumb" + suffix + normalizedExtension),
+            "GeneratedCard" => ("", movieNumber + "-wallcrop" + suffix + normalizedExtension),
+            "NFO" => ("", stem + ".nfo"),
+            "Preview" => ("extrafanart", movieNumber + "-preview-" + Math.Max(1, index ?? 1).ToString("00") + suffix + normalizedExtension),
+            "Screenshot" => ("extrafanart", movieNumber + "-screenshot-" + Math.Max(1, index ?? 1).ToString("00") + suffix + normalizedExtension),
+            "GIF" => ("extrafanart", movieNumber + suffix + ".gif"),
+            _ => ("", movieNumber + suffix + normalizedExtension),
+        };
+    }
 
     private static string ResourceFileName(
         string resourceType,

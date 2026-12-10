@@ -279,9 +279,12 @@ public sealed class CustomActorCatalogTests : IAsyncLifetime
             // 双向别名互指：同一人，必须成组
             await SeedActorAsync(601, "東雲みれい", "宇野みれい");
             await SeedActorAsync(602, "宇野みれい", "東雲みれい");
-            // 严格单向别名历史上曾被视为高置信度；现在仅保留双向互指，必须拒绝
+            // 一边有别名、另一边别名空：完整名可低置信度提示成组
             await SeedActorAsync(610, "星美りか旧艺名", "星美りか");
             await SeedActorAsync(611, "星美りか", null);
+            // 短英文单向别名：禁止成组
+            await SeedActorAsync(612, "星川みな", "Mina");
+            await SeedActorAsync(613, "Mina", null);
             // 短昵称指向仍有自己别名的演员：不是同一人，禁止成组
             await SeedActorAsync(603, "夕美しおん", "しおん");
             await SeedActorAsync(604, "しおん", "西堀静");
@@ -302,12 +305,71 @@ public sealed class CustomActorCatalogTests : IAsyncLifetime
         Assert.True(mutualGroup.HighConfidence);
         Assert.Contains("双方别名互相指向", mutualGroup.Reason);
 
-        Assert.False(SameGroup(610, 611));
+        ActorDuplicateGroupDto oneWayGroup = Assert.Single(groups, g => g.Actors.Any(a => a.Id == 610) && g.Actors.Any(a => a.Id == 611));
+        Assert.False(oneWayGroup.HighConfidence);
+        Assert.Contains("单向别名", oneWayGroup.Reason);
+
+        Assert.False(SameGroup(612, 613));
         Assert.False(SameGroup(603, 604));
         Assert.False(SameGroup(605, 606));
         Assert.False(SameGroup(605, 607));
         Assert.False(SameGroup(606, 607));
         Assert.False(SameGroup(608, 609));
+    }
+
+    [Fact]
+    public async Task ReadDuplicateGroups_SuggestsHigherMovieCountAndCjkNameOverShortAsciiAlias()
+    {
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            long cat = Convert.ToInt64(await new SqliteCommand("SELECT Id FROM ActorCategories ORDER BY SortOrder LIMIT 1", conn).ExecuteScalarAsync());
+            async Task SeedActorAsync(long id, string name, string? alias) =>
+                await ExecuteAsync(conn,
+                    "INSERT INTO Actors(Id,Name,NormalizedName,Alias,Source,CategoryId,CreatedAt,UpdatedAt) VALUES($id,$name,$name,$alias,'User',$cat,$at,$at)",
+                    ("$id", id), ("$name", name), ("$alias", alias), ("$cat", cat), ("$at", at));
+            async Task SeedActiveMovieAsync(long movieId, long actorId)
+            {
+                await ExecuteAsync(conn,
+                    "INSERT INTO Movies(Id,Code,Title,ReleaseDate,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES($id,'',$title,'',0,0,'pending','Test',$at,$at)",
+                    ("$id", movieId), ("$title", $"duplicate-movie-{movieId}"), ("$at", at));
+                string path = Path.Combine(root, $"duplicate-movie-{movieId}.mp4");
+                await ExecuteAsync(conn,
+                    "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES($mid,NULL,$p,$n,$fn,'.mp4',10,'Video','Local',1,'Present',0,$at,$at)",
+                    ("$mid", movieId), ("$p", path), ("$n", path.ToUpperInvariant()), ("$fn", Path.GetFileName(path)), ("$at", at));
+                await ExecuteAsync(conn,
+                    "INSERT INTO MovieActors(MovieId,ActorId) VALUES($mid,$aid)",
+                    ("$mid", movieId), ("$aid", actorId));
+            }
+
+            // 影片数优先：橘メアリー（2 部）应胜过只有 1 部的 ASCII 别名 TINA
+            await SeedActorAsync(701, "橘メアリー", "TINA");
+            await SeedActorAsync(702, "TINA", "橘メアリー");
+            await SeedActiveMovieAsync(701, 701);
+            await SeedActiveMovieAsync(702, 701);
+            await SeedActiveMovieAsync(703, 702);
+
+            // 影片数相同：优先 CJK 姓名而不是短的 ASCII 别名
+            await SeedActorAsync(703, "安齋らら", "RION");
+            await SeedActorAsync(704, "RION", "安齋らら");
+            await SeedActiveMovieAsync(704, 703);
+            await SeedActiveMovieAsync(705, 704);
+
+            // 规范化同名（仅空白差异）：优先无空格的原始姓名
+            await SeedActorAsync(705, "あやみ旬果", "Shunka Ayami");
+            await SeedActorAsync(706, "あやみ 旬果", null);
+        }
+
+        IReadOnlyList<ActorDuplicateGroupDto> groups = await catalog.ReadDuplicateGroupsAsync();
+
+        ActorDuplicateGroupDto higherMovieCountGroup = Assert.Single(groups, g => g.Actors.Any(a => a.Id == 701) && g.Actors.Any(a => a.Id == 702));
+        Assert.Equal("橘メアリー", higherMovieCountGroup.SuggestedTargetName);
+
+        ActorDuplicateGroupDto cjkOverAsciiGroup = Assert.Single(groups, g => g.Actors.Any(a => a.Id == 703) && g.Actors.Any(a => a.Id == 704));
+        Assert.Equal("安齋らら", cjkOverAsciiGroup.SuggestedTargetName);
+
+        ActorDuplicateGroupDto normalizedSameNameGroup = Assert.Single(groups, g => g.Actors.Any(a => a.Id == 705) && g.Actors.Any(a => a.Id == 706));
+        Assert.Equal("あやみ旬果", normalizedSameNameGroup.SuggestedTargetName);
     }
 
     [Fact]
@@ -602,6 +664,60 @@ public sealed class CustomActorCatalogTests : IAsyncLifetime
 
         ActorProfileMergeResult promoteMerge = await profileService.MergeAsync(301, new("Minnano", "Charlie", "https://example.test", 0.99, new(Aliases: ["RemoteAlias"])), CancellationToken.None);
         Assert.Contains("Alias:userEdited", promoteMerge.Conflicts);
+    }
+
+    [Fact]
+    public async Task ReadGroupsReflectsFavoriteAndUnlinkDeleteClearsActorsLockOnlyForMoviesLeftWithoutActors()
+    {
+        await SeedSampleMoviesAsync();
+        var writer = new ProductWriter(Database);
+
+        var (favoriteId, _, _, _) = await catalog.CreateCustomActorAsync(new("收藏测试演员"));
+        EntityFavoriteResultDto favoriteOn = await writer.SetEntityFavoriteAsync("actor", favoriteId, true);
+        Assert.True(favoriteOn.Favorite);
+        CustomActorOptionDto favoriteOption = (await catalog.ReadGroupsAsync())
+            .SelectMany(group => group.Actors)
+            .Single(actor => actor.Id == favoriteId);
+        Assert.True(favoriteOption.IsFavorite);
+
+        EntityFavoriteResultDto favoriteOff = await writer.SetEntityFavoriteAsync("actor", favoriteId, false);
+        Assert.False(favoriteOff.Favorite);
+        CustomActorOptionDto unfavoriteOption = (await catalog.ReadGroupsAsync())
+            .SelectMany(group => group.Actors)
+            .Single(actor => actor.Id == favoriteId);
+        Assert.False(unfavoriteOption.IsFavorite);
+
+        var (deleteId, _, _, _) = await catalog.CreateCustomActorAsync(new("待解除关联演员", LinkMovieIds: [1, 3]));
+        var (keepId, _, _, _) = await catalog.CreateCustomActorAsync(new("保留关联演员", LinkMovieIds: [1, 2]));
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await ExecuteAsync(conn,
+                "INSERT OR REPLACE INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES(1,'Actors',$at),(2,'Actors',$at),(3,'Actors',$at)",
+                ("$at", at));
+        }
+
+        ImpactPreview preview = await catalog.PreviewDeleteAsync(deleteId);
+        Assert.Equal(2, preview.AffectedMovies);
+        await catalog.DeleteAsync(deleteId, new(preview.ConfirmationToken, UnlinkMovies: true));
+
+        await using var verify = new SqliteConnection($"Data Source={Database};Mode=ReadOnly");
+        await verify.OpenAsync();
+        async Task<long> ActorsLockCountAsync(long movieId) {
+            await using var cmd = verify.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM MovieManualEdits WHERE MovieId=$movie AND FieldName='Actors'";
+            cmd.Parameters.AddWithValue("$movie", movieId);
+            return Convert.ToInt64(await cmd.ExecuteScalarAsync());
+        }
+        Assert.Equal(1L, await ActorsLockCountAsync(1));
+        Assert.Equal(1L, await ActorsLockCountAsync(2));
+        Assert.Equal(0L, await ActorsLockCountAsync(3));
+
+        await using (var remain = verify.CreateCommand()) {
+            remain.CommandText = "SELECT COUNT(*) FROM MovieActors WHERE MovieId=1 AND ActorId=$id";
+            remain.Parameters.AddWithValue("$id", keepId);
+            Assert.Equal(1L, Convert.ToInt64(await remain.ExecuteScalarAsync()));
+        }
     }
 
     private static async Task ExecuteAsync(SqliteConnection conn, string sql, params (string, object?)[] parameters)

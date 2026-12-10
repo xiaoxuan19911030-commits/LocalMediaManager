@@ -336,8 +336,10 @@ public sealed class UncodedRenameEngineTests : IAsyncLifetime
     {
         string libRoot = Path.Combine(root, "media");
         string file1 = Path.Combine(libRoot, "play.mp4");
+        string file2 = Path.Combine(libRoot, "play2.mp4");
         Directory.CreateDirectory(libRoot);
         await File.WriteAllBytesAsync(file1, [1, 2, 3, 4]);
+        await File.WriteAllBytesAsync(file2, [5, 6, 7, 8]);
         var (actorId, _, _, _) = await new ActorCatalogService(Database).CreateCustomActorAsync(new("玩偶姐姐", "HongKongDoll"));
         await using (var conn = new SqliteConnection($"Data Source={Database}")) {
             await conn.OpenAsync();
@@ -352,20 +354,31 @@ public sealed class UncodedRenameEngineTests : IAsyncLifetime
                 "INSERT INTO Movies(Id,Code,Title,SortTitle,ReleaseDate,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'','用户人工标题','用户人工标题','',0,0,'pending','Test',$at,$at)",
                 ("$at", at));
             await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,SortTitle,ReleaseDate,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(2,'','HongKongDoll 甜美陪玩 1080p','HongKongDoll 甜美陪玩 1080p','',0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
                 "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(1,1,1,$p,$n,'play.mp4','.mp4',4,'Video','Local',1,'Present',0,$at,$at)",
                 ("$p", file1), ("$n", file1.ToUpperInvariant()), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(2,2,1,$p,$n,'play2.mp4','.mp4',4,'Video','Local',1,'Present',0,$at,$at)",
+                ("$p", file2), ("$n", file2.ToUpperInvariant()), ("$at", at));
             await ExecuteAsync(conn,
                 "INSERT INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES(1,'Title',$at),(1,'Actors',$at)",
                 ("$at", at));
         }
 
         var organizer = new FileOrganizerService(Database, new TaskLogService(Database));
-        OrganizerPreview preview = await organizer.DryRunAsync(new([1], "{VID}", null,
+        OrganizerPreview preview = await organizer.DryRunAsync(new([1, 2], "{VID}", null,
             InformationSeparator: "+", ListSeparator: "+", UncodedTemplate: "{Title}",
             UseRenameSettings: true,
-            CustomFileNames: new Dictionary<long, string> { [1] = "HongKongDoll 甜美陪玩.mp4" }));
-        Assert.Equal(1, preview.ValidItems);
-        Assert.Equal(actorId, preview.Items[0].DetectedActorId);
+            CustomFileNames: new Dictionary<long, string> { [1] = "HongKongDoll 甜美陪玩.mp4", [2] = "HongKongDoll 甜美陪玩2.mp4" }));
+        Assert.Equal(2, preview.ValidItems);
+        OrganizerItem lockedItem = preview.Items.Single(item => item.MovieId == 1);
+        OrganizerItem unlockedItem = preview.Items.Single(item => item.MovieId == 2);
+        Assert.Equal(actorId, lockedItem.DetectedActorId);
+        Assert.Equal(actorId, unlockedItem.DetectedActorId);
+        Assert.NotNull(unlockedItem.SuggestedCleanTitle);
+        Assert.NotEqual("HongKongDoll 甜美陪玩 1080p", unlockedItem.SuggestedCleanTitle);
 
         OrganizerLaunchResult launch = await organizer.ExecuteConfirmedAsync(preview.TaskId, new OrganizerExecuteCommand(
             preview.ConfirmationToken,
@@ -395,6 +408,23 @@ public sealed class UncodedRenameEngineTests : IAsyncLifetime
             ma.CommandText = "SELECT COUNT(*) FROM MovieActors WHERE MovieId=1 AND ActorId=$actor";
             ma.Parameters.AddWithValue("$actor", actorId);
             Assert.Equal(0L, Convert.ToInt64(await ma.ExecuteScalarAsync()));
+        }
+        await using (var unlockedTitle = verify.CreateCommand()) {
+            unlockedTitle.CommandText = "SELECT Title FROM Movies WHERE Id=2";
+            Assert.Equal(unlockedItem.SuggestedCleanTitle, Convert.ToString(await unlockedTitle.ExecuteScalarAsync()));
+        }
+        await using (var unlockedActor = verify.CreateCommand()) {
+            unlockedActor.CommandText = "SELECT COUNT(*) FROM MovieActors WHERE MovieId=2 AND ActorId=$actor";
+            unlockedActor.Parameters.AddWithValue("$actor", actorId);
+            Assert.Equal(1L, Convert.ToInt64(await unlockedActor.ExecuteScalarAsync()));
+        }
+        await using (var lockedLocks = verify.CreateCommand()) {
+            lockedLocks.CommandText = "SELECT COUNT(*) FROM MovieManualEdits WHERE MovieId=1 AND FieldName IN ('Title','Actors')";
+            Assert.Equal(2L, Convert.ToInt64(await lockedLocks.ExecuteScalarAsync()));
+        }
+        await using (var unlockedLocks = verify.CreateCommand()) {
+            unlockedLocks.CommandText = "SELECT COUNT(*) FROM MovieManualEdits WHERE MovieId=2 AND FieldName IN ('Title','Actors')";
+            Assert.Equal(0L, Convert.ToInt64(await unlockedLocks.ExecuteScalarAsync()));
         }
     }
 

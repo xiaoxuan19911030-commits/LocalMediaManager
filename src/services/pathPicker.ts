@@ -91,7 +91,9 @@ async function waitForFnosMountReady(
 ): Promise<FolderSelection> {
   const deadline = Date.now() + FNOS_REMOUNT_WAIT_TIMEOUT_MS
   let step = 0
+  let terminalError: string | undefined
   while (Date.now() < deadline) {
+    terminalError = undefined
     step += 1
     onProgress?.(
       step === 1
@@ -106,7 +108,7 @@ async function waitForFnosMountReady(
         return { path: check.serverPath, displayName: check.displayPath, platform: 'fnos' }
       }
       if (!check.requiresRemount) {
-        throw new Error(check.message)
+        terminalError = check.message
       }
     } catch (reason) {
       // Container Server + Gateway may briefly restart while applying the new mount; keep polling until deadline.
@@ -114,6 +116,8 @@ async function waitForFnosMountReady(
         throw reason
       }
     }
+    // A definitive non-remount answer must escape the transient-error catch above.
+    if (terminalError !== undefined) throw new Error(terminalError)
   }
   throw new Error(`已授权「${initialDisplay}」，后台仍在同步挂载，请等待几秒后刷新或重新点击「选择文件夹」。`)
 }
