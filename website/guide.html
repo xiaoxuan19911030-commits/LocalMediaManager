@@ -1,0 +1,1285 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>安装与使用完整指南 · Local Media Manager v3.5.6</title>
+  <meta name="description" content="Local Media Manager v3.5.6 完整中文教程：Windows、飞牛 fnOS 与通用 NAS 安装，桌面端证书连接，媒体库选型，代理与 Amane / MetaTube / Javinizer-Go 刮削器部署，FFmpeg、AI 助手、备份恢复与 FAQ。">
+  <meta name="theme-color" content="#f6f8fc">
+  <link rel="icon" href="assets/lmm-mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script>
+    (function () {
+      try {
+        var stored = localStorage.getItem('lmm-site-theme');
+        var theme = stored === 'dark' || stored === 'light'
+          ? stored
+          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.style.colorScheme = theme;
+      } catch (error) {
+        document.documentElement.dataset.theme = 'light';
+      }
+    }());
+  </script>
+</head>
+<body class="guide-page">
+  <a class="skip-link" href="#guideMain">跳到教程正文</a>
+  <div class="reading-progress" aria-hidden="true"><span data-reading-progress></span></div>
+
+  <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 5.5v15M8 7h8M8 11h6"/></symbol>
+    <symbol id="i-github" viewBox="0 0 24 24"><path d="M12 .5A11.5 11.5 0 0 0 8.36 22.92c.58.1.79-.25.79-.56v-2.17c-3.2.7-3.88-1.36-3.88-1.36-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.65 17.65l1.42 1.42M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.65 6.35l1.42-1.42"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 7 7 0 1 0 20 14.5Z"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 4v16M16 4v16M3 9h5M16 9h5M3 15h5M16 15h5"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 2.9 8 7 10 4.1-2 7-5.5 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-radar" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="m12 12 7-7"/><circle cx="12" cy="12" r="1"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m5 18 4.5-4.5 3 3L16 13l3 3"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 5.2a3.5 3.5 0 0 1 0 6.6M18 14.2c1.9.9 3 2.9 3 5.8"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="m12 3 1.8 4.6L18 9.5l-4.2 1.9L12 16l-1.8-4.6L6 9.5l4.2-1.9L12 3Z"/><path d="m19 15 .9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v2"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M11 6.5h5M11 17.5h5"/></symbol>
+    <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/><path d="M4 11.5v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+    <symbol id="i-box" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.4 3.8 5.5 3.8 9S14.5 18.6 12 21c-2.5-2.4-3.8-5.5-3.8-9S9.5 5.4 12 3Z"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5-10-6.5Z"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8 8"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 4.2 2.9 17a2 2 0 0 0 1.7 3h14.8a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></symbol>
+    <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4"/><path d="M8 14a6 6 0 1 1 8 0c-.9.7-1.5 1.5-1.5 2.5h-5C9.5 15.5 8.9 14.7 8 14Z"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8M16 4l4 4M14 6l4 4"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.9-4M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14.9 4M20 20v-5h-5"/></symbol>
+  </svg>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="index.html" aria-label="Local Media Manager 首页">
+        <img src="assets/lmm-mark.svg" alt="" width="36" height="36">
+        <span class="brand-text"><strong>Local Media Manager</strong><small>安装与使用完整指南</small></span>
+      </a>
+
+      <nav class="site-nav" id="siteNav" data-site-nav aria-label="主导航">
+        <a href="index.html">首页</a>
+        <a href="index.html#features">功能</a>
+        <a href="index.html#versions">选哪个版本</a>
+        <a href="guide.html" aria-current="page">安装教程</a>
+        <a class="nav-github" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager" target="_blank" rel="noopener noreferrer">
+          GitHub <svg class="icon" aria-hidden="true"><use href="#i-external"></use></svg>
+        </a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="btn btn-primary btn-sm header-cta" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases/latest" target="_blank" rel="noopener noreferrer">
+          <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+          下载
+        </a>
+        <button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="切换到深色模式" title="切换明暗主题">
+          <span class="theme-sun"><svg class="icon" aria-hidden="true"><use href="#i-sun"></use></svg></span>
+          <span class="theme-moon"><svg class="icon" aria-hidden="true"><use href="#i-moon"></use></svg></span>
+        </button>
+        <button class="icon-btn nav-toggle" type="button" data-nav-toggle aria-label="打开菜单" aria-expanded="false" aria-controls="siteNav">
+          <svg class="icon" aria-hidden="true"><use href="#i-menu"></use></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <button class="toc-fab" type="button" data-toc-toggle aria-controls="guideToc" aria-expanded="false">
+    <svg class="icon" aria-hidden="true"><use href="#i-menu"></use></svg>
+    目录
+  </button>
+
+  <div class="guide-shell">
+    <aside class="guide-sidebar" id="guideToc" aria-label="教程目录">
+      <div class="toc-panel">
+        <div class="toc-header">
+          <span>教程目录</span>
+          <button class="icon-btn toc-close" type="button" data-toc-close aria-label="关闭目录">
+            <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+          </button>
+        </div>
+
+        <div class="toc-search">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+          <input id="tocFilter" type="search" placeholder="筛选目录，如：证书 / 备份" aria-label="筛选教程目录" aria-controls="tocNav" autocomplete="off" spellcheck="false">
+          <button class="toc-clear" type="button" data-toc-clear aria-label="清空筛选" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+          </button>
+          <kbd aria-hidden="true">/</kbd>
+        </div>
+
+        <nav class="toc-nav" id="tocNav" aria-label="页面章节">
+          <a class="toc-link toc-root" href="#quick-select" data-toc-link data-keywords="快速选型 选择 版本 windows fnos nas 推荐 我该装哪一版">快速选型</a>
+
+          <div class="toc-group" data-toc-group>
+            <a class="toc-link toc-root" href="#install" data-toc-link data-keywords="安装 首次启动 下载 安装包 教程 开始">安装与首次启动</a>
+            <div class="toc-sub">
+              <a class="toc-link" href="#install-windows" data-toc-link data-keywords="windows 电脑 单机 exe 安装包 smartscreen vc++ webview2 .net 数据目录">Windows 单机版</a>
+              <a class="toc-link" href="#install-fnos" data-toc-link data-keywords="飞牛 fnos fpk tar 镜像 授权 可访问的文件 刷新目录 应用中心">飞牛 fnOS 原生版</a>
+              <a class="toc-link" href="#install-nas" data-toc-link data-keywords="群晖 绿联 威联通 unraid docker compose nas ghcr 8088 47931">通用 NAS Docker</a>
+            </div>
+          </div>
+
+          <a class="toc-link toc-root" href="#desktop-connect" data-toc-link data-keywords="桌面端 连接 nas 证书 ca ssl 受信任 根证书 47931 测试连接 potplayer vlc 迅雷影音">桌面端连接 NAS</a>
+
+          <div class="toc-group" data-toc-group>
+            <a class="toc-link toc-root" href="#libraries" data-toc-link data-keywords="建库 媒体库 首次扫描 标准 普通 文件夹">建库与首次扫描</a>
+            <div class="toc-sub">
+              <a class="toc-link" href="#library-types" data-toc-link data-keywords="标准影片库 普通媒体库 文件夹媒体库 对比 番号 散片 合集">三种媒体库</a>
+              <a class="toc-link" href="#auto-archive" data-toc-link data-keywords="自动归档 整理文件 原片 不移动 命名 poster fanart nfo wallcrop 回滚 sha-256">自动归档与命名</a>
+              <a class="toc-link" href="#media-tools" data-toc-link data-keywords="gif 截图 查重 重复影片 视觉查重 演员 合并 收藏">GIF / 查重 / 演员</a>
+              <a class="toc-link" href="#source-scan" data-toc-link data-keywords="来源类型 本地 远程挂载 smb nfs 增量扫描 总扫描 离线">来源类型与扫描</a>
+            </div>
+          </div>
+
+          <div class="toc-group" data-toc-group>
+            <a class="toc-link toc-root" href="#network-scrapers" data-toc-link data-keywords="网络 代理 刮削 刮削器 ffmpeg javbus amane metatube javinizer token">代理 · 刮削 · FFmpeg</a>
+            <div class="toc-sub">
+              <a class="toc-link" href="#proxy" data-toc-link data-keywords="代理 http https socks5 局域网 allow lan 7890 系统代理 手动代理">网络代理怎么填</a>
+              <a class="toc-link" href="#javbus" data-toc-link data-keywords="javbus 镜像 测速 cookie 人机验证 minnano wikipedia 演员资料源">JavBus 与演员源</a>
+              <a class="toc-link" href="#scraper-overview" data-toc-link data-keywords="刮削器 总览 端口 amane metatube javinizer 独立容器 更新镜像">刮削器总览</a>
+              <a class="toc-link" href="#scraper-windows" data-toc-link data-keywords="场景 a windows docker desktop 一键安装 接入 本机 同步服务">场景 A：Windows</a>
+              <a class="toc-link" href="#scraper-fnos" data-toc-link data-keywords="场景 b 飞牛 fnos 一键部署 lmm-scraper token 局域网 ip">场景 B：飞牛 fnOS</a>
+              <a class="toc-link" href="#scraper-compose" data-toc-link data-keywords="场景 c 通用 nas compose yaml lmm-scraper amane-data token javinizer token create">场景 C：通用 NAS</a>
+              <a class="toc-link" href="#ffmpeg" data-toc-link data-keywords="ffmpeg 截图 预览图 gif 封面 一键下载 配置 windows nas">FFmpeg 截图与 GIF</a>
+            </div>
+          </div>
+
+          <div class="toc-group" data-toc-group>
+            <a class="toc-link toc-root" href="#ai-assistant" data-toc-link data-keywords="ai 智能助手 openai gemini api base url key 模型 token 用量">AI 智能助手</a>
+            <div class="toc-sub">
+              <a class="toc-link" href="#ai-config" data-toc-link data-keywords="配置 ai 服务 base url api key 模型 思考程度 测试连接 responses chat completions">配置 AI 服务</a>
+              <a class="toc-link" href="#ai-capabilities" data-toc-link data-keywords="ai 能力 补全 翻译 缩短命名 重复演员 演员简介 缺失资料">AI 能做什么</a>
+            </div>
+          </div>
+
+          <div class="toc-group" data-toc-group>
+            <a class="toc-link toc-root" href="#backup" data-toc-link data-keywords="安全 备份 恢复 卸载 重装 迁移 data tls mediastorage zip">安全备份与恢复</a>
+            <div class="toc-sub">
+              <a class="toc-link" href="#backup-table" data-toc-link data-keywords="备份内容 数据库 设置 图片 证书 包含 不包含 影响">哪些数据需要备份</a>
+              <a class="toc-link" href="#backup-restore" data-toc-link data-keywords="无损还原 恢复步骤 停用 复制 data tls run data-identity 改名">100% 无损还原</a>
+            </div>
+          </div>
+
+          <a class="toc-link toc-root" href="#faq" data-toc-link data-keywords="faq 常见问题 报错 no such image 海报 ssl token">常见问题 FAQ</a>
+        </nav>
+
+        <p class="toc-empty" id="tocEmpty" hidden aria-live="polite">没有匹配的章节，换个关键词试试。</p>
+
+        <div class="toc-download">
+          <span>当前版本</span>
+          <strong>v3.5.6</strong>
+          <a class="btn btn-primary btn-sm" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases/latest" target="_blank" rel="noopener noreferrer">
+            <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+            下载最新版
+          </a>
+          <a class="toc-repo-link" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager" target="_blank" rel="noopener noreferrer">
+            <svg class="icon icon--fill" aria-hidden="true"><use href="#i-github"></use></svg>
+            GitHub 仓库
+          </a>
+        </div>
+      </div>
+    </aside>
+
+    <div class="toc-overlay" data-toc-overlay aria-hidden="true"></div>
+
+    <main class="guide-content" id="guideMain" tabindex="-1">
+      <section class="guide-hero">
+        <nav class="breadcrumbs" aria-label="面包屑">
+          <a href="index.html">首页</a>
+          <span aria-hidden="true">/</span>
+          <span>安装与使用指南</span>
+        </nav>
+        <div class="guide-hero-badge"><span class="live-dot" aria-hidden="true"></span>v3.5.6 · 完整中文教程</div>
+        <h1>从安装到精通的<br><span class="grad-text">每一步，都写清楚了。</span></h1>
+        <p>覆盖 Windows 独立桌面端、飞牛 fnOS 原生应用与通用 NAS Docker。按你的设备选择对应章节，即可完成安装、授权目录、建库扫描、配置刮削与 FFmpeg、连接桌面端、设置 AI 助手，并安全备份或迁移整套数据。</p>
+        <div class="guide-hero-actions">
+          <a class="btn btn-primary" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases/latest" target="_blank" rel="noopener noreferrer">
+            <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+            下载最新版
+          </a>
+          <a class="btn btn-secondary" href="#quick-select">
+            先从选型开始
+            <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+          </a>
+        </div>
+        <ul class="guide-meta">
+          <li><svg class="icon" aria-hidden="true"><use href="#i-monitor"></use></svg>Windows</li>
+          <li><svg class="icon" aria-hidden="true"><use href="#i-box"></use></svg>飞牛 fnOS</li>
+          <li><svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg>通用 NAS</li>
+          <li><svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg>完整覆盖 v3.5.6</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="quick-select" data-spy>
+        <header class="guide-section-head">
+          <span class="section-index">01</span>
+          <div>
+            <p class="eyebrow">START HERE</p>
+            <h2>快速选型：我该装哪一版？</h2>
+            <p>先回答一个问题——你的影片平时放在哪里？点选下面的场景，会给出对应的推荐路径。</p>
+          </div>
+        </header>
+
+        <div class="choice-grid" role="group" aria-label="选择你的部署场景">
+          <button class="choice-card" type="button" data-choice="windows" aria-pressed="false">
+            <span class="choice-icon"><svg class="icon" aria-hidden="true"><use href="#i-monitor"></use></svg></span>
+            <span class="choice-title">影片在电脑硬盘 / 移动硬盘</span>
+            <span class="choice-desc">想双击安装包直接使用，不折腾 Docker 与 NAS。</span>
+            <span class="choice-tag">Windows 单机</span>
+          </button>
+          <button class="choice-card" type="button" data-choice="fnos" aria-pressed="false">
+            <span class="choice-icon"><svg class="icon" aria-hidden="true"><use href="#i-box"></use></svg></span>
+            <span class="choice-title">影片在飞牛 fnOS NAS</span>
+            <span class="choice-desc">希望应用中心安装、官方目录授权与一键刮削。</span>
+            <span class="choice-tag">飞牛原生</span>
+          </button>
+          <button class="choice-card" type="button" data-choice="nas" aria-pressed="false">
+            <span class="choice-icon"><svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg></span>
+            <span class="choice-title">影片在群晖 / 绿联 / 威联通 / Unraid</span>
+            <span class="choice-desc">已有 Docker Compose 环境，想要网页端 + 桌面远程。</span>
+            <span class="choice-tag">通用 NAS</span>
+          </button>
+          <button class="choice-card" type="button" data-choice="desktop-nas" aria-pressed="false">
+            <span class="choice-icon"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg></span>
+            <span class="choice-title">已有 NAS，想在电脑上硬解播放</span>
+            <span class="choice-desc">保留 NAS 服务端，再装 Windows 桌面端作为客户端。</span>
+            <span class="choice-tag">桌面 + NAS</span>
+          </button>
+        </div>
+
+        <div class="choice-result is-empty" id="choiceResult" aria-live="polite">
+          <span class="choice-result-icon"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg></span>
+          <div><strong>先选一个场景</strong><p>推荐结果会显示在这里，并附上对应的安装章节链接。</p></div>
+        </div>
+
+        <template id="choice-windows">
+          <div class="choice-result-inner">
+            <span class="result-badge">推荐方案</span>
+            <h3>Windows 独立桌面端</h3>
+            <p>安装包自包含 .NET 8，双击即用。影片留在本机磁盘，软件自动初始化本地数据目录；以后覆盖安装新版 .exe，资料、评分、标签与设置都会保留。</p>
+            <ul class="check-list">
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>无需 NAS，也无需先装 Docker</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>需要截图 / GIF 时，可再一键下载 FFmpeg</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>需要增强刮削时，可一键部署 Amane + MetaTube</li>
+            </ul>
+            <div class="result-actions">
+              <a class="btn btn-primary btn-sm" href="#install-windows">查看 Windows 安装步骤 <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
+              <a class="btn btn-ghost btn-sm" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases/latest" target="_blank" rel="noopener noreferrer">下载最新版</a>
+            </div>
+          </div>
+        </template>
+
+        <template id="choice-fnos">
+          <div class="choice-result-inner">
+            <span class="result-badge">推荐方案</span>
+            <h3>飞牛 fnOS 原生应用（FPK）</h3>
+            <p>严格按「先导入离线镜像 → 再安装 FPK」两步操作。装好后用官方「应用设置 → 可访问的文件」授权顶层媒体目录，保存后约 10–15 秒刷新目录，无需重启应用。</p>
+            <ul class="check-list">
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>与应用中心深度集成，支持官方目录授权</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>一键部署 Amane + MetaTube + Javinizer-Go</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>手机浏览器 / 飞牛 App 自动适配移动端</li>
+            </ul>
+            <div class="result-actions">
+              <a class="btn btn-primary btn-sm" href="#install-fnos">查看 fnOS 安装步骤 <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
+              <a class="btn btn-ghost btn-sm" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases/latest" target="_blank" rel="noopener noreferrer">下载镜像与 FPK</a>
+            </div>
+          </div>
+        </template>
+
+        <template id="choice-nas">
+          <div class="choice-result-inner">
+            <span class="result-badge">推荐方案</span>
+            <h3>通用 NAS Docker Compose</h3>
+            <p>使用仓库中的 <code>deploy/docker/docker-compose.yml</code>，挂载数据、证书与媒体目录后执行 <code>docker compose up -d</code>。默认从 GHCR 拉取 server / web / remote-edge 三个同版本镜像。</p>
+            <ul class="check-list">
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>网页端：<code>http://&lt;NAS_IP&gt;:8088</code></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>桌面远程：<code>https://&lt;NAS_IP&gt;:47931</code>，首次安装 20 年私有 CA</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>容器内置 FFmpeg，开箱即用</li>
+            </ul>
+            <div class="result-actions">
+              <a class="btn btn-primary btn-sm" href="#install-nas">查看 NAS 部署步骤 <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
+              <a class="btn btn-ghost btn-sm" href="#scraper-compose">配置独立刮削器</a>
+            </div>
+          </div>
+        </template>
+
+        <template id="choice-desktop-nas">
+          <div class="choice-result-inner">
+            <span class="result-badge">推荐组合</span>
+            <h3>NAS 服务端 + Windows 桌面端</h3>
+            <p>NAS 端继续运行服务与数据库；Windows 桌面端在「设置 → 数据服务器」中切换为 <strong>Docker / NAS Server</strong>，填入 <code>https://&lt;NAS_IP&gt;:47931</code>。首次连接需把 NAS 私有 CA 装入「受信任的根证书颁发机构」。</p>
+            <ul class="check-list">
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>桌面端可直接调用 PotPlayer / VLC / 迅雷影音硬解</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>证书有效期 20 年，换局域网 IP 通常无需重装</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>只在浏览器或手机使用网页版时不需要证书</li>
+            </ul>
+            <div class="result-actions">
+              <a class="btn btn-primary btn-sm" href="#desktop-connect">查看证书与连接步骤 <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
+              <a class="btn btn-ghost btn-sm" href="#install-windows">先装 Windows 桌面端</a>
+            </div>
+          </div>
+        </template>
+
+        <div class="callout callout-info">
+          <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg></span>
+          <div><strong class="callout-title">说明</strong><p>Windows 桌面端既可以是「纯电脑单机版」，也可以是 NAS 的桌面客户端。它不是第二个 NAS 服务端；两种模式在「设置 → 数据服务器」中切换。</p></div>
+        </div>
+      </section>
+
+      <section class="guide-section" id="install" data-spy>
+        <header class="guide-section-head">
+          <span class="section-index">02</span>
+          <div>
+            <p class="eyebrow">INSTALLATION</p>
+            <h2>安装与首次启动</h2>
+            <p>选择与你设备匹配的标签页。三条路径不要混用：Windows 单机、飞牛 FPK、通用 NAS Docker 各自独立。</p>
+          </div>
+        </header>
+
+        <div class="tabs" data-tabs>
+          <div class="tab-list" role="tablist" aria-label="选择安装方式">
+            <button class="tab is-active" type="button" role="tab" id="tab-windows" aria-selected="true" aria-controls="panel-windows" tabindex="0">
+              <svg class="icon" aria-hidden="true"><use href="#i-monitor"></use></svg>
+              Windows 单机版
+            </button>
+            <button class="tab" type="button" role="tab" id="tab-fnos" aria-selected="false" aria-controls="panel-fnos" tabindex="-1">
+              <svg class="icon" aria-hidden="true"><use href="#i-box"></use></svg>
+              飞牛 fnOS
+            </button>
+            <button class="tab" type="button" role="tab" id="tab-nas" aria-selected="false" aria-controls="panel-nas" tabindex="-1">
+              <svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg>
+              通用 NAS
+            </button>
+          </div>
+
+          <div class="tab-panels">
+            <div class="tab-panel" role="tabpanel" id="panel-windows" aria-labelledby="tab-windows" tabindex="0">
+              <div class="panel-intro">
+                <div>
+                  <h3 class="subheading" id="install-windows" data-spy>Windows 纯电脑单机版<a class="anchor-link" href="#install-windows" aria-label="链接到本节">#</a></h3>
+                  <p>适合影片放在电脑硬盘或移动硬盘的用户。安装包已内置 .NET 8 运行环境，无需另外安装 .NET。</p>
+                </div>
+                <div class="panel-chips"><span>.exe 安装包</span><span>内置 .NET 8</span><span>本地 SQLite</span></div>
+              </div>
+
+              <ol class="step-list">
+                <li class="step">
+                  <div class="step-body">
+                    <h4>运行安装包</h4>
+                    <p>下载并运行 <code>Local Media Manager_&lt;版本&gt;_x64-setup.exe</code>，按向导完成安装。</p>
+                    <div class="callout callout-tip">
+                      <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-bulb"></use></svg></span>
+                      <div><strong class="callout-title">提示</strong><p>如果 Windows 弹出 SmartScreen 保护拦截，点 <strong>「更多信息 → 仍要运行」</strong> 即可。</p></div>
+                    </div>
+                  </div>
+                </li>
+                <li class="step">
+                  <div class="step-body">
+                    <h4>首次启动，让软件初始化数据目录</h4>
+                    <p>第一次打开会自动创建并初始化数据目录：<code>%LOCALAPPDATA%\local.media.manager\数据</code>。数据库、设置与默认媒体资源都从这里开始。</p>
+                  </div>
+                </li>
+                <li class="step">
+                  <div class="step-body">
+                    <h4>以后升级：直接覆盖安装新版 .exe</h4>
+                    <p>不需要先卸载旧版。影片资料、评分、标签、收藏与设置会自动保留；覆盖安装前建议先退出正在运行的软件。</p>
+                  </div>
+                </li>
+                <li class="step">
+                  <div class="step-body">
+                    <h4>如遇双击无反应或提示缺少 DLL</h4>
+                    <p>正常 Windows 11 一般不需要额外组件。精简版或较老的 Windows 10 可按需补齐运行库与网页内核：</p>
+                    <ul class="link-list">
+                      <li>安装 <strong>Visual C++ 2015–2022 运行库（x64）</strong>：<a href="https://aka.ms/vs/17/release/vc_redist.x64.exe" target="_blank" rel="noopener noreferrer">vc_redist.x64.exe</a>（<a href="https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist" target="_blank" rel="noopener noreferrer">微软官方说明</a>）</li>
+                      <li>若缺少桌面网页内核，安装 <strong>Edge WebView2 Runtime</strong>：<a href="https://developer.microsoft.com/zh-cn/microsoft-edge/webview2/" target="_blank" rel="noopener noreferrer">微软下载页</a></li>
+                    </ul>
+                  </div>
+                </li>
+              </ol>
+
+              <div class="callout callout-note">
+                <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg></span>
+                <div><strong class="callout-title">说明</strong><p>纯 Windows 单机模式不需要安装证书；需要截图 / GIF 时再配置 FFmpeg；需要增强刮削时再部署 Amane + MetaTube。所有增强项都可以后补。</p></div>
+              </div>
+            </div>
+
+            <div class="tab-panel" role="tabpanel" id="panel-fnos" aria-labelledby="tab-fnos" tabindex="0" hidden>
+              <div class="panel-intro">
+                <div>
+                  <h3 class="subheading" id="install-fnos" data-spy>飞牛 fnOS 原生版（FPK）<a class="anchor-link" href="#install-fnos" aria-label="链接到本节">#</a></h3>
+                  <p>先导入离线镜像包，再安装 FPK 应用。安装包不强制依赖从外网拉取镜像，请严格按顺序操作。</p>
+                </div>
+                <div class="panel-chips"><span>.tar 镜像</span><span>.fpk 应用</span><span>官方目录授权</span></div>
+              </div>
+
+              <div class="callout callout-danger">
+                <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg></span>
+                <div><strong class="callout-title">重要</strong><p>必须严格按「先导入镜像 → 再安装 FPK」两步操作。FPK 安装失败并提示 <code>No such image</code>，通常是镜像没有先导入，或镜像版本与 FPK 不一致。</p></div>
+              </div>
+
+              <ol class="step-list">
+                <li class="step">
+                  <div class="step-body">
+                    <h4>导入离线镜像包</h4>
+                    <p>打开飞牛 <strong>「Docker → 本地镜像 → 添加 / 导入镜像」</strong>，选择 <code>localmediamanager-images-&lt;版本&gt;.tar</code>。</p>
+                    <p>导入完成后，确认列表中出现同版本的三个镜像：<code>localmediamanager-server</code>、<code>localmediamanager-gateway</code>、<code>localmediamanager-remote-edge</code>。</p>
+                  </div>
+                </li>
+                <li class="step">
+                  <div class="step-body">
+                    <h4>安装 FPK 应用</h4>
+                    <p>打开飞牛 <strong>「应用中心 → 手动安装」</strong>，上传并安装 <code>localmediamanager-&lt;版本&gt;.fpk</code>。</p>
+                  </div>
+                </li>
+                <li class="step">
+                  <div class="step-body">
+                    <h4>应用内授权媒体目录（v3.5.6 官方流程）</h4>
+                    <p>打开「本地媒体管理器」，在首页欢迎向导或 <strong>「媒体库 → 新建媒体库 → 授权媒体目录」</strong> 中点击 <strong>「授权媒体目录」</strong>。软件会自动打开飞牛官方 <strong>「应用设置 → 可访问的文件」</strong>。</p>
+                    <p>添加或勾选你的<strong>顶层媒体根文件夹</strong>（例如整个影视总目录或对应存储空间根目录），点击 <strong>「保存」</strong>。等待约 <strong>10～15 秒</strong>，回到软件点击 <strong>「刷新目录」</strong>；通常它也会自动检测并刷新列表。</p>
+                    <div class="callout callout-tip">
+                      <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-bulb"></use></svg></span>
+                      <div><strong class="callout-title">提示</strong><p><strong>无需停用 / 启动应用，也无需手动重启。</strong>授权顶层根目录后，该目录下新增的子文件夹会直接可见，不必逐个子目录授权。</p></div>
+                    </div>
+                  </div>
+                </li>
+                <li class="step">
+                  <div class="step-body">
+                    <h4>开始建库，按需增强</h4>
+                    <p>授权完成后进入「媒体库 → 新建媒体库」。需要增强刮削时，再到 <strong>「设置 → 插件中心」</strong> 一键部署独立的 <code>lmm-scraper</code> 项目（Amane + MetaTube + Javinizer-Go）。</p>
+                    <p><a href="#libraries">继续看建库选型</a> 或 <a href="#scraper-fnos">直接看飞牛一键刮削</a>。</p>
+                  </div>
+                </li>
+              </ol>
+
+              <div class="callout callout-note">
+                <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg></span>
+                <div><strong class="callout-title">说明</strong><p>飞牛离线镜像包包含 <code>server</code>、<code>gateway</code>、<code>remote-edge</code> 三个镜像；通用 NAS 的 Compose 还需要 <code>localmediamanager-web</code>，两者不要混用。</p></div>
+              </div>
+            </div>
+
+            <div class="tab-panel" role="tabpanel" id="panel-nas" aria-labelledby="tab-nas" tabindex="0" hidden>
+              <div class="panel-intro">
+                <div>
+                  <h3 class="subheading" id="install-nas" data-spy>通用 NAS（群晖 / 绿联 / 威联通 / Unraid Docker）<a class="anchor-link" href="#install-nas" aria-label="链接到本节">#</a></h3>
+                  <p>适用于任意支持 Docker Compose 的 NAS 或 Linux 主机。标准编排文件在仓库 <code>deploy/docker/docker-compose.yml</code>。</p>
+                </div>
+                <div class="panel-chips"><span>Docker Compose</span><span>GHCR 三镜像</span><span>内置 FFmpeg</span></div>
+              </div>
+
+              <div class="callout callout-warn">
+                <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg></span>
+                <div><strong class="callout-title">注意</strong><p>发行版附带的 <code>localmediamanager-images-&lt;版本&gt;.tar</code> 主要面向飞牛 FPK，只包含 <code>server</code>、<code>gateway</code>、<code>remote-edge</code>，<strong>不包含 <code>localmediamanager-web</code></strong>。通用 NAS 离线部署时，请另行构建或导入 web 镜像。</p></div>
+              </div>
+
+              <ol class="step-list">
+                <li class="step">
+                  <div class="step-body">
+                    <h4>规划持久化目录</h4>
+                    <p>在 NAS 上准备三个位置：数据目录（数据库、配置、默认海报与截图）、证书目录（Remote Edge 局域网 HTTPS 证书）、媒体目录（可挂载多个）。例如 <code>/volume1/docker/lmm/data</code>、<code>/volume1/docker/lmm/tls</code>、<code>/volume1/movies</code>。</p>
+                  </div>
+                </li>
+                <li class="step">
+                  <div class="step-body">
+                    <h4>修改 Compose 挂载路径</h4>
+                    <p>复制仓库中的 <code>deploy/docker/docker-compose.yml</code> 到 NAS，按真实路径修改挂载。容器内的媒体目录必须放在 <code>/media-roots/</code> 下。</p>
+                    <div class="code-card">
+                      <div class="code-head">
+                        <span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                        <span class="code-name">docker-compose.yml · 挂载示例</span>
+                        <button class="copy-btn" type="button" data-copy="#nasVolumes">
+                          <svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg><span>复制</span>
+                        </button>
+                      </div>
+                      <pre class="code-body" id="nasVolumes"><code>volumes:
+  - /volume1/docker/lmm/data:/data         # 数据与数据库目录
+  - /volume1/docker/lmm/tls:/certs         # 局域网 HTTPS 证书目录
+  - /volume1/movies:/media-roots/movies    # 媒体目录 1（可挂多个）
+  - /volume2/videos:/media-roots/videos    # 媒体目录 2</code></pre>
+                    </div>
+                  </div>
+                </li>
+                <li class="step">
+                  <div class="step-body">
+                    <h4>启动服务</h4>
+                    <p>在编排文件所在目录执行：</p>
+                    <div class="code-card">
+                      <div class="code-head">
+                        <span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                        <span class="code-name">终端</span>
+                        <button class="copy-btn" type="button" data-copy="#nasUp">
+                          <svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg><span>复制</span>
+                        </button>
+                      </div>
+                      <pre class="code-body" id="nasUp"><code>docker compose up -d</code></pre>
+                    </div>
+                    <p>默认从 GHCR 拉取 <code>server</code> / <code>web</code> / <code>remote-edge</code> 三个同版本镜像。版本由 <code>LMM_VERSION</code> 控制，默认 <code>3.5.6</code>。</p>
+                  </div>
+                </li>
+                <li class="step">
+                  <div class="step-body">
+                    <h4>浏览器访问，容器已自带 FFmpeg</h4>
+                    <div class="endpoint-grid">
+                      <div><span>网页端</span><strong><code>http://&lt;NAS_IP&gt;:8088</code></strong><small>可用 <code>LMM_WEB_PORT</code> 修改</small></div>
+                      <div><span>桌面远程</span><strong><code>https://&lt;NAS_IP&gt;:47931</code></strong><small>可用 <code>LMM_EDGE_PORT</code> 修改</small></div>
+                    </div>
+                    <p>容器启动时会自动识别 <code>/media-roots/</code> 下的所有一级目录；建库时可直接浏览 <code>/media-roots/movies</code> 等路径。</p>
+                  </div>
+                </li>
+              </ol>
+
+              <div class="callout callout-warn">
+                <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg></span>
+                <div><strong class="callout-title">注意</strong><p>Remote Edge 内置 <code>LAN_ONLY</code> 访问控制，仅允许局域网 / 私网请求。<strong>不要把 47931 端口直接映射到公网。</strong>升级前先备份 <code>data/</code> 与 <code>tls/</code>，再执行 <code>docker compose pull</code> 与 <code>docker compose up -d</code>。</p></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="guide-section" id="desktop-connect" data-spy>
+        <header class="guide-section-head">
+          <span class="section-index">03</span>
+          <div>
+            <p class="eyebrow">DESKTOP → NAS</p>
+            <h2>Windows 桌面端连接 NAS（可选）</h2>
+            <p>想直接浏览 NAS 媒体库，并一键调用本机 PotPlayer / VLC / 迅雷影音硬解原片？只需要配置一次服务器地址与根证书。</p>
+          </div>
+        </header>
+
+        <div class="split-panel">
+          <div class="split-main">
+            <ol class="step-list">
+              <li class="step">
+                <div class="step-body">
+                  <h4>选择运行模式并填写服务器地址</h4>
+                  <p>在电脑端打开 <strong>「设置 → 数据服务器」</strong>，运行模式选择 <strong>Docker / NAS Server</strong>，服务器地址填写 <code>https://&lt;NAS_IP&gt;:47931</code>。</p>
+                </div>
+              </li>
+              <li class="step">
+                <div class="step-body">
+                  <h4>下载 NAS 私有 CA 证书</h4>
+                  <p>点击旁边的 <strong>「下载 NAS 证书」</strong>；或浏览器访问 <code>https://&lt;NAS_IP&gt;:47931/ca.crt</code>，在首次提示中继续访问并下载 <code>lmm-local-ca.crt</code>。</p>
+                  <p class="muted-note">建议通过浏览器访问 <code>/ca.crt</code> 下载，而不是直接从 NAS 的 <code>tls</code> 文件夹拷贝——首次访问时服务端会把当前局域网 IP 签入服务器证书。</p>
+                </div>
+              </li>
+              <li class="step">
+                <div class="step-body">
+                  <h4>把证书装入「受信任的根证书颁发机构」</h4>
+                  <p>双击 <code>lmm-local-ca.crt</code> → 点击 <strong>「安装证书」</strong> → 选择 <strong>「将所有的证书都放入下列存储」</strong> → 点击浏览，选择 <strong>「受信任的根证书颁发机构」</strong> → 一路确定完成。</p>
+                  <div class="callout callout-warn">
+                    <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg></span>
+                    <div><strong class="callout-title">注意</strong><p>务必装入 <strong>「受信任的根证书颁发机构」</strong>。装在「个人」或让系统「自动选择证书存储」可能会导致连接仍然报 SSL / 证书不信任。</p></div>
+                  </div>
+                </div>
+              </li>
+              <li class="step">
+                <div class="step-body">
+                  <h4>测试连接并保存</h4>
+                  <p>回到设置页点击 <strong>「测试连接」</strong>，通过后保存。之后就能在桌面端浏览 NAS 媒体库，并调用本机播放器硬解播放 NAS 原片。</p>
+                </div>
+              </li>
+            </ol>
+          </div>
+
+          <aside class="split-aside">
+            <div class="side-card">
+              <span class="side-card-icon"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg></span>
+              <h3>证书安装路径</h3>
+              <div class="cert-flow">
+                <span>下载 <code>lmm-local-ca.crt</code></span>
+                <i aria-hidden="true"></i>
+                <span>安装证书</span>
+                <i aria-hidden="true"></i>
+                <span>受信任的根证书颁发机构</span>
+              </div>
+              <p>首次安装一次，有效期 20 年。后续软件升级或路由器更换局域网 IP，通常都不需要重装证书。</p>
+            </div>
+            <div class="side-card side-card-soft">
+              <h3>这些情况不需要证书</h3>
+              <ul class="check-list">
+                <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>只在浏览器使用网页版</li>
+                <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>只在飞牛 App / 手机浏览器使用</li>
+                <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>只在 Windows 纯电脑单机模式使用</li>
+              </ul>
+            </div>
+          </aside>
+        </div>
+
+        <div class="callout callout-tip">
+          <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-bulb"></use></svg></span>
+          <div><strong class="callout-title">提示</strong><p>每台 NAS 都会独立生成 20 年私有根证书，无需手工签发，也不共用私钥。Remote Edge 仅限局域网，请勿把 47931 暴露到公网。</p></div>
+        </div>
+      </section>
+
+      <section class="guide-section" id="libraries" data-spy>
+        <header class="guide-section-head">
+          <span class="section-index">04</span>
+          <div>
+            <p class="eyebrow">LIBRARIES &amp; SCAN</p>
+            <h2>建库选型与首次扫描</h2>
+            <p>打开 <strong>「媒体库 → 新建媒体库」</strong>，根据文件夹里的内容选择最合适的类型。选错类型会让刮削与展示方式不符合预期。</p>
+          </div>
+        </header>
+
+        <h3 class="subheading" id="library-types" data-spy>三种媒体库对比<a class="anchor-link" href="#library-types" aria-label="链接到本节">#</a></h3>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr><th>媒体库类型</th><th>最适合放什么视频</th><th>效果与特点</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>标准影片库</strong><span class="table-tag">番号识别</span></td>
+                <td>有规范番号的电影（如日韩番号、FC2 等）</td>
+                <td>自动识别番号，在线刮削标题、简介、海报、背景图、演员与 NFO；支持按番号自动去重、智能整理重命名与资料补全。</td>
+              </tr>
+              <tr>
+                <td><strong>普通媒体库</strong><span class="table-tag">平铺展示</span></td>
+                <td>无番号单部散片、自拍、主播 / 网红录像</td>
+                <td>不联网刮削，直接平铺展示在影片墙；支持 FFmpeg 自动截图池、手选电影封面或缩略图，支持标签、收藏与评分。</td>
+              </tr>
+              <tr>
+                <td><strong>文件夹媒体库</strong><span class="table-tag">合集折叠</span></td>
+                <td>按人物、主题或系列分文件夹打包的合集</td>
+                <td>按顶层子文件夹折叠成「合集卡」；点进去支持按子目录分季浏览、整套重命名、批量打标、一键换合集封面。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout callout-info">
+          <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg></span>
+          <div><strong class="callout-title">说明</strong><p>只有<strong>标准影片库</strong>会联网刮削。普通媒体库与文件夹媒体库按设计不联网刮削；如果你发现扫描后没有海报，先确认建库类型是否选对。</p></div>
+        </div>
+
+        <h3 class="subheading" id="auto-archive" data-spy>「自动归档影片」与原片安全<a class="anchor-link" href="#auto-archive" aria-label="链接到本节">#</a></h3>
+        <div class="callout callout-danger">
+          <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg></span>
+          <div><strong class="callout-title">重要</strong><p><strong>标准影片库默认不移动原片。</strong>新建标准库时「自动归档影片」开关默认关闭；在关闭状态下，原视频始终留在原文件夹，适合做种、只读盘或老硬盘。</p></div>
+        </div>
+
+        <div class="archive-compare">
+          <div class="archive-card">
+            <span class="archive-state">默认</span>
+            <h4>关闭「自动归档影片」</h4>
+            <p>媒体库卡片右上角 <strong>「更多 → 整理文件」</strong> 只会就地规范资源命名，<strong>不会移动原片</strong>。原视频、字幕与生成资源留在原来的目录结构中。</p>
+          </div>
+          <div class="archive-card archive-card-on">
+            <span class="archive-state">开启后</span>
+            <h4>允许自动归档</h4>
+            <p><strong>「更多 → 整理文件」</strong> 才会把影片移入 <code>&lt;library&gt;/&lt;code&gt;/</code>（即 <code>&lt;媒体库&gt;/&lt;番号&gt;/</code>）。任务在后台执行，带 <strong>SHA-256 校验</strong>，并支持回滚。</p>
+          </div>
+        </div>
+
+        <p>同步生成的资源按 <strong>Emby / Jellyfin / Kodi / 飞牛影视</strong> 兼容规范命名。开启自动归档后的目录结构类似这样：</p>
+        <div class="folder-tree">
+          <div class="tree-head"><span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>目录结构示例</span><span class="tree-badge">Emby / Jellyfin / Kodi / 飞牛影视兼容</span></div>
+          <pre><code>我的媒体库/
+└─ &lt;番号&gt;/
+   ├─ &lt;原片名&gt;.mp4
+   ├─ &lt;原片名&gt;.nfo
+   ├─ poster.jpg
+   ├─ thumb.jpg
+   ├─ fanart.jpg
+   ├─ &lt;番号&gt;-wallcrop.jpg
+   ├─ extrafanart/
+   │  ├─ 截图-01.jpg
+   │  └─ 预览.gif
+   └─ &lt;字幕&gt;.ass</code></pre>
+        </div>
+
+        <div class="naming-grid">
+          <div><code>poster.jpg</code><span>海报</span></div>
+          <div><code>thumb.jpg</code><span>缩略图</span></div>
+          <div><code>fanart.jpg</code><span>背景图</span></div>
+          <div><code>&lt;番号&gt;-wallcrop.jpg</code><span>影片墙裁切图</span></div>
+          <div><code>extrafanart/</code><span>剧照、预览图、截图与 GIF</span></div>
+          <div><code>&lt;原片名&gt;.nfo</code><span>与原视频同名</span></div>
+          <div><code>外挂字幕</code><span>与原片同目录存放</span></div>
+        </div>
+
+        <h3 class="subheading" id="media-tools" data-spy>播放器 GIF、查重与演员<a class="anchor-link" href="#media-tools" aria-label="链接到本节">#</a></h3>
+        <div class="tool-grid">
+          <article class="tool-card">
+            <span class="tool-icon"><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg></span>
+            <h4>悬浮播放器 GIF</h4>
+            <p>播放时点工具栏的 <strong>GIF</strong> 按钮，即可从当前位置一键截取 <strong>3 秒 / 5 秒 / 8 秒</strong>（另可选 10 秒）<strong>720p 高清 GIF</strong>。生成后自动加入影片详情页图库。</p>
+          </article>
+          <article class="tool-card">
+            <span class="tool-icon"><svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg></span>
+            <h4>重复影片</h4>
+            <p>在 <strong>「数据问题处理 → 重复影片」</strong> 中支持<strong>规则查重</strong>（番号 / 路径 / Hash）与<strong>视觉查重</strong>（无番号或画质对比）。可先并排对比画面，再预览确认清理。</p>
+          </article>
+          <article class="tool-card">
+            <span class="tool-icon"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg></span>
+            <h4>演员</h4>
+            <p>演员页提供沉浸式演员卡与收藏；支持<strong>全库合并重复演员</strong>。合并后的演员在重新同步或 NFO 导入时<strong>不会重新创建</strong>，并对短昵称、共享别名严格防误绑。</p>
+          </article>
+        </div>
+
+        <h3 class="subheading" id="source-scan" data-spy>来源类型与开始入库<a class="anchor-link" href="#source-scan" aria-label="链接到本节">#</a></h3>
+        <div class="table-wrap">
+          <table class="data-table compact-table">
+            <thead><tr><th>影片所在位置</th><th>来源类型怎么选</th><th>原因</th></tr></thead>
+            <tbody>
+              <tr><td>电脑插本地硬盘 / NAS 本地磁盘</td><td><strong>本地</strong></td><td>路径稳定，正常扫描与整理。</td></tr>
+              <tr><td>挂载的 SMB / NFS 网盘或移动网络盘</td><td><strong>远程挂载</strong></td><td>断网或未挂载时会自动标离线并跳过清理，防止误删入库记录。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout callout-tip">
+          <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-bulb"></use></svg></span>
+          <div><strong class="callout-title">提示</strong><p>建库保存后，直接点媒体库页面右上角的 <strong>「增量扫描」</strong>。它支持多库一次总扫描；跨库移动文件也能保留原有评分与标签。</p></div>
+        </div>
+      </section>
+
+      <section class="guide-section" id="network-scrapers" data-spy>
+        <header class="guide-section-head">
+          <span class="section-index">05</span>
+          <div>
+            <p class="eyebrow">NETWORK · SCRAPERS · FFMPEG</p>
+            <h2>网络代理、刮削器与 FFmpeg</h2>
+            <p>在 <strong>「设置 → 插件中心」</strong> 改完任何选项后，记得点右下角 <strong>「保存设置」</strong>；可点 <strong>「检测全部来源」</strong> 确认连通性。</p>
+          </div>
+        </header>
+
+        <h3 class="subheading" id="proxy" data-spy>网络代理怎么填？<a class="anchor-link" href="#proxy" aria-label="链接到本节">#</a></h3>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>使用端</th><th>推荐设置方式</th><th>注意事项</th></tr></thead>
+            <tbody>
+              <tr>
+                <td><strong>Windows 纯电脑单机</strong></td>
+                <td>代理软件开启系统代理后，在 LMM 选 <strong>「系统代理」</strong>；或选 <strong>「手动代理」</strong> 填本地 HTTP 地址（如 <code>http://127.0.0.1:7890</code>）</td>
+                <td>只填 <code>http://</code> 或 <code>https://</code>，<strong>不支持 <code>socks5://</code></strong></td>
+              </tr>
+              <tr>
+                <td><strong>NAS 端（飞牛 / Docker）</strong></td>
+                <td>在代理软件里开启 <strong>「允许局域网连接（Allow LAN）」</strong>；在 LMM 选 <strong>「手动代理」</strong>，填 <code>http://&lt;代理所在设备局域网IP&gt;:&lt;HTTP端口&gt;</code></td>
+                <td>同局域网的 <code>127.0.0.1</code>、<code>192.168.x.x</code>、<code>10.x.x.x</code> 会自动直连，不会被代理误拦截</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout callout-note">
+          <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg></span>
+          <div><strong class="callout-title">说明</strong><p>NAS 端如果代理只监听 <code>127.0.0.1</code>，容器无法访问。务必打开「允许局域网连接」，并填写代理设备的局域网 IP，而不是 NAS 自己的 <code>127.0.0.1</code>。</p></div>
+        </div>
+
+        <h3 class="subheading" id="javbus" data-spy>内置 JavBus 与演员资料源<a class="anchor-link" href="#javbus" aria-label="链接到本节">#</a></h3>
+        <div class="feature-split">
+          <div class="mini-feature">
+            <span class="mini-icon"><svg class="icon" aria-hidden="true"><use href="#i-radar"></use></svg></span>
+            <h4>JavBus：内置直连 + 镜像测速</h4>
+            <p>软件已内置直连与<strong>镜像测速</strong>，默认即可用。如果主域名连不上，点开设置里的 <strong>「批量测通镜像池」</strong> 一键测速并切换到最快的可用域名。</p>
+            <p>遇到人机验证提示时，按页面说明复制浏览器 Cookie 填入即可。</p>
+          </div>
+          <div class="mini-feature">
+            <span class="mini-icon"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg></span>
+            <h4>演员资料源：按需补充档案</h4>
+            <p>需要补充演员头像、身高 / 罩杯等详细档案时，可按需开启 <strong>Minnano</strong> 或 <strong>Wikipedia JP</strong>；接入 Amane 后也可优先使用 Amane 缓存。</p>
+            <p>不需要这些资料时保持关闭即可，不影响标准刮削与播放。</p>
+          </div>
+        </div>
+
+        <h3 class="subheading" id="scraper-overview" data-spy>刮削器总览：三个独立容器<a class="anchor-link" href="#scraper-overview" aria-label="链接到本节">#</a></h3>
+        <p><strong>Amane</strong>（多源增强刮削与演员 / 高画质图补全）、<strong>MetaTube</strong>（高速备用刮削后端）与 <strong>Javinizer-Go</strong>（多站聚合：元数据、演员、封面与预览图）均作为独立容器运行。</p>
+        <div class="callout callout-danger">
+          <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg></span>
+          <div><strong class="callout-title">重要</strong><p>不要把刮削器放进 LMM 安装目录或 <code>plugins</code> 文件夹。独立运行意味着 LMM 升级或卸载不会丢失它们的配置和数据；平时不用也能按需启停。</p></div>
+        </div>
+
+        <div class="scraper-cards">
+          <article class="scraper-card">
+            <div><h4>Amane</h4><span class="scraper-badge">增强刮削</span></div>
+            <p>多源增强刮削，补全演员与高画质图片。</p>
+            <code>默认端口 18086</code>
+          </article>
+          <article class="scraper-card">
+            <div><h4>MetaTube</h4><span class="scraper-badge">备用后端</span></div>
+            <p>高速备用刮削后端，作为数据源补充。</p>
+            <code>默认端口 8080</code>
+          </article>
+          <article class="scraper-card">
+            <div><h4>Javinizer-Go</h4><span class="scraper-badge">多站聚合</span></div>
+            <p>聚合元数据、演员、封面与预览图。</p>
+            <code>默认端口 8765</code>
+          </article>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table compact-table">
+            <thead><tr><th>平台</th><th>一键部署能力</th><th>说明</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Windows 本机</strong></td><td>Amane + MetaTube</td><td>Javinizer-Go 需按场景 C 的模板手动部署，再在插件中心接入。</td></tr>
+              <tr><td><strong>飞牛 fnOS</strong></td><td>Amane + MetaTube + Javinizer-Go</td><td>统一放入独立的 <code>lmm-scraper</code> 项目，自动回填地址与 Token。</td></tr>
+              <tr><td><strong>通用 NAS</strong></td><td>手动 Compose</td><td>使用下方完整模板新建独立项目，再手动填写地址与 Token。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout callout-tip">
+          <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-bulb"></use></svg></span>
+          <div><strong class="callout-title">提示</strong><p>LMM 主程序内的「检查更新」只检查 LMM 自身版本，不会弹窗提示第三方刮削器升级。一键部署的 Amane、MetaTube 与 Javinizer-Go 均跟踪 <code>:latest</code>；在飞牛 Docker「镜像」页可看到上游新版本提示，也可在 LMM 一键卡片里点 <strong>「更新镜像」</strong>。</p></div>
+        </div>
+
+        <h3 class="subheading" id="scraper-windows" data-spy>场景 A：Windows 纯电脑端（Docker Desktop）<a class="anchor-link" href="#scraper-windows" aria-label="链接到本节">#</a></h3>
+        <ol class="step-list">
+          <li class="step">
+            <div class="step-body">
+              <h4>安装并启动 Docker Desktop</h4>
+              <p>在电脑上安装并启动 <a href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noopener noreferrer">Docker Desktop</a>。</p>
+              <p>如果本机已部署过刮削服务、但 Docker Desktop 没启动，纯桌面本地模式首页会显示提示条与 <strong>「一键启动 Docker」</strong> 按钮，点一下软件会自动启动并等待 Docker 就绪；也可在插件中心点 <strong>「一键启动 Docker Desktop」</strong>。</p>
+            </div>
+          </li>
+          <li class="step">
+            <div class="step-body">
+              <h4>打开「设置 → 插件中心 → 本机同步服务部署」</h4>
+              <p>默认端口为 Amane <code>18086</code>、MetaTube <code>8080</code>。如本机端口被占用，可在卡片上修改可编辑的端口。</p>
+              <p>如需容器走代理，填入本机代理地址（如 <code>http://127.0.0.1:7890</code>）。软件会自动转换为容器可用的 <code>http://host.docker.internal:7890</code>。</p>
+            </div>
+          </li>
+          <li class="step">
+            <div class="step-body">
+              <h4>点击「一键安装并接入」</h4>
+              <p>软件会自动创建容器、读取 Amane Token 并等待接口就绪，回填 <code>http://127.0.0.1:&lt;端口&gt;/</code> 与 Token，并自动保存接入。</p>
+              <p>后续随时可在同一张卡片里 <strong>启动 / 停止 / 重启 / 更新镜像 / 移除容器</strong>，或导入 <code>.tar</code> 离线镜像。</p>
+              <div class="callout callout-note">
+                <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg></span>
+                <div><strong class="callout-title">说明</strong><p>Windows 本机一键部署目前只创建 <strong>Amane + MetaTube</strong>。需要 Javinizer-Go 时，请按<a href="#scraper-compose">场景 C 的模板</a>手动部署，再回到插件中心接入。</p></div>
+              </div>
+            </div>
+          </li>
+        </ol>
+
+        <h3 class="subheading" id="scraper-fnos" data-spy>场景 B：飞牛 fnOS NAS 端（一键部署）<a class="anchor-link" href="#scraper-fnos" aria-label="链接到本节">#</a></h3>
+        <ol class="step-list">
+          <li class="step">
+            <div class="step-body">
+              <h4>打开 NAS 同步服务一键部署</h4>
+              <p>在网页端（或已连上 NAS 的 Windows 桌面端）打开 <strong>「设置 → 插件中心 → 一键部署 NAS 同步服务（Amane + MetaTube + Javinizer）」</strong>。</p>
+            </div>
+          </li>
+          <li class="step">
+            <div class="step-body">
+              <h4>确认端口与代理</h4>
+              <p>默认端口为 Amane <code>18086</code>、MetaTube <code>8080</code>、Javinizer-Go <code>8765</code>。如需外网代理，填入局域网 HTTP 代理地址；<strong>不支持 <code>socks5://</code></strong>。</p>
+            </div>
+          </li>
+          <li class="step">
+            <div class="step-body">
+              <h4>点击「一键部署并接入 NAS 同步服务」</h4>
+              <p>后台会在 NAS 独立创建名为 <code>lmm-scraper</code> 的 Docker Compose 项目。等接口就绪后，自动获取 NAS 局域网 IP 与 Amane / Javinizer API Token，回填以下地址并保存：</p>
+              <div class="endpoint-grid endpoint-grid-three">
+                <div><span>Amane</span><strong><code>http://&lt;NAS_IP&gt;:18086/</code></strong></div>
+                <div><span>MetaTube</span><strong><code>http://&lt;NAS_IP&gt;:8080/</code></strong></div>
+                <div><span>Javinizer-Go</span><strong><code>http://&lt;NAS_IP&gt;:8765/</code></strong></div>
+              </div>
+            </div>
+          </li>
+        </ol>
+        <div class="callout callout-warn">
+          <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg></span>
+          <div><strong class="callout-title">注意</strong><p>如果你之前自己建过同名容器 <code>lmm-amane</code> / <code>lmm-metatube</code> / <code>lmm-javinizer</code>，请先删除旧同名容器，避免端口或容器名冲突。飞牛一键部署是 fnOS 专属能力；Windows 与通用 NAS 请使用场景 A / C。</p></div>
+        </div>
+
+        <h3 class="subheading" id="scraper-compose" data-spy>场景 C：通用 NAS 手动 Compose 部署<a class="anchor-link" href="#scraper-compose" aria-label="链接到本节">#</a></h3>
+        <ol class="step-list">
+          <li class="step">
+            <div class="step-body">
+              <h4>获取 Compose 模板</h4>
+              <p>在 LMM 的「设置 → 插件中心」点击 <strong>「下载 docker-compose.yml」</strong>，或直接复制下方完整模板。在 NAS Docker Compose 新建独立项目 <code>lmm-scraper</code> 并启动。</p>
+            </div>
+          </li>
+          <li class="step">
+            <div class="step-body">
+              <h4>读取 Amane Token</h4>
+              <p>启动几秒后，到项目目录下的 <code>&lt;项目路径&gt;/scraper-data/amane-data/token</code> 查看生成的一串 Token。若改过数据目录前缀 <code>&lt;自定义&gt;</code>，路径为 <code>&lt;项目路径&gt;/&lt;自定义&gt;/amane-data/token</code>。</p>
+              <p>Javinizer 如未自动生成 Token，可在容器终端执行 <code>javinizer token create</code> 获取。</p>
+            </div>
+          </li>
+          <li class="step">
+            <div class="step-body">
+              <h4>回到插件中心填写并测试</h4>
+              <p>展开「Amane 增强同步」「MetaTube 同步服务」和「Javinizer-Go 同步服务」，填入 <code>http://&lt;NAS_IP&gt;:18086/</code>、Amane Token、<code>http://&lt;NAS_IP&gt;:8080/</code>、<code>http://&lt;NAS_IP&gt;:8765/</code> 与 Javinizer Token，点 <strong>「测试同步」</strong> 并保存。</p>
+            </div>
+          </li>
+        </ol>
+
+        <div class="code-card code-card-large">
+          <div class="code-head">
+            <span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="code-name">docker-compose.yml · 官方默认模板（项目名 lmm-scraper）</span>
+            <button class="copy-btn" type="button" data-copy="#scraperCompose">
+              <svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg><span>复制</span>
+            </button>
+          </div>
+          <pre class="code-body" id="scraperCompose"><code>name: lmm-scraper
+
+services:
+  amane:
+    image: ghcr.io/sqzw-x/amane:latest
+    container_name: lmm-amane
+    restart: unless-stopped
+    ports:
+      - "18086:8000"
+    environment:
+      AMANE_DATA_DIR: /data
+      AMANE_LOG_DIR: /data/logs
+    volumes:
+      - ./scraper-data/amane-data:/data
+
+  metatube:
+    image: ghcr.io/metatube-community/metatube-server:latest
+    container_name: lmm-metatube
+    restart: unless-stopped
+    command: ["-dsn", "/config/metatube.db", "-db-auto-migrate"]
+    ports:
+      - "8080:8080"
+    environment:
+      PORT: "8080"
+    volumes:
+      - ./scraper-data/metatube-data:/config
+
+  javinizer:
+    image: ghcr.io/javinizer/javinizer-go:latest
+    container_name: lmm-javinizer
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    environment:
+      JAVINIZER_HOME: /javinizer
+      JAVINIZER_CONFIG: /javinizer/config.yaml
+      JAVINIZER_DB: /javinizer/javinizer.db
+      JAVINIZER_LOG_DIR: /javinizer/logs
+      JAVINIZER_TEMP_DIR: /javinizer/temp
+      JAVINIZER_SETUP_TRUSTED_CIDRS: "127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+    volumes:
+      - ./scraper-data/javinizer-data:/javinizer</code></pre>
+        </div>
+
+        <div class="callout callout-note">
+          <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg></span>
+          <div><strong class="callout-title">说明</strong><p>以上模板对应默认端口、未启用容器代理。如果你在插件中心填写了代理，请直接重新下载 / 复制模板，不要只手工加一行。</p></div>
+        </div>
+
+        <details class="inline-details">
+          <summary>如需手工给容器加代理，需要补齐 7 个环境变量</summary>
+          <div>
+            <p>请同时补齐 <code>HTTP_PROXY</code>、<code>HTTPS_PROXY</code>、<code>ALL_PROXY</code>、<code>http_proxy</code>、<code>https_proxy</code>、<code>NO_PROXY</code>、<code>no_proxy</code>。其中 <code>NO_PROXY</code> / <code>no_proxy</code> 建议包含：</p>
+            <div class="code-card">
+              <div class="code-head">
+                <span class="code-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="code-name">NO_PROXY 建议值</span>
+                <button class="copy-btn" type="button" data-copy="#noProxyValue">
+                  <svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg><span>复制</span>
+                </button>
+              </div>
+              <pre class="code-body" id="noProxyValue"><code>localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,host.docker.internal</code></pre>
+            </div>
+          </div>
+        </details>
+
+        <h3 class="subheading" id="ffmpeg" data-spy>FFmpeg 自动截图与 GIF<a class="anchor-link" href="#ffmpeg" aria-label="链接到本节">#</a></h3>
+        <div class="feature-split">
+          <div class="mini-feature">
+            <span class="mini-icon"><svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg></span>
+            <h4>NAS Docker / 飞牛版</h4>
+            <p>镜像已内置 FFmpeg，开箱即用。无需额外安装，直接生成截图池、预览图与动态 GIF 封面。</p>
+          </div>
+          <div class="mini-feature">
+            <span class="mini-icon"><svg class="icon" aria-hidden="true"><use href="#i-monitor"></use></svg></span>
+            <h4>Windows 纯电脑单机版</h4>
+            <p>未配置时默认关闭（不影响扫描与刮削）。在 <strong>「设置 → 插件中心 → FFmpeg 截图工具」</strong> 直接点击 <strong>「一键下载并配置 FFmpeg」</strong>，软件会自动按当前设置代理下载官方构建并启用。</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="guide-section" id="ai-assistant" data-spy>
+        <header class="guide-section-head">
+          <span class="section-index">06</span>
+          <div>
+            <p class="eyebrow">OPTIONAL AI</p>
+            <h2>AI 智能助手（可选）</h2>
+            <p>侧边栏 <strong>「AI 智能助手」</strong> 是可选增强模块，默认关闭。不配置 API 时，扫描、刮削、整理、播放等全部本地功能照常使用，软件不会上传任何内容。</p>
+          </div>
+        </header>
+
+        <h3 class="subheading" id="ai-config" data-spy>配置 OpenAI / Gemini 兼容 API<a class="anchor-link" href="#ai-config" aria-label="链接到本节">#</a></h3>
+        <ol class="step-list">
+          <li class="step">
+            <div class="step-body">
+              <h4>打开配置入口</h4>
+              <p>打开侧边栏 <strong>「AI 智能助手」</strong>，点击 <strong>「配置 AI 服务」</strong>。</p>
+            </div>
+          </li>
+          <li class="step">
+            <div class="step-body">
+              <h4>填写连接信息</h4>
+              <p>填写 <strong>Base URL</strong>、<strong>API Key</strong> 与 <strong>模型名称</strong>。支持 OpenAI / Gemini 兼容接口、OpenAI 兼容中转站及本地网关。</p>
+              <p>协议可选 <strong>Chat Completions</strong>（推荐）或 <strong>Responses API</strong>。</p>
+            </div>
+          </li>
+          <li class="step">
+            <div class="step-body">
+              <h4>选择「思考程度」</h4>
+              <p>可选智能按任务分级（推荐）、始终低 / 中 / 高推理，或不覆盖模型默认。</p>
+              <p>点 <strong>「测试连接」</strong> 通过后，开启服务并保存。</p>
+            </div>
+          </li>
+          <li class="step">
+            <div class="step-body">
+              <h4>查看用量统计</h4>
+              <p>页面会显示<strong>今日 / 累计 Token 用量</strong>、输入 / 输出 / 思考 Token、平均耗时 / 总耗时、缓存命中、失败次数与按功能分布，可随时重置统计。</p>
+              <div class="ai-stats">
+                <span>今日 Token</span><span>累计 Token</span><span>输入 / 输出 / 思考</span><span>缓存命中</span><span>失败次数</span><span>按功能分布</span>
+              </div>
+            </div>
+          </li>
+        </ol>
+
+        <h3 class="subheading" id="ai-capabilities" data-spy>AI 能做什么<a class="anchor-link" href="#ai-capabilities" aria-label="链接到本节">#</a></h3>
+        <div class="ai-grid">
+          <div class="ai-card"><h4>生僻番号两轮深度补全</h4><p>公开检索未补齐时进行第二轮 AI 深挖；对 1～2 位字母的短番号增加影视语境与电商页面拦截，避免把商品页误当影片资料。</p></div>
+          <div class="ai-card"><h4>纯中文翻译</h4><p>将外语标题与简介翻译为中文，原外语片名保留到「原片名」字段，不覆盖手工编辑。</p></div>
+          <div class="ai-card"><h4>AI 辅助缩短命名</h4><p>为过长片名生成更简洁的中文展示名，保存前仍可预览。</p></div>
+          <div class="ai-card"><h4>高置信度重复演员复核</h4><p>对规则查重拿不准的演员分组给出 AI 建议，确认后再合并。</p></div>
+          <div class="ai-card"><h4>演员简介 / 别名补全</h4><p>补全演员生平简介与别名，减少手工录入。</p></div>
+          <div class="ai-card"><h4>缺失资料补全</h4><p>问题中心的 AI 补全默认勾选缺失项；已有外文片名需要翻译时不会默认勾选，批量补全也会忽略历史遗留的空锁，不会覆盖非空手工锁。</p></div>
+        </div>
+
+        <div class="callout callout-danger">
+          <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg></span>
+          <div><strong class="callout-title">重要</strong><p>所有 AI 能力均为可选。只有在你配置 API 并主动发起对应任务时，软件才会把必要的文本或图片发送到你填写的 API 地址。超时、拒绝或解析失败会自动回退到原有本地 / 公开检索流程，不会覆盖手工编辑或锁定图片。</p></div>
+        </div>
+      </section>
+
+      <section class="guide-section" id="backup" data-spy>
+        <header class="guide-section-head">
+          <span class="section-index">07</span>
+          <div>
+            <p class="eyebrow">BACKUP &amp; RESTORE</p>
+            <h2>安全备份与卸载重装恢复</h2>
+            <p>很多朋友会问：如果我要测试重装或迁移到新设备，只备份软件里的数据库够不够？先看清楚不同文件的存放位置与作用。</p>
+          </div>
+        </header>
+
+        <h3 class="subheading" id="backup-table" data-spy>哪些数据需要备份？<a class="anchor-link" href="#backup-table" aria-label="链接到本节">#</a></h3>
+        <div class="table-wrap">
+          <table class="data-table backup-table">
+            <thead>
+              <tr><th>数据内容</th><th>存放位置 / 获取方式</th><th>包含在 .zip 备份里？</th><th>丢了有什么影响？</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>数据库 &amp; 软件设置</strong><br><small>影片记录、评分、收藏、标签、播放历史、插件 / 重命名配置</small></td>
+                <td>软件内「设置 → 数据与备份 → 创建备份」导出 <code>.zip</code>；或位于 <code>data/LocalMediaManager.db</code> &amp; <code>config/</code></td>
+                <td><span class="status-yes">包含</span></td>
+                <td>丢失全部媒体库、评分、收藏与分类记录。</td>
+              </tr>
+              <tr>
+                <td><strong>MediaStorage 图片资源</strong><br><small>已下载海报、封面、演员头像、FFmpeg 截图、GIF</small></td>
+                <td>位于应用 <code>data/MediaStorage/</code>（或你在「设置 → 媒体资源」自定义的独立目录）</td>
+                <td><span class="status-no">不包含</span><br><small>体积通常很大</small></td>
+                <td>只恢复 .zip 后片卡仍在，但封面图需要重新刮削或重新截图。</td>
+              </tr>
+              <tr>
+                <td><strong>NAS 20 年私有 CA 证书</strong><br><small>Windows 桌面端信任的 NAS TLS 凭据</small></td>
+                <td>位于 NAS 应用数据外的 <code>tls/</code> 目录</td>
+                <td><span class="status-no">不包含</span></td>
+                <td>重建 <code>tls/</code> 后，Windows 桌面端需重新下载安装一次新证书。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout callout-danger">
+          <span class="callout-icon"><svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg></span>
+          <div><strong class="callout-title">重要</strong><p>软件内导出的 <code>.zip</code> 只包含数据库与软件设置，<strong>不包含</strong> MediaStorage 图片资源，也<strong>不包含</strong> NAS 的 <code>tls/</code> 证书目录。想 100% 原样恢复，必须把 <code>data/</code> 与 <code>tls/</code> 整份复制。</p></div>
+        </div>
+
+        <h3 class="subheading" id="backup-restore" data-spy>100% 原样无损还原方法<a class="anchor-link" href="#backup-restore" aria-label="链接到本节">#</a></h3>
+        <div class="restore-grid">
+          <article class="restore-card">
+            <span class="restore-badge">飞牛 fnOS</span>
+            <h4>卸载 / 迁移前</h4>
+            <ol class="plain-steps">
+              <li>先在飞牛应用中心 <strong>停用</strong>「本地媒体管理器」，确保数据库缓存彻底写入磁盘。</li>
+              <li>将 <code>data/</code>（含数据库和默认的 <code>MediaStorage</code>；如已改到独立目录，则该独立目录不受卸载影响）与 <code>tls/</code> 整份复制到你自己的安全共享文件夹。</li>
+            </ol>
+            <h4>还原时</h4>
+            <ol class="plain-steps">
+              <li>先<strong>停用</strong>应用。</li>
+              <li>把备份好的 <code>data/</code> 与 <code>tls/</code> 原样拷回覆盖。若新安装实例曾提前启动过一次，顺手删掉应用运行目录下的 <code>run/data-identity</code> 文件，让服务端自动认领恢复回来的原有数据身份。</li>
+              <li>授权回<strong>和之前完全相同的顶层媒体目录</strong>，再<strong>启动</strong>应用。</li>
+            </ol>
+            <p class="restore-result">所有影片、评分、海报截图和桌面端信任证书都会 100% 原样恢复。</p>
+          </article>
+
+          <article class="restore-card">
+            <span class="restore-badge">Windows</span>
+            <h4>零风险测试全新空库</h4>
+            <ol class="plain-steps">
+              <li>无需真卸载：先彻底退出软件。</li>
+              <li>把 <code>%LOCALAPPDATA%\local.media.manager\数据</code> <strong>改名</strong>为 <code>数据_备份</code>。</li>
+              <li>打开软件，就是全新的空环境；测试完成后退出软件。</li>
+              <li>删掉临时生成的新 <code>数据</code> 文件夹，再把 <code>数据_备份</code> 改回 <code>数据</code>，即可秒级恢复。</li>
+            </ol>
+            <h4>使用软件内备份还原</h4>
+            <p>如果你在软件内使用了「上传备份 → 创建恢复计划」还原 <code>.zip</code>，需要<strong>重新启动一次本地媒体管理器</strong>才会完成替换。</p>
+          </article>
+        </div>
+
+        <div class="backup-checklist">
+          <h4>迁移前的备份清单</h4>
+          <ul class="check-list">
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>停用应用，避免数据库仍在写入</li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>复制完整 <code>data/</code>（数据库 + 配置 + 默认 MediaStorage）</li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>复制完整 <code>tls/</code>（桌面端 20 年私有 CA）</li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>记录原媒体根目录路径，还原时授权完全相同的顶层目录</li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>若曾提前启动新实例，还原前删除 <code>run/data-identity</code></li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="guide-section" id="faq" data-spy>
+        <header class="guide-section-head">
+          <span class="section-index">08</span>
+          <div>
+            <p class="eyebrow">TROUBLESHOOTING</p>
+            <h2>常见问题速查（FAQ）</h2>
+            <p>先把最常见的 6 个问题放在这里。遇到报错时，优先按顺序核对版本、镜像、授权目录与证书存储位置。</p>
+          </div>
+        </header>
+
+        <div class="accordion" data-accordion>
+          <div class="accordion-item is-open">
+            <button class="accordion-trigger" type="button" aria-expanded="true" aria-controls="faq-1" id="faq-1-trigger">
+              <span class="faq-index">01</span>
+              <span>飞牛安装 FPK 提示失败 / <code>No such image</code>？</span>
+              <span class="accordion-chevron"><svg class="icon" aria-hidden="true"><use href="#i-chevron"></use></svg></span>
+            </button>
+            <div class="accordion-panel" id="faq-1" role="region" aria-labelledby="faq-1-trigger">
+              <div class="accordion-body">
+                <p>请先去飞牛 <strong>「Docker → 本地镜像」</strong> 导入与该 FPK <strong>版本号完全一致</strong> 的 <code>localmediamanager-images-&lt;版本&gt;.tar</code>，确认 <code>server</code>、<code>remote-edge</code>、<code>gateway</code> 三个镜像都存在后，再安装 FPK。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="accordion-item">
+            <button class="accordion-trigger" type="button" aria-expanded="false" aria-controls="faq-2" id="faq-2-trigger">
+              <span class="faq-index">02</span>
+              <span>飞牛授权媒体文件夹后还是看不到，要重启应用吗？</span>
+              <span class="accordion-chevron"><svg class="icon" aria-hidden="true"><use href="#i-chevron"></use></svg></span>
+            </button>
+            <div class="accordion-panel" id="faq-2" role="region" aria-labelledby="faq-2-trigger" hidden>
+              <div class="accordion-body">
+                <p><strong>无需手动重启应用。</strong>在软件内点击 <strong>「授权媒体目录」</strong>，会打开飞牛官方 <strong>「应用设置 → 可访问的文件」</strong>；添加或勾选你的<strong>顶层媒体根文件夹</strong>并点击 <strong>「保存」</strong>，等待约 <strong>10～15 秒</strong>后回到软件点击 <strong>「刷新目录」</strong>（通常会自动检测到）。如果目录仍未出现，可再点一次「刷新目录」；不要通过停用 / 启动应用来解决。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="accordion-item">
+            <button class="accordion-trigger" type="button" aria-expanded="false" aria-controls="faq-3" id="faq-3-trigger">
+              <span class="faq-index">03</span>
+              <span>扫描完成后有影片没有海报或信息？</span>
+              <span class="accordion-chevron"><svg class="icon" aria-hidden="true"><use href="#i-chevron"></use></svg></span>
+            </button>
+            <div class="accordion-panel" id="faq-3" role="region" aria-labelledby="faq-3-trigger" hidden>
+              <div class="accordion-body">
+                <p>确认建库类型选的是 <strong>「标准影片库」</strong>（普通媒体库和文件夹媒体库按设计不联网刮削），同时确认 <strong>「设置 → 媒体资源 → 扫描后自动同步」</strong> 已打开，且「设置 → 插件中心」中对应数据源或代理已配置并测试通过。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="accordion-item">
+            <button class="accordion-trigger" type="button" aria-expanded="false" aria-controls="faq-4" id="faq-4-trigger">
+              <span class="faq-index">04</span>
+              <span>外网刮削超时、图片裂开？</span>
+              <span class="accordion-chevron"><svg class="icon" aria-hidden="true"><use href="#i-chevron"></use></svg></span>
+            </button>
+            <div class="accordion-panel" id="faq-4" role="region" aria-labelledby="faq-4-trigger" hidden>
+              <div class="accordion-body">
+                <p>检查「设置 → 插件中心 → 来源网络」里的代理地址是否填写正确（仅支持 <code>http://</code> / <code>https://</code>，不能填 <code>socks5://</code>）；NAS 端请务必打开代理软件的 <strong>「允许局域网连接」</strong>。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="accordion-item">
+            <button class="accordion-trigger" type="button" aria-expanded="false" aria-controls="faq-5" id="faq-5-trigger">
+              <span class="faq-index">05</span>
+              <span>Windows 桌面端连接 NAS 报 SSL / 证书不信任？</span>
+              <span class="accordion-chevron"><svg class="icon" aria-hidden="true"><use href="#i-chevron"></use></svg></span>
+            </button>
+            <div class="accordion-panel" id="faq-5" role="region" aria-labelledby="faq-5-trigger" hidden>
+              <div class="accordion-body">
+                <p>按 <a href="#desktop-connect">「桌面端连接 NAS」</a> 下载 <code>lmm-local-ca.crt</code>，并务必装入 Windows 的 <strong>「受信任的根证书颁发机构」</strong>。装在「个人」或「当前用户自动选择」里可能会无效。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="accordion-item">
+            <button class="accordion-trigger" type="button" aria-expanded="false" aria-controls="faq-6" id="faq-6-trigger">
+              <span class="faq-index">06</span>
+              <span>Amane / Javinizer 启动了，不知道 Token 在哪里找？</span>
+              <span class="accordion-chevron"><svg class="icon" aria-hidden="true"><use href="#i-chevron"></use></svg></span>
+            </button>
+            <div class="accordion-panel" id="faq-6" role="region" aria-labelledby="faq-6-trigger" hidden>
+              <div class="accordion-body">
+                <p>如果在 Windows 或飞牛 NAS 上使用软件内的<strong>一键部署</strong>，系统会自动读取并填入保存，完全不需要手动找 Token。如果是在通用 NAS 上手工用 Compose 启动：Amane Token 在项目目录下的 <code>scraper-data/amane-data/token</code> 文件中；Javinizer Token 可在容器终端执行 <code>javinizer token create</code> 获取。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="guide-cta">
+        <img src="assets/lmm-mark.svg" alt="" width="52" height="52">
+        <div>
+          <p class="eyebrow">STILL NEED HELP?</p>
+          <h2>教程读完了，开始建库吧。</h2>
+          <p>下载最新版，或到 GitHub 查看发布说明与问题反馈。</p>
+        </div>
+        <div class="guide-cta-actions">
+          <a class="btn btn-primary" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases/latest" target="_blank" rel="noopener noreferrer">
+            <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+            下载 v3.5.6
+          </a>
+          <a class="btn btn-secondary" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager" target="_blank" rel="noopener noreferrer">
+            <svg class="icon icon--fill" aria-hidden="true"><use href="#i-github"></use></svg>
+            GitHub
+          </a>
+        </div>
+      </section>
+
+      <footer class="guide-footer">
+        <p>Local Media Manager v3.5.6 · 完整安装与使用指南 · GPL-3.0</p>
+        <p><a href="index.html">返回首页</a><span aria-hidden="true">·</span><a href="#guideMain">回到顶部</a><span aria-hidden="true">·</span><a href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/blob/main/docs/USER_GUIDE.md" target="_blank" rel="noopener noreferrer">原始用户指南</a></p>
+      </footer>
+    </main>
+  </div>
+
+  <button class="back-to-top" type="button" data-back-to-top aria-label="返回顶部" title="返回顶部">
+    <svg class="icon" aria-hidden="true"><use href="#i-arrow-up"></use></svg>
+  </button>
+
+  <script src="app.js"></script>
+</body>
+</html>

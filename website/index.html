@@ -1,118 +1,488 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Local Media Manager — modern, local-first media management for Windows.">
-  <meta name="theme-color" content="#0b1020">
-  <title>Local Media Manager</title>
+  <title>Local Media Manager v3.5.6 · 本地优先的私人影片与多媒体管理平台</title>
+  <meta name="description" content="Local Media Manager v3.5.6：本地优先、跨端同步、开箱即用的私人影片与多媒体管理平台。支持 Windows 桌面端、飞牛 fnOS 与通用 NAS Docker，内置影片墙、刮削、截图 / GIF、演员墙与可选 AI 助手。">
+  <meta name="theme-color" content="#f6f8fc">
   <link rel="icon" href="assets/lmm-mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
+  <script>
+    (function () {
+      try {
+        var stored = localStorage.getItem('lmm-site-theme');
+        var theme = stored === 'dark' || stored === 'light'
+          ? stored
+          : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.style.colorScheme = theme;
+      } catch (error) {
+        document.documentElement.dataset.theme = 'light';
+      }
+    }());
+  </script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到正文</a>
+
+  <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 5.5v15M8 7h8M8 11h6"/></symbol>
+    <symbol id="i-github" viewBox="0 0 24 24"><path d="M12 .5A11.5 11.5 0 0 0 8.36 22.92c.58.1.79-.25.79-.56v-2.17c-3.2.7-3.88-1.36-3.88-1.36-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.65 17.65l1.42 1.42M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.65 6.35l1.42-1.42"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 7 7 0 1 0 20 14.5Z"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 4v16M16 4v16M3 9h5M16 9h5M3 15h5M16 15h5"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 2.9 8 7 10 4.1-2 7-5.5 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-radar" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="m12 12 7-7"/><circle cx="12" cy="12" r="1"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m5 18 4.5-4.5 3 3L16 13l3 3"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 5.2a3.5 3.5 0 0 1 0 6.6M18 14.2c1.9.9 3 2.9 3 5.8"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="m12 3 1.8 4.6L18 9.5l-4.2 1.9L12 16l-1.8-4.6L6 9.5l4.2-1.9L12 3Z"/><path d="m19 15 .9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v2"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M11 6.5h5M11 17.5h5"/></symbol>
+    <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/><path d="M4 11.5v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+    <symbol id="i-box" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.4 3.8 5.5 3.8 9S14.5 18.6 12 21c-2.5-2.4-3.8-5.5-3.8-9S9.5 5.4 12 3Z"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5-10-6.5Z"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8 8"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 4.2 2.9 17a2 2 0 0 0 1.7 3h14.8a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></symbol>
+    <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4"/><path d="M8 14a6 6 0 1 1 8 0c-.9.7-1.5 1.5-1.5 2.5h-5C9.5 15.5 8.9 14.7 8 14Z"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8M16 4l4 4M14 6l4 4"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  </svg>
+
   <header class="site-header">
-    <a class="brand" href="#top" aria-label="Local Media Manager 首页">
-      <img src="assets/lmm-mark.svg" alt="" width="34" height="34">
-      <span>Local Media Manager</span>
-    </a>
-    <nav aria-label="主导航">
-      <a href="#features">功能</a>
-      <a href="#architecture">架构</a>
-      <a href="#roadmap">路线图</a>
-      <a data-repo-link href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager">GitHub</a>
-    </nav>
-    <button class="theme-toggle" type="button" aria-label="切换明暗主题" title="切换明暗主题">
-      <span aria-hidden="true">◐</span>
-    </button>
+    <div class="container header-inner">
+      <a class="brand" href="index.html" aria-label="Local Media Manager 首页">
+        <img src="assets/lmm-mark.svg" alt="" width="36" height="36">
+        <span class="brand-text"><strong>Local Media Manager</strong><small>私人影库，本地优先</small></span>
+      </a>
+
+      <nav class="site-nav" id="siteNav" data-site-nav aria-label="主导航">
+        <a href="#features">功能</a>
+        <a href="#versions">选哪个版本</a>
+        <a href="#architecture">架构</a>
+        <a href="guide.html">安装教程</a>
+        <a class="nav-github" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager" target="_blank" rel="noopener noreferrer">
+          GitHub <svg class="icon" aria-hidden="true"><use href="#i-external"></use></svg>
+        </a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="btn btn-primary btn-sm header-cta" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases/latest" target="_blank" rel="noopener noreferrer">
+          <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+          下载
+        </a>
+        <button class="icon-btn theme-toggle" type="button" data-theme-toggle aria-label="切换到深色模式" title="切换明暗主题">
+          <span class="theme-sun"><svg class="icon" aria-hidden="true"><use href="#i-sun"></use></svg></span>
+          <span class="theme-moon"><svg class="icon" aria-hidden="true"><use href="#i-moon"></use></svg></span>
+        </button>
+        <button class="icon-btn nav-toggle" type="button" data-nav-toggle aria-label="打开菜单" aria-expanded="false" aria-controls="siteNav">
+          <svg class="icon" aria-hidden="true"><use href="#i-menu"></use></svg>
+        </button>
+      </div>
+    </div>
   </header>
 
-  <main id="main">
-    <section class="hero" id="top">
-      <div class="hero-copy reveal">
-        <div class="eyebrow"><span></span> LOCAL-FIRST · WINDOWS · OPEN SOURCE</div>
-        <h1>你的媒体库，<br><em>由你掌控。</em></h1>
-        <p>Local Media Manager 是一个现代化、本地优先的 Windows 媒体管理平台。它让浏览、整理、元数据与用户状态始终清晰、安全、可追踪。</p>
-        <div class="hero-actions">
-          <a class="button primary" data-release-link href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases/latest">获取最新版</a>
-          <a class="button secondary" data-repo-link href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager">查看源码 <span>↗</span></a>
-        </div>
-        <div class="release-note"><span class="pulse"></span> 当前版本 0.4.1 · Sprint 0.4.1 Frozen</div>
+  <main id="main" tabindex="-1">
+    <section class="hero">
+      <div class="hero-bg" aria-hidden="true">
+        <span class="orb orb-a"></span>
+        <span class="orb orb-b"></span>
+        <span class="hero-grid-lines"></span>
       </div>
 
-      <div class="product-window reveal" aria-label="Local Media Manager 界面示意">
-        <div class="window-bar">
-          <div class="window-brand"><img src="assets/lmm-mark.svg" alt="" width="22" height="22"> LMM</div>
-          <div class="window-controls"><i></i><i></i><i></i></div>
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="hero-brandline">
+            <img class="hero-logo" src="assets/lmm-mark.svg" alt="" width="46" height="46">
+            <a class="version-pill" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases/latest" target="_blank" rel="noopener noreferrer">
+              <span class="live-dot" aria-hidden="true"></span>
+              <strong>v3.5.6</strong>
+              <span class="pill-divider" aria-hidden="true"></span>
+              最新稳定版
+              <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+            </a>
+          </div>
+
+          <p class="eyebrow">LOCAL-FIRST · CROSS-DEVICE · SELF-HOSTED</p>
+          <h1>把私人影库，<br><span class="grad-text">留在自己手里。</span></h1>
+          <p class="hero-tagline">本地优先 · 跨端同步 · 开箱即用的私人影片与多媒体管理平台</p>
+          <p class="hero-desc">从 Windows 本机到飞牛 fnOS、通用 NAS，一套系统统一管理扫描、刮削、整理、播放与备份。标准库原片默认不移动，手工数据优先，危险操作先预览再确认。</p>
+
+          <div class="hero-actions">
+            <a class="btn btn-primary btn-lg" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases/latest" target="_blank" rel="noopener noreferrer">
+              <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+              下载最新版
+            </a>
+            <a class="btn btn-secondary btn-lg" href="guide.html">
+              <svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg>
+              查看安装教程
+            </a>
+            <a class="btn btn-ghost btn-lg" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager" target="_blank" rel="noopener noreferrer">
+              <svg class="icon icon--fill" aria-hidden="true"><use href="#i-github"></use></svg>
+              GitHub
+            </a>
+          </div>
+
+          <ul class="hero-points">
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>标准库原片默认不移动</li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>SQLite 本地数据</li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>GPL-3.0 开源</li>
+          </ul>
         </div>
-        <div class="app-shell">
-          <aside>
-            <div class="nav-item active"><b>⌂</b><span>首页</span></div>
-            <div class="nav-item"><b>▣</b><span>所有影片</span></div>
-            <div class="nav-item"><b>⌕</b><span>搜索</span></div>
-            <div class="nav-item"><b>♡</b><span>收藏</span></div>
-            <div class="nav-spacer"></div>
-            <div class="nav-item"><b>⚙</b><span>设置</span></div>
-          </aside>
-          <div class="dashboard">
-            <div class="dash-heading"><div><small>媒体中心</small><strong>晚上好</strong></div><span class="search-pill">⌕ 搜索影片</span></div>
-            <div class="stats"><div><small>所有影片</small><strong>2,500</strong></div><div><small>我的收藏</small><strong>494</strong></div><div><small>影片演员</small><strong>1,667</strong></div></div>
-            <div class="section-title"><strong>最近加入</strong><small>查看全部 →</small></div>
-            <div class="poster-grid" aria-hidden="true">
-              <div class="poster p1"><span>ABP-101</span></div><div class="poster p2"><span>STAR-208</span></div><div class="poster p3"><span>MIDV-315</span></div><div class="poster p4"><span>SONE-042</span></div><div class="poster p5"><span>IPX-725</span></div>
+
+        <div class="hero-visual reveal" role="img" aria-label="Local Media Manager 影片墙与媒体库界面示意图">
+          <div class="mock-window">
+            <div class="mock-titlebar">
+              <div class="mock-brand"><img src="assets/lmm-mark.svg" alt="" width="20" height="20"> LMM</div>
+              <div class="mock-dots" aria-hidden="true"><i></i><i></i><i></i></div>
             </div>
+            <div class="mock-body">
+              <aside class="mock-sidebar">
+                <span class="mock-nav is-active"><svg class="icon" aria-hidden="true"><use href="#i-monitor"></use></svg>首页</span>
+                <span class="mock-nav"><svg class="icon" aria-hidden="true"><use href="#i-film"></use></svg>所有影片</span>
+                <span class="mock-nav"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg>演员</span>
+                <span class="mock-nav"><svg class="icon" aria-hidden="true"><use href="#i-layers"></use></svg>合集</span>
+                <span class="mock-nav mock-nav-bottom"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg>AI 助手</span>
+              </aside>
+              <div class="mock-main">
+                <div class="mock-head">
+                  <div><small>媒体中心</small><strong>晚上好，影库已就绪</strong></div>
+                  <span class="mock-search"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>搜索</span>
+                </div>
+                <div class="mock-chips">
+                  <span>标准影片库</span><span>普通媒体库</span><span>文件夹媒体库</span>
+                </div>
+                <div class="mock-wall" aria-hidden="true">
+                  <div class="mock-poster p1"><span class="poster-shine"></span><span class="poster-tag">4K</span><span class="poster-play"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg></span></div>
+                  <div class="mock-poster p2"><span class="poster-shine"></span><span class="poster-tag">GIF</span></div>
+                  <div class="mock-poster p3"><span class="poster-shine"></span></div>
+                  <div class="mock-poster p4"><span class="poster-shine"></span><span class="poster-tag">HD</span></div>
+                  <div class="mock-poster p5"><span class="poster-shine"></span></div>
+                  <div class="mock-poster p6"><span class="poster-shine"></span></div>
+                </div>
+                <div class="mock-foot">
+                  <span class="mock-dot-row"><i></i><i></i><i></i></span>
+                  <span class="mock-counter"><b>影片墙</b> · 演员 · 标签 · 合集</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="float-card float-local">
+            <span class="float-icon"><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg></span>
+            <span><strong>本地优先</strong><small>数据留在自己的设备</small></span>
+          </div>
+          <div class="float-card float-cert">
+            <span class="float-icon"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg></span>
+            <span><strong>20 年私有 CA</strong><small>桌面端连 NAS 更安心</small></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="container principles">
+        <div><strong>三种媒体库</strong><span>标准 · 普通 · 文件夹</span></div>
+        <div><strong>标准库原片不移动</strong><span>自动归档默认关闭</span></div>
+        <div><strong>跨端同步</strong><span>桌面 · 网页 · 手机</span></div>
+        <div><strong>可选 AI</strong><span>不配置就不上传</span></div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="container">
+        <header class="section-head reveal">
+          <p class="eyebrow">CORE FEATURES</p>
+          <h2>从入库到重温，<span class="grad-text">每一步都更顺手。</span></h2>
+          <p>不是给旧界面换一层皮，而是围绕媒体库、身份数据、刮削生态与本地安全重新组织整套体验。</p>
+        </header>
+
+        <div class="feature-grid">
+          <article class="feature-card feature-wide reveal">
+            <div class="feature-top">
+              <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-layers"></use></svg></span>
+              <span class="feature-kicker">LIBRARIES</span>
+            </div>
+            <h3>三种媒体库，各得其所</h3>
+            <p>规范番号、无番号散片、按人物或主题打包的合集，分别用最合适的方式入库与展示，而不是把一切都塞进同一种列表。</p>
+            <div class="mini-libraries">
+              <div><strong>标准影片库</strong><span>番号识别 · 在线刮削 · 自动去重</span></div>
+              <div><strong>普通媒体库</strong><span>平铺展示 · 截图池 · 标签评分</span></div>
+              <div><strong>文件夹媒体库</strong><span>合集卡 · 分季浏览 · 自定义封面</span></div>
+            </div>
+          </article>
+
+          <article class="feature-card reveal">
+            <div class="feature-top">
+              <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg></span>
+              <span class="feature-kicker">IDENTITY</span>
+            </div>
+            <h3>身份与数据安全</h3>
+            <p>影片身份跨库唯一，重命名、换目录、跨库总扫描都能自动重链指纹，评分、收藏、标签、演员与播放记录完整保留。</p>
+            <div class="feature-tags"><span>Movie + MediaFile</span><span>手工数据优先</span></div>
+          </article>
+
+          <article class="feature-card reveal">
+            <div class="feature-top">
+              <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-radar"></use></svg></span>
+              <span class="feature-kicker">SCRAPING</span>
+            </div>
+            <h3>灵活刮削生态</h3>
+            <p>内置 JavBus 直连与镜像测速；按需一键部署 Amane、MetaTube，飞牛上还可一键部署 Javinizer-Go 独立容器，自动回填地址与 Token。</p>
+            <div class="feature-tags"><span>JavBus</span><span>Amane</span><span>MetaTube</span><span>Javinizer-Go</span></div>
+          </article>
+
+          <article class="feature-card reveal">
+            <div class="feature-top">
+              <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg></span>
+              <span class="feature-kicker">MEDIA TOOLS</span>
+            </div>
+            <h3>截图、GIF 与视觉查重</h3>
+            <p>FFmpeg 智能截图池、预览图与动态 GIF 封面；播放器一键截取 3 / 5 / 8 秒 720p GIF；重复影片支持规则与画面视觉查重。</p>
+          </article>
+
+          <article class="feature-card reveal">
+            <div class="feature-top">
+              <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-users"></use></svg></span>
+              <span class="feature-kicker">PEOPLE</span>
+            </div>
+            <h3>沉浸式演员墙</h3>
+            <p>演员卡与收藏、全库合并重复演员。合并结果在重新同步或 NFO 导入时不会复活，并对短昵称、共享别名严格防误绑。</p>
+          </article>
+
+          <article class="feature-card feature-wide reveal">
+            <div class="feature-top">
+              <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg></span>
+              <span class="feature-kicker">OPTIONAL AI</span>
+            </div>
+            <h3>可选 AI 智能助手</h3>
+            <p>接入 OpenAI / Gemini 兼容 API，用于生僻番号深度补全、纯中文翻译、缩短命名、重复演员复核与演员资料补全。所有能力均为可选。</p>
+            <div class="feature-tags"><span>两轮深度补全</span><span>纯中文翻译</span><span>Token 用量统计</span><span>超时自动回退</span></div>
+          </article>
+
+          <article class="feature-card privacy-card reveal">
+            <div class="feature-top">
+              <span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg></span>
+              <span class="feature-kicker">PRIVACY</span>
+            </div>
+            <h3>本地优先，不上传</h3>
+            <p>核心数据保存在本地 SQLite。不配置 AI API 时，扫描、刮削、整理、播放等全部本地功能照常使用，软件不会上传任何内容。</p>
+            <a class="feature-link" href="guide.html#ai-assistant">查看数据与隐私说明 <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section versions-section" id="versions">
+      <div class="container">
+        <header class="section-head reveal">
+          <p class="eyebrow">CHOOSE YOUR SETUP</p>
+          <h2>选哪个版本？<span class="grad-text">看影片放在哪里。</span></h2>
+          <p>三种部署方式共享同一套功能与数据体验。已有 NAS 时，也可以再装一个 Windows 桌面端，直接调用本机播放器硬解。</p>
+        </header>
+
+        <div class="version-grid">
+          <article class="version-card reveal">
+            <div class="version-head">
+              <span class="version-icon"><svg class="icon" aria-hidden="true"><use href="#i-monitor"></use></svg></span>
+              <div><h3>Windows 独立桌面端</h3><p>影片在电脑硬盘 / 移动硬盘</p></div>
+              <span class="version-flag">单机首选</span>
+            </div>
+            <ul class="check-list">
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>自包含 .NET 8，双击安装包即用</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>内置数据目录，覆盖升级保留资料</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>一键下载 FFmpeg，一键部署本机刮削器</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>本机一键部署 Amane + MetaTube</li>
+            </ul>
+            <div class="version-meta"><span>获取方式</span><strong>.exe 安装包</strong></div>
+            <a class="card-link" href="guide.html#install-windows">查看 Windows 安装教程 <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
+          </article>
+
+          <article class="version-card version-featured reveal">
+            <div class="version-head">
+              <span class="version-icon"><svg class="icon" aria-hidden="true"><use href="#i-box"></use></svg></span>
+              <div><h3>飞牛 fnOS 原生应用</h3><p>使用飞牛 NAS（x86_64）</p></div>
+              <span class="version-flag">深度集成</span>
+            </div>
+            <ul class="check-list">
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>先导入离线镜像，再安装 FPK</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>官方「应用设置 → 可访问的文件」授权</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>保存后约 10–15 秒刷新，无需重启</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>一键部署 Amane + MetaTube + Javinizer-Go</li>
+            </ul>
+            <div class="version-meta"><span>获取方式</span><strong>.tar + .fpk</strong></div>
+            <a class="card-link" href="guide.html#install-fnos">查看 fnOS 安装教程 <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
+          </article>
+
+          <article class="version-card reveal">
+            <div class="version-head">
+              <span class="version-icon"><svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg></span>
+              <div><h3>通用 NAS Docker</h3><p>群晖 / 绿联 / 威联通 / Unraid / Linux</p></div>
+              <span class="version-flag">多端家庭</span>
+            </div>
+            <ul class="check-list">
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>标准 Docker Compose，开箱即跑</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>GHCR 拉取 server / web / remote-edge</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>网页 http://NAS_IP:8088</li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>桌面远程 https://NAS_IP:47931，20 年私有 CA</li>
+            </ul>
+            <div class="version-meta"><span>获取方式</span><strong>docker-compose.yml</strong></div>
+            <a class="card-link" href="guide.html#install-nas">查看 NAS 部署教程 <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
+          </article>
+        </div>
+
+        <div class="inline-note reveal">
+          <svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>
+          <p>已经有 NAS 端？Windows 桌面端随时可切换为 <strong>「Docker / NAS Server」</strong> 模式，享受桌面端界面与本地播放器硬解。首次连接只需安装一次 NAS 私有 CA 证书。<a href="guide.html#desktop-connect">查看连接步骤</a></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section architecture-section" id="architecture">
+      <div class="container">
+        <header class="section-head reveal">
+          <p class="eyebrow">ARCHITECTURE</p>
+          <h2>清晰边界，<span class="grad-text">长期可维护。</span></h2>
+          <p>页面负责体验，业务与数据各守边界。外部刮削器与 AI 服务都是可选旁路，离线也不影响已经入库的浏览、播放与整理。</p>
+        </header>
+
+        <div class="arch-diagram reveal">
+          <div class="arch-lane">
+            <article class="arch-node">
+              <span class="arch-kicker">01 · CLIENTS</span>
+              <span class="arch-icon"><svg class="icon" aria-hidden="true"><use href="#i-monitor"></use></svg></span>
+              <h3>客户端</h3>
+              <p>Windows 桌面端 · 浏览器 · 飞牛手机 App</p>
+            </article>
+            <div class="arch-connector" aria-hidden="true"><span></span><svg class="icon"><use href="#i-arrow-right"></use></svg></div>
+            <article class="arch-node">
+              <span class="arch-kicker">02 · EDGE</span>
+              <span class="arch-icon"><svg class="icon" aria-hidden="true"><use href="#i-globe"></use></svg></span>
+              <h3>接入层</h3>
+              <p>Gateway Proxy / Remote Edge · 同源注入或 20 年私有 CA LAN HTTPS</p>
+            </article>
+            <div class="arch-connector" aria-hidden="true"><span></span><svg class="icon"><use href="#i-arrow-right"></use></svg></div>
+            <article class="arch-node">
+              <span class="arch-kicker">03 · CORE</span>
+              <span class="arch-icon"><svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg></span>
+              <h3>核心服务</h3>
+              <p>.NET 8 Server · 扫描 / 刮削 / NFO / AI / FFmpeg</p>
+            </article>
+            <div class="arch-connector" aria-hidden="true"><span></span><svg class="icon"><use href="#i-arrow-right"></use></svg></div>
+            <article class="arch-node">
+              <span class="arch-kicker">04 · DATA</span>
+              <span class="arch-icon"><svg class="icon" aria-hidden="true"><use href="#i-database"></use></svg></span>
+              <h3>本地数据</h3>
+              <p>SQLite 主库 + 配置库 / 已授权媒体目录</p>
+            </article>
+          </div>
+
+          <div class="arch-services">
+            <div class="arch-service">
+              <span class="arch-service-icon"><svg class="icon" aria-hidden="true"><use href="#i-radar"></use></svg></span>
+              <span><strong>可选刮削服务</strong><small>lmm-scraper · Amane · MetaTube · Javinizer-Go</small></span>
+              <em>按需 HTTP 调用</em>
+            </div>
+            <div class="arch-service">
+              <span class="arch-service-icon"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg></span>
+              <span><strong>可选 AI 服务</strong><small>OpenAI / Gemini 兼容接口</small></span>
+              <em>仅配置后按需调用</em>
+            </div>
+          </div>
+        </div>
+
+        <div class="safety-grid">
+          <div class="safety-card reveal">
+            <span class="safety-icon"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg></span>
+            <div><h3>危险操作先预览</h3><p>删片、清理重复、清理缺失记录和批量重命名统一提供 Preview 与二次确认。</p></div>
+          </div>
+          <div class="safety-card reveal">
+            <span class="safety-icon"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg></span>
+            <div><h3>校验和迁移</h3><p>数据库结构仅通过递增编号并校验和验证的 Migration 变更，升级可追溯。</p></div>
+          </div>
+          <div class="safety-card reveal">
+            <span class="safety-icon"><svg class="icon" aria-hidden="true"><use href="#i-lock"></use></svg></span>
+            <div><h3>手工数据优先</h3><p>用户手工评分、标签、锁定图片与 NFO 的优先级始终高于自动同步。</p></div>
           </div>
         </div>
       </div>
     </section>
 
-    <section class="principles" aria-label="产品原则">
-      <div><strong>本地优先</strong><span>核心数据留在本地</span></div>
-      <div><strong>用户数据优先</strong><span>手工修改永不被静默覆盖</span></div>
-      <div><strong>安全可控</strong><span>危险操作预览、确认、回滚</span></div>
-      <div><strong>长期可维护</strong><span>Bridge · Migration · Tasks</span></div>
-    </section>
-
-    <section class="section" id="features">
-      <div class="section-heading reveal"><span>MODERN MEDIA EXPERIENCE</span><h2>专注于真正的媒体管理体验</h2><p>不是给旧界面换皮，而是从信息组织、操作反馈和数据安全重新构建。</p></div>
-      <div class="feature-grid">
-        <article class="feature-card wide reveal"><div class="icon">▦</div><h3>现代影片墙</h3><p>清晰的海报、番号、用户状态与评分层级，支持搜索、分页和稳定排序。</p><div class="mini-wall"><i></i><i></i><i></i><i></i><i></i><i></i></div></article>
-        <article class="feature-card reveal"><div class="icon">◎</div><h3>Information Layout</h3><p>详情、元数据、人物关系和用户操作在同一信息架构中自然组织。</p></article>
-        <article class="feature-card reveal"><div class="icon">⌕</div><h3>全局搜索</h3><p>影片、演员与标签统一查找，普通本地搜索永远不依赖 AI。</p></article>
-        <article class="feature-card reveal"><div class="icon">✓</div><h3>真实写入</h3><p>收藏、评分、标签、演员关系和播放记录全部通过 Bridge 真实持久化。</p></article>
-        <article class="feature-card wide reveal"><div class="icon">↻</div><h3>可追踪的数据演进</h3><p>Checksummed Migration、完整性检查、备份和明确回滚点，让升级不再是一场赌博。</p><div class="migration-flow"><span>Backup</span><b>→</b><span>Migrate</span><b>→</b><span>Validate</span><b>→</b><span>Switch</span></div></article>
+    <section class="section">
+      <div class="container">
+        <div class="cta-panel reveal">
+          <div class="cta-glow" aria-hidden="true"></div>
+          <img src="assets/lmm-mark.svg" alt="" width="64" height="64">
+          <div class="cta-copy">
+            <p class="eyebrow">READY WHEN YOU ARE</p>
+            <h2>把媒体库，建在自己的设备上。</h2>
+            <p>下载最新版，按你的影片存放位置选择安装方式。遇到问题，完整教程与 FAQ 已经写好。</p>
+          </div>
+          <div class="cta-actions">
+            <a class="btn btn-primary btn-lg" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases/latest" target="_blank" rel="noopener noreferrer">
+              <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+              下载最新版
+            </a>
+            <a class="btn btn-secondary btn-lg" href="guide.html">打开完整教程 <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a>
+          </div>
+        </div>
       </div>
-    </section>
-
-    <section class="architecture section" id="architecture">
-      <div class="section-heading reveal"><span>CLEAR BOUNDARIES</span><h2>为长期演进设计的架构</h2><p>页面只负责体验，业务和数据各守边界。</p></div>
-      <div class="architecture-stack reveal">
-        <div class="layer"><small>DESKTOP EXPERIENCE</small><strong>Tauri 2 · React · Material UI</strong><span>路由、交互、主题与公共组件</span></div>
-        <div class="connector"><i></i><span>Typed DTO · Authenticated Loopback API</span><i></i></div>
-        <div class="layer bridge"><small>BUSINESS BOUNDARY</small><strong>.NET 8 Bridge</strong><span>校验、事务、路径解析、播放器与任务</span></div>
-        <div class="connector"><i></i><span>Checksummed Schema Migration</span><i></i></div>
-        <div class="layer database"><small>LOCAL DATA</small><strong>SQLite Database v1</strong><span>独立数据库、完整性校验与备份</span></div>
-      </div>
-    </section>
-
-    <section class="section roadmap" id="roadmap">
-      <div class="section-heading reveal"><span>ROADMAP</span><h2>稳定地走向完整产品</h2></div>
-      <div class="timeline reveal">
-        <article class="done"><small>0.4.0</small><h3>Modern Experience</h3><p>现代 UI、Dashboard、Media、Details、Search、Settings、Tasks。</p><span>RELEASED</span></article>
-        <article class="done current"><small>0.4.1</small><h3>Core User Workflows</h3><p>收藏、评分、标签、演员关系、播放历史和数据安全。</p><span>RELEASED</span></article>
-        <article><small>0.4.2</small><h3>Import & Metadata</h3><p>扫描、导入、同步、NFO、图片与文件整理工作流。</p><span>PLANNED</span></article>
-        <article><small>0.5.5</small><h3>LTS Stability</h3><p>性能、内存、大型媒体库、自动化测试与长期稳定。</p><span>FUTURE</span></article>
-      </div>
-    </section>
-
-    <section class="cta reveal">
-      <img src="assets/lmm-mark.svg" alt="" width="72" height="72">
-      <div><small>LOCAL MEDIA MANAGER</small><h2>构建属于自己的媒体中心</h2><p>开源、本地优先，并以用户数据安全为第一原则。</p></div>
-      <a class="button primary" data-repo-link href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager">在 GitHub 查看</a>
     </section>
   </main>
 
-  <footer><div><strong>Local Media Manager</strong><span>Modern · Local-first · Extensible</span></div><div><a data-repo-link href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager">GitHub</a><a href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/blob/main/LICENSE">GPL-3.0</a><span>© 2026 LMM</span></div></footer>
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <a class="brand" href="index.html">
+          <img src="assets/lmm-mark.svg" alt="" width="38" height="38">
+          <span class="brand-text"><strong>Local Media Manager</strong><small>本地优先 · 跨端同步</small></span>
+        </a>
+        <p>开箱即用的私人影片与多媒体管理平台。为 Windows、飞牛 fnOS 与通用 NAS 而构建，核心数据始终留在自己的设备。</p>
+        <div class="footer-badges"><span>v3.5.6</span><span>GPL-3.0</span><span>无外部 CDN</span></div>
+      </div>
+      <div class="footer-col">
+        <h3>产品</h3>
+        <a href="#features">功能特性</a>
+        <a href="#versions">选哪个版本</a>
+        <a href="#architecture">架构概览</a>
+        <a href="guide.html#libraries">媒体库指南</a>
+      </div>
+      <div class="footer-col">
+        <h3>文档</h3>
+        <a href="guide.html">完整安装教程</a>
+        <a href="guide.html#network-scrapers">刮削器配置</a>
+        <a href="guide.html#backup">安全备份</a>
+        <a href="guide.html#faq">常见问题</a>
+      </div>
+      <div class="footer-col">
+        <h3>项目</h3>
+        <a href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
+        <a href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases/latest" target="_blank" rel="noopener noreferrer">最新版本</a>
+        <a href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">GPL-3.0 协议</a>
+      </div>
+    </div>
+    <div class="container footer-bottom">
+      <span>© 2026 Local Media Manager</span>
+      <span>静态站点 · 可离线打开 · 仅使用相对路径</span>
+    </div>
+  </footer>
+
+  <button class="back-to-top" type="button" data-back-to-top aria-label="返回顶部" title="返回顶部">
+    <svg class="icon" aria-hidden="true"><use href="#i-arrow-up"></use></svg>
+  </button>
+
   <script src="app.js"></script>
 </body>
 </html>
