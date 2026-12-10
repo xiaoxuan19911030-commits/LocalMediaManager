@@ -1244,7 +1244,7 @@ public sealed class ActorCatalogService(
                 string? imageUrl = hasImageAssets || !string.IsNullOrEmpty(prefix)
                     ? $"{prefix}/api/actors/{id}/image?variant=thumbnail"
                     : null;
-                actors.Add(new(id, name, cleanAlias, count, categoryId, imageUrl, CanonicalKey(name), CoreKey(name), aliasCanon));
+                actors.Add(new(id, name, cleanAlias, count, categoryId, imageUrl, CanonicalKey(name), DuplicateGroupingCoreKey(name), aliasCanon));
             }
         }
 
@@ -1383,11 +1383,12 @@ public sealed class ActorCatalogService(
             List<DuplicateActorNode> members = indices.Select(idx => actors[idx]).ToList();
             DuplicateActorNode suggested = members
                 .OrderByDescending(candidate => candidate.MovieCount)
+                .ThenBy(candidate => HasAnnotationBrackets(candidate.Name) ? 1 : 0)
+                .ThenBy(candidate => IsSuffixDecoratedName(candidate.Name) ? 1 : 0)
                 .ThenByDescending(candidate => HasCjkChar(candidate.Name) ? 1 : 0)
-                .ThenByDescending(candidate => members.Count(other => other.Id != candidate.Id && candidate.NameCanon.Length >= 2 && other.AliasCanonSet.Contains(candidate.NameCanon)))
-                .ThenByDescending(candidate => string.IsNullOrWhiteSpace(candidate.ImageUrl) ? 0 : 1)
-                .ThenByDescending(candidate => candidate.AliasCanonSet.Count)
                 .ThenBy(candidate => candidate.Name.Any(char.IsWhiteSpace) ? 1 : 0)
+                .ThenByDescending(candidate => candidate.AliasCanonSet.Count)
+                .ThenByDescending(candidate => string.IsNullOrWhiteSpace(candidate.ImageUrl) ? 0 : 1)
                 .ThenBy(candidate => UncodedTitleCleaner.CleanFolderCreatorName(candidate.Name).Length)
                 .ThenBy(candidate => candidate.Id)
                 .First();
@@ -1811,6 +1812,270 @@ public sealed class ActorCatalogService(
         return (0, null, null, null);
     }
 
+    private static readonly HashSet<string> GenericActorPlaceholderTokens = BuildGenericActorPlaceholderTokens();
+
+    private static HashSet<string> BuildGenericActorPlaceholderTokens()
+    {
+        string[] tokens = [
+            "素人", "新人", "未知", "不明", "不详", "不詳", "无名", "無名", "佚名", "匿名", "仮名",
+            "未收录", "未收錄", "未公开", "未公開", "非公开", "非公開", "不明女優", "素人娘", "名前なし", "名無し",
+            "男優", "女優", "出演者", "スタッフ",
+            "unknown", "anonymous", "various", "amateur", "none", "null", "na", "n/a", "tbd",
+            "girl", "lady", "woman", "female", "model", "actress", "actor", "cast", "staff",
+            "other", "others", "default", "test", "sample", "demo",
+        ];
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string token in tokens) {
+            set.Add(token);
+            string canon = CanonicalKey(token);
+            if (canon.Length > 0) set.Add(canon);
+        }
+        return set;
+    }
+
+    internal static bool IsGenericOrPlaceholderActorToken(string raw, string canon)
+    {
+        if (canon.Length < 2) return true;
+        if (canon.All(ch => ch is >= '0' and <= '9')) return true;
+        string rawKey = (raw ?? string.Empty).Trim().ToLowerInvariant();
+        return GenericActorPlaceholderTokens.Contains(rawKey)
+            || GenericActorPlaceholderTokens.Contains(canon);
+    }
+
+    internal static bool IsSafeFullActorNameForGlobalAlias(string raw, string canon)
+    {
+        if (IsGenericOrPlaceholderActorToken(raw, canon)) return false;
+
+        bool hasHan = false;
+        bool hasKana = false;
+        bool hasHangul = false;
+        foreach (char ch in raw ?? string.Empty) {
+            if (ch is >= '\u3400' and <= '\u4DBF' || ch is >= '\u4E00' and <= '\u9FFF') hasHan = true;
+            else if (ch is >= '\u3040' and <= '\u30FF') hasKana = true;
+            else if (ch is >= '\uAC00' and <= '\uD7AF') hasHangul = true;
+        }
+
+        if (hasHan) return canon.Length >= 3;
+        if (hasKana) return canon.Length >= 5
+            || ((raw ?? string.Empty).Trim().Any(char.IsWhiteSpace) && canon.Length >= 4);
+        if (hasHangul) return canon.Length >= 3;
+        return ((raw ?? string.Empty).Trim().Any(char.IsWhiteSpace) && canon.Length >= 6) || canon.Length >= 8;
+    }
+
+    internal static bool TryExtractAnnotationParts(string raw, out string baseRaw, out string baseCanon, out string[] innerRaws)
+    {
+        baseRaw = string.Empty;
+        baseCanon = string.Empty;
+        innerRaws = [];
+        string trimmed = (raw ?? string.Empty).Trim();
+        if (trimmed.Length == 0) return false;
+
+        int bracketIndex = trimmed.IndexOfAny(['(', '（', '[', '【']);
+        if (bracketIndex <= 0) return false;
+
+        baseRaw = trimmed[..bracketIndex].Trim();
+        baseCanon = CanonicalKey(baseRaw);
+
+        var inner = new List<string>();
+        int index = bracketIndex;
+        while (index < trimmed.Length) {
+            char close = trimmed[index] switch {
+                '(' => ')',
+                '（' => '）',
+                '[' => ']',
+                '【' => '】',
+                _ => '\0',
+            };
+            if (close == '\0') {
+                index++;
+                continue;
+            }
+
+            int end = trimmed.IndexOf(close, index + 1);
+            string segment;
+            if (end < 0) {
+                segment = trimmed[(index + 1)..];
+                index = trimmed.Length;
+            } else {
+                segment = trimmed[(index + 1)..end];
+                index = end + 1;
+            }
+
+            segment = segment.Trim().TrimEnd(')', '）', ']', '】').Trim();
+            foreach (string part in SplitAliases(segment)) {
+                string cleaned = part.Trim().TrimEnd(')', '）', ']', '】').Trim();
+                if (cleaned.Length > 0) inner.Add(cleaned);
+            }
+        }
+
+        innerRaws = inner.ToArray();
+        return true;
+    }
+
+    internal static (HashSet<string> DirectCanons, HashSet<string> ExpandedCanons) BuildAliasMatchSets(string? rawAlias)
+    {
+        var direct = new HashSet<string>(StringComparer.Ordinal);
+        var expanded = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string token in SplitAliases(rawAlias)) {
+            string tokenCanon = CanonicalKey(token);
+            if (tokenCanon.Length > 0) {
+                direct.Add(tokenCanon);
+                expanded.Add(tokenCanon);
+            }
+
+            if (!TryExtractAnnotationParts(token, out string baseRaw, out string baseCanon, out string[] innerRaws)) continue;
+            if (baseCanon.Length > 0 && IsSafeFullActorNameForGlobalAlias(baseRaw, baseCanon)) expanded.Add(baseCanon);
+            foreach (string inner in innerRaws) {
+                string innerCanon = CanonicalKey(inner);
+                if (innerCanon.Length > 0 && IsSafeFullActorNameForGlobalAlias(inner, innerCanon)) expanded.Add(innerCanon);
+            }
+        }
+        return (direct, expanded);
+    }
+
+    internal static bool MatchesMovieActorIdentity(string incoming, string existingName, string? existingAlias)
+    {
+        string clean = (incoming ?? string.Empty).Trim();
+        string incomingCanon = CanonicalKey(clean);
+        if (incomingCanon.Length == 0) return false;
+        if (string.Equals(CanonicalKey(existingName), incomingCanon, StringComparison.Ordinal)) return true;
+        if (IsGenericOrPlaceholderActorToken(clean, incomingCanon)) return false;
+
+        (HashSet<string> directCanons, HashSet<string> expandedCanons) = BuildAliasMatchSets(existingAlias);
+        string existBaseRaw = existingName ?? string.Empty;
+        string existBaseCanon = CanonicalKey(existingName);
+        bool existHasBrackets = TryExtractAnnotationParts(existingName ?? string.Empty, out string parsedBaseRaw, out string parsedBaseCanon, out _);
+        if (existHasBrackets) {
+            existBaseRaw = parsedBaseRaw;
+            existBaseCanon = parsedBaseCanon;
+        }
+        bool canMatchExistBase = !existHasBrackets || IsSafeFullActorNameForGlobalAlias(existBaseRaw, existBaseCanon);
+
+        if (canMatchExistBase
+            && existBaseCanon.Length >= 2
+            && !IsGenericOrPlaceholderActorToken(existBaseRaw, existBaseCanon)
+            && string.Equals(incomingCanon, existBaseCanon, StringComparison.Ordinal))
+            return true;
+        if (directCanons.Contains(incomingCanon) || expandedCanons.Contains(incomingCanon)) return true;
+
+        if (TryExtractAnnotationParts(clean, out string incBaseRaw, out string incBaseCanon, out _)
+            && incBaseCanon.Length >= 2
+            && !IsGenericOrPlaceholderActorToken(incBaseRaw, incBaseCanon)) {
+            if (string.Equals(incBaseCanon, CanonicalKey(existingName), StringComparison.Ordinal)
+                || (canMatchExistBase && string.Equals(incBaseCanon, existBaseCanon, StringComparison.Ordinal))
+                || directCanons.Contains(incBaseCanon)
+                || expandedCanons.Contains(incBaseCanon))
+                return true;
+        }
+
+        return false;
+    }
+
+    internal static async Task<long> ResolveExistingActorForSyncAsync(
+        SqliteConnection connection,
+        SqliteTransaction? transaction,
+        string rawName,
+        IReadOnlyCollection<long>? preferredMovieActorIds = null,
+        CancellationToken cancellationToken = default)
+    {
+        string clean = rawName?.Trim() ?? string.Empty;
+        if (clean.Length == 0) return 0;
+        if (!await SqlitePriority.TableExistsAsync(connection, "Actors", cancellationToken, transaction))
+            return 0;
+
+        string normalized = string.Join(' ', clean.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
+        long tier1 = await ScalarAsync(connection, transaction,
+            "SELECT COALESCE(MAX(Id),0) FROM Actors WHERE Id>0 AND NormalizedName=$name",
+            ("$name", normalized));
+        if (tier1 > 0) return tier1;
+
+        var rows = new List<SyncActorRow>();
+        await using (var cmd = connection.CreateCommand()) {
+            cmd.Transaction = transaction;
+            cmd.CommandText = "SELECT Id, Name, COALESCE(Alias,'') FROM Actors WHERE Id>0 ORDER BY Id";
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken)) {
+                long id = reader.GetInt64(0);
+                string name = reader.GetString(1);
+                string alias = reader.GetString(2);
+                string nameCanon = CanonicalKey(name);
+                string baseNameRaw = name;
+                string baseNameCanon = nameCanon;
+                bool hasBrackets = TryExtractAnnotationParts(name, out string parsedBaseRaw, out string parsedBaseCanon, out _);
+                if (hasBrackets && parsedBaseCanon.Length > 0) {
+                    baseNameRaw = parsedBaseRaw;
+                    baseNameCanon = parsedBaseCanon;
+                }
+                (HashSet<string> directAliasCanons, HashSet<string> expandedAliasCanons) = BuildAliasMatchSets(alias);
+                rows.Add(new SyncActorRow(id, name, alias, nameCanon, baseNameRaw, baseNameCanon, hasBrackets,
+                    directAliasCanons, expandedAliasCanons));
+            }
+        }
+
+        string incomingCanon = CanonicalKey(clean);
+        bool incomingHasBrackets = TryExtractAnnotationParts(clean, out string incBaseRaw, out string incBaseCanon, out string[] incInnerRaws);
+
+        bool HasInnerBracketContradiction(long candidateId)
+        {
+            if (!incomingHasBrackets) return false;
+            foreach (string inner in incInnerRaws) {
+                string innerCanon = CanonicalKey(inner);
+                if (!IsSafeFullActorNameForGlobalAlias(inner, innerCanon)) continue;
+                if (rows.Any(row => row.Id != candidateId && string.Equals(row.NameCanon, innerCanon, StringComparison.Ordinal)))
+                    return true;
+            }
+            return false;
+        }
+
+        if (preferredMovieActorIds is { Count: > 0 } && !IsGenericOrPlaceholderActorToken(clean, incomingCanon)) {
+            var preferred = new HashSet<long>(preferredMovieActorIds);
+            var hits = rows
+                .Where(row => preferred.Contains(row.Id) && MatchesMovieActorIdentity(clean, row.Name, row.Alias))
+                .ToList();
+            if (hits.Count == 1 && !HasInnerBracketContradiction(hits[0].Id)) return hits[0].Id;
+        }
+
+        if (incomingCanon.Length >= 2) {
+            var exactMatches = rows.Where(row => string.Equals(row.NameCanon, incomingCanon, StringComparison.Ordinal)).ToList();
+            if (exactMatches.Count > 0) return exactMatches[0].Id;
+        }
+
+        if (incomingHasBrackets && IsSafeFullActorNameForGlobalAlias(incBaseRaw, incBaseCanon)) {
+            var matches = rows
+                .Where(row => string.Equals(row.NameCanon, incBaseCanon, StringComparison.Ordinal)
+                    || (row.HasBrackets && string.Equals(row.BaseNameCanon, incBaseCanon, StringComparison.Ordinal)))
+                .ToList();
+            if (matches.Count == 1 && !HasInnerBracketContradiction(matches[0].Id)) return matches[0].Id;
+            if (matches.Count >= 2) return 0;
+        }
+
+        if (!incomingHasBrackets && IsSafeFullActorNameForGlobalAlias(clean, incomingCanon)) {
+            var matches = rows
+                .Where(row => row.HasBrackets && string.Equals(row.BaseNameCanon, incomingCanon, StringComparison.Ordinal))
+                .ToList();
+            if (matches.Count == 1) return matches[0].Id;
+            if (matches.Count >= 2) return 0;
+        }
+
+        if (IsSafeFullActorNameForGlobalAlias(clean, incomingCanon)) {
+            var aliasMatches = rows
+                .Where(row => row.DirectAliasCanons.Contains(incomingCanon) || row.ExpandedAliasCanons.Contains(incomingCanon))
+                .ToList();
+            if (aliasMatches.Count == 1 && !HasInnerBracketContradiction(aliasMatches[0].Id)) return aliasMatches[0].Id;
+            if (aliasMatches.Count >= 2) return 0;
+        }
+
+        if (incomingHasBrackets
+            && IsSafeFullActorNameForGlobalAlias(incBaseRaw, incBaseCanon)
+            && !string.Equals(incBaseCanon, incomingCanon, StringComparison.Ordinal)) {
+            var baseAliasMatches = rows
+                .Where(row => row.DirectAliasCanons.Contains(incBaseCanon) || row.ExpandedAliasCanons.Contains(incBaseCanon))
+                .ToList();
+            if (baseAliasMatches.Count == 1 && !HasInnerBracketContradiction(baseAliasMatches[0].Id)) return baseAliasMatches[0].Id;
+        }
+        return 0;
+    }
+
     private static async Task<IReadOnlyList<long>> FindMatchedMovieIdsForActorAsync(
         SqliteConnection connection,
         SqliteTransaction tx,
@@ -1977,6 +2242,25 @@ public sealed class ActorCatalogService(
         return core.Length > 0 ? core : CanonicalKey(value);
     }
 
+    private static bool HasAnnotationBrackets(string name) =>
+        name.IndexOfAny(['(', ')', '（', '）', '[', ']', '【', '】']) >= 0;
+
+    private static bool IsSuffixDecoratedName(string name)
+    {
+        string trimmed = name.Trim();
+        return !string.Equals(UncodedTitleCleaner.CleanFolderCreatorName(trimmed), trimmed, StringComparison.Ordinal);
+    }
+
+    // Duplicate grouping treats "主名（注释别名）" as the same actor as its clean base name.
+    private static string DuplicateGroupingCoreKey(string name)
+    {
+        string core = CoreKey(name);
+        int bracketIndex = name.IndexOfAny(['(', '（', '[', '【']);
+        if (bracketIndex <= 0) return core;
+        string baseCore = CoreKey(name[..bracketIndex].Trim());
+        return baseCore.Length >= 2 ? baseCore : core;
+    }
+
     private static bool HasCjkChar(string value)
     {
         foreach (char ch in value) {
@@ -2008,7 +2292,8 @@ public sealed class ActorCatalogService(
     internal static string[] SplitAliases(string? raw) =>
         string.IsNullOrWhiteSpace(raw)
             ? []
-            : raw.Split([',', '，', '/', '／'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            : raw.Split([',', '，', '/', '／', ';', '；', '、', '\r', '\n'],
+                StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 
     internal static string? MergeAliasStrings(string? first, string? second, string? excludePrimaryName = null)
     {
@@ -2182,6 +2467,16 @@ public sealed class ActorCatalogService(
         await cmd.ExecuteNonQueryAsync();
     }
 
+    private sealed record SyncActorRow(
+        long Id,
+        string Name,
+        string Alias,
+        string NameCanon,
+        string BaseNameRaw,
+        string BaseNameCanon,
+        bool HasBrackets,
+        HashSet<string> DirectAliasCanons,
+        HashSet<string> ExpandedAliasCanons);
     private sealed record PreviewGrant(long ActorId, DateTimeOffset ExpiresAt);
     private sealed record EmptyCleanGrant(bool IncludeCustom, bool IncludeUserEdited, DateTimeOffset ExpiresAt, bool IncludeFavorites = false);
     private sealed record ExistingActorEntry(

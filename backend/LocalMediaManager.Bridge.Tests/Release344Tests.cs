@@ -385,7 +385,7 @@ public sealed class Release344Tests : IDisposable
     }
 
     [Fact]
-    public async Task WebEnrichSkipsLockedMissingEnabledFieldWithChineseLabelInSummaryAndDetail()
+    public async Task WebEnrichIgnoresStaleEmptyFieldLockAndStillProtectsNonEmptyLockedFields()
     {
         string now = "2026-12-07T04:00:00Z";
         await using (var conn = new SqliteConnection($"Data Source={Database}"))
@@ -396,10 +396,10 @@ public sealed class Release344Tests : IDisposable
                 INSERT INTO Libraries(Id, Name, LibraryType, CreatedAt, UpdatedAt)
                 VALUES(1, 'Main', 'Standard', $now, $now);
                 INSERT INTO Movies(Id, Code, Title, Description, ReleaseDate, DurationSeconds, IsScraped, ScrapeStatus, CreatedAt, UpdatedAt, ImportedAt)
-                VALUES(1, 'LOCK-001', '已锁演员影片', '已有简介', '2024-01-01', 3600, 1, 'Matched', $now, $now, $now);
+                VALUES(1, 'LOCK-001', '手动锁定标题', '已有简介', '2024-01-01', 3600, 1, 'Matched', $now, $now, $now);
                 INSERT INTO MediaFiles(Id, MovieId, LibraryId, FilePath, NormalizedPath, FileName, Extension, FileSize, MediaType, SourceType, IsPrimary, ExistsState, DurationSeconds, LastSeenAt, CreatedAt, UpdatedAt)
                 VALUES(1, 1, 1, 'C:\lib\LOCK-001.mp4', 'c:\lib\lock-001.mp4', 'LOCK-001.mp4', '.mp4', 100, 'Video', 'Standard', 1, 'Present', 3600, $now, $now, $now);
-                INSERT INTO MovieManualEdits(MovieId, FieldName, UpdatedAt) VALUES(1, 'Actors', $now);
+                INSERT INTO MovieManualEdits(MovieId, FieldName, UpdatedAt) VALUES(1, 'Actors', $now), (1, 'Title', $now);
                 """;
             cmd.Parameters.AddWithValue("$now", now);
             await cmd.ExecuteNonQueryAsync();
@@ -415,10 +415,28 @@ public sealed class Release344Tests : IDisposable
             new PlaybackSettingsService(Database, Path.Combine(root, "legacy.db")))
             .SaveAsync(SettingsDefaults.UnifiedForEnvironment(root, Database) with
             {
-                MetadataHealth = new MetadataHealthSettingsDto(["actors"]),
+                MetadataHealth = new MetadataHealthSettingsDto(["title", "actors"]),
             }, createMissingMediaStorageRoot: true);
 
-        var handler = new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
+        var handler = new StubHttpHandler(req =>
+        {
+            string url = req.RequestUri!.ToString();
+            if (url.Contains("r18.dev", StringComparison.OrdinalIgnoreCase))
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            if (url.Contains("www.avbase.net/works/LOCK-001", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                    <html><head><title>远程覆盖标题</title></head><body>
+                    LOCK-001
+                    <table><tr><th>出演女優</th><td>三上悠亜</td></tr></table>
+                    </body></html>
+                    """)
+                };
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
         var service = new Crawl4AiWebEnrichService(
             Database,
             new MediaStoragePathResolver(Database, root),
@@ -434,19 +452,27 @@ public sealed class Release344Tests : IDisposable
 
         await using var verify = new SqliteConnection($"Data Source={Database};Mode=ReadOnly");
         await verify.OpenAsync();
+
         await using var taskCmd = verify.CreateCommand();
-        taskCmd.CommandText = "SELECT Status, ResultSummary, ErrorMessage FROM Tasks WHERE Id=$id";
+        taskCmd.CommandText = "SELECT Status FROM Tasks WHERE Id=$id";
         taskCmd.Parameters.AddWithValue("$id", launch.TaskIds[0]);
-        await using var reader = await taskCmd.ExecuteReaderAsync();
-        Assert.True(await reader.ReadAsync());
-        Assert.Equal("NoResult", reader.GetString(0));
-        string summary = reader.IsDBNull(1) ? string.Empty : reader.GetString(1);
-        string detail = reader.IsDBNull(2) ? string.Empty : reader.GetString(2);
-        Assert.Contains("演员", summary);
-        Assert.Contains("已被手动锁定", summary);
-        Assert.DoesNotContain("Actors", summary);
-        Assert.Contains("演员", detail);
-        Assert.Contains("解锁", detail);
+        Assert.Equal("Completed", (await taskCmd.ExecuteScalarAsync())?.ToString());
+
+        await using var actorCmd = verify.CreateCommand();
+        actorCmd.CommandText = "SELECT a.Name FROM MovieActors ma JOIN Actors a ON a.Id=ma.ActorId WHERE ma.MovieId=1";
+        Assert.Equal("三上悠亜", (await actorCmd.ExecuteScalarAsync())?.ToString());
+
+        await using var staleLockCmd = verify.CreateCommand();
+        staleLockCmd.CommandText = "SELECT COUNT(*) FROM MovieManualEdits WHERE MovieId=1 AND FieldName='Actors'";
+        Assert.Equal(0L, Convert.ToInt64(await staleLockCmd.ExecuteScalarAsync()));
+
+        await using var titleCmd = verify.CreateCommand();
+        titleCmd.CommandText = "SELECT Title FROM Movies WHERE Id=1";
+        Assert.Equal("手动锁定标题", (await titleCmd.ExecuteScalarAsync())?.ToString());
+
+        await using var titleLockCmd = verify.CreateCommand();
+        titleLockCmd.CommandText = "SELECT COUNT(*) FROM MovieManualEdits WHERE MovieId=1 AND FieldName='Title'";
+        Assert.Equal(1L, Convert.ToInt64(await titleLockCmd.ExecuteScalarAsync()));
     }
 
     private static HttpResponseMessage JsonResponse(string json, HttpStatusCode status) =>

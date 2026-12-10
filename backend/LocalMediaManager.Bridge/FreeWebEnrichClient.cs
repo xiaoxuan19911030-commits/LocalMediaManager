@@ -20,7 +20,8 @@ public sealed record FreeHtmlPageOutcome(
     FreeHtmlPageStatus Status,
     Crawl4AiExtractedMovie? Data,
     bool LooksJsRendered = false,
-    string? Reason = null);
+    string? Reason = null,
+    bool HasMediaContext = false);
 
 public sealed record FreeDirectLookupHit(
     string SiteName,
@@ -90,6 +91,74 @@ public sealed class FreeWebEnrichClient(
         string plainText = NormalizeSpace(Regex.Replace(html, "<script[^>]*>.*?</script>|<style[^>]*>.*?</style>|<[^>]+>", " ",
             RegexOptions.IgnoreCase | RegexOptions.Singleline));
         return plainText.Length < 120;
+    }
+
+    internal static bool HasMediaPageContext(string html, Uri? pageUri, Crawl4AiExtractedMovie extracted)
+    {
+        if (pageUri is not null && Crawl4AiWebEnrichService.IsKnownMediaMetadataHost(pageUri.Host))
+            return true;
+
+        if (extracted.Actors.Count > 0
+            || !string.IsNullOrWhiteSpace(extracted.Director)
+            || extracted.RuntimeMinutes.HasValue)
+            return true;
+
+        if (string.IsNullOrWhiteSpace(html))
+            return false;
+
+        string[] mediaIndicators =
+        [
+            "出演女優", "女优", "収録時間", "サンプル動画", "サンプル画像", "動画配信", "AV女優",
+            "アダルト", "DVD", "Blu-ray", "VideoObject", "actress", "jav", "uncensored",
+            "censored", "剧照", "作品番号", "影片",
+        ];
+        // "jav" must be a standalone token so ordinary "javascript" markup is not mistaken for media context.
+        bool ContainsMediaIndicator(string indicator) =>
+            indicator is "jav"
+                ? Regex.IsMatch(html, @"(?<![A-Za-z0-9])jav(?![A-Za-z0-9])", RegexOptions.IgnoreCase)
+                : html.Contains(indicator, StringComparison.OrdinalIgnoreCase);
+        return mediaIndicators.Any(ContainsMediaIndicator);
+    }
+
+    internal static bool LooksLikeNonMediaEcommercePage(string html, Uri? pageUri, Crawl4AiExtractedMovie extracted)
+    {
+        if (HasMediaPageContext(html, pageUri, extracted))
+            return false;
+
+        if (pageUri is not null && Crawl4AiWebEnrichService.IsSpamOrRedirectHost(pageUri.Host))
+            return true;
+
+        if (string.IsNullOrWhiteSpace(html))
+            return false;
+
+        bool hasProductType = Regex.IsMatch(
+            html,
+            @"""@type""\s*:\s*(?:""Product""|\[[^\]]*""Product""[^\]]*\])",
+            RegexOptions.IgnoreCase);
+        bool hasVideoType = html.Contains("VideoObject", StringComparison.OrdinalIgnoreCase)
+            || Regex.IsMatch(html, @"""Movie""", RegexOptions.IgnoreCase);
+        if (hasProductType && !hasVideoType)
+            return true;
+
+        string[] ecommerceMarkers =
+        [
+            "カートに入れる", "買い物かご", "お買い物ガイド", "特定商取引法", "add to cart",
+            "shopping cart", "shopify", "woocommerce", "makeshop", "ec-cube", "futureshop",
+        ];
+        if (ecommerceMarkers.Any(marker => html.Contains(marker, StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        string[] productSpecTerms =
+        [
+            "送料無料", "税込", "サイズ感", "ヒール高さ", "アッパー", "牛革", "本革", "レザーソール",
+            "セメント製法", "生産国", "ウィズ", "プレーントゥ", "シューズ", "スニーカー", "革靴",
+            "靴幅", "履き心地", "在庫あり", "返品・交換", "配送について", "素材：", "素材:",
+            "サイズ：", "サイズ:",
+        ];
+        int specMatches = productSpecTerms
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Count(term => html.Contains(term, StringComparison.OrdinalIgnoreCase));
+        return specMatches >= 2;
     }
 
     public async Task TryDirectLookupAsync(
@@ -253,7 +322,8 @@ public sealed class FreeWebEnrichClient(
         if (!firstRoundReachable && allRows.Count == 0)
             return new([], null, null, null);
         if (Crawl4AiWebEnrichService.RankSearchRows(allRows, normalizedCode, requiredMissing).Length < 6
-            && !primaryQuery.Equals(normalizedCode, StringComparison.OrdinalIgnoreCase))
+            && !primaryQuery.Equals(normalizedCode, StringComparison.OrdinalIgnoreCase)
+            && !Crawl4AiWebEnrichService.IsAmbiguousShortCode(normalizedCode))
         {
             await QueryEnginesAsync(normalizedCode).ConfigureAwait(false);
         }
@@ -302,8 +372,10 @@ public sealed class FreeWebEnrichClient(
             bool looksJs = LooksJsRenderedShell(html, extracted);
             if (!looksJs && !PageMentionsCode(html, extracted.Code, pageUri, normalizedCode))
                 return new(FreeHtmlPageStatus.WrongCode, null, false, "页面正文未包含目标番号");
+            if (!looksJs && LooksLikeNonMediaEcommercePage(html, pageUri, extracted))
+                return new(FreeHtmlPageStatus.WrongCode, null, false, "页面疑似电商商品页而非影视作品");
 
-            return new(FreeHtmlPageStatus.Ok, extracted, looksJs);
+            return new(FreeHtmlPageStatus.Ok, extracted, looksJs, HasMediaContext: HasMediaPageContext(html, pageUri, extracted));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

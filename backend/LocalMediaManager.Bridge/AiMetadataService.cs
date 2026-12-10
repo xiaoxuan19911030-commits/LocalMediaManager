@@ -530,16 +530,15 @@ public sealed class AiMetadataService(
             }
         }
 
-        bool allowDefaultSelect = Math.Clamp(payload.Confidence, 0, 1) >= 0.55;
         AiEnrichFieldDto[] fields = [
-            BuildField("code", "番号", snapshot.Code, CleanSuggestedCode(payload.Code), allowDefaultSelect),
-            BuildField("title", "片名（中文）", snapshot.Title, CleanText(payload.Title), allowDefaultSelect),
-            BuildField("originalTitle", "原标题", snapshot.OriginalTitle, CleanText(payload.OriginalTitle), allowDefaultSelect),
-            BuildField("releaseDate", "发行日期", snapshot.ReleaseDate, NormalizeIsoDate(payload.ReleaseDate), allowDefaultSelect),
-            BuildField("studio", "厂商/卖家", snapshot.Studio, CleanText(payload.Studio), allowDefaultSelect),
-            BuildField("director", "导演", snapshot.Director, CleanText(payload.Director), allowDefaultSelect),
-            BuildField("series", "系列", snapshot.Series, CleanText(payload.Series), allowDefaultSelect),
-            BuildField("description", "简介", snapshot.Description, CleanText(payload.Description), allowDefaultSelect),
+            BuildField("code", "番号", snapshot.Code, CleanSuggestedCode(payload.Code), true),
+            BuildField("title", "片名（中文）", snapshot.Title, CleanText(payload.Title), true),
+            BuildField("originalTitle", "原标题", snapshot.OriginalTitle, CleanText(payload.OriginalTitle), true),
+            BuildField("releaseDate", "发行日期", snapshot.ReleaseDate, NormalizeIsoDate(payload.ReleaseDate), true),
+            BuildField("studio", "厂商/卖家", snapshot.Studio, CleanText(payload.Studio), true),
+            BuildField("director", "导演", snapshot.Director, CleanText(payload.Director), true),
+            BuildField("series", "系列", snapshot.Series, CleanText(payload.Series), true),
+            BuildField("description", "简介", snapshot.Description, CleanText(payload.Description), true),
         ];
 
         string[] suggestedActors = (payload.Actors ?? [])
@@ -549,12 +548,17 @@ public sealed class AiMetadataService(
             .Take(20)
             .ToArray();
         var currentActorSet = new HashSet<string>(snapshot.Actors, StringComparer.OrdinalIgnoreCase);
-        string[] missingActors = suggestedActors.Where(a => !currentActorSet.Contains(a)).ToArray();
+        string[] missingActors = suggestedActors.Where(a =>
+        {
+            if (snapshot.ActorProfiles is { } actorProfiles)
+                return !actorProfiles.Any(existing => ActorCatalogService.MatchesMovieActorIdentity(a, existing.Name, existing.Alias));
+            return !currentActorSet.Contains(a);
+        }).ToArray();
         var actorSuggestion = new AiActorSuggestionDto(
             snapshot.Actors,
             suggestedActors,
             missingActors,
-            allowDefaultSelect && snapshot.Actors.Count == 0 && missingActors.Length > 0);
+            missingActors.Length > 0);
 
         var assignedTagIds = new HashSet<long>(snapshot.AssignedTagIds);
         var tagByName = new Dictionary<string, (long Id, string Name, string CategoryName)>(StringComparer.OrdinalIgnoreCase);
@@ -2230,13 +2234,19 @@ public sealed class AiMetadataService(
             "SELECT e.Name FROM Series e JOIN MovieSeries r ON r.SeriesId=e.Id WHERE r.MovieId=$id ORDER BY r.SortOrder, e.Name LIMIT 1", movieId, ct).ConfigureAwait(false) ?? "";
 
         var actors = new List<string>();
+        var actorProfiles = new List<(string Name, string? Alias)>();
         await using (var aCmd = conn.CreateCommand())
         {
-            aCmd.CommandText = "SELECT e.Name FROM Actors e JOIN MovieActors r ON r.ActorId=e.Id WHERE r.MovieId=$id ORDER BY r.SortOrder, e.Id";
+            aCmd.CommandText = "SELECT e.Name, COALESCE(e.Alias,'') FROM Actors e JOIN MovieActors r ON r.ActorId=e.Id WHERE r.MovieId=$id ORDER BY r.SortOrder, e.Id";
             aCmd.Parameters.AddWithValue("$id", movieId);
             await using var aReader = await aCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await aReader.ReadAsync(ct).ConfigureAwait(false))
-                actors.Add(aReader.GetString(0).Trim());
+            {
+                string actorName = aReader.GetString(0).Trim();
+                actors.Add(actorName);
+                string alias = aReader.GetString(1).Trim();
+                actorProfiles.Add((actorName, alias.Length == 0 ? null : alias));
+            }
         }
 
         var tagIds = new List<long>();
@@ -2265,7 +2275,8 @@ public sealed class AiMetadataService(
             folderName,
             string.Equals(libraryType, "Imported", StringComparison.OrdinalIgnoreCase),
             actors,
-            tagIds);
+            tagIds,
+            ActorProfiles: actorProfiles);
     }
 
     private async Task<List<(long Id, string Name, string CategoryName)>> LoadCustomTagsAsync(CancellationToken ct)
@@ -2981,12 +2992,13 @@ public sealed class AiMetadataService(
             {
                 var wanted = new HashSet<string>(["Poster", "Fanart", "Preview"], StringComparer.OrdinalIgnoreCase);
                 Crawl4AiSearchResult searchRes = await freeWebClient.SearchPublicWebAsync(
-                    cleanCode,
+                    Crawl4AiWebEnrichService.BuildSearchQuery(cleanCode, wanted),
                     cleanCode,
                     wanted,
                     network,
                     null,
                     imgCt).ConfigureAwait(false);
+                bool ambiguousShortCode = Crawl4AiWebEnrichService.IsAmbiguousShortCode(cleanCode);
                 foreach (Crawl4AiSearchRow[] batch in searchRes.Rows.Take(6).Chunk(3))
                 {
                     if (imgCt.IsCancellationRequested || (posterCount > 0 && fanartCount > 0 && previewCount >= 4))
@@ -3009,8 +3021,15 @@ public sealed class AiMetadataService(
                     for (int i = 0; i < batch.Length; i++)
                     {
                         FreeHtmlPageOutcome? outcome = outcomes[i];
-                        if (outcome is not null && outcome.Status == FreeHtmlPageStatus.Ok && outcome.Data is not null)
+                        if (outcome is not null
+                            && outcome.Status == FreeHtmlPageStatus.Ok
+                            && outcome.Data is not null
+                            && (!ambiguousShortCode
+                                || outcome.HasMediaContext
+                                || Crawl4AiWebEnrichService.IsKnownMediaMetadataHost(batch[i].Url)))
+                        {
                             CollectFromExtracted(outcome.Data, batch[i].Url);
+                        }
                     }
                 }
             }
@@ -3471,7 +3490,8 @@ public sealed class AiMetadataService(
         string? FolderName,
         bool IsReadOnly,
         IReadOnlyList<string> Actors,
-        IReadOnlyList<long> AssignedTagIds);
+        IReadOnlyList<long> AssignedTagIds,
+        IReadOnlyList<(string Name, string? Alias)>? ActorProfiles = null);
 
     private sealed record CachedImageCandidate(string Type, string Url, string SourceUrl);
 
@@ -3547,15 +3567,13 @@ public sealed class AiMetadataService(
                     || fallback.Actors.Count == 0))
             {
                 Crawl4AiSearchResult searchRes = await freeWebClient.SearchPublicWebAsync(
-                    normalizedCode,
+                    Crawl4AiWebEnrichService.BuildSearchQuery(normalizedCode, wanted),
                     normalizedCode,
                     wanted,
                     network,
                     null,
                     ct).ConfigureAwait(false);
                 rankedRows = searchRes.Rows;
-                foreach (Crawl4AiSearchRow row in rankedRows.Take(4))
-                    AiProviderClient.AddValidCitation(citations, row.Title, row.Url);
 
                 foreach (Crawl4AiSearchRow[] batch in rankedRows.Take(6).Chunk(3))
                 {
@@ -3580,9 +3598,13 @@ public sealed class AiMetadataService(
                         FreeHtmlPageOutcome? outcome = outcomes[i];
                         if (outcome is { Status: FreeHtmlPageStatus.Ok, Data: { } pageData })
                         {
-                            fallback = MergeExtracted(fallback, pageData);
-                            AiProviderClient.AddValidCitation(citations, batch[i].Title, batch[i].Url);
                             pageHints.Add($"{batch[i].Url} | title={pageData.Title} | studio={pageData.Studio} | actors={string.Join(",", pageData.Actors)}");
+                            string rowHost = Uri.TryCreate(batch[i].Url, UriKind.Absolute, out Uri? rowUri) ? rowUri.Host : "";
+                            if (Crawl4AiWebEnrichService.IsKnownMediaMetadataHost(rowHost))
+                            {
+                                fallback = MergeExtracted(fallback, pageData);
+                                AiProviderClient.AddValidCitation(citations, batch[i].Title, batch[i].Url);
+                            }
                         }
                     }
                 }

@@ -1473,6 +1473,16 @@ export default function ActorDetailPage() {
         {!isMobile && (
           <Button
             variant="outlined"
+            startIcon={<CollectionsRoundedIcon/>}
+            disabled={uploadingAvatar || !actor}
+            onClick={() => void openCoverAvatarPicker()}
+          >
+            从关联作品选封面
+          </Button>
+        )}
+        {!isMobile && (
+          <Button
+            variant="outlined"
             startIcon={<EditRoundedIcon/>}
             disabled={!actor}
             onClick={() => setEditOpen(true)}
@@ -1512,10 +1522,12 @@ export default function ActorDetailPage() {
           <ListItemText primary={uploadingAvatar ? '上传中…' : '上传头像'}/>
         </MenuItem>
       )}
-      <MenuItem disabled={uploadingAvatar || !actor} onClick={() => { setMoreMenuAnchor(null); void openCoverAvatarPicker() }}>
-        <ListItemIcon sx={{ minWidth: 32 }}><CollectionsRoundedIcon fontSize="small"/></ListItemIcon>
-        <ListItemText primary="从作品选头像"/>
-      </MenuItem>
+      {isMobile && (
+        <MenuItem disabled={uploadingAvatar || !actor} onClick={() => { setMoreMenuAnchor(null); void openCoverAvatarPicker() }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><CollectionsRoundedIcon fontSize="small"/></ListItemIcon>
+          <ListItemText primary="从作品选头像"/>
+        </MenuItem>
+      )}
       <MenuItem disabled={uploadingAvatar || completing || !actor} onClick={() => { setMoreMenuAnchor(null); void refreshAvatar() }}>
         <ListItemIcon sx={{ minWidth: 32 }}><RefreshRoundedIcon fontSize="small"/></ListItemIcon>
         <ListItemText primary="重新拉取头像"/>

@@ -415,10 +415,20 @@ public sealed class MovieMetadataEditorService(
                     cancellationToken, ("$movie", movieId), ("$series", seriesId));
             }
 
+            var existingMovieActorIds = new HashSet<long>();
+            if (await TableExistsAsync(connection, "MovieActors", cancellationToken, transaction)) {
+                await using SqliteCommand actorCmd = connection.CreateCommand();
+                actorCmd.Transaction = transaction;
+                actorCmd.CommandText = "SELECT ActorId FROM MovieActors WHERE MovieId=$id";
+                actorCmd.Parameters.AddWithValue("$id", movieId);
+                await using SqliteDataReader actorReader = await actorCmd.ExecuteReaderAsync(cancellationToken);
+                while (await actorReader.ReadAsync(cancellationToken))
+                    existingMovieActorIds.Add(actorReader.GetInt64(0));
+            }
             await ExecuteAsync(connection, transaction, "DELETE FROM MovieActors WHERE MovieId=$id", cancellationToken, ("$id", movieId));
             int sortOrder = 0;
             foreach (string actorName in actors) {
-                long actorId = await EnsureActorAsync(connection, transaction, actorName, at, cancellationToken);
+                long actorId = await EnsureActorAsync(connection, transaction, actorName, at, cancellationToken, existingMovieActorIds);
                 await ExecuteAsync(connection, transaction,
                     "INSERT OR IGNORE INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES($movie,$actor,'',$order)",
                     cancellationToken, ("$movie", movieId), ("$actor", actorId), ("$order", sortOrder++));
@@ -583,22 +593,16 @@ public sealed class MovieMetadataEditorService(
     }
 
     private async Task<long> EnsureActorAsync(SqliteConnection connection, SqliteTransaction transaction,
-        string rawName, string at, CancellationToken token)
+        string rawName, string at, CancellationToken token, IReadOnlyCollection<long>? preferredMovieActorIds = null)
     {
         string name = rawName.Trim();
         string normalized = Normalize(name);
         bool hasSourceCol = await HasColumnAsync(connection, "Actors", "Source", token, transaction);
-        bool hasAliasCol = await HasColumnAsync(connection, "Actors", "Alias", token, transaction);
-        if (hasSourceCol && hasAliasCol) {
-            (long existingId, _, _, _) = await ActorCatalogService.FindMatchingActorAsync(connection, transaction, name);
-            if (existingId > 0) return existingId;
-        } else {
-            long existing = await ScalarLongAsync(connection, transaction,
-                "SELECT COALESCE(MAX(Id),0) FROM Actors WHERE NormalizedName=$name AND Id>0", token, ("$name", normalized));
-            if (existing > 0) return existing;
-        }
-
         bool hasCategoryCol = await HasColumnAsync(connection, "Actors", "CategoryId", token, transaction);
+        long existingId = await ActorCatalogService.ResolveExistingActorForSyncAsync(
+            connection, transaction, name, preferredMovieActorIds, token);
+        if (existingId > 0) return existingId;
+
         if (hasSourceCol && hasCategoryCol) {
             long catId = await ScalarLongAsync(connection, transaction,
                 "SELECT COALESCE((SELECT Id FROM ActorCategories ORDER BY SortOrder,Id LIMIT 1), 0)", token);

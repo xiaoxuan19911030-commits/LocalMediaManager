@@ -1588,7 +1588,8 @@ public sealed class Crawl4AiWebEnrichService(
                 new PreparedFiles(savedImages, null, createdPaths),
                 overwrite: false,
                 ct,
-                markScraped: false).ConfigureAwait(false);
+                markScraped: false,
+                ignoreEmptyFieldLocks: true).ConfigureAwait(false);
             if (resultJson.StartsWith("后台结果已过期", StringComparison.Ordinal))
             {
                 await CompleteWithoutWriteAsync(taskId, "Blocked", "后台结果已过期，已保留最新数据", resultJson, ct).ConfigureAwait(false);
@@ -1719,15 +1720,84 @@ public sealed class Crawl4AiWebEnrichService(
         "linkedin.com", "pinterest.", "facebook.com", "instagram.com", "tiktok.com",
         "youtube.com", "youtu.be", "github.com", "gitlab.com", "bitbucket.org",
         "medium.com", "notion.site", "linktr.ee", "bit.ly", "tinyurl.com", "t.me",
-        "amazon.co.jp", "amazon.com", "rakuten.co.jp",
+        "amazon.", "rakuten.",
+        "shopping.yahoo.co.jp", "paypaymall.yahoo.co.jp", "auctions.yahoo.co.jp",
+        "zozo.jp", "mercari.com", "fril.jp", "kakaku.com", "yodobashi.com",
+        "biccamera.com", "monotaro.com", "askul.co.jp", "ebay.com", "ebay.co.jp",
+        "aliexpress.com", "taobao.com", "jd.com", "1688.com", "locondo.jp",
+        "magaseek.com", "buyma.com", "wear.jp", "abc-mart.net", "chausser.net",
+        "aranciato.jp", "moonstar.co.jp", "qoo10.", "shopify.com", "base.shop",
+        "stores.jp", "minne.com", "creema.jp", "wowma.jp",
     ];
 
     private static bool IsStreamingTubeHost(string urlOrHost) =>
         StreamingTubeHosts.Any(h => urlOrHost.Contains(h, StringComparison.OrdinalIgnoreCase));
 
-    private static bool IsSpamOrRedirectHost(string host) =>
+    internal static bool IsSpamOrRedirectHost(string host) =>
         !string.IsNullOrWhiteSpace(host)
         && SpamOrRedirectHosts.Any(h => host.Contains(h, StringComparison.OrdinalIgnoreCase));
+
+    internal static bool IsKnownMediaMetadataHost(string? hostOrUrl)
+    {
+        if (string.IsNullOrWhiteSpace(hostOrUrl))
+            return false;
+        string input = hostOrUrl.Trim();
+        string host = Uri.TryCreate(input, UriKind.Absolute, out Uri? uri) && !string.IsNullOrWhiteSpace(uri.Host)
+            ? uri.Host
+            : input;
+        string[] knownMediaHosts =
+        [
+            "javlibrary.com", "javdb.com", "jav321.com", "heyzo.com", "1pondo.tv", "10musume.com",
+            "pacopacomama.com", "caribbeancom.com", "tokyo-hot.com", "duga.jp", "sokmil.com",
+            "prestige-av.com", "sod.co.jp", "s1s1s1.com", "moodyz.com", "ideapocket.com", "faleno.jp",
+        ];
+        return TrustedActressSnippetHosts.Any(h => host.Contains(h, StringComparison.OrdinalIgnoreCase))
+            || StandardScraperHosts.Any(h => host.Contains(h, StringComparison.OrdinalIgnoreCase))
+            || Fc2DedicatedHosts.Any(h => host.Contains(h, StringComparison.OrdinalIgnoreCase))
+            || knownMediaHosts.Any(h => host.Contains(h, StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static bool LooksLikeEcommerceSnippet(string url, string title, string snippet)
+    {
+        string host = Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) ? uri.Host : "";
+        if (IsKnownMediaMetadataHost(host))
+            return false;
+
+        string text = $"{url} {title} {snippet}";
+        string[] mediaSignals =
+        [
+            "出演", "女優", "女优", "サンプル画像", "サンプル動画", "動画", "収録時間",
+            "動画配信", "配信開始", "アダルト", "DVD", "Blu-ray", "AV", "jav",
+            "actress", "剧照", "作品番号", "影片",
+        ];
+        // "AV"/"jav" must be standalone tokens so words like "favorite"/"javascript" are not treated as media signals.
+        bool ContainsMediaSignal(string signal) =>
+            signal is "AV" or "jav"
+                ? Regex.IsMatch(text, $@"(?<![A-Za-z0-9]){Regex.Escape(signal)}(?![A-Za-z0-9])", RegexOptions.IgnoreCase)
+                : text.Contains(signal, StringComparison.OrdinalIgnoreCase);
+        if (mediaSignals.Any(ContainsMediaSignal))
+            return false;
+
+        string[] ecommerceSignals =
+        [
+            "送料無料", "税込", "カートに入れる", "買い物かご", "Yahoo!ショッピング", "楽天市場",
+            "在庫あり", "ポイント還元", "サイズ感", "ヒール高さ", "セメント製法", "牛革",
+            "レザーソール", "Add to Cart", "Free Shipping",
+        ];
+        if (ecommerceSignals.Any(s => text.Contains(s, StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        string[] productSpecTerms =
+        [
+            "シューズ", "スニーカー", "革靴", "キッズシューズ", "アッパー", "ソール", "ウィズ",
+            "ヒール", "生産国", "履き心地", "靴幅", "サイズ：", "cm", "レディース", "メンズ",
+            "キッズ", "ファッション",
+        ];
+        int specMatches = productSpecTerms
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Count(s => text.Contains(s, StringComparison.OrdinalIgnoreCase));
+        return specMatches >= 2;
+    }
 
     internal static (string Summary, bool PersistedAny) FormatCompletedSummaryFromApplied(
         string? appliedJson,
@@ -1907,6 +1977,13 @@ public sealed class Crawl4AiWebEnrichService(
         return string.Join("、", labels);
     }
 
+    internal static bool IsAmbiguousShortCode(string? normalizedCode)
+    {
+        string code = normalizedCode?.Trim() ?? "";
+        return code.Length > 0
+            && Regex.IsMatch(code, @"^[A-Z]{1,2}-\d{2,5}(?:-[A-Z0-9]+)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+
     internal static string BuildSearchQuery(string normalizedCode, IReadOnlySet<string> requiredMissing)
     {
         if (requiredMissing.Count == 1 && requiredMissing.Contains("Actors"))
@@ -1917,7 +1994,7 @@ public sealed class Crawl4AiWebEnrichService(
             return $"{normalizedCode} ジャケット";
         if (requiredMissing.Count <= 2 && requiredMissing.Contains("Actors") && !requiredMissing.Contains("Preview"))
             return $"{normalizedCode} 女優";
-        return normalizedCode;
+        return IsAmbiguousShortCode(normalizedCode) ? $"{normalizedCode} AV 動画" : normalizedCode;
     }
 
     internal static bool TryGetFc2Digits(string normalizedCode, out string digits)
@@ -2028,6 +2105,8 @@ public sealed class Crawl4AiWebEnrichService(
             string urlLower = row.Url.ToLowerInvariant();
             string host = Uri.TryCreate(row.Url, UriKind.Absolute, out Uri? uri) ? uri.Host.ToLowerInvariant() : "";
             if (IsSpamOrRedirectHost(host))
+                continue;
+            if (LooksLikeEcommerceSnippet(row.Url, row.Title, row.Snippet))
                 continue;
             string haystack = $"{row.Url} {row.Title} {row.Snippet}";
             int baseScore = 0;
@@ -2555,57 +2634,20 @@ public sealed class Crawl4AiWebEnrichService(
         bool hasPublisher = reader.GetInt64(19) > 0;
 
         var allMissing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        HashSet<string> manualLocks = await MovieManualEditLocks.ReadLockedFieldsAsync(conn, null, movie.Id, token).ConfigureAwait(false);
-        bool IsFieldLocked(string lockKey) => MovieManualEditLocks.IsLocked(manualLocks, lockKey);
-
+        // Batch WebEnrich / AI enrich must never let a stale empty-field manual lock block
+        // backfilling. Non-empty locked fields remain protected by MetadataWriteService.
         var lockedMissingEnabledFields = new List<string>();
-        if (string.IsNullOrWhiteSpace(movie.Title))
-        {
-            if (IsFieldLocked("Title")) { if (enabledSet.Contains("title")) lockedMissingEnabledFields.Add("Title"); }
-            else allMissing.Add("Title");
-        }
-        if (string.IsNullOrWhiteSpace(movie.Description))
-        {
-            if (IsFieldLocked("Description")) { if (enabledSet.Contains("description")) lockedMissingEnabledFields.Add("Description"); }
-            else allMissing.Add("Description");
-        }
-        if (string.IsNullOrWhiteSpace(movie.ReleaseDate))
-        {
-            if (IsFieldLocked("ReleaseDate")) { if (enabledSet.Contains("releaseDate")) lockedMissingEnabledFields.Add("ReleaseDate"); }
-            else allMissing.Add("ReleaseDate");
-        }
-        if (!hasDuration)
-        {
-            if (IsFieldLocked("DurationSeconds")) { if (enabledSet.Contains("duration")) lockedMissingEnabledFields.Add("Duration"); }
-            else allMissing.Add("Duration");
-        }
-        if (!hasDirector)
-        {
-            if (IsFieldLocked("Director")) { if (enabledSet.Contains("director")) lockedMissingEnabledFields.Add("Director"); }
-            else allMissing.Add("Director");
-        }
-        if (!hasStudio)
-        {
-            if (IsFieldLocked("Studio")) { if (enabledSet.Contains("studio")) lockedMissingEnabledFields.Add("Studio"); }
-            else allMissing.Add("Studio");
-        }
-        if (!hasPublisher && !IsFieldLocked("Studio")) allMissing.Add("Publisher");
-        if (!hasSeries)
-        {
-            if (IsFieldLocked("Series")) { if (enabledSet.Contains("series")) lockedMissingEnabledFields.Add("Series"); }
-            else allMissing.Add("Series");
-        }
-        if (!hasRating && !IsFieldLocked("ProviderRating")) allMissing.Add("Rating");
-        if (!hasActors)
-        {
-            if (IsFieldLocked("Actors")) { if (enabledSet.Contains("actors")) lockedMissingEnabledFields.Add("Actors"); }
-            else allMissing.Add("Actors");
-        }
-        if (!hasGenres)
-        {
-            if (IsFieldLocked("Genres")) { if (enabledSet.Contains("officialTags")) lockedMissingEnabledFields.Add("Genres"); }
-            else allMissing.Add("Genres");
-        }
+        if (string.IsNullOrWhiteSpace(movie.Title)) allMissing.Add("Title");
+        if (string.IsNullOrWhiteSpace(movie.Description)) allMissing.Add("Description");
+        if (string.IsNullOrWhiteSpace(movie.ReleaseDate)) allMissing.Add("ReleaseDate");
+        if (!hasDuration) allMissing.Add("Duration");
+        if (!hasDirector) allMissing.Add("Director");
+        if (!hasStudio) allMissing.Add("Studio");
+        if (!hasPublisher) allMissing.Add("Publisher");
+        if (!hasSeries) allMissing.Add("Series");
+        if (!hasRating) allMissing.Add("Rating");
+        if (!hasActors) allMissing.Add("Actors");
+        if (!hasGenres) allMissing.Add("Genres");
         if (!hasPoster) allMissing.Add("Poster");
         if (!hasFanart) allMissing.Add("Fanart");
         if (!hasPreview) allMissing.Add("Preview");

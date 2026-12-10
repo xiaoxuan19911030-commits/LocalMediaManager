@@ -25,13 +25,14 @@ import { EmptyState, StatCard, SurfaceSection } from '@/components/ProductCompon
 import { ALL_METADATA_HEALTH_FIELDS, MetadataHealthRulesDialog, resolveMetadataHealthFields } from '@/components/workspace/MetadataHealthRulesDialog'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { bridge, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
-import { isWebClient } from '@/services/clientPlatform'
+import { clientCapabilities, isWebClient } from '@/services/clientPlatform'
+import { desktopPlatform } from '@/services/desktopPlatform'
 import { playMovie } from '@/services/desktopPlayback'
 import { prefetchMovieImageTickets } from '@/services/imageResources'
-import { authorizeAndSelectFnosFolder, FNOS_AUTH_FALLBACK_HINT } from '@/services/pathPicker'
+import { FNOS_AUTH_FALLBACK_HINT, openFnosAppSettings } from '@/services/pathPicker'
 import { showToast } from '@/services/toast'
 import type { OrphanResourceSummary, DashboardPending, DashboardSummary, MediaItem, SmartOrganizationReport } from '@/types/media'
-import type { RuntimeStorageInfo } from '@/types/settings'
+import type { LocalDockerScrapersStatus, RuntimeStorageInfo } from '@/types/settings'
 
 const ONBOARDING_DISMISSED_KEY = 'lmm.onboarding.dismissed.v1'
 const HOME_DASHBOARD_CACHE_KEY = 'lmm.home.dashboard.v1'
@@ -162,6 +163,12 @@ export default function HomePage() {
   const [authorizingFnos, setAuthorizingFnos] = useState(false)
   const [fnosAuthProgress, setFnosAuthProgress] = useState('')
   const [fnosAuthError, setFnosAuthError] = useState('')
+  const [fnosAuthGuidance, setFnosAuthGuidance] = useState('')
+  const [dockerStatus, setDockerStatus] = useState<LocalDockerScrapersStatus>()
+  const [dockerBannerDismissed, setDockerBannerDismissed] = useState(false)
+  const [launchingDocker, setLaunchingDocker] = useState(false)
+  const fnosPollRef = useRef<number | undefined>(undefined)
+  const dockerPollRef = useRef<number | undefined>(undefined)
   const { isMobile } = useMobileLayout()
   const [mobileOpsOpen, setMobileOpsOpen] = useState(false)
   const navigate = useNavigate()
@@ -507,28 +514,120 @@ export default function HomePage() {
     })
     return () => { active = false }
   }, [showOnboarding])
+  useEffect(() => {
+    if (!clientCapabilities().canManageLocalDockerScrapers) return
+    let active = true
+    void desktopPlatform.getLocalDockerScrapersStatus()
+      .then(status => { if (active) setDockerStatus(status) })
+      .catch(() => undefined)
+    return () => { active = false }
+  }, [])
+  useEffect(() => () => {
+    if (fnosPollRef.current !== undefined) window.clearInterval(fnosPollRef.current)
+    if (dockerPollRef.current !== undefined) window.clearInterval(dockerPollRef.current)
+  }, [])
+  const stopFnosPoll = () => {
+    if (fnosPollRef.current !== undefined) {
+      window.clearInterval(fnosPollRef.current)
+      fnosPollRef.current = undefined
+    }
+  }
+  const refreshFnosMediaReady = async () => {
+    try {
+      const listing = await bridge.mediaDirectories('/media-roots')
+      if (listing.available && listing.directories.length > 0) {
+        setOnboardingMediaReady(true)
+        setFnosAuthError('')
+        setFnosAuthGuidance('')
+        setNotice('已检测到授权媒体目录，可以继续创建媒体库。')
+      } else {
+        setFnosAuthError('尚未检测到已授权的媒体目录，请先在飞牛「应用设置 → 可访问的文件」中添加并保存后再刷新。')
+      }
+    } catch (reason) {
+      setFnosAuthError(reason instanceof Error ? reason.message : String(reason))
+    }
+  }
   const handleFnosQuickAuthorize = async () => {
     if (authorizingFnos) return
     setAuthorizingFnos(true)
     setFnosAuthError('')
-    setFnosAuthProgress('正在打开 fnOS 目录授权窗口…')
+    setFnosAuthGuidance('')
+    setFnosAuthProgress('正在打开飞牛「应用设置」…')
+    stopFnosPoll()
     try {
-      const selected = await authorizeAndSelectFnosFolder({
-        title: '授权媒体目录（推荐一次性勾选顶层媒体根目录）',
-        onProgress: setFnosAuthProgress,
-      })
-      if (!selected) {
-        setFnosAuthProgress('')
-        return
-      }
-      setOnboardingMediaReady(true)
+      await openFnosAppSettings()
+      if (disposed.current) return
       setFnosAuthProgress('')
-      setNotice(`已完成目录授权并挂载：${selected.displayName}`)
+      setFnosAuthGuidance('已打开飞牛「应用设置」，请切换到「可访问的文件」添加或勾选媒体根目录并点击保存；系统约 10～15 秒自动挂载，检测到目录后会自动进入下一步（也可点「刷新检测」）。')
+      let ticks = 0
+      let inFlight = false
+      fnosPollRef.current = window.setInterval(() => {
+        if (inFlight) return
+        ticks += 1
+        if (ticks > 20) {
+          stopFnosPoll()
+          return
+        }
+        inFlight = true
+        void bridge.mediaDirectories('/media-roots')
+          .then(listing => {
+            if (disposed.current) return
+            if (!(listing.available && listing.directories.length > 0)) return
+            stopFnosPoll()
+            setOnboardingMediaReady(true)
+            setFnosAuthGuidance('')
+            setNotice('已检测到授权媒体目录，可以继续创建媒体库。')
+          })
+          .catch(() => undefined)
+          .finally(() => { inFlight = false })
+      }, 3_000)
     } catch (reason) {
       setFnosAuthProgress('')
       setFnosAuthError(reason instanceof Error ? reason.message : String(reason))
     } finally {
       setAuthorizingFnos(false)
+    }
+  }
+  const stopDockerPoll = () => {
+    if (dockerPollRef.current !== undefined) {
+      window.clearInterval(dockerPollRef.current)
+      dockerPollRef.current = undefined
+    }
+  }
+  const launchDockerDesktop = async () => {
+    if (launchingDocker) return
+    setLaunchingDocker(true)
+    try {
+      await desktopPlatform.launchDockerDesktop()
+      if (disposed.current) return
+      stopDockerPoll()
+      let ticks = 0
+      let inFlight = false
+      dockerPollRef.current = window.setInterval(() => {
+        if (inFlight) return
+        ticks += 1
+        if (ticks > 30) {
+          stopDockerPoll()
+          setLaunchingDocker(false)
+          return
+        }
+        inFlight = true
+        void desktopPlatform.getLocalDockerScrapersStatus()
+          .then(status => {
+            if (disposed.current) return
+            setDockerStatus(status)
+            if (status.dockerRunning) {
+              stopDockerPoll()
+              setLaunchingDocker(false)
+              setNotice('Docker Desktop 已就绪。')
+            }
+          })
+          .catch(() => undefined)
+          .finally(() => { inFlight = false })
+      }, 3_000)
+    } catch (reason) {
+      setLaunchingDocker(false)
+      setNotice(reason instanceof Error ? reason.message : String(reason))
     }
   }
   const dismissOnboarding = () => {
@@ -549,11 +648,11 @@ export default function HomePage() {
           sx={{ mb: 1.5, borderColor: 'primary.main', bgcolor: 'action.hover', alignItems: 'center' }}
           action={
             <Button size="small" variant="contained" disabled={authorizingFnos} startIcon={<FolderRoundedIcon/>} onClick={() => void handleFnosQuickAuthorize()}>
-              {authorizingFnos ? '授权挂载中…' : '立即授权媒体目录'}
+              {authorizingFnos ? '打开应用设置中…' : '立即授权媒体目录'}
             </Button>
           }
         >
-          第一步请先授权 NAS 媒体根目录：授权顶层媒体文件夹后（约 10～20 秒自动同步挂载），再完成以下配置与建库扫描。
+          第一步请先授权 NAS 媒体根目录：在飞牛「应用设置 → 可访问的文件」中添加或勾选顶层媒体文件夹并点击保存（约 10～15 秒自动挂载），再完成以下配置与建库扫描。
         </Alert>
       )}
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' }, gap: 1.25 }}>
@@ -582,14 +681,19 @@ export default function HomePage() {
           <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>{needFnosQuickAuth ? '应用内一键授权媒体目录' : '选择视频目录并选型'}</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
             {needFnosQuickAuth
-              ? '尚未检测到已挂载的媒体目录。点击下方按钮一次性授权你的顶层媒体文件夹，约 10～20 秒自动同步挂载（无需手动重启应用），此后子目录都会立即可见。'
+              ? '尚未检测到已挂载的媒体目录。点击下方按钮打开飞牛「应用设置 → 可访问的文件」，添加或勾选你的顶层媒体文件夹并点击保存，约 10～15 秒自动同步挂载（无需手动重启应用），检测到目录后会自动进入下一步，也可点「刷新检测」。'
               : '在媒体库页添加文件夹，并按内容选择「标准（识别番号同步）」「只读资料库（Emby/MDCX）」「普通（单文件）」或「文件夹（按合集浏览）」。'}
           </Typography>
           {authorizingFnos && (
             <Stack spacing={0.5}>
               <LinearProgress/>
-              <Typography variant="caption" color="primary.main">{fnosAuthProgress || '正在自动同步挂载…'}</Typography>
+              <Typography variant="caption" color="primary.main">{fnosAuthProgress || '正在打开应用设置…'}</Typography>
             </Stack>
+          )}
+          {fnosAuthGuidance && (
+            <Alert severity="info" onClose={() => setFnosAuthGuidance('')}>
+              <Typography variant="body2">{fnosAuthGuidance}</Typography>
+            </Alert>
           )}
           {fnosAuthError && (
             <Alert severity="warning">
@@ -601,9 +705,14 @@ export default function HomePage() {
           )}
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
             {needFnosQuickAuth && (
-              <Button size="small" variant="contained" disabled={authorizingFnos} startIcon={<FolderRoundedIcon/>} onClick={() => void handleFnosQuickAuthorize()}>
-                {authorizingFnos ? '授权挂载中…' : '授权媒体目录'}
-              </Button>
+              <>
+                <Button size="small" variant="contained" disabled={authorizingFnos} startIcon={<FolderRoundedIcon/>} onClick={() => void handleFnosQuickAuthorize()}>
+                  {authorizingFnos ? '打开应用设置中…' : '授权媒体目录'}
+                </Button>
+                <Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} onClick={() => void refreshFnosMediaReady()}>
+                  刷新检测
+                </Button>
+              </>
             )}
             <Button size="small" variant={needFnosQuickAuth ? 'outlined' : 'contained'} startIcon={<FolderRoundedIcon/>} onClick={() => navigate('/libraries')}>
               创建媒体库
@@ -651,12 +760,34 @@ export default function HomePage() {
       onApply={saveHealthRules}
     />
   ) : null
+  const showDockerBanner = Boolean(
+    dockerStatus
+    && dockerStatus.composeExists
+    && dockerStatus.dockerInstalled
+    && !dockerStatus.dockerRunning
+    && !dockerBannerDismissed,
+  )
+  const dockerBanner = showDockerBanner ? (
+    <Alert
+      severity="warning"
+      sx={{ mb: 1.5 }}
+      onClose={() => setDockerBannerDismissed(true)}
+      action={
+        <Button color="inherit" size="small" disabled={launchingDocker} onClick={() => void launchDockerDesktop()}>
+          {launchingDocker ? '正在启动…' : '一键启动 Docker'}
+        </Button>
+      }
+    >
+      检测到本机 Docker 刮削服务（Amane / MetaTube）尚未就绪：Docker Desktop 当前未启动，在线同步/刮削将无法连接。
+    </Alert>
+  ) : null
 
   if (isMobile) {
     const issueNum = (key: 'duplicates' | 'missing-media' | 'metadata' | 'images' | 'tasks') => organization?.categories.find(item => item.key === key)?.count ?? 0
     const attentionTotal = organization ? issueNum('duplicates') + issueNum('missing-media') + issueNum('metadata') + issueNum('images') + issueNum('tasks') : undefined
     return <Box sx={{ minWidth: 0 }}>
       {error && <Alert severity="error" sx={{ mb: 1.5 }} action={<Button color="inherit" size="small" onClick={retryDashboard} disabled={refreshing}>{refreshing ? '重试中…' : '重新加载'}</Button>}>Dashboard 读取失败：{error}</Alert>}
+      {dockerBanner}
       {!dashboardView && !error ? <Box sx={{ minHeight: 320, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : dashboardView && <Stack spacing={1}>
         {onboardingCard}
         <Paper variant="outlined" sx={{ px: 1.1, py: 0.8, borderRadius: 2 }}>
@@ -744,6 +875,7 @@ export default function HomePage() {
 
   return <Box>
     {error && <Alert severity="error" action={<Button color="inherit" size="small" onClick={retryDashboard} disabled={refreshing}>{refreshing ? '重试中…' : '重新加载'}</Button>}>Dashboard 读取失败：{error}</Alert>}
+    {dockerBanner}
     {!dashboardView && !error ? <Box sx={{ minHeight: 360, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : dashboardView && <Stack spacing={2.5}>
       {onboardingCard}
       <Paper variant="outlined" sx={{ p: { xs: 2, md: 2.75 }, borderRadius: 3 }}>

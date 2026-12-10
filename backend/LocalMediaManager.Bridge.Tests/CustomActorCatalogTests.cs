@@ -358,6 +358,24 @@ public sealed class CustomActorCatalogTests : IAsyncLifetime
             // 规范化同名（仅空白差异）：优先无空格的原始姓名
             await SeedActorAsync(705, "あやみ旬果", "Shunka Ayami");
             await SeedActorAsync(706, "あやみ 旬果", null);
+
+            // 别名与主名仅空白差异：优先无空格的姓名
+            await SeedActorAsync(707, "松永さな", "今永さな");
+            await SeedActorAsync(708, "今永 さな", null);
+            await SeedActiveMovieAsync(707, 707);
+            await SeedActiveMovieAsync(708, 708);
+
+            // 单部影片时：有别名的主名优先于仅作为别名存在的姓名
+            await SeedActorAsync(709, "小那海あや", "佐々波綾");
+            await SeedActorAsync(710, "佐々波綾", null);
+            await SeedActiveMovieAsync(709, 709);
+            await SeedActiveMovieAsync(710, 710);
+
+            // 带括号注释的姓名应让位于干净主名
+            await SeedActorAsync(711, "羽生アリサ", "羽生ありさ");
+            await SeedActorAsync(712, "羽生アリサ（羽生ありさ）", null);
+            await SeedActiveMovieAsync(711, 711);
+            await SeedActiveMovieAsync(712, 712);
         }
 
         IReadOnlyList<ActorDuplicateGroupDto> groups = await catalog.ReadDuplicateGroupsAsync();
@@ -370,6 +388,15 @@ public sealed class CustomActorCatalogTests : IAsyncLifetime
 
         ActorDuplicateGroupDto normalizedSameNameGroup = Assert.Single(groups, g => g.Actors.Any(a => a.Id == 705) && g.Actors.Any(a => a.Id == 706));
         Assert.Equal("あやみ旬果", normalizedSameNameGroup.SuggestedTargetName);
+
+        ActorDuplicateGroupDto whitespaceAliasGroup = Assert.Single(groups, g => g.Actors.Any(a => a.Id == 707) && g.Actors.Any(a => a.Id == 708));
+        Assert.Equal("松永さな", whitespaceAliasGroup.SuggestedTargetName);
+
+        ActorDuplicateGroupDto aliasCountGroup = Assert.Single(groups, g => g.Actors.Any(a => a.Id == 709) && g.Actors.Any(a => a.Id == 710));
+        Assert.Equal("小那海あや", aliasCountGroup.SuggestedTargetName);
+
+        ActorDuplicateGroupDto annotationGroup = Assert.Single(groups, g => g.Actors.Any(a => a.Id == 711) && g.Actors.Any(a => a.Id == 712));
+        Assert.Equal("羽生アリサ", annotationGroup.SuggestedTargetName);
     }
 
     [Fact]

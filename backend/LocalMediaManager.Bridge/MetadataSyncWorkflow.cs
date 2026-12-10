@@ -680,7 +680,7 @@ public sealed class MetadataWriteService(string databasePath)
 {
     public async Task<string> ApplyAsync(long taskId, SyncMovie movie, ProviderMetadata metadata,
         PreparedFiles files, bool overwrite, CancellationToken cancellationToken, bool markScraped = true, bool forceUpdateCode = false,
-        string? placeholderTitle = null)
+        string? placeholderTitle = null, bool ignoreEmptyFieldLocks = false)
     {
         SqliteConnection connection = await OpenAsync();
         await using SqliteConnection connectionLifetime = connection;
@@ -723,7 +723,77 @@ public sealed class MetadataWriteService(string databasePath)
         bool normalizeEquivalentCode = !string.IsNullOrWhiteSpace(metadata.Code)
             && JavBusCode.Normalize(movie.Code).Equals(JavBusCode.Normalize(metadata.Code), StringComparison.OrdinalIgnoreCase);
         HashSet<string> manualLocks = await MovieManualEditLocks.ReadLockedFieldsAsync(connection, transaction, movie.Id, cancellationToken);
-        IReadOnlyList<string> addedFields = await DetermineAddedFieldsAsync(connection, transaction, movie, metadata, files, overwrite, manualLocks);
+        HashSet<string> effectiveManualLocks = new(manualLocks, StringComparer.OrdinalIgnoreCase);
+        var clearedStaleLocks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // WebEnrich may bypass only locks whose fields are actually empty right now.
+        // Non-empty manually edited values stay fully protected.
+        if (ignoreEmptyFieldLocks && manualLocks.Count > 0)
+        {
+            void ClearStaleLock(string canonicalKey, bool isEmpty)
+            {
+                if (!isEmpty) return;
+                if (effectiveManualLocks.Remove(canonicalKey)) clearedStaleLocks.Add(canonicalKey);
+                switch (canonicalKey)
+                {
+                    case "DurationSeconds":
+                        if (effectiveManualLocks.Remove("Duration")) clearedStaleLocks.Add("Duration");
+                        break;
+                    case "ProviderRating":
+                        if (effectiveManualLocks.Remove("Rating")) clearedStaleLocks.Add("Rating");
+                        break;
+                }
+            }
+
+            async Task<bool> HasNonEmptyRelationAsync(string entityTable, string relationTable, string relationKey)
+            {
+                if (!await TableExistsAsync(connection, transaction, entityTable)
+                    || !await TableExistsAsync(connection, transaction, relationTable))
+                    return false;
+                return await ScalarLongAsync(connection, transaction,
+                    $"SELECT COUNT(*) FROM {relationTable} r JOIN {entityTable} e ON e.Id=r.{relationKey} WHERE r.MovieId=$movie AND trim(COALESCE(e.Name,''))<>''",
+                    ("$movie", movie.Id)) > 0;
+            }
+
+            if (MovieManualEditLocks.IsLocked(manualLocks, "Title"))
+                ClearStaleLock("Title", string.IsNullOrWhiteSpace(await ScalarTextAsync(connection, transaction,
+                    "SELECT Title FROM Movies WHERE Id=$id", ("$id", movie.Id))));
+            if (MovieManualEditLocks.IsLocked(manualLocks, "OriginalTitle"))
+                ClearStaleLock("OriginalTitle", string.IsNullOrWhiteSpace(await ScalarTextAsync(connection, transaction,
+                    "SELECT OriginalTitle FROM Movies WHERE Id=$id", ("$id", movie.Id))));
+            if (MovieManualEditLocks.IsLocked(manualLocks, "Description"))
+                ClearStaleLock("Description", string.IsNullOrWhiteSpace(await ScalarTextAsync(connection, transaction,
+                    "SELECT Description FROM Movies WHERE Id=$id", ("$id", movie.Id))));
+            if (MovieManualEditLocks.IsLocked(manualLocks, "ReleaseDate"))
+                ClearStaleLock("ReleaseDate", string.IsNullOrWhiteSpace(await ScalarTextAsync(connection, transaction,
+                    "SELECT ReleaseDate FROM Movies WHERE Id=$id", ("$id", movie.Id))));
+            if (MovieManualEditLocks.IsLocked(manualLocks, "DurationSeconds"))
+                ClearStaleLock("DurationSeconds", await ScalarLongAsync(connection, transaction,
+                    "SELECT COALESCE(DurationSeconds,0) FROM Movies WHERE Id=$id", ("$id", movie.Id)) <= 0);
+            if (MovieManualEditLocks.IsLocked(manualLocks, "ProviderRating"))
+                ClearStaleLock("ProviderRating", await ScalarLongAsync(connection, transaction,
+                    "SELECT CASE WHEN COALESCE(ProviderRating,0)>0 THEN 1 ELSE 0 END FROM Movies WHERE Id=$id", ("$id", movie.Id)) == 0);
+            if (MovieManualEditLocks.IsLocked(manualLocks, "Director"))
+                ClearStaleLock("Director", !await HasNonEmptyRelationAsync("Directors", "MovieDirectors", "DirectorId"));
+            if (MovieManualEditLocks.IsLocked(manualLocks, "Studio"))
+                ClearStaleLock("Studio", !await HasNonEmptyRelationAsync("Studios", "MovieStudios", "StudioId"));
+            if (MovieManualEditLocks.IsLocked(manualLocks, "Series"))
+                ClearStaleLock("Series", !await HasNonEmptyRelationAsync("Series", "MovieSeries", "SeriesId"));
+            if (MovieManualEditLocks.IsLocked(manualLocks, "Actors"))
+                ClearStaleLock("Actors", !await HasNonEmptyRelationAsync("Actors", "MovieActors", "ActorId"));
+            if (MovieManualEditLocks.IsLocked(manualLocks, "Genres"))
+                ClearStaleLock("Genres", !await HasNonEmptyRelationAsync("Genres", "MovieGenres", "GenreId"));
+        }
+        var existingMovieActorIds = new HashSet<long>();
+        if (await TableExistsAsync(connection, transaction, "MovieActors")) {
+            await using var actorCmd = connection.CreateCommand();
+            actorCmd.Transaction = (SqliteTransaction)transaction;
+            actorCmd.CommandText = "SELECT ActorId FROM MovieActors WHERE MovieId=$movie";
+            actorCmd.Parameters.AddWithValue("$movie", movie.Id);
+            await using var actorReader = await actorCmd.ExecuteReaderAsync(cancellationToken);
+            while (await actorReader.ReadAsync(cancellationToken))
+                existingMovieActorIds.Add(actorReader.GetInt64(0));
+        }
+        IReadOnlyList<string> addedFields = await DetermineAddedFieldsAsync(connection, transaction, movie, metadata, files, overwrite, effectiveManualLocks, existingMovieActorIds);
         string before = JsonSerializer.Serialize(new { movie.Title, movie.Description, movie.ReleaseDate, movie.DurationSeconds, movie.NfoPath });
         long snapshotId;
         using (WriterDiagnostics.BeginStage("MW_SNAPSHOT", taskId.ToString(), "MetadataSync"))
@@ -732,18 +802,18 @@ public sealed class MetadataWriteService(string databasePath)
             VALUES($task,$movie,$provider,$before,$at); SELECT last_insert_rowid();
             """, ("$task", taskId), ("$movie", movie.Id), ("$provider", metadata.Provider), ("$before", before), ("$at", Now()));
 
-        bool codeManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Code");
-        bool actorsManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Actors");
-        bool genresManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Genres");
-        bool seriesManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Series");
-        bool directorManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Director");
-        bool studioManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Studio");
-        bool titleManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Title");
-        bool originalTitleManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "OriginalTitle");
-        bool descriptionManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Description");
-        bool releaseDateManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "ReleaseDate");
-        bool durationManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "DurationSeconds");
-        bool ratingManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "ProviderRating");
+        bool codeManuallyLocked = MovieManualEditLocks.IsLocked(effectiveManualLocks, "Code");
+        bool actorsManuallyLocked = MovieManualEditLocks.IsLocked(effectiveManualLocks, "Actors");
+        bool genresManuallyLocked = MovieManualEditLocks.IsLocked(effectiveManualLocks, "Genres");
+        bool seriesManuallyLocked = MovieManualEditLocks.IsLocked(effectiveManualLocks, "Series");
+        bool directorManuallyLocked = MovieManualEditLocks.IsLocked(effectiveManualLocks, "Director");
+        bool studioManuallyLocked = MovieManualEditLocks.IsLocked(effectiveManualLocks, "Studio");
+        bool titleManuallyLocked = MovieManualEditLocks.IsLocked(effectiveManualLocks, "Title");
+        bool originalTitleManuallyLocked = MovieManualEditLocks.IsLocked(effectiveManualLocks, "OriginalTitle");
+        bool descriptionManuallyLocked = MovieManualEditLocks.IsLocked(effectiveManualLocks, "Description");
+        bool releaseDateManuallyLocked = MovieManualEditLocks.IsLocked(effectiveManualLocks, "ReleaseDate");
+        bool durationManuallyLocked = MovieManualEditLocks.IsLocked(effectiveManualLocks, "DurationSeconds");
+        bool ratingManuallyLocked = MovieManualEditLocks.IsLocked(effectiveManualLocks, "ProviderRating");
         using (WriterDiagnostics.BeginStage("MW_MOVIE_WRITE", taskId.ToString(), "Movies"))
             await ExecuteAsync(connection, transaction, """
             UPDATE Movies SET
@@ -828,7 +898,8 @@ public sealed class MetadataWriteService(string databasePath)
         {
         if (!actorsManuallyLocked) {
             foreach (string actor in metadata.Actors) {
-                long id = await EnsureActorAsync(connection, transaction, actor, metadata.Provider);
+                if (string.IsNullOrWhiteSpace(actor)) continue;
+                long id = await EnsureActorAsync(connection, transaction, actor, metadata.Provider, existingMovieActorIds, cancellationToken);
                 if (await ExecuteCountAsync(connection, transaction, "INSERT OR IGNORE INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES($movie,$id,'',999)", ("$movie", movie.Id), ("$id", id)) > 0)
                     actorsWritten++;
             }
@@ -924,6 +995,31 @@ public sealed class MetadataWriteService(string databasePath)
         using (WriterDiagnostics.BeginStage("MW_SNAPSHOT", taskId.ToString(), "MetadataSync"))
             await ExecuteAsync(connection, transaction, "UPDATE MetadataSyncSnapshots SET AppliedJson=$applied,AppliedAt=$at WHERE Id=$id",
                 ("$applied", applied), ("$at", Now()), ("$id", snapshotId));
+        if (clearedStaleLocks.Count > 0 && await TableExistsAsync(connection, transaction, "MovieManualEdits"))
+        {
+            bool WroteStaleField(string fieldName) => fieldName switch
+            {
+                "Actors" => actorsWritten > 0,
+                "Director" => directorsWritten > 0,
+                "Studio" => studiosWritten > 0,
+                "Series" => seriesWritten > 0,
+                "Genres" => genresWritten > 0,
+                "Title" => addedFields.Contains("标题", StringComparer.OrdinalIgnoreCase),
+                "OriginalTitle" => addedFields.Contains("原始标题", StringComparer.OrdinalIgnoreCase),
+                "Description" => addedFields.Contains("简介", StringComparer.OrdinalIgnoreCase),
+                "ReleaseDate" => addedFields.Contains("日期", StringComparer.OrdinalIgnoreCase),
+                "DurationSeconds" or "Duration" => addedFields.Contains("时长", StringComparer.OrdinalIgnoreCase),
+                "ProviderRating" or "Rating" => addedFields.Contains("评分", StringComparer.OrdinalIgnoreCase),
+                _ => false,
+            };
+            foreach (string staleField in clearedStaleLocks)
+            {
+                if (!WroteStaleField(staleField)) continue;
+                await ExecuteAsync(connection, transaction,
+                    "DELETE FROM MovieManualEdits WHERE MovieId=$movie AND FieldName=$field",
+                    ("$movie", movie.Id), ("$field", staleField));
+            }
+        }
         using (WriterDiagnostics.BeginStage("MW_COMMIT", taskId.ToString(), "Commit"))
             await transaction.CommitAsync(cancellationToken);
         SmartOrganizationReader.Invalidate(databasePath);
@@ -934,7 +1030,7 @@ public sealed class MetadataWriteService(string databasePath)
 
     private static async Task<IReadOnlyList<string>> DetermineAddedFieldsAsync(SqliteConnection connection,
         System.Data.Common.DbTransaction transaction, SyncMovie movie, ProviderMetadata metadata, PreparedFiles files, bool overwrite,
-        HashSet<string>? manualLocks = null)
+        HashSet<string>? manualLocks = null, IReadOnlySet<long>? existingMovieActorIds = null)
     {
         manualLocks ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var fields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -960,7 +1056,7 @@ public sealed class MetadataWriteService(string databasePath)
         if (!MovieManualEditLocks.IsLocked(manualLocks, "Studio") && ((!hasStudioAlready && await HasNewRelationAsync(connection, transaction, movie.Id, "Studios", "MovieStudios", "StudioId", Values(metadata.Studio))) || (!hasPublisherAlready && await HasNewRelationAsync(connection, transaction, movie.Id, "Studios", "MovieStudios", "StudioId", Values(metadata.Publisher))))) fields.Add("厂商");
         if (!MovieManualEditLocks.IsLocked(manualLocks, "Series") && !hasSeriesAlready && await HasNewRelationAsync(connection, transaction, movie.Id, "Series", "MovieSeries", "SeriesId", Values(metadata.Series))) fields.Add("系列");
         if (!MovieManualEditLocks.IsLocked(manualLocks, "Genres") && await HasNewRelationAsync(connection, transaction, movie.Id, "Genres", "MovieGenres", "GenreId", metadata.Genres)) fields.Add("标签");
-        if (!MovieManualEditLocks.IsLocked(manualLocks, "Actors") && await HasNewRelationAsync(connection, transaction, movie.Id, "Actors", "MovieActors", "ActorId", metadata.Actors)) fields.Add("演员");
+        if (!MovieManualEditLocks.IsLocked(manualLocks, "Actors") && await HasNewActorsAsync(connection, transaction, existingMovieActorIds, metadata.Actors)) fields.Add("演员");
         foreach (SavedImage image in files.Images.Where(value => value.Created)) fields.Add(image.Type);
         if (!string.IsNullOrWhiteSpace(files.NfoPath) && files.CreatedPaths.Contains(files.NfoPath, StringComparer.OrdinalIgnoreCase)) fields.Add("NFO");
         return fields.Order(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -975,6 +1071,20 @@ public sealed class MetadataWriteService(string databasePath)
                 $"SELECT COUNT(*) FROM {relationTable} r JOIN {entityTable} e ON e.Id=r.{relationKey} WHERE r.MovieId=$movie AND e.NormalizedName=$name",
                 ("$movie", movieId), ("$name", Normalize(value)));
             if (exists == 0) return true;
+        }
+        return false;
+    }
+
+    private static async Task<bool> HasNewActorsAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction,
+        IReadOnlySet<long>? existingMovieActorIds, IReadOnlyList<string> values)
+    {
+        if (!await TableExistsAsync(connection, transaction, "Actors")
+            || !await TableExistsAsync(connection, transaction, "MovieActors")) return false;
+        existingMovieActorIds ??= new HashSet<long>();
+        foreach (string value in values.Where(value => !string.IsNullOrWhiteSpace(value)).Distinct(StringComparer.OrdinalIgnoreCase)) {
+            long resolvedId = await ActorCatalogService.ResolveExistingActorForSyncAsync(
+                connection, transaction as SqliteTransaction, value, existingMovieActorIds);
+            if (resolvedId == 0 || !existingMovieActorIds.Contains(resolvedId)) return true;
         }
         return false;
     }
@@ -1003,9 +1113,11 @@ public sealed class MetadataWriteService(string databasePath)
         await FilenameSuffixTagService.ReconcileMovieEditionsAndPrimaryAsync(c, tx, movieId);
         await FilenameSuffixTagService.ApplyForMovieAsync(c, tx, movieId, primaryFile, FilenameSuffixTagService.ExtractDedicatedFolderHint(primaryFile));
     }
-    private static async Task<long> EnsureActorAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string value, string source) {
+    private static async Task<long> EnsureActorAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string value, string source,
+        IReadOnlyCollection<long>? preferredMovieActorIds = null, CancellationToken cancellationToken = default) {
         string name = value.Trim(); string normalized = Normalize(name);
-        long existing = await ScalarLongAsync(c, tx, "SELECT COALESCE(MAX(Id),0) FROM Actors WHERE NormalizedName=$name", ("$name", normalized));
+        long existing = await ActorCatalogService.ResolveExistingActorForSyncAsync(
+            c, tx as SqliteTransaction, name, preferredMovieActorIds, cancellationToken);
         if (existing > 0) return existing;
         return await InsertIdAsync(c, tx, """
             INSERT INTO Actors(Name,NormalizedName,LegacySource,CreatedAt,UpdatedAt)

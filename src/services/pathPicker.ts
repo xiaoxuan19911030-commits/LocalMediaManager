@@ -32,7 +32,7 @@ const HOST_BRIDGE_READY_TIMEOUT_MS = 10_000
 const FNOS_REMOUNT_POLL_INTERVAL_MS = 2_500
 const FNOS_REMOUNT_WAIT_TIMEOUT_MS = 45_000
 
-export const FNOS_AUTH_FALLBACK_HINT = '可直接前往飞牛 NAS 应用中心 → 本地媒体管理器 → 文件夹权限勾选授权（10～20 秒自动生效）。'
+export const FNOS_AUTH_FALLBACK_HINT = '请打开飞牛「应用设置 → 可访问的文件」添加目录并点击保存，约 10～15 秒后点击「刷新目录」即可生效。'
 
 function isLikelyFnosHostEnvironment(): boolean {
   if (typeof window === 'undefined') return false
@@ -120,6 +120,23 @@ async function waitForFnosMountReady(
     if (terminalError !== undefined) throw new Error(terminalError)
   }
   throw new Error(`已授权「${initialDisplay}」，后台仍在同步挂载，请等待几秒后刷新或重新点击「选择文件夹」。`)
+}
+
+export async function openFnosAppSettings(): Promise<void> {
+  if (clientCapabilities().isDesktop) {
+    throw new Error('请从 fnOS 桌面打开本应用后使用应用设置。')
+  }
+
+  const trim = await sdk()
+  try {
+    await withHostBridgeTimeout(trim.ready(), 'fnOS 应用设置连接', HOST_BRIDGE_READY_TIMEOUT_MS, FNOS_AUTH_FALLBACK_HINT)
+  } catch (reason) {
+    fnosSdk = undefined
+    throw reason
+  }
+  if (trim.isStandaloneWeb)
+    throw new Error('请从飞牛桌面打开本应用，或直接前往飞牛「应用中心 → 本地媒体管理器 → 应用设置 → 可访问的文件」添加目录并点击保存（约 10～15 秒生效）。')
+  await trim.openAppSetting()
 }
 
 export async function authorizeAndSelectFnosFolder(options: { title?: string; onProgress?: (message: string) => void } = {}): Promise<FolderSelection | null> {

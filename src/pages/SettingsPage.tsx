@@ -69,7 +69,7 @@ import { desktopPlatform } from '@/services/desktopPlatform'
 import { buildCustomPlayerHref, loadWebDesktopPlayerConfig, saveWebDesktopPlayerConfig, type WebDesktopPlayerKind } from '@/services/externalPlayerLinks'
 import { clientCapabilities, clientPlatform, SERVER_MEDIA_STORAGE_ROOT } from '@/services/clientPlatform'
 import { flushPerformanceEvents, performanceDiagnosticsEnabled, savePerformanceDiagnosticsPreference, startBrowserPerformanceObservers } from '@/services/performanceDiagnostics'
-import { authorizeAndSelectFnosFolder, describeFolder, FNOS_AUTH_FALLBACK_HINT, selectFile, selectFolder } from '@/services/pathPicker'
+import { describeFolder, FNOS_AUTH_FALLBACK_HINT, openFnosAppSettings, selectFile, selectFolder } from '@/services/pathPicker'
 import { classifyNoticeSeverity, type NoticeSeverity } from '@/services/noticeSeverity'
 import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import { closeDesktopApp, destroyDesktopWindow, hideDesktopWindow, onDesktopCloseRequested } from '@/services/desktopWindow'
@@ -3022,6 +3022,19 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
   const [authorizingFnos, setAuthorizingFnos] = useState(false)
   const [authProgress, setAuthProgress] = useState('')
   const [authError, setAuthError] = useState('')
+  const [authGuidance, setAuthGuidance] = useState('')
+  const authPollRef = useRef<number | undefined>(undefined)
+  const authPollAliveRef = useRef(true)
+  useEffect(() => {
+    authPollAliveRef.current = true
+    return () => {
+      authPollAliveRef.current = false
+      if (authPollRef.current !== undefined) {
+        window.clearInterval(authPollRef.current)
+        authPollRef.current = undefined
+      }
+    }
+  }, [])
   const [confirmMoveSubtitlesOpen, setConfirmMoveSubtitlesOpen] = useState(false)
   const subtitleAutoManageEnabled = Boolean(mediaStorage.subtitleAutoManageEnabled)
   const subtitleAutoManageMode = mediaStorage.subtitleAutoManageMode === 'move' ? 'move' : 'copy'
@@ -3034,24 +3047,51 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
       setNotice((reason as Error).message)
     }
   }
+  const stopFnosAuthPoll = () => {
+    if (authPollRef.current !== undefined) {
+      window.clearInterval(authPollRef.current)
+      authPollRef.current = undefined
+    }
+  }
   const handleAuthorizeFnosFolder = async () => {
     if (authorizingFnos) return
     setAuthorizingFnos(true)
     setAuthError('')
-    setAuthProgress('正在打开 fnOS 目录授权窗口…')
+    setAuthGuidance('')
+    setAuthProgress('正在打开飞牛「应用设置」…')
+    stopFnosAuthPoll()
     try {
-      const selected = await authorizeAndSelectFnosFolder({
-        title: '授权媒体目录（推荐选择顶层媒体根文件夹）',
-        onProgress: setAuthProgress,
-      })
-      if (!selected) {
-        setAuthProgress('')
-        return
-      }
+      const baseline = new Set(
+        (await bridge.mediaDirectories('/media-roots').catch(() => undefined))?.directories.map(directory => directory.path) ?? [],
+      )
+      await openFnosAppSettings()
+      if (!authPollAliveRef.current) return
       setAuthProgress('')
-      const refreshed = await bridge.mediaDirectories('/media-roots').catch(() => undefined)
-      if (refreshed) setAuthorizedRoots(refreshed)
-      setNotice(`已授权并同步挂载目录：${selected.displayName}`)
+      setAuthGuidance('已打开飞牛「应用设置」，请切换到「可访问的文件」添加或勾选媒体目录并点击保存；系统约 10～15 秒自动挂载，列表会自动刷新（也可点击「重新检测」）。')
+      let ticks = 0
+      let inFlight = false
+      authPollRef.current = window.setInterval(() => {
+        if (inFlight) return
+        ticks += 1
+        if (ticks > 20) {
+          stopFnosAuthPoll()
+          return
+        }
+        inFlight = true
+        void bridge.mediaDirectories('/media-roots')
+          .then(listing => {
+            if (!authPollAliveRef.current) return
+            const current = new Set(listing.directories.map(directory => directory.path))
+            const changed = current.size !== baseline.size || Array.from(current).some(path => !baseline.has(path))
+            if (!changed) return
+            stopFnosAuthPoll()
+            setAuthorizedRoots(listing)
+            setAuthGuidance('')
+            setNotice('已检测到新授权的媒体目录，列表已自动刷新。')
+          })
+          .catch(() => undefined)
+          .finally(() => { inFlight = false })
+      }, 3_000)
     } catch (reason) {
       setAuthProgress('')
       const msg = reason instanceof Error ? reason.message : String(reason)
@@ -3074,18 +3114,18 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
       title={runtimeStorage?.changeMethod === 'DockerCompose' ? 'Docker 挂载媒体目录' : '媒体目录授权'}
       titleExtra={<HelpTip heading={runtimeStorage?.changeMethod === 'DockerCompose' ? 'Docker 挂载说明' : 'fnOS 媒体授权说明'} title={runtimeStorage?.changeMethod === 'DockerCompose'
         ? '请在 Docker Compose 的 volumes 中挂载宿主目录到 /media-roots/<名称>，例如 /volume1/movies:/media-roots/movies，增减目录后重建容器生效。'
-        : '点击「授权新媒体目录」授权后会在 10～20 秒内自动同步挂载（无需手动重启应用），此后其下新增子目录直接可见。建议一次性授权顶层媒体根文件夹（或在 fnOS 应用设置 → 访问权限中勾选）。'} />}
+        : '点击「授权新媒体目录」会打开飞牛「应用设置 → 可访问的文件」，添加并保存后约 10～15 秒自动同步挂载（无需手动重启应用），此后其下新增子目录直接可见。建议一次性授权顶层媒体根文件夹。'} />}
       description={runtimeStorage?.changeMethod === 'DockerCompose'
         ? '自动识别挂载到 /media-roots/ 下的目录。'
         : '管理 NAS 已授权访问的媒体根目录。'}
       action={
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
           {!authorizedRootsLoading && (
-            <Button size="small" variant="text" startIcon={<RefreshRoundedIcon/>} onClick={() => { setAuthError(''); void reloadAuthorizedRoots() }}>重新检测</Button>
+            <Button size="small" variant="text" startIcon={<RefreshRoundedIcon/>} onClick={() => { setAuthError(''); setAuthGuidance(''); stopFnosAuthPoll(); void reloadAuthorizedRoots() }}>重新检测</Button>
           )}
           {runtimeStorage?.fnosManaged && capabilities.isWeb && (
             <Button size="small" variant="outlined" disabled={authorizingFnos} onClick={() => void handleAuthorizeFnosFolder()}>
-              {authorizingFnos ? '授权挂载中…' : '授权新媒体目录'}
+              {authorizingFnos ? '打开应用设置中…' : '授权新媒体目录'}
             </Button>
           )}
         </Stack>
@@ -3098,12 +3138,17 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
             ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>{authorizedRoots.directories.map(item => <Chip key={item.path} label={item.name}/>)}</Stack>
             : <Typography variant="body2" color="text.secondary">{authorizedRoots?.message || authorizedRootsError || (runtimeStorage?.changeMethod === 'DockerCompose'
               ? '尚未检测到挂载到 /media-roots/ 的媒体目录。请在 Docker Compose 中配置挂载并重启容器。'
-              : '尚未读取到已授权的媒体根目录。可点击右上角「授权新媒体目录」一次性授权顶层媒体文件夹。')}</Typography>}
+              : '尚未读取到已授权的媒体根目录。可点击右上角「授权新媒体目录」，在飞牛「应用设置 → 可访问的文件」中添加并保存顶层媒体文件夹。')}</Typography>}
         {authorizingFnos && (
           <Stack spacing={0.5}>
             <LinearProgress/>
-            <Typography variant="caption" color="primary.main">{authProgress || '正在自动同步挂载到容器…'}</Typography>
+            <Typography variant="caption" color="primary.main">{authProgress || '正在打开应用设置…'}</Typography>
           </Stack>
+        )}
+        {authGuidance && (
+          <Alert severity="info" onClose={() => setAuthGuidance('')}>
+            <Typography variant="body2">{authGuidance}</Typography>
+          </Alert>
         )}
         {authError && (
           <Alert severity="warning" onClose={() => setAuthError('')}>
@@ -3158,7 +3203,7 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
       action={
         <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
           <Button size="small" variant="text" color="inherit" onClick={() => setLayoutDialogOpen(true)}>目录结构</Button>
-          <HelpTip heading="两种目录结构说明" title={'【集中托管模式】不碰原片，所有资源按 Emby / 飞牛规范保存在 <媒体资源根目录>/<影片编号>/ 下，后续放入影片即可直接识别。\n【一部一目录模式】在标准库影片目录内按 <番号/片名>/ 存放原片、poster/fanart/thumb、extrafanart/、字幕与 <原片名>.nfo；wallcrop 仍保存在软件资源目录。'} />
+          <HelpTip heading="两种目录结构说明" title={'【集中托管模式】不碰原片，所有资源按 Emby / 飞牛规范保存在 <媒体资源根目录>/<影片编号>/ 下，后续放入影片即可直接识别。\n【自动归档影片模式】在标准库影片目录内按 <番号/片名>/ 存放原片、poster/fanart/thumb、extrafanart/、字幕与 <原片名>.nfo；wallcrop 仍保存在软件资源目录。'} />
         </Stack>
       }
     >
@@ -3189,7 +3234,7 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
     <Dialog open={layoutDialogOpen} onClose={() => setLayoutDialogOpen(false)} fullWidth maxWidth="sm">
       <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
         <span>媒体目录结构说明</span>
-        <HelpTip title="支持「资源集中托管」与「标准一部一目录」双模式；只读/本地/文件夹库始终保持原片不动。" />
+        <HelpTip title="支持「资源集中托管」与「标准自动归档影片」双模式；只读/本地/文件夹库始终保持原片不动。" />
       </DialogTitle>
       <DialogContent dividers>
         <Stack spacing={2}>
@@ -3212,11 +3257,14 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
                   'ABC-123.srt（托管外挂字幕，同目录存放，兼容读取旧 subtitles/）',
                 ].map(item => <Typography component="li" variant="caption" key={item} sx={{ fontSize: '0.78rem', lineHeight: 1.55 }}>{item}</Typography>)}
               </Box>
+              <Typography variant="caption" sx={{ display: 'block', mt: 1, fontWeight: 700 }} color="success.main">
+                不移动影片原文件位置（原片保留在原文件夹不动）
+              </Typography>
             </Paper>
           </Stack>
           <Stack spacing={1}>
             <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-              模式 2：标准一部一目录（影音一体 · 兼容 Emby / Jellyfin / Kodi / 飞牛影视）
+              模式 2：标准自动归档影片（影音一体 · 兼容 Emby / Jellyfin / Kodi / 飞牛影视）
             </Typography>
             <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
               示例路径：当前媒体库 / ABC-123 /

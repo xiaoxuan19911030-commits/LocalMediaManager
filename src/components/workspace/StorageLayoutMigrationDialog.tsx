@@ -130,7 +130,7 @@ export function StorageLayoutMigrationDialog({
           {lockedTarget ? (
             <Typography variant="body2" color="text.secondary">
               {effectiveTargetMode === 'per_movie_folder'
-                ? '当前库已开启「一部一目录（移动影片源文件）」，将扫描并把未归位的视频原文件连同图片、NFO 与字幕移动整理至各自「<编号>/」规范目录。'
+                ? '当前库已开启「自动归档影片（移动影片源文件）」，将扫描并把未归位的视频原文件连同图片、NFO 与字幕移动整理至各自「<编号>/」规范目录。'
                 : '当前库未开启移动影片，原视频与原目录保持不动；将检查软件资源目录中的图片、NFO 与托管字幕，把命名或位置不规范的文件整理为 Emby 规范格式。'}
             </Typography>
           ) : (
@@ -142,7 +142,7 @@ export function StorageLayoutMigrationDialog({
               disabled={previewing || executing}
               onChange={(event) => setTargetMode(event.target.value as MediaStorageLayoutMode)}
             >
-              <MenuItem value="per_movie_folder">整理为「一部一目录」（移动影片源文件）</MenuItem>
+              <MenuItem value="per_movie_folder">整理为「自动归档影片」（移动影片源文件）</MenuItem>
               <MenuItem value="centralized">切回「不移动原片」（仅搬回图片与 NFO）</MenuItem>
             </TextField>
           )}
@@ -179,7 +179,7 @@ export function StorageLayoutMigrationDialog({
               {alreadyCompliantOnly ? (
                 <Alert severity="success">
                   {effectiveTargetMode === 'per_movie_folder'
-                    ? '当前库所有影片与资源均已符合「一部一目录」规范，无需整理。'
+                    ? '当前库所有影片与资源均已符合「自动归档影片」规范，无需整理。'
                     : '当前库所有媒体资源均已符合 Emby 规范，无需整理。'}
                 </Alert>
               ) : (

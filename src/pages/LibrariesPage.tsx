@@ -27,7 +27,7 @@ import { bridge } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
 import { showToast } from '@/services/toast'
 import { isWebClient, clientCapabilities } from '@/services/clientPlatform'
-import { describeFolder, selectFolder, authorizeAndSelectFnosFolder } from '@/services/pathPicker'
+import { describeFolder, selectFolder, openFnosAppSettings } from '@/services/pathPicker'
 import { useVisiblePathMappings } from '@/services/visiblePath'
 import { isMediaDirectoryUnavailableError, NAS_MEDIA_ROOT } from '@/services/mediaLibraryDirectory'
 import type { LibraryDeletePreview, LibraryFolderInput, LibraryInput, MediaLibrary, TaskItem } from '@/types/media'
@@ -217,7 +217,7 @@ export default function LibrariesPage() {
             <StatusBadge tone={library.enabled ? 'success' : 'neutral'} label={library.enabled ? '已启用' : '已停用'}/>
             <StatusBadge tone={online ? 'success' : 'warning'} label={online ? '在线' : '离线'}/>
             {library.libraryType === 'Standard' && library.effectiveStorageLayoutMode === 'per_movie_folder' && (
-              <Chip size="small" variant="outlined" color="primary" label="一部一目录" sx={{ fontWeight: 600 }}/>
+              <Chip size="small" variant="outlined" color="primary" label="自动归档影片" sx={{ fontWeight: 600 }}/>
             )}
             <Button size="small" variant="outlined" onClick={() => navigate(`/media?libraryId=${library.id}&libraryName=${encodeURIComponent(library.name)}`)}>查看影片</Button>
             {!isMobile && library.libraryType === 'Imported' && (
@@ -378,8 +378,6 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
   const mappingsVersion = useVisiblePathMappings()
   const [folderLabels, setFolderLabels] = useState<Record<number, string>>({})
   const [pickerError, setPickerError] = useState('')
-  const [authorizing, setAuthorizing] = useState(false)
-  const [authProgress, setAuthProgress] = useState('')
   const [directoryPicker, setDirectoryPicker] = useState<{ index?: number; listing: MediaDirectoryListing }>()
   const [moreOpen, setMoreOpen] = useState(false)
   const editorOpen = Boolean(editor)
@@ -438,30 +436,17 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
     }
   }
   const authorizeFnosFolder = async (index?: number) => {
-    if (!editor || authorizing) return
+    if (!editor) return
     if (index === undefined && editor.value.folders.length >= maxSourceFolders) {
       await appAlert({ title: '文件夹数量已达上限', message: `一个媒体库最多只能添加 ${maxSourceFolders} 个来源文件夹。` })
       return
     }
-    setAuthorizing(true)
     setPickerError('')
-    setAuthProgress('正在打开 fnOS 目录授权窗口…')
     try {
-      const selected = await authorizeAndSelectFnosFolder({
-        title: '授权媒体目录（推荐选择顶层媒体根文件夹）',
-        onProgress: setAuthProgress,
-      })
-      if (!selected) {
-        setAuthProgress('')
-        return
-      }
-      setAuthProgress('')
-      applySelectedFolder(index, selected.path, selected.displayName)
+      await openFnosAppSettings()
+      setPickerError('已打开飞牛「应用设置」，请切换到「可访问的文件」添加或勾选媒体目录并点击保存；系统约 10～15 秒自动挂载，完成后点击「添加目录」即可在列表中选择。')
     } catch (reason) {
-      setAuthProgress('')
       setPickerError((reason as Error).message)
-    } finally {
-      setAuthorizing(false)
     }
   }
   const chooseFolder = async (index?: number) => {
@@ -483,7 +468,7 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
               await authorizeFnosFolder(index)
               return
             }
-            setPickerError((reason as Error).message || '当前媒体目录尚未授权。请点击应用内「授权新媒体目录」或在 fnOS 应用设置 → 访问权限中勾选顶层媒体目录（系统约 10～20 秒自动同步挂载，无需手动重启应用）；标准 Docker 部署请检查 Compose 中的 /media-roots 挂载。')
+            setPickerError((reason as Error).message || '当前媒体目录尚未授权。请在飞牛「应用设置 → 可访问的文件」中添加或勾选顶层媒体目录并点击保存（约 10～15 秒自动同步挂载），然后点击「添加目录」刷新选择；标准 Docker 部署请检查 Compose 中的 /media-roots 挂载。')
             return
           }
           throw reason
@@ -502,7 +487,7 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
     setDirectoryPicker(undefined)
   }
   return <>
-  <Dialog open={Boolean(editor)} onClose={busy || authorizing ? undefined : () => setEditor(undefined)} fullWidth maxWidth="md">
+  <Dialog open={Boolean(editor)} onClose={busy ? undefined : () => setEditor(undefined)} fullWidth maxWidth="md">
     <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1.5, pr: 2.5 }}>
       <Box component="span" sx={{ fontWeight: 800 }}>{editor?.id ? '编辑媒体库' : '新建媒体库'}</Box>
       {editor && (
@@ -592,7 +577,7 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
                   onChange={(_, checked) => updateEditor({ storageLayoutMode: checked ? 'per_movie_folder' : 'centralized' })}
                 />
               }
-              label={<Typography variant="body2" sx={{ fontWeight: 700 }}>一部一目录（移动影片源文件）</Typography>}
+              label={<Typography variant="body2" sx={{ fontWeight: 700 }}>自动归档影片（移动影片源文件）</Typography>}
             />
             <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75, lineHeight: 1.5 }}>
               {editor.value.storageLayoutMode === 'per_movie_folder'
@@ -658,11 +643,26 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
                   ]
                 ).join('\n')}
               </Box>
+              <Box sx={{ mt: 0.75, pt: 0.75, borderTop: '1px solid rgba(248,250,252,0.2)' }}>
+                <Typography
+                  variant="caption"
+                  sx={{
+                    display: 'block',
+                    fontWeight: 700,
+                    color: editor.value.storageLayoutMode === 'per_movie_folder' ? '#fde68a' : '#86efac',
+                    lineHeight: 1.55,
+                  }}
+                >
+                  {editor.value.storageLayoutMode === 'per_movie_folder'
+                    ? '注意：会移动影片原文件到当前媒体库 / <编号> / 文件夹'
+                    : '注意：不移动影片原文件位置（原片保留在原文件夹不动，适合做种 / 只读盘）'}
+                </Typography>
+              </Box>
             </Popover>
             {existingMovieCount > 0 && previousPerMovie !== (editor.value.storageLayoutMode === 'per_movie_folder') && (
               <Alert severity={editor.value.storageLayoutMode === 'per_movie_folder' ? 'warning' : 'info'} sx={{ mt: 1 }}>
                 {editor.value.storageLayoutMode === 'per_movie_folder'
-                  ? '保存后将自动预览并创建后台迁移任务，把当前库已有影片和图片/NFO 移动整理为「一部一目录」。'
+                  ? '保存后将自动预览并创建后台迁移任务，把当前库已有影片和图片/NFO 移动整理为「自动归档影片」。'
                   : '保存后将预览并可创建后台任务把图片与 NFO 搬回软件集中目录（原视频和同目录字幕保持不动）。'}
               </Alert>
             )}
@@ -677,8 +677,8 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
           </Stack>
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
             {canInAppAuthorize && (
-              <Button size="small" variant="outlined" disabled={authorizing} onClick={() => void authorizeFnosFolder(editor.value.folders.length === 1 && !editor.value.folders[0].path ? 0 : undefined)}>
-                {authorizing ? '授权挂载中…' : '应用内授权新目录'}
+              <Button size="small" variant="outlined" onClick={() => void authorizeFnosFolder(editor.value.folders.length === 1 && !editor.value.folders[0].path ? 0 : undefined)}>
+                应用内授权新目录
               </Button>
             )}
             <Button
@@ -692,13 +692,7 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
             </Button>
           </Stack>
         </Stack>
-        {authorizing && (
-          <Stack spacing={0.5}>
-            <LinearProgress/>
-            <Typography variant="caption" color="primary.main">{authProgress || '正在自动同步挂载到容器…'}</Typography>
-          </Stack>
-        )}
-        {pickerError && <Alert severity="warning" action={canInAppAuthorize ? <Button size="small" color="inherit" disabled={authorizing} onClick={() => void authorizeFnosFolder(editor.value.folders.length === 1 && !editor.value.folders[0].path ? 0 : undefined)}>授权媒体目录</Button> : undefined}>{pickerError}</Alert>}
+        {pickerError && <Alert severity="warning" action={canInAppAuthorize ? <Button size="small" color="inherit" onClick={() => void authorizeFnosFolder(editor.value.folders.length === 1 && !editor.value.folders[0].path ? 0 : undefined)}>授权媒体目录</Button> : undefined}>{pickerError}</Alert>}
         {editor.value.folders.map((folder, index) => (
           <Card key={index} variant="outlined" sx={{ px: 1.5, py: 1 }}>
             <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25} sx={{ alignItems: { sm: 'center' } }}>
