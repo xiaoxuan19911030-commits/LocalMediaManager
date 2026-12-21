@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
 namespace LocalMediaManager.Bridge;
@@ -12,13 +13,254 @@ public sealed record TagCategoryAssignmentCommand(long CategoryId);
 public sealed record TagCategoryTagsOrderCommand(IReadOnlyList<long> TagIds);
 public sealed record TagMergeCommand(IReadOnlyList<long> SourceTagIds, string TargetName, long CategoryId);
 public sealed record TagMergeMutationResult(bool Changed, long AuditId, string Message, long TargetId, long MovieCount);
+public sealed record TagMergeSourceRef(string Kind, long Id);
+public sealed record TagCrossMergeCommand(IReadOnlyList<TagMergeSourceRef> Sources, string TargetKind, string TargetName, long? TargetCategoryId = null);
+public sealed record TagCrossMergeResult(bool Changed, string Message, string TargetKind, long TargetId, long MovieCount, int MergedSources);
+public sealed record TagMergeRedirectRule(string TargetKind, string TargetName, long? TargetCategoryId = null);
+public sealed record TagGovernanceRules(
+    HashSet<string> DeletedGenres,
+    HashSet<string> DeletedNfoTags,
+    Dictionary<string, TagMergeRedirectRule> MergeRedirects)
+{
+    public static TagGovernanceRules Empty => new(
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+        new Dictionary<string, TagMergeRedirectRule>(StringComparer.OrdinalIgnoreCase));
+}
+
+public static class TagGovernanceStore
+{
+    public const string DeletedGenresKey = "tagCatalog.deletedGenres";
+    public const string DeletedNfoTagsKey = "tagCatalog.deletedNfoTags";
+    public const string MergeRedirectsKey = "tagCatalog.mergeRedirects";
+
+    public static string NormalizeName(string? value) =>
+        string.IsNullOrWhiteSpace(value)
+            ? string.Empty
+            : string.Join(' ', value.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
+
+    public static string RedirectKey(string kind, string normalizedName) =>
+        $"{(string.Equals(kind, "genre", StringComparison.OrdinalIgnoreCase) ? "genre" : "tag")}:{normalizedName}";
+
+    public static async Task<TagGovernanceRules> ReadRulesAsync(
+        SqliteConnection connection,
+        System.Data.Common.DbTransaction? tx = null,
+        CancellationToken token = default)
+    {
+        if (!await SqlitePriority.TableExistsAsync(connection, "AppSettings", token, tx as SqliteTransaction))
+            return TagGovernanceRules.Empty;
+        var deletedGenres = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var deletedNfoTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var redirects = new Dictionary<string, TagMergeRedirectRule>(StringComparer.OrdinalIgnoreCase);
+        await using SqliteCommand cmd = connection.CreateCommand();
+        cmd.Transaction = tx as SqliteTransaction;
+        cmd.CommandText = "SELECT Key, ValueJson FROM AppSettings WHERE Key IN ($k1, $k2, $k3)";
+        cmd.Parameters.AddWithValueSafe("$k1", DeletedGenresKey);
+        cmd.Parameters.AddWithValueSafe("$k2", DeletedNfoTagsKey);
+        cmd.Parameters.AddWithValueSafe("$k3", MergeRedirectsKey);
+        await using SqliteDataReader reader = await cmd.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+        {
+            string key = reader.GetString(0);
+            string json = reader.IsDBNull(1) ? "" : reader.GetString(1);
+            if (string.IsNullOrWhiteSpace(json)) continue;
+            try
+            {
+                if (string.Equals(key, DeletedGenresKey, StringComparison.Ordinal))
+                {
+                    foreach (string item in JsonSerializer.Deserialize<string[]>(json) ?? [])
+                    {
+                        string n = NormalizeName(item);
+                        if (n.Length > 0) deletedGenres.Add(n);
+                    }
+                }
+                else if (string.Equals(key, DeletedNfoTagsKey, StringComparison.Ordinal))
+                {
+                    foreach (string item in JsonSerializer.Deserialize<string[]>(json) ?? [])
+                    {
+                        string n = NormalizeName(item);
+                        if (n.Length > 0) deletedNfoTags.Add(n);
+                    }
+                }
+                else if (string.Equals(key, MergeRedirectsKey, StringComparison.Ordinal))
+                {
+                    var parsed = JsonSerializer.Deserialize<Dictionary<string, TagMergeRedirectRule>>(json);
+                    if (parsed is not null)
+                    {
+                        foreach (var kv in parsed)
+                        {
+                            if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value is not null && !string.IsNullOrWhiteSpace(kv.Value.TargetName))
+                                redirects[kv.Key] = kv.Value;
+                        }
+                    }
+                }
+            }
+            catch (JsonException) { }
+        }
+        return new TagGovernanceRules(deletedGenres, deletedNfoTags, redirects);
+    }
+
+    public static async Task SaveRulesAsync(
+        SqliteConnection connection,
+        System.Data.Common.DbTransaction tx,
+        TagGovernanceRules rules,
+        CancellationToken token = default)
+    {
+        if (!await SqlitePriority.TableExistsAsync(connection, "AppSettings", token, tx as SqliteTransaction))
+            return;
+        string now = DateTimeOffset.UtcNow.ToString("O");
+        await UpsertSettingAsync(connection, tx, DeletedGenresKey, JsonSerializer.Serialize(rules.DeletedGenres.OrderBy(v => v, StringComparer.OrdinalIgnoreCase).ToArray()), now, token);
+        await UpsertSettingAsync(connection, tx, DeletedNfoTagsKey, JsonSerializer.Serialize(rules.DeletedNfoTags.OrderBy(v => v, StringComparer.OrdinalIgnoreCase).ToArray()), now, token);
+        await UpsertSettingAsync(connection, tx, MergeRedirectsKey, JsonSerializer.Serialize(rules.MergeRedirects), now, token);
+    }
+
+    public static (string Action, string Name, long? CategoryId) ResolveIncoming(TagGovernanceRules rules, string incomingKind, string rawName)
+    {
+        string clean = (rawName ?? string.Empty).Trim();
+        string norm = NormalizeName(clean);
+        if (norm.Length == 0) return ("skip", string.Empty, null);
+        string kind = string.Equals(incomingKind, "genre", StringComparison.OrdinalIgnoreCase) ? "genre" : "tag";
+
+        string curKind = kind;
+        string curName = clean;
+        string curNorm = norm;
+        long? curCategoryId = null;
+        for (int hop = 0; hop < 3; hop++)
+        {
+            if (curKind == "genre" && rules.DeletedGenres.Contains(curNorm))
+                return ("skip", string.Empty, null);
+            if (curKind == "tag" && rules.DeletedNfoTags.Contains(curNorm))
+                return ("skip", string.Empty, null);
+            if (!rules.MergeRedirects.TryGetValue(RedirectKey(curKind, curNorm), out TagMergeRedirectRule? redirect))
+                break;
+            curKind = string.Equals(redirect.TargetKind, "genre", StringComparison.OrdinalIgnoreCase) ? "genre" : "tag";
+            curName = redirect.TargetName.Trim();
+            curNorm = NormalizeName(curName);
+            curCategoryId = redirect.TargetCategoryId;
+            if (curNorm.Length == 0) return ("skip", string.Empty, null);
+        }
+        if (curKind == "genre" && rules.DeletedGenres.Contains(curNorm))
+            return ("skip", string.Empty, null);
+        if (curKind == "tag" && rules.DeletedNfoTags.Contains(curNorm))
+            return ("skip", string.Empty, null);
+        return (curKind, curName, curCategoryId);
+    }
+
+    public static async Task<long> EnsureTagAndLinkMovieAsync(
+        SqliteConnection connection,
+        System.Data.Common.DbTransaction tx,
+        long movieId,
+        string tagName,
+        long? categoryId,
+        string defaultSource,
+        HashSet<long>? excludedTagIds,
+        CancellationToken token = default)
+    {
+        string clean = tagName.Trim();
+        string norm = NormalizeName(clean);
+        if (norm.Length == 0) return 0;
+        long id;
+        await using (SqliteCommand lookup = connection.CreateCommand())
+        {
+            lookup.Transaction = (SqliteTransaction)tx;
+            lookup.CommandText = "SELECT COALESCE(MAX(Id),0) FROM Tags WHERE NormalizedName=$name";
+            lookup.Parameters.AddWithValueSafe("$name", norm);
+            id = Convert.ToInt64(await lookup.ExecuteScalarAsync(token) ?? 0L);
+        }
+        string now = DateTimeOffset.UtcNow.ToString("O");
+        if (id == 0)
+        {
+            long? validCategory = null;
+            if (categoryId is > 0)
+            {
+                await using SqliteCommand catCheck = connection.CreateCommand();
+                catCheck.Transaction = (SqliteTransaction)tx;
+                catCheck.CommandText = "SELECT COUNT(*) FROM TagCategories WHERE Id=$cid AND IsSystem=0";
+                catCheck.Parameters.AddWithValueSafe("$cid", categoryId.Value);
+                if (Convert.ToInt64(await catCheck.ExecuteScalarAsync(token) ?? 0L) > 0)
+                    validCategory = categoryId.Value;
+            }
+            await using SqliteCommand insert = connection.CreateCommand();
+            insert.Transaction = (SqliteTransaction)tx;
+            insert.CommandText = "INSERT INTO Tags(Name,NormalizedName,Source,CategoryId,CreatedAt,UpdatedAt) VALUES($name,$norm,$source,$cat,$at,$at);SELECT last_insert_rowid();";
+            insert.Parameters.AddWithValueSafe("$name", clean);
+            insert.Parameters.AddWithValueSafe("$norm", norm);
+            insert.Parameters.AddWithValueSafe("$source", validCategory.HasValue ? "User" : defaultSource);
+            insert.Parameters.AddWithValueSafe("$cat", (object?)validCategory ?? DBNull.Value);
+            insert.Parameters.AddWithValueSafe("$at", now);
+            id = Convert.ToInt64(await insert.ExecuteScalarAsync(token) ?? 0L);
+        }
+        if (id <= 0 || (excludedTagIds is not null && excludedTagIds.Contains(id))) return id;
+        await using SqliteCommand link = connection.CreateCommand();
+        link.Transaction = (SqliteTransaction)tx;
+        link.CommandText = "INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt) VALUES($movie,$tag,$at)";
+        link.Parameters.AddWithValueSafe("$movie", movieId);
+        link.Parameters.AddWithValueSafe("$tag", id);
+        link.Parameters.AddWithValueSafe("$at", now);
+        await link.ExecuteNonQueryAsync(token);
+        return id;
+    }
+
+    public static async Task<bool> EnsureGenreAndLinkMovieAsync(
+        SqliteConnection connection,
+        System.Data.Common.DbTransaction tx,
+        long movieId,
+        string genreName,
+        CancellationToken token = default)
+    {
+        string clean = genreName.Trim();
+        string norm = NormalizeName(clean);
+        if (norm.Length == 0) return false;
+        long id;
+        await using (SqliteCommand lookup = connection.CreateCommand())
+        {
+            lookup.Transaction = (SqliteTransaction)tx;
+            lookup.CommandText = "SELECT COALESCE(MAX(Id),0) FROM Genres WHERE NormalizedName=$name";
+            lookup.Parameters.AddWithValueSafe("$name", norm);
+            id = Convert.ToInt64(await lookup.ExecuteScalarAsync(token) ?? 0L);
+        }
+        if (id == 0)
+        {
+            await using SqliteCommand insert = connection.CreateCommand();
+            insert.Transaction = (SqliteTransaction)tx;
+            insert.CommandText = "INSERT INTO Genres(Name,NormalizedName) VALUES($name,$norm);SELECT last_insert_rowid();";
+            insert.Parameters.AddWithValueSafe("$name", clean);
+            insert.Parameters.AddWithValueSafe("$norm", norm);
+            id = Convert.ToInt64(await insert.ExecuteScalarAsync(token) ?? 0L);
+        }
+        if (id <= 0) return false;
+        await using SqliteCommand link = connection.CreateCommand();
+        link.Transaction = (SqliteTransaction)tx;
+        link.CommandText = "INSERT OR IGNORE INTO MovieGenres(MovieId,GenreId) VALUES($movie,$genre)";
+        link.Parameters.AddWithValueSafe("$movie", movieId);
+        link.Parameters.AddWithValueSafe("$genre", id);
+        return await link.ExecuteNonQueryAsync(token) > 0;
+    }
+
+    private static async Task UpsertSettingAsync(SqliteConnection connection, System.Data.Common.DbTransaction tx, string key, string json, string now, CancellationToken token)
+    {
+        await using SqliteCommand cmd = connection.CreateCommand();
+        cmd.Transaction = (SqliteTransaction)tx;
+        cmd.CommandText = """
+            INSERT INTO AppSettings(Key, ValueJson, ValueType, UpdatedAt)
+            VALUES($key, $val, 'json', $at)
+            ON CONFLICT(Key) DO UPDATE SET ValueJson=excluded.ValueJson, ValueType='json', UpdatedAt=excluded.UpdatedAt
+            """;
+        cmd.Parameters.AddWithValueSafe("$key", key);
+        cmd.Parameters.AddWithValueSafe("$val", json);
+        cmd.Parameters.AddWithValueSafe("$at", now);
+        await cmd.ExecuteNonQueryAsync(token);
+    }
+}
 
 public sealed class TagCatalogService(string databasePath)
 {
     private static readonly string[] RatingNames = ["五星", "四星", "三星", "二星", "一星"];
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
     private static string Normalize(string value) => value.Trim().ToLowerInvariant();
-    private const string UserTagPredicate = "Source IN ('User','LegacyLabel') AND Name NOT IN ('已收藏','我的收藏','新加入')";
+    private const string UserTagPredicate = "Source IN ('User','LegacyLabel','NFO') AND Name NOT IN ('已收藏','我的收藏','新加入')";
+    public const long UncategorizedCategoryId = 0;
+    public const string UncategorizedCategoryName = "未分类（NFO 导入）";
 
     public async Task<IReadOnlyList<TagSuggestionDto>> ReadSuggestionsAsync(long movieId)
     {
@@ -239,8 +481,8 @@ public sealed class TagCatalogService(string databasePath)
         bool hasLegacyMosaic = false;
         await using (var readCheck = await OpenAsync(SqliteOpenMode.ReadOnly))
         {
-            long tagCount = await ScalarAsync(readCheck, null, $"SELECT COUNT(*) FROM Tags WHERE {UserTagPredicate} AND CategoryId IS NOT NULL");
-            long cachedCount = await ScalarAsync(readCheck, null, $"SELECT COUNT(*) FROM TagSortCache c JOIN Tags t ON t.Id=c.TagId WHERE c.SortDate=$date AND {UserTagPredicate.Replace("Source", "t.Source").Replace("Name", "t.Name")} AND t.CategoryId IS NOT NULL", ("$date", today));
+            long tagCount = await ScalarAsync(readCheck, null, $"SELECT COUNT(*) FROM Tags WHERE {UserTagPredicate}");
+            long cachedCount = await ScalarAsync(readCheck, null, $"SELECT COUNT(*) FROM TagSortCache c JOIN Tags t ON t.Id=c.TagId WHERE c.SortDate=$date AND {UserTagPredicate.Replace("Source", "t.Source").Replace("Name", "t.Name")}", ("$date", today));
             hasLegacyMosaic = await ScalarAsync(readCheck, null, "SELECT COUNT(*) FROM TagCategories WHERE Name IN ('骑兵 / 步兵','骑兵/步兵') OR NormalizedName IN ('骑兵 / 步兵','骑兵/步兵')") > 0;
             if (cachedCount >= tagCount && !hasLegacyMosaic) return await ReadGroupsCoreAsync(readCheck, today);
         }
@@ -252,7 +494,7 @@ public sealed class TagCatalogService(string databasePath)
             await ExecuteAsync(writeConn, null, """
                 INSERT INTO TagSortCache(TagId,MovieCount,SortDate)
                 SELECT t.Id,COUNT(mt.MovieId),$date FROM Tags t LEFT JOIN MovieTags mt ON mt.TagId=t.Id
-                WHERE t.Source IN ('User','LegacyLabel') AND t.Name NOT IN ('已收藏','我的收藏','新加入') AND t.CategoryId IS NOT NULL GROUP BY t.Id
+                WHERE t.Source IN ('User','LegacyLabel','NFO') AND t.Name NOT IN ('已收藏','我的收藏','新加入') GROUP BY t.Id
                 ON CONFLICT(TagId) DO UPDATE SET MovieCount=excluded.MovieCount,SortDate=excluded.SortDate
                 """, ("$date", today));
             return await ReadGroupsCoreAsync(writeConn, today);
@@ -270,22 +512,38 @@ public sealed class TagCatalogService(string databasePath)
         }
         var tags = new Dictionary<long, List<TagOptionDto>>();
         foreach (var category in categories) tags[category.Id] = [];
+        var uncategorizedTags = new List<TagOptionDto>();
         await using (var command = connection.CreateCommand())
         {
             command.CommandText = """
                 SELECT t.Id,t.Name,t.CategoryId,COALESCE(c.MovieCount,0)
                 FROM Tags t LEFT JOIN TagSortCache c ON c.TagId=t.Id AND c.SortDate=$date
-                WHERE t.Source IN ('User','LegacyLabel') AND t.Name NOT IN ('已收藏','我的收藏','新加入') AND t.CategoryId IS NOT NULL
+                WHERE t.Source IN ('User','LegacyLabel','NFO') AND t.Name NOT IN ('已收藏','我的收藏','新加入')
                 GROUP BY t.Id,t.Name,t.CategoryId,c.MovieCount
                 """;
             command.Parameters.AddWithValueSafe("$date", today);
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
-                long id = reader.GetInt64(0); string name = reader.GetString(1); long categoryId = reader.GetInt64(2);
-                if (!tags.TryGetValue(categoryId, out var list)) continue;
-                list.Add(new(id, name, reader.GetInt64(3), RatingNames.Contains(name, StringComparer.Ordinal), categoryId));
+                long id = reader.GetInt64(0);
+                string name = reader.GetString(1);
+                long categoryId = reader.IsDBNull(2) ? UncategorizedCategoryId : reader.GetInt64(2);
+                var dto = new TagOptionDto(id, name, reader.GetInt64(3), RatingNames.Contains(name, StringComparer.Ordinal), categoryId);
+                if (categoryId == UncategorizedCategoryId || !tags.TryGetValue(categoryId, out var list))
+                {
+                    if (!dto.IsRating)
+                        uncategorizedTags.Add(dto with { CategoryId = UncategorizedCategoryId });
+                }
+                else
+                {
+                    list.Add(dto);
+                }
             }
+        }
+        if (uncategorizedTags.Count > 0)
+        {
+            categories.Add((UncategorizedCategoryId, UncategorizedCategoryName, 9999, false));
+            tags[UncategorizedCategoryId] = uncategorizedTags;
         }
         Dictionary<string, long[]> customTagOrder = await ReadCustomTagOrderAsync(connection);
         return categories.Select(category =>
@@ -429,31 +687,48 @@ public sealed class TagCatalogService(string databasePath)
     public async Task<MutationResult> AssignTagAsync(long tagId, TagCategoryAssignmentCommand input)
     {
         await using var connection = await OpenAsync(); await using var tx = await connection.BeginTransactionAsync();
-        if (await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM Tags WHERE Id=$id AND Source IN ('User','LegacyLabel') AND Name NOT IN ('已收藏','我的收藏','新加入')", ("$id", tagId)) == 0) throw new InvalidOperationException("系统标签不能移动。");
-        if (await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM TagCategories WHERE Id=$id", ("$id", input.CategoryId)) == 0) throw new KeyNotFoundException("分类不存在。");
+        if (await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM Tags WHERE Id=$id AND Source IN ('User','LegacyLabel','NFO') AND Name NOT IN ('已收藏','我的收藏','新加入')", ("$id", tagId)) == 0) throw new InvalidOperationException("系统标签不能移动。");
+        object targetCategoryValue = DBNull.Value;
+        if (input.CategoryId != UncategorizedCategoryId)
+        {
+            if (await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM TagCategories WHERE Id=$id", ("$id", input.CategoryId)) == 0) throw new KeyNotFoundException("分类不存在。");
+            targetCategoryValue = input.CategoryId;
+        }
         string name = await ScalarStringAsync(connection, tx, "SELECT Name FROM Tags WHERE Id=$id", ("$id", tagId));
         if (RatingNames.Contains(name, StringComparer.Ordinal)) throw new InvalidOperationException("评分标签不能移动。");
-        await ExecuteAsync(connection, tx, "UPDATE Tags SET CategoryId=$category,UpdatedAt=$at WHERE Id=$id", ("$category", input.CategoryId), ("$at", Now()), ("$id", tagId)); await tx.CommitAsync(); return new(true, 0, "标签分类已更新。");
+        await ExecuteAsync(connection, tx,
+            input.CategoryId != UncategorizedCategoryId
+                ? "UPDATE Tags SET CategoryId=$category,Source=CASE WHEN Source='NFO' THEN 'User' ELSE Source END,UpdatedAt=$at WHERE Id=$id"
+                : "UPDATE Tags SET CategoryId=NULL,UpdatedAt=$at WHERE Id=$id",
+            ("$category", targetCategoryValue), ("$at", Now()), ("$id", tagId));
+        await tx.CommitAsync();
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        return new(true, 0, "标签分类已更新。");
     }
 
     public async Task<TagMergeMutationResult> MergeAsync(TagMergeCommand input)
     {
         long[] sources = input.SourceTagIds.Distinct().Where(id => id > 0).ToArray(); if (sources.Length < 2) throw new ArgumentException("至少选择两个普通标签合并。");
         string name = Validate(input.TargetName); await using var connection = await OpenAsync(); await using var tx = await connection.BeginTransactionAsync();
-        if (await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM TagCategories WHERE Id=$id AND IsSystem=0", ("$id", input.CategoryId)) == 0) throw new InvalidOperationException("合并目标必须是可管理的普通分类。");
+        object targetCategoryValue = DBNull.Value;
+        if (input.CategoryId != UncategorizedCategoryId)
+        {
+            if (await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM TagCategories WHERE Id=$id AND IsSystem=0", ("$id", input.CategoryId)) == 0) throw new InvalidOperationException("合并目标必须是可管理的普通分类。");
+            targetCategoryValue = input.CategoryId;
+        }
         foreach (long id in sources)
         {
-            long isOrdinary = await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM Tags WHERE Id=$id AND Source IN ('User','LegacyLabel') AND Name NOT IN ('已收藏','我的收藏','新加入')", ("$id", id));
+            long isOrdinary = await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM Tags WHERE Id=$id AND Source IN ('User','LegacyLabel','NFO') AND Name NOT IN ('已收藏','我的收藏','新加入')", ("$id", id));
             if (isOrdinary == 0) throw new InvalidOperationException("只能合并普通自定义标签。");
             string sourceName = await ScalarStringAsync(connection, tx, "SELECT Name FROM Tags WHERE Id=$id", ("$id", id));
             if (RatingNames.Contains(sourceName, StringComparer.Ordinal)) throw new InvalidOperationException("评分标签不能合并。");
         }
         long target = await ScalarAsync(connection, tx, "SELECT Id FROM Tags WHERE NormalizedName=$name", ("$name", Normalize(name)));
-        if (target == 0) target = await ScalarAsync(connection, tx, "INSERT INTO Tags(Name,NormalizedName,Source,CategoryId,CreatedAt,UpdatedAt) VALUES($name,$normalized,'User',$category,$at,$at);SELECT last_insert_rowid();", ("$name", name), ("$normalized", Normalize(name)), ("$category", input.CategoryId), ("$at", Now()));
+        if (target == 0) target = await ScalarAsync(connection, tx, "INSERT INTO Tags(Name,NormalizedName,Source,CategoryId,CreatedAt,UpdatedAt) VALUES($name,$normalized,'User',$category,$at,$at);SELECT last_insert_rowid();", ("$name", name), ("$normalized", Normalize(name)), ("$category", targetCategoryValue), ("$at", Now()));
         else
         {
-            if (await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM Tags WHERE Id=$id AND Source IN ('User','LegacyLabel') AND Name NOT IN ('已收藏','我的收藏','新加入','五星','四星','三星','二星','一星')", ("$id", target)) == 0) throw new InvalidOperationException("不能将合并结果覆盖到受保护的系统标签。");
-            await ExecuteAsync(connection, tx, "UPDATE Tags SET CategoryId=$category,UpdatedAt=$at WHERE Id=$id", ("$category", input.CategoryId), ("$at", Now()), ("$id", target));
+            if (await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM Tags WHERE Id=$id AND Source IN ('User','LegacyLabel','NFO') AND Name NOT IN ('已收藏','我的收藏','新加入','五星','四星','三星','二星','一星')", ("$id", target)) == 0) throw new InvalidOperationException("不能将合并结果覆盖到受保护的系统标签。");
+            await ExecuteAsync(connection, tx, "UPDATE Tags SET CategoryId=$category,Source=CASE WHEN Source='NFO' THEN 'User' ELSE Source END,UpdatedAt=$at WHERE Id=$id", ("$category", targetCategoryValue), ("$at", Now()), ("$id", target));
         }
         bool hasExclusions = await SqlitePriority.TableExistsAsync(connection, "MovieTagExclusions", transaction: (SqliteTransaction)tx);
         string insertMergedSql = hasExclusions
@@ -474,7 +749,220 @@ public sealed class TagCatalogService(string databasePath)
         await ExecuteAsync(connection, tx, "DELETE FROM TagSortCache WHERE TagId=$target", ("$target", target));
         foreach (long source in sources)
             await ExecuteAsync(connection, tx, "DELETE FROM TagSortCache WHERE TagId=$source", ("$source", source));
-        await tx.CommitAsync(); return new(true, 0, "标签已合并，重复关系已去重。", target, movieCount);
+        await tx.CommitAsync();
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        return new(true, 0, "标签已合并，重复关系已去重。", target, movieCount);
+    }
+
+    public async Task<MutationResult> DeleteGenreAsync(long genreId, CancellationToken token = default)
+    {
+        if (genreId <= 0) throw new ArgumentException("标签编号无效。");
+        await using var connection = await OpenAsync();
+        await using var tx = await connection.BeginTransactionAsync(token);
+        string name = await ScalarStringAsync(connection, tx, "SELECT Name FROM Genres WHERE Id=$id", ("$id", genreId));
+        if (string.IsNullOrWhiteSpace(name)) throw new KeyNotFoundException("该标签不存在。");
+        long movieCount = await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM MovieGenres WHERE GenreId=$id", ("$id", genreId));
+        await ExecuteAsync(connection, tx, "DELETE FROM MovieGenres WHERE GenreId=$id", ("$id", genreId));
+        await ExecuteAsync(connection, tx, "DELETE FROM Genres WHERE Id=$id", ("$id", genreId));
+        if (await SqlitePriority.TableExistsAsync(connection, "EntityFavorites", token, (SqliteTransaction)tx))
+            await ExecuteAsync(connection, tx, "DELETE FROM EntityFavorites WHERE EntityType='genre' AND EntityId=$id", ("$id", genreId));
+        TagGovernanceRules rules = await TagGovernanceStore.ReadRulesAsync(connection, tx, token);
+        string norm = TagGovernanceStore.NormalizeName(name);
+        if (norm.Length > 0)
+        {
+            rules.DeletedGenres.Add(norm);
+            rules.MergeRedirects.Remove(TagGovernanceStore.RedirectKey("genre", norm));
+            await TagGovernanceStore.SaveRulesAsync(connection, tx, rules, token);
+        }
+        await tx.CommitAsync(token);
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
+        return new(true, 0, movieCount > 0
+            ? $"已删除标签「{name}」（已解除 {movieCount} 部影片关联），后续同步与 NFO 导入不会再自动复活。"
+            : $"已删除标签「{name}」，后续同步与 NFO 导入不会再自动复活。");
+    }
+
+    public async Task<MutationResult> DeleteManagedTagAsync(long tagId, CancellationToken token = default)
+    {
+        if (tagId <= 0) throw new ArgumentException("标签编号无效。");
+        await using var connection = await OpenAsync();
+        await using var tx = await connection.BeginTransactionAsync(token);
+        string name = await ScalarStringAsync(connection, tx, "SELECT Name FROM Tags WHERE Id=$id", ("$id", tagId));
+        string source = await ScalarStringAsync(connection, tx, "SELECT Source FROM Tags WHERE Id=$id", ("$id", tagId));
+        if (string.IsNullOrWhiteSpace(name)) throw new KeyNotFoundException("自定义标签不存在。");
+        if (source is not ("User" or "LegacyLabel" or "NFO")
+            || name is "已收藏" or "我的收藏" or "新加入"
+            || RatingNames.Contains(name, StringComparer.Ordinal))
+            throw new InvalidOperationException("系统或评分标签不能删除。");
+        long movieCount = await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM MovieTags WHERE TagId=$id", ("$id", tagId));
+        await ExecuteAsync(connection, tx, "DELETE FROM MovieTags WHERE TagId=$id", ("$id", tagId));
+        await ExecuteAsync(connection, tx, "DELETE FROM TagSortCache WHERE TagId=$id", ("$id", tagId));
+        await ExecuteAsync(connection, tx, "DELETE FROM Tags WHERE Id=$id", ("$id", tagId));
+        if (await SqlitePriority.TableExistsAsync(connection, "EntityFavorites", token, (SqliteTransaction)tx))
+            await ExecuteAsync(connection, tx, "DELETE FROM EntityFavorites WHERE EntityType='tag' AND EntityId=$id", ("$id", tagId));
+        if (string.Equals(source, "NFO", StringComparison.OrdinalIgnoreCase))
+        {
+            TagGovernanceRules rules = await TagGovernanceStore.ReadRulesAsync(connection, tx, token);
+            string norm = TagGovernanceStore.NormalizeName(name);
+            if (norm.Length > 0)
+            {
+                rules.DeletedNfoTags.Add(norm);
+                rules.MergeRedirects.Remove(TagGovernanceStore.RedirectKey("tag", norm));
+                await TagGovernanceStore.SaveRulesAsync(connection, tx, rules, token);
+            }
+        }
+        await tx.CommitAsync(token);
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
+        return new(true, 0, movieCount > 0
+            ? $"已删除自定义标签「{name}」（已解除 {movieCount} 部影片关联）。"
+            : $"已删除自定义标签「{name}」。");
+    }
+
+    public async Task<TagCrossMergeResult> CrossMergeAsync(TagCrossMergeCommand input, CancellationToken token = default)
+    {
+        TagMergeSourceRef[] sources = (input.Sources ?? [])
+            .Where(s => s.Id > 0 && (string.Equals(s.Kind, "genre", StringComparison.OrdinalIgnoreCase) || string.Equals(s.Kind, "tag", StringComparison.OrdinalIgnoreCase)))
+            .Select(s => new TagMergeSourceRef(string.Equals(s.Kind, "genre", StringComparison.OrdinalIgnoreCase) ? "genre" : "tag", s.Id))
+            .DistinctBy(s => $"{s.Kind}:{s.Id}")
+            .ToArray();
+        if (sources.Length < 2)
+            throw new ArgumentException("请至少选择 2 个标签进行合并。");
+        string targetKind = string.Equals(input.TargetKind, "genre", StringComparison.OrdinalIgnoreCase)
+            ? "genre"
+            : string.Equals(input.TargetKind, "tag", StringComparison.OrdinalIgnoreCase)
+                ? "tag"
+                : throw new ArgumentException("目标归属仅支持主标签（genre）或自定义标签（tag）。");
+        string targetName = Validate(input.TargetName);
+        string targetNorm = TagGovernanceStore.NormalizeName(targetName);
+
+        await using var connection = await OpenAsync();
+        await using var tx = await connection.BeginTransactionAsync(token);
+
+        long? resolvedCategoryId = null;
+        if (targetKind == "tag" && input.TargetCategoryId is > 0)
+        {
+            if (await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM TagCategories WHERE Id=$id AND IsSystem=0", ("$id", input.TargetCategoryId.Value)) == 0)
+                throw new InvalidOperationException("目标自定义分类不存在或为系统分类。");
+            resolvedCategoryId = input.TargetCategoryId.Value;
+        }
+
+        var loadedSources = new List<(string Kind, long Id, string Name, string Norm)>();
+        var movieIds = new HashSet<long>();
+        foreach (TagMergeSourceRef src in sources)
+        {
+            if (src.Kind == "genre")
+            {
+                string srcName = await ScalarStringAsync(connection, tx, "SELECT Name FROM Genres WHERE Id=$id", ("$id", src.Id));
+                if (string.IsNullOrWhiteSpace(srcName)) throw new KeyNotFoundException($"待合并的主标签 #{src.Id} 不存在。");
+                loadedSources.Add(("genre", src.Id, srcName, TagGovernanceStore.NormalizeName(srcName)));
+                await using SqliteCommand q = connection.CreateCommand();
+                q.Transaction = (SqliteTransaction)tx;
+                q.CommandText = "SELECT MovieId FROM MovieGenres WHERE GenreId=$id";
+                q.Parameters.AddWithValueSafe("$id", src.Id);
+                await using SqliteDataReader r = await q.ExecuteReaderAsync(token);
+                while (await r.ReadAsync(token)) movieIds.Add(r.GetInt64(0));
+            }
+            else
+            {
+                string srcName = await ScalarStringAsync(connection, tx, "SELECT Name FROM Tags WHERE Id=$id", ("$id", src.Id));
+                string srcSource = await ScalarStringAsync(connection, tx, "SELECT Source FROM Tags WHERE Id=$id", ("$id", src.Id));
+                if (string.IsNullOrWhiteSpace(srcName)) throw new KeyNotFoundException($"待合并的自定义标签 #{src.Id} 不存在。");
+                if (srcSource is not ("User" or "LegacyLabel" or "NFO")
+                    || srcName is "已收藏" or "我的收藏" or "新加入"
+                    || RatingNames.Contains(srcName, StringComparer.Ordinal))
+                    throw new InvalidOperationException($"受保护的系统或评分标签「{srcName}」不能合并。");
+                loadedSources.Add(("tag", src.Id, srcName, TagGovernanceStore.NormalizeName(srcName)));
+                await using SqliteCommand q = connection.CreateCommand();
+                q.Transaction = (SqliteTransaction)tx;
+                q.CommandText = "SELECT MovieId FROM MovieTags WHERE TagId=$id";
+                q.Parameters.AddWithValueSafe("$id", src.Id);
+                await using SqliteDataReader r = await q.ExecuteReaderAsync(token);
+                while (await r.ReadAsync(token)) movieIds.Add(r.GetInt64(0));
+            }
+        }
+
+        long targetId;
+        if (targetKind == "genre")
+        {
+            targetId = await ScalarAsync(connection, tx, "SELECT COALESCE(MAX(Id),0) FROM Genres WHERE NormalizedName=$name", ("$name", targetNorm));
+            if (targetId == 0)
+                targetId = await ScalarAsync(connection, tx, "INSERT INTO Genres(Name,NormalizedName) VALUES($name,$norm);SELECT last_insert_rowid();", ("$name", targetName), ("$norm", targetNorm));
+            foreach (long movieId in movieIds)
+                await ExecuteAsync(connection, tx, "INSERT OR IGNORE INTO MovieGenres(MovieId,GenreId) VALUES($movie,$genre)", ("$movie", movieId), ("$genre", targetId));
+        }
+        else
+        {
+            targetId = await ScalarAsync(connection, tx, "SELECT COALESCE(MAX(Id),0) FROM Tags WHERE NormalizedName=$name", ("$name", targetNorm));
+            object catParam = resolvedCategoryId.HasValue ? resolvedCategoryId.Value : DBNull.Value;
+            if (targetId == 0)
+            {
+                targetId = await ScalarAsync(connection, tx,
+                    "INSERT INTO Tags(Name,NormalizedName,Source,CategoryId,CreatedAt,UpdatedAt) VALUES($name,$norm,'User',$cat,$at,$at);SELECT last_insert_rowid();",
+                    ("$name", targetName), ("$norm", targetNorm), ("$cat", catParam), ("$at", Now()));
+            }
+            else
+            {
+                long validTarget = await ScalarAsync(connection, tx,
+                    "SELECT COUNT(*) FROM Tags WHERE Id=$id AND Source IN ('User','LegacyLabel','NFO') AND Name NOT IN ('已收藏','我的收藏','新加入','五星','四星','三星','二星','一星')",
+                    ("$id", targetId));
+                if (validTarget == 0) throw new InvalidOperationException("不能将合并结果覆盖到受保护的系统标签。");
+                await ExecuteAsync(connection, tx,
+                    "UPDATE Tags SET CategoryId=$cat,Source='User',UpdatedAt=$at WHERE Id=$id",
+                    ("$cat", catParam), ("$at", Now()), ("$id", targetId));
+            }
+            bool hasExclusions = await SqlitePriority.TableExistsAsync(connection, "MovieTagExclusions", token, (SqliteTransaction)tx);
+            string at = Now();
+            foreach (long movieId in movieIds)
+            {
+                if (hasExclusions && await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM MovieTagExclusions WHERE MovieId=$m AND TagId=$t", ("$m", movieId), ("$t", targetId)) > 0)
+                    continue;
+                await ExecuteAsync(connection, tx, "INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt) VALUES($movie,$tag,$at)", ("$movie", movieId), ("$tag", targetId), ("$at", at));
+            }
+        }
+
+        TagGovernanceRules rules = await TagGovernanceStore.ReadRulesAsync(connection, tx, token);
+        if (targetKind == "genre") rules.DeletedGenres.Remove(targetNorm);
+        else rules.DeletedNfoTags.Remove(targetNorm);
+        rules.MergeRedirects.Remove(TagGovernanceStore.RedirectKey(targetKind, targetNorm));
+
+        bool hasFavorites = await SqlitePriority.TableExistsAsync(connection, "EntityFavorites", token, (SqliteTransaction)tx);
+        foreach (var src in loadedSources)
+        {
+            bool isTargetSelf = src.Kind == targetKind && src.Id == targetId;
+            if (!isTargetSelf)
+            {
+                if (src.Kind == "genre")
+                {
+                    await ExecuteAsync(connection, tx, "DELETE FROM MovieGenres WHERE GenreId=$id", ("$id", src.Id));
+                    await ExecuteAsync(connection, tx, "DELETE FROM Genres WHERE Id=$id", ("$id", src.Id));
+                    if (hasFavorites) await ExecuteAsync(connection, tx, "DELETE FROM EntityFavorites WHERE EntityType='genre' AND EntityId=$id", ("$id", src.Id));
+                }
+                else
+                {
+                    await ExecuteAsync(connection, tx, "DELETE FROM MovieTags WHERE TagId=$id", ("$id", src.Id));
+                    await ExecuteAsync(connection, tx, "DELETE FROM TagSortCache WHERE TagId=$id", ("$id", src.Id));
+                    await ExecuteAsync(connection, tx, "DELETE FROM Tags WHERE Id=$id", ("$id", src.Id));
+                    if (hasFavorites) await ExecuteAsync(connection, tx, "DELETE FROM EntityFavorites WHERE EntityType='tag' AND EntityId=$id", ("$id", src.Id));
+                }
+                if (src.Norm.Length > 0 && !(src.Kind == targetKind && string.Equals(src.Norm, targetNorm, StringComparison.OrdinalIgnoreCase)))
+                {
+                    rules.MergeRedirects[TagGovernanceStore.RedirectKey(src.Kind, src.Norm)] =
+                        new TagMergeRedirectRule(targetKind, targetName, targetKind == "tag" ? resolvedCategoryId : null);
+                }
+            }
+        }
+        if (targetKind == "tag")
+            await ExecuteAsync(connection, tx, "DELETE FROM TagSortCache WHERE TagId=$id", ("$id", targetId));
+        await TagGovernanceStore.SaveRulesAsync(connection, tx, rules, token);
+
+        long finalCount = targetKind == "genre"
+            ? await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM MovieGenres WHERE GenreId=$id", ("$id", targetId))
+            : await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM MovieTags WHERE TagId=$id", ("$id", targetId));
+        await tx.CommitAsync(token);
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
+        return new(true, $"已将 {loadedSources.Count} 个标签合并到「{targetName}」（共关联 {finalCount} 部影片），后续同步与 NFO 导入将自动归并防复活。", targetKind, targetId, finalCount, loadedSources.Count);
     }
 
     public async Task<long[]> ReadTagMovieIdsAsync(long tagId, CancellationToken token = default)

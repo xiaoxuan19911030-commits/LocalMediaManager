@@ -15,7 +15,6 @@ import { alpha } from '@mui/material/styles'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
-import { appAlert } from '@/components/AppConfirmDialog'
 import { AuthorizedDirectoryDialog } from '@/components/AuthorizedDirectoryDialog'
 import { LibraryMissingCleanupDialog } from '@/components/LibraryMissingCleanupDialog'
 import { EmptyState, HealthMeter, StatCard } from '@/components/ProductComponents'
@@ -38,7 +37,6 @@ import { remoteProtocolLabel, type RemoteConnection } from '@/types/remoteStorag
 
 const blankFolder = (path = ''): LibraryFolderInput => ({ path, includeSubfolders: true, enabled: true, scanMode: 'normal', excludePatterns: [] })
 const blankLibrary = (): LibraryInput => ({ name: '', description: '', enabled: true, folders: [blankFolder()], libraryType: 'Standard', sourceType: 'LocalStorage', storageType: 'local', riskControlEnabled: true, readRemoteNfo: false, networkPolicy: 'direct', scanSchedule: 'manual', storageLayoutMode: 'centralized', autoImportLocalSidecar: false })
-const maxSourceFolders = 5
 const isCloudLibrary = (library: Pick<MediaLibrary, 'storageType'>) => {
   const storage = (library.storageType ?? 'local').trim().toLowerCase()
   return storage === 'cloud_mount' || storage === 'remote_cloud'
@@ -167,7 +165,7 @@ export default function LibrariesPage() {
       ? false
       : library.autoImportLocalSidecar === true,
     folders: (() => {
-      const mapped = library.folders.slice(0, maxSourceFolders).map(folder => ({ path: folder.path, enabled: true, includeSubfolders: folder.includeSubfolders, scanMode: 'normal' as const, excludePatterns: folder.excludePatterns || [] }))
+      const mapped = library.folders.map(folder => ({ path: folder.path, enabled: true, includeSubfolders: folder.includeSubfolders, scanMode: 'normal' as const, excludePatterns: folder.excludePatterns || [] }))
       if (library.storageType === 'remote_cloud' && mapped.length === 0 && library.remoteRootPath?.trim()) {
         return [{ path: library.remoteRootPath.trim(), enabled: true, includeSubfolders: true, scanMode: 'normal' as const, excludePatterns: [] }]
       }
@@ -547,7 +545,7 @@ export default function LibrariesPage() {
 function normalizeLibraryInput(input: LibraryInput): LibraryInput {
   const name = input.name.trim()
   if (!name) throw new Error('媒体库名称不能为空。')
-  const sourceFolders = input.folders.slice(0, maxSourceFolders)
+  const sourceFolders = input.folders
   const folders = sourceFolders
     .map(folder => ({
       ...folder,
@@ -609,7 +607,7 @@ function normalizeLibraryInput(input: LibraryInput): LibraryInput {
       : libraryType === 'Standard'
         ? (input.storageLayoutMode === 'per_movie_folder' ? 'per_movie_folder' : 'centralized')
         : 'inherit',
-    autoImportLocalSidecar: !networkStorage && libraryType === 'Standard' && input.autoImportLocalSidecar === true,
+    autoImportLocalSidecar: !networkStorage && (libraryType === 'Standard' || libraryType === 'Folder') && input.autoImportLocalSidecar === true,
   }
 }
 
@@ -679,8 +677,25 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
       .then(entries => { if (active) setFolderLabels(Object.fromEntries(entries)) })
     return () => { active = false }
   }, [folderPathsKey, mappingsVersion])
+  const normalizeFolderKey = (raw: string) => raw.trim().replace(/[\\/]+$/g, '').replace(/\\+/g, '/').toLocaleLowerCase()
   const applySelectedFolder = (index: number | undefined, path: string, displayName: string) => {
     if (!editor) return
+    const key = normalizeFolderKey(path)
+    const duplicateIndex = editor.value.folders.findIndex((item, idx) => idx !== index && normalizeFolderKey(item.path) === key)
+    if (duplicateIndex >= 0) {
+      const existingLabel = folderLabels[duplicateIndex]
+      const immediateLabel = existingLabel && existingLabel !== '尚未选择' ? existingLabel : displayName
+      setPickerError(`目录「${immediateLabel}」已在当前媒体库列表中，无需重复添加。`)
+      if (!existingLabel || existingLabel === '尚未选择') {
+        void describeFolder(path).then(resolved => {
+          if (resolved && resolved !== immediateLabel) {
+            setPickerError(`目录「${resolved}」已在当前媒体库列表中，无需重复添加。`)
+          }
+        }).catch(() => undefined)
+      }
+      return
+    }
+    setPickerError('')
     if (index === undefined) {
       const newIndex = editor.value.folders.length
       setFolderLabels(current => ({ ...current, [newIndex]: displayName }))
@@ -690,12 +705,8 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
       updateFolder(index, { path })
     }
   }
-  const authorizeFnosFolder = async (index?: number) => {
+  const authorizeFnosFolder = async (_index?: number) => {
     if (!editor) return
-    if (index === undefined && editor.value.folders.length >= maxSourceFolders) {
-      await appAlert({ title: '文件夹数量已达上限', message: `一个媒体库最多只能添加 ${maxSourceFolders} 个来源文件夹。` })
-      return
-    }
     setPickerError('')
     try {
       await openFnosAppSettings()
@@ -706,10 +717,6 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
   }
   const chooseFolder = async (index?: number) => {
     if (!editor) return
-    if (index === undefined && editor.value.folders.length >= maxSourceFolders) {
-      await appAlert({ title: '文件夹数量已达上限', message: `一个媒体库最多只能添加 ${maxSourceFolders} 个来源文件夹。` })
-      return
-    }
     try {
       setPickerError('')
       if (webClient) {
@@ -821,7 +828,7 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
         <Box
           role="radiogroup"
           aria-label="媒体库类型"
-          sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))', md: 'repeat(3, minmax(0, 1fr))' }, gap: 1.25 }}
+          sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))', md: networkStorage ? 'repeat(3, minmax(0, 1fr))' : 'repeat(2, minmax(0, 1fr))' }, gap: 1.25 }}
         >
           {libraryTypeOptions.filter(option => !networkStorage || option.value !== 'Imported').map(option => {
             const selected = editor.value.libraryType === option.value
@@ -972,7 +979,10 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
                   : '保存后将预览并可创建后台任务把图片与 NFO 搬回软件集中目录（原视频和同目录字幕保持不动）。'}
               </Alert>
             )}
-            <Divider sx={{ my: 1.25 }}/>
+          </Box>
+        )}
+        {!networkStorage && (editor.value.libraryType === 'Standard' || editor.value.libraryType === 'Folder') && (
+          <Box sx={{ p: 1.5, borderRadius: 2, border: 1, borderColor: 'divider' }}>
             <FormControlLabel
               sx={{ m: 0 }}
               control={
@@ -996,10 +1006,10 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
             size="small"
             variant="outlined"
             startIcon={<PlaylistAddRoundedIcon/>}
-            disabled={!editor.value.remoteConnectionId || editor.value.folders.length >= maxSourceFolders}
+            disabled={!editor.value.remoteConnectionId}
             onClick={() => { setRemoteBrowseIndex(undefined); setRemoteDialogMode('browse'); setRemoteManagerOpen(true) }}
           >
-            添加目录 ({editor.value.folders.length}/{maxSourceFolders})
+            添加目录 ({editor.value.folders.length})
           </Button>
         </Stack>
         {!editor.value.remoteConnectionId ? (
@@ -1067,7 +1077,6 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
             </Card>
           ))
         )}
-        {editor.value.folders.length >= maxSourceFolders && <Typography variant="caption" color="text.secondary">一个媒体库最多只能添加 {maxSourceFolders} 个目录。</Typography>}
       </Stack>}
       {storageMode !== 'remote_cloud' && <Stack spacing={1}>
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
@@ -1085,10 +1094,9 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
               size="small"
               variant="outlined"
               startIcon={<PlaylistAddRoundedIcon/>}
-              disabled={editor.value.folders.length >= maxSourceFolders}
               onClick={() => void chooseFolder()}
             >
-              添加目录 ({editor.value.folders.length}/{maxSourceFolders})
+              添加目录 ({editor.value.folders.length})
             </Button>
           </Stack>
         </Stack>
@@ -1128,7 +1136,6 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
             </Stack>
           </Card>
         ))}
-        {editor.value.folders.length >= maxSourceFolders && <Typography variant="caption" color="text.secondary">一个媒体库最多只能添加 {maxSourceFolders} 个来源文件夹。</Typography>}
       </Stack>}
       <Box sx={{ borderTop: '1px solid', borderColor: 'divider', pt: 0.75 }}>
         <Button
@@ -1206,12 +1213,23 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
       const currentFolders = switchingConnection ? [] : (editor?.value.folders ?? [])
       let nextFolders: LibraryFolderInput[]
       if (remoteBrowseIndex !== undefined && remoteBrowseIndex < currentFolders.length) {
+        const dup = currentFolders.some((item, idx) => idx !== remoteBrowseIndex && item.path.toLocaleLowerCase() === cleanPath.toLocaleLowerCase())
+        if (dup) {
+          setPickerError(`目录「${cleanPath}」已在当前媒体库列表中，无需重复添加。`)
+          setRemoteBrowseIndex(undefined)
+          setRemoteManagerOpen(false)
+          return
+        }
         nextFolders = currentFolders.map((item, idx) => idx === remoteBrowseIndex ? { ...item, path: cleanPath } : item)
       } else {
         const exists = currentFolders.some(item => item.path.toLocaleLowerCase() === cleanPath.toLocaleLowerCase())
-        nextFolders = exists
-          ? currentFolders
-          : [...currentFolders, { ...blankFolder(), path: cleanPath }].slice(0, maxSourceFolders)
+        if (exists) {
+          setPickerError(`目录「${cleanPath}」已在当前媒体库列表中，无需重复添加。`)
+          setRemoteBrowseIndex(undefined)
+          setRemoteManagerOpen(false)
+          return
+        }
+        nextFolders = [...currentFolders, { ...blankFolder(), path: cleanPath }]
       }
       updateEditor({
         remoteConnectionId: connection.id,

@@ -31,6 +31,7 @@ public static class AutomationSchedulerCore
     public const string SmartAutoTagPlanKey = "smart_auto_tag";
     public const string OrphanResourceScanPlanKey = "orphan_resource_scan";
     public const string MissingScreenshotBackfillPlanKey = "missing_screenshot_backfill";
+    public const string SubtitleAutoSyncPlanKey = "subtitle_auto_sync";
 
     public static IReadOnlyList<AutomationPlanDefinition> BuiltInPlans { get; } =
     [
@@ -44,6 +45,7 @@ public static class AutomationSchedulerCore
         new(SmartAutoTagPlanKey, "自定义标签自动补全", "扫描文件名后缀与同目录外挂字幕，自动补打字幕 / AI-破解 / 无码 / 有码标签，尊重人工纠错记忆。", "SmartAutoTag", true, false),
         new(OrphanResourceScanPlanKey, "孤立资源自动扫描", "定期只读扫描孤立资源与未引用文件并刷新首页统计，不自动删除任何文件。", "OrphanResourceScan", true, true),
         new(MissingScreenshotBackfillPlanKey, "缺失截图自动补全", "为缺少截图的影片自动分批抽取最佳截图；普通/文件夹库缺封面时自动设为封面，标准库不覆盖海报。", "MissingScreenshotBackfill", true, true),
+        new(SubtitleAutoSyncPlanKey, "标准番号简中字幕自动同步", "定期为标准库中暂无字幕的有番号影片自动检索并下载简体中文字幕，直存媒体资源目录，绝不覆盖已有字幕。", "SubtitleSync", true, false),
     ];
 
     public static IReadOnlyList<AutomationScheduleDefinition> BuiltInSchedules { get; } =
@@ -60,6 +62,7 @@ public static class AutomationSchedulerCore
         new(SmartAutoTagPlanKey, "default", "智能补全自定义标签", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(1, 25), 127),
         new(OrphanResourceScanPlanKey, "default", "只读扫描孤立资源", AutomationScheduleKind.WeeklyLocalTime, null, new TimeOnly(1, 15), 64),
         new(MissingScreenshotBackfillPlanKey, "default", "分批补全缺失截图与封面", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(1, 45), 127),
+        new(SubtitleAutoSyncPlanKey, "default", "同步标准番号简体中文字幕", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(2, 10), 127),
     ];
 
     public static AutomationPlanDefinition? FindBuiltIn(string key) => BuiltInPlans.FirstOrDefault(p => string.Equals(p.PlanKey, key, StringComparison.OrdinalIgnoreCase));

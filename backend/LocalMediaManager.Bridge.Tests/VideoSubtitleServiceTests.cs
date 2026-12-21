@@ -308,65 +308,32 @@ public sealed class VideoSubtitleServiceTests : IDisposable
         var tickets = new ResourceAccessTicketService();
         var subtitleService = new VideoSubtitleService(dbPath, locator, ffmpegSettings, tickets, mediaStorage);
 
-        // 1. Default disabled does nothing
-        SubtitleAutoManageSummary disabledSummary = await subtitleService.AutoManageSidecarSubtitlesForLibrariesAsync([1], CancellationToken.None);
-        Assert.Equal(0, disabledSummary.Copied);
-        Assert.Equal(0, disabledSummary.Moved);
-        Assert.False(Directory.Exists(Path.Combine(imageRoot, "SSIS-200", "subtitles")));
-
-        // 2. Enable copy mode via SettingsSaveCoordinator
-        var coordinator = new SettingsSaveCoordinator(dbPath, root, Path.Combine(root, "legacy.db"),
-            new MetadataProviderSettingsService(dbPath), new NfoService(dbPath, mediaStorage),
-            new PlaybackSettingsService(dbPath, Path.Combine(root, "legacy.db")));
-        UnifiedSettingsDto current = await coordinator.ReadAsync();
-        await coordinator.SaveAsync(current with {
-            MediaStorage = current.MediaStorage with {
-                RootPath = imageRoot,
-                SubtitleAutoManageEnabled = true,
-                SubtitleAutoManageMode = "copy",
-            },
-        });
-
-        SubtitleAutoManageSummary copySummary = await subtitleService.AutoManageSidecarSubtitlesForLibrariesAsync([1], CancellationToken.None);
-        Assert.Equal(5, copySummary.Copied);
-        Assert.Equal(0, copySummary.Moved);
-        Assert.Equal(0, copySummary.Failed);
-        Assert.True(File.Exists(cd1Sub));
-        Assert.True(File.Exists(abpSub));
-        Assert.True(File.Exists(Path.Combine(imageRoot, "SSIS-200", "SSIS-200-CD1.chs.srt")));
-        Assert.True(File.Exists(Path.Combine(imageRoot, "SSIS-200", "SSIS-200-CD2.chs.srt")));
-        Assert.True(File.Exists(Path.Combine(imageRoot, "ABP-300", "[Team]ABP-300.ass")));
-        Assert.False(Directory.Exists(Path.Combine(imageRoot, "SSIS-200", "subtitles")));
-
-        // Second copy run skips identical managed files without creating -2 copies
-        SubtitleAutoManageSummary secondCopy = await subtitleService.AutoManageSidecarSubtitlesForLibrariesAsync([1], CancellationToken.None);
-        Assert.Equal(0, secondCopy.Copied);
-        Assert.Equal(5, secondCopy.Skipped);
-        Assert.DoesNotContain(Directory.GetFiles(Path.Combine(imageRoot, "ABP-300")), f => f.Contains("-2."));
-
-        // ListAsync deduplicates identical sidecar+managed and prioritizes matching part first
-        VideoSubtitleListDto cd2List = await subtitleService.ListAsync(701, 802, CancellationToken.None);
-        Assert.Equal(2, cd2List.Items.Count);
-        Assert.Equal("SSIS-200-CD2.chs.srt", cd2List.Items[0].FileName);
-        Assert.Equal("managed", cd2List.Items[0].Source);
-        Assert.Equal("SSIS-200-CD1.chs.srt", cd2List.Items[1].FileName);
-
-        // 3. Switch to move mode -> deletes unique sidecars, preserves shared multi-movie sidecar, preserves 字幕 tag
-        UnifiedSettingsDto reloaded = await coordinator.ReadAsync();
-        await coordinator.SaveAsync(reloaded with {
-            MediaStorage = reloaded.MediaStorage with {
-                SubtitleAutoManageEnabled = true,
-                SubtitleAutoManageMode = "move",
-            },
-        });
-
+        // 1. Auto-manage is always enabled in safe move mode -> moves unique sidecars, preserves shared multi-movie sidecar as copy
         SubtitleAutoManageSummary moveSummary = await subtitleService.AutoManageSidecarSubtitlesForLibrariesAsync([1], CancellationToken.None);
         Assert.Equal(3, moveSummary.Moved);
+        Assert.Equal(2, moveSummary.Copied);
         Assert.Equal(0, moveSummary.Failed);
         Assert.False(File.Exists(cd1Sub));
         Assert.False(File.Exists(cd2Sub));
         Assert.False(File.Exists(abpSub));
         Assert.True(File.Exists(sharedSub)); // Shared across ABC-101 and DEF-202 must stay untouched
+        Assert.True(File.Exists(Path.Combine(imageRoot, "SSIS-200", "SSIS-200-CD1.chs.srt")));
+        Assert.True(File.Exists(Path.Combine(imageRoot, "SSIS-200", "SSIS-200-CD2.chs.srt")));
+        Assert.True(File.Exists(Path.Combine(imageRoot, "ABP-300", "[Team]ABP-300.ass")));
+        Assert.False(Directory.Exists(Path.Combine(imageRoot, "SSIS-200", "subtitles")));
+
+        // Second run skips identical managed files without creating -2 copies
+        SubtitleAutoManageSummary secondRun = await subtitleService.AutoManageSidecarSubtitlesForLibrariesAsync([1], CancellationToken.None);
+        Assert.Equal(0, secondRun.Copied);
+        Assert.Equal(0, secondRun.Moved);
+        Assert.DoesNotContain(Directory.GetFiles(Path.Combine(imageRoot, "ABP-300")), f => f.Contains("-2."));
+
+        // ListAsync prioritizes matching part first
+        VideoSubtitleListDto cd2List = await subtitleService.ListAsync(701, 802, CancellationToken.None);
+        Assert.Equal(2, cd2List.Items.Count);
+        Assert.Equal("SSIS-200-CD2.chs.srt", cd2List.Items[0].FileName);
+        Assert.Equal("managed", cd2List.Items[0].Source);
+        Assert.Equal("SSIS-200-CD1.chs.srt", cd2List.Items[1].FileName);
 
         // Managed copy still works after sidecar removal
         VideoSubtitleListDto abpTracks = await subtitleService.ListAsync(702, 803, CancellationToken.None);
@@ -428,25 +395,25 @@ public sealed class VideoSubtitleServiceTests : IDisposable
         var libraryService = new LibraryWorkflowService(dbPath, new MovieNumberExtractor(FindMovieNumberRules()), subtitleService: subtitleService);
         LibraryMutationResult lib = await libraryService.CreateLibraryAsync(new("ScanSub", null, true, [new(mediaDir)], nameof(LibraryType.Standard)));
 
-        // First scan with auto-manage OFF imports movie without copying subtitle
+        // First scan automatically moves matched sidecar subtitles into MediaStorage without needing any toggle
         ScanLaunchResult scan1 = await libraryService.StartScanAsync(lib.Id, new(FullScan: true, AutoSync: false));
         Assert.True(await libraryService.RunQueuedScanForTestsAsync(scan1.TaskId));
-        Assert.False(File.Exists(Path.Combine(imageRoot, "CAWD-500", "CAWD-500.chs.srt")));
+        Assert.True(File.Exists(Path.Combine(imageRoot, "CAWD-500", "CAWD-500.chs.srt")));
+        Assert.False(File.Exists(sub1));
 
-        // Turn ON copy mode and rescan even though video file is unchanged
-        UnifiedSettingsDto updated = await coordinator.ReadAsync();
-        await coordinator.SaveAsync(updated with {
-            MediaStorage = updated.MediaStorage with {
-                RootPath = imageRoot,
-                SubtitleAutoManageEnabled = true,
-                SubtitleAutoManageMode = "copy",
-            },
-        });
+        // Loose coded subtitle placed in a subdirectory is also moved on rescan; unrecognized subtitle stays untouched
+        string looseDir = Path.Combine(mediaDir, "InboxSubs");
+        Directory.CreateDirectory(looseDir);
+        string looseMatched = Path.Combine(looseDir, "CAWD-500.cht.srt");
+        string looseUnknown = Path.Combine(looseDir, "random-note.srt");
+        await File.WriteAllTextAsync(looseMatched, "1\n00:00:01,000 --> 00:00:04,000\n散落字幕\n");
+        await File.WriteAllTextAsync(looseUnknown, "1\n00:00:01,000 --> 00:00:02,000\n未知字幕\n");
 
         ScanLaunchResult scan2 = await libraryService.StartScanAsync(lib.Id, new(FullScan: false, AutoSync: false));
         Assert.True(await libraryService.RunQueuedScanForTestsAsync(scan2.TaskId));
-        Assert.True(File.Exists(Path.Combine(imageRoot, "CAWD-500", "CAWD-500.chs.srt")));
-        Assert.True(File.Exists(sub1));
+        Assert.True(File.Exists(Path.Combine(imageRoot, "CAWD-500", "CAWD-500.cht.srt")));
+        Assert.False(File.Exists(looseMatched));
+        Assert.True(File.Exists(looseUnknown));
     }
 
     private static string FindMovieNumberRules()

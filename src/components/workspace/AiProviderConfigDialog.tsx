@@ -81,6 +81,7 @@ export function AiProviderConfigDialog({
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<ProviderConnectionResult>()
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState('')
 
   useEffect(() => {
     if (!open) return
@@ -90,6 +91,7 @@ export function AiProviderConfigDialog({
     setShowAiKey(false)
     setTestResult(undefined)
     setAiModelsMessage('')
+    setSaveError('')
   }, [initialSettings, open])
 
   const isDirty = useMemo(
@@ -154,8 +156,11 @@ export function AiProviderConfigDialog({
 
   const handleSave = async () => {
     if (saving) return
+    setSaveError('')
     if (aiKeyHasInvalidChars) {
-      showToast({ message: 'AI API Key 含中文、全角或空白字符，请先修正后再保存。', severity: 'warning' })
+      const msg = 'AI API Key 含中文、全角或空白字符，请先修正后再保存。'
+      setSaveError(msg)
+      showToast({ message: msg, severity: 'warning' })
       return
     }
     setSaving(true)
@@ -169,7 +174,9 @@ export function AiProviderConfigDialog({
       onSaved(persisted)
       onClose()
     } catch (reason) {
-      showToast({ message: reason instanceof Error ? reason.message : '保存 AI 配置失败。', severity: 'error' })
+      const msg = reason instanceof Error ? reason.message : '保存 AI 配置失败。'
+      setSaveError(msg)
+      showToast({ message: msg, severity: 'error' })
     } finally {
       setSaving(false)
     }
@@ -201,6 +208,11 @@ export function AiProviderConfigDialog({
       </DialogTitle>
       <DialogContent dividers>
         <Stack spacing={1.75}>
+          {saveError ? (
+            <Alert severity="error" onClose={() => setSaveError('')}>
+              {saveError}
+            </Alert>
+          ) : null}
           <Alert severity="info">
             支持 xAI Grok、OpenAI 兼容中转站及本地网关。启用后按下方开关接管对应环节；任一请求超时、拒绝或解析失败均自动静默回退现有流程，且不会覆盖手工编辑或锁定图片。
           </Alert>

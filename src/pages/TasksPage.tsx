@@ -7,6 +7,7 @@ import ErrorRoundedIcon from '@mui/icons-material/ErrorRounded'
 import HourglassTopRoundedIcon from '@mui/icons-material/HourglassTopRounded'
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
 import ListAltRoundedIcon from '@mui/icons-material/ListAltRounded'
+import LockOpenRoundedIcon from '@mui/icons-material/LockOpenRounded'
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import PauseRoundedIcon from '@mui/icons-material/PauseRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
@@ -41,6 +42,7 @@ const taskNames: Record<string, string> = {
   AI: 'AI 任务',
   ActorRepair: '演员修复',
   ActorHealthAudit: '演员健康体检',
+  SubtitleSync: '字幕同步',
   ActorMaintenanceFix: '演员整理修复',
   ActorProfileComplete: '演员资料补全',
   ActorMovieRecalibration: '按番号校正演员关联',
@@ -84,6 +86,7 @@ const sourceNames: Record<string, string> = {
   GeneratedCover: 'FFmpeg / 本地 AI',
   ActorProfileComplete: '演员资料',
   ActorHealthAudit: '演员体检',
+  SubtitleSync: 'SubtitleCat',
   ActorMaintenanceFix: '演员维护',
   ActorMovieRecalibration: '权威番号校验',
   AiActorDuplicateScan: 'AI 查重',
@@ -260,6 +263,7 @@ export default function TasksPage() {
   const [cleanupTarget, setCleanupTarget] = useState<CleanupStatus>()
   const [bulkAction, setBulkAction] = useState<'cancel' | 'cleanup'>()
   const [deleteTarget, setDeleteTarget] = useState<TaskItem>()
+  const [abandonTarget, setAbandonTarget] = useState<TaskItem>()
   const [logs, setLogs] = useState<{ task: TaskItem; items?: TaskLogItem[]; hasMore?: boolean; error?: string }>()
   const [page, setPage] = useState(0)
   const [total, setTotal] = useState(0)
@@ -393,6 +397,17 @@ export default function TasksPage() {
       const result = await bridge.cancelTask(cancelTarget.id, ['DeleteMedia', 'DeleteMetadata', 'DeleteResources', 'OrphanResourceScan'].includes(cancelTarget.type))
       showToast({ message: result.message, severity: 'info' })
       setCancelTarget(undefined)
+      await load()
+    } catch (reason) { showToast({ message: (reason as Error).message, severity: 'error' }) }
+    finally { setBusy(undefined) }
+  }
+  const abandonProtection = async () => {
+    if (!abandonTarget) return
+    setBusy(abandonTarget.id)
+    try {
+      const result = await bridge.abandonDeleteProtection(abandonTarget.id)
+      showToast({ message: result.message, severity: 'success' })
+      setAbandonTarget(undefined)
       await load()
     } catch (reason) { showToast({ message: (reason as Error).message, severity: 'error' }) }
     finally { setBusy(undefined) }
@@ -590,17 +605,18 @@ export default function TasksPage() {
   )
 
   return <WorkspacePage title="任务中心" description="统一查看扫描、同步、截图和文件操作等长任务。" stats={stats} filters={filters} loading={!tasks && !error} error={error} primaryActions={[{ key: 'automation-schedules', label: '定时计划', icon: <ScheduleRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/settings?section=automation') }, refreshAction(() => void load(false))]}>
-    {tasks && (visible.length === 0 ? <EmptyState title="暂无任务" description="当前筛选条件下没有任务。"/> : <Stack spacing={1}>{visible.map(task => <TaskCard key={task.id} task={task} busy={busy} onMutate={mutate} onCancel={() => setCancelTarget(task)} onDelete={() => setDeleteTarget(task)} onLogs={() => void openLogs(task)} onOpenMovie={(movieId) => { invalidateBridgeCache(`/api/videos/${movieId}`); window.dispatchEvent(new CustomEvent('lmm:invalidate-movie-cache', { detail: { movieId } })); navigate(`/movies/${movieId}`) }}/>)}</Stack>)}
+    {tasks && (visible.length === 0 ? <EmptyState title="暂无任务" description="当前筛选条件下没有任务。"/> : <Stack spacing={1}>{visible.map(task => <TaskCard key={task.id} task={task} busy={busy} onMutate={mutate} onCancel={() => setCancelTarget(task)} onDelete={() => setDeleteTarget(task)} onAbandonProtection={() => setAbandonTarget(task)} onLogs={() => void openLogs(task)} onOpenMovie={(movieId) => { invalidateBridgeCache(`/api/videos/${movieId}`); window.dispatchEvent(new CustomEvent('lmm:invalidate-movie-cache', { detail: { movieId } })); navigate(`/movies/${movieId}`) }}/>)}</Stack>)}
     {tasks && <Stack direction="row" spacing={2} sx={{ mt: 2, alignItems: 'center' }}><Button disabled={page === 0} onClick={() => { setPage(page - 1); scrollMainTo(0, 'smooth') }}>上一页</Button><Typography variant="body2">第 {page + 1} 页 · 共 {total} 项</Typography><Button disabled={(page + 1) * 50 >= total} onClick={() => { setPage(page + 1); scrollMainTo(0, 'smooth') }}>下一页</Button></Stack>}
     <Dialog open={Boolean(cancelTarget)} onClose={busy ? undefined : () => setCancelTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>清除执行中的任务</DialogTitle><DialogContent dividers><Alert severity="warning">将快速停止“{cancelTarget?.name}”。已经完成并提交的单项不会回滚，未处理项目将停止；历史记录会保留。</Alert></DialogContent><DialogActions><Button onClick={() => setCancelTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancel()} disabled={busy !== undefined}>清除任务</Button></DialogActions></Dialog>
     <Dialog open={bulkAction === 'cancel'} onClose={busy ? undefined : () => setBulkAction(undefined)} fullWidth maxWidth="sm"><DialogTitle>清除执行中的任务</DialogTitle><DialogContent dividers><Alert severity="warning">将快速停止当前筛选结果中的 {activeCount} 个执行中任务，包括等待中和排队中的任务。历史记录会保留，首页孤立资源请单独处理。</Alert></DialogContent><DialogActions><Button onClick={() => setBulkAction(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancelVisible()} disabled={busy !== undefined || activeCount === 0}>确认清除</Button></DialogActions></Dialog>
     <Dialog open={bulkAction === 'cleanup'} onClose={busy ? undefined : () => { setBulkAction(undefined); setCleanupTarget(undefined) }} fullWidth maxWidth="sm"><DialogTitle>{cleanupTarget === 'preview' ? '丢弃预演计划' : cleanupTarget === 'pending' ? '清除未开始任务' : cleanupTarget === 'all-tasks' ? '清除所有任务' : '清除终态任务'}</DialogTitle><DialogContent dividers><Alert severity="warning">{cleanupTarget === 'preview' ? `将丢弃 ${previewCount} 个尚未执行的预演计划，每次最多处理 250 个；有资源保护或恢复记录的计划保留。不会修改影片和元数据。` : cleanupTarget === 'pending' ? `将清除 ${pendingCount} 个等待中、排队中或尚未开始的任务。正在执行的任务不会被直接删除。` : cleanupTarget === 'all-tasks' ? '将清除所有已结束任务和未开始任务，包括已完成、错误、已取消、排队和等待中的记录；正在执行或仍有恢复依赖的任务会保留。' : `将清除所有终态任务记录和对应日志；执行中和仍有恢复或快照依赖的任务会保留。`}</Alert></DialogContent><DialogActions><Button onClick={() => { setBulkAction(undefined); setCleanupTarget(undefined) }} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cleanup()} disabled={busy !== undefined || (cleanupTarget === 'preview' ? previewCount === 0 : cleanupTarget === 'pending' ? pendingCount === 0 : cleanupTarget === 'all-tasks' ? !counts.length : terminalCount === 0)}>{cleanupTarget === 'preview' ? '确认丢弃' : '确认清除'}</Button></DialogActions></Dialog>
   <Dialog open={Boolean(deleteTarget)} onClose={busy ? undefined : () => setDeleteTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>{isDisposablePreview(deleteTarget) ? '丢弃预检计划？' : '删除任务记录'}</DialogTitle><DialogContent dividers><Alert severity="warning">{isDisposablePreview(deleteTarget) ? '将丢弃这次未执行的预检计划，不会修改影片、图片、NFO、媒体文件或用户数据。' : '将“'+deleteTarget?.name+'”从任务中心移除。若记录仍被资源保护、孤立资源快照或文件恢复流程引用，系统会保留底层恢复数据和日志，仅隐藏任务历史。活动任务不会被删除，媒体文件和数据库业务数据不受影响。'}</Alert></DialogContent><DialogActions><Button onClick={() => setDeleteTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void deleteTask()} disabled={busy !== undefined}>{isDisposablePreview(deleteTarget) ? '丢弃预检' : '删除记录'}</Button></DialogActions></Dialog>
+    <Dialog open={Boolean(abandonTarget)} onClose={busy ? undefined : () => setAbandonTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>放弃删除并解除保护锁？</DialogTitle><DialogContent dividers><Alert severity="warning">将放弃未完成的删除任务“{abandonTarget?.name}”并立即解除影片保护锁。若文件已在外部手动删除，解除后即可重新扫描、清理缺失记录或修改影片；已删除的文件不会恢复。</Alert></DialogContent><DialogActions><Button onClick={() => setAbandonTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="warning" variant="contained" onClick={() => void abandonProtection()} disabled={busy !== undefined}>确认解除保护</Button></DialogActions></Dialog>
     <Dialog open={Boolean(logs)} onClose={() => { logsAbortRef.current?.abort(); setLogs(undefined) }} fullWidth maxWidth="md"><DialogTitle>任务日志 · {logs ? labelForTaskName(logs.task) : ''}</DialogTitle><DialogContent dividers>{logs?.error && <Alert severity="error" sx={{ mb: 1.5 }}>{logs.error}</Alert>}{!logs?.items ? <Box sx={{ minHeight: 180, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : logs.items.length === 0 ? <EmptyState title="暂无日志" description="该任务没有持久日志记录。"/> : <Stack spacing={1}>{logs.items.map(log => <Box key={log.id} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 80px minmax(0,1fr)' }, gap: 1.5, py: 1, borderBottom: 1, borderColor: 'divider' }}><Typography variant="caption" color="text.secondary">{formatDate(log.createdAt)}</Typography><TaskStatusBadge status={log.level}/><Typography variant="body2" sx={{ overflowWrap: 'anywhere', wordBreak: 'break-word', whiteSpace: 'pre-wrap', minWidth: 0 }}>{formatTaskLogMessage(log.message)}</Typography></Box>)}</Stack>}</DialogContent><DialogActions><Button startIcon={<ContentCopyRoundedIcon/>} disabled={!logs?.items?.length} onClick={() => { if (!logs?.items?.length) return; const text = logs.items.map(log => `[${formatDate(log.createdAt)}] [${labelForLogLevel(log.level)}] ${formatTaskLogMessage(log.message)}`).join('\n'); void copyTextToClipboard(text).then((copied) => { if (copied) showToast({ message: '已复制任务日志', severity: 'success' }); else showToast({ message: '复制日志失败', severity: 'error' }) }) }}>复制全部日志</Button><Button disabled={!logs?.items?.length || logs.hasMore === false} onClick={async () => { if (!logs?.items?.length) return; const id = logs.task.id; try { const older = await bridge.taskLogs(id, 200, undefined, logs.items[0].id); setLogs(current => current?.task.id === id ? { ...current, items: [...older, ...(current.items ?? [])], hasMore: older.length >= 200 } : current) } catch (reason) { setLogs(current => current?.task.id === id ? { ...current, error: (reason as Error).message } : current) } }}>加载更早日志</Button><Button onClick={() => { logsAbortRef.current?.abort(); setLogs(undefined) }}>关闭</Button></DialogActions></Dialog>
   </WorkspacePage>
 }
 
-function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovie }: { task: TaskItem; busy?: number; onMutate: (task: TaskItem, action: 'pause' | 'resume' | 'retry') => void; onCancel: () => void; onDelete: () => void; onLogs: () => void; onOpenMovie: (movieId: number) => void }) {
+function TaskCard({ task, busy, onMutate, onCancel, onDelete, onAbandonProtection, onLogs, onOpenMovie }: { task: TaskItem; busy?: number; onMutate: (task: TaskItem, action: 'pause' | 'resume' | 'retry') => void; onCancel: () => void; onDelete: () => void; onAbandonProtection: () => void; onLogs: () => void; onOpenMovie: (movieId: number) => void }) {
   const { isMobile } = useMobileLayout()
   const complete = task.status === 'Completed'
   const completedWithErrors = ['CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Blocked'].includes(task.status)
@@ -623,6 +639,7 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovi
   const canResume = controllableTypes.includes(task.type) && ['Paused', 'Retrying'].includes(task.status)
   const canCancel = activeStates.includes(task.status)
   const canRetry = controllableTypes.includes(task.type) && ['Failed', 'Cancelled', 'CompletedWithErrors', 'NoResult', 'Blocked'].includes(task.status)
+  const canAbandonProtection = ['DeleteMedia', 'DeleteMetadata'].includes(task.type) && ['Failed', 'Cancelled', 'CompletedWithErrors', 'Paused'].includes(task.status)
   const canDelete = terminalStates.includes(task.status)
   const preview = isDisposablePreview(task)
   const noActionableItems = task.status === 'PreviewReady' && task.totalItems === 0
@@ -634,6 +651,7 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovi
       {canPause && <Tooltip title="暂停"><span><IconButton size="small" aria-label="暂停任务" disabled={busy === task.id} onClick={() => onMutate(task, 'pause')}><PauseRoundedIcon/></IconButton></span></Tooltip>}
       {canResume && <Tooltip title="继续"><span><IconButton size="small" aria-label="继续任务" disabled={busy === task.id} onClick={() => onMutate(task, 'resume')}><PlayArrowRoundedIcon/></IconButton></span></Tooltip>}
       {canRetry && <Tooltip title="重试"><span><IconButton size="small" aria-label="重试任务" disabled={busy === task.id} onClick={() => onMutate(task, 'retry')}><ReplayRoundedIcon/></IconButton></span></Tooltip>}
+      {canAbandonProtection && <Tooltip title="放弃删除并解除保护锁"><span><IconButton size="small" aria-label="解除删除保护" color="warning" disabled={busy === task.id} onClick={onAbandonProtection}><LockOpenRoundedIcon/></IconButton></span></Tooltip>}
       {canCancel && <Tooltip title="取消"><span><IconButton size="small" aria-label="取消任务" color="error" disabled={busy === task.id} onClick={onCancel}><CancelRoundedIcon/></IconButton></span></Tooltip>}
       {(canDelete || preview) && <Tooltip title={preview ? '丢弃预检计划' : '删除记录'}><span><IconButton size="small" aria-label={preview ? '丢弃预检计划' : '删除任务记录'} color="error" disabled={busy === task.id} onClick={onDelete}><DeleteOutlineRoundedIcon/></IconButton></span></Tooltip>}
       <Tooltip title="查看日志"><IconButton size="small" aria-label="查看任务日志" onClick={onLogs}><ListAltRoundedIcon/></IconButton></Tooltip>

@@ -279,7 +279,8 @@ public sealed class AutomationSchedulerContractTests
             IReadOnlyList<AutomationPlan> plans = await store.ReadPlansAsync();
             foreach (AutomationPlan plan in plans)
             {
-                if (plan.PlanKey == AutomationSchedulerCore.SmartAutoTagPlanKey)
+                if (plan.PlanKey == AutomationSchedulerCore.SmartAutoTagPlanKey
+                    || plan.PlanKey == AutomationSchedulerCore.SubtitleAutoSyncPlanKey)
                 {
                     Assert.False(plan.IsEnabled);
                     Assert.All(plan.Schedules, s =>
@@ -314,6 +315,7 @@ public sealed class AutomationSchedulerContractTests
                 (AutomationSchedulerCore.HealthCheckPlanKey, "incremental", "daily", "01:40", 127),
                 (AutomationSchedulerCore.HealthCheckPlanKey, "full", "weekly", "01:40", 64),
                 (AutomationSchedulerCore.MissingScreenshotBackfillPlanKey, "default", "daily", "01:45", 127),
+                (AutomationSchedulerCore.SubtitleAutoSyncPlanKey, "default", "daily", "02:10", 127),
                 (AutomationSchedulerCore.DatabaseBackupPlanKey, "default", "daily", "10:00", 127),
             };
             foreach (var item in expected)

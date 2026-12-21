@@ -285,10 +285,14 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
                         if (preview.Warnings.Count == 0 && !existingState.HasExtendedChecked0043)
                             await profiles.MarkExtendedProfileCheckedAsync(actor.Id, actorToken);
                         if (updatedFields.Count > 0) Interlocked.Increment(ref updatedProfiles);
-                        if (onActorLog is not null)
+                        if (onActorLog is not null) {
+                            bool stillMissingFields = !existingState.HasBirth || !existingState.HasHeight || !existingState.HasCup || !existingState.HasDesc;
                             await onActorLog(actor, updatedFields.Count > 0
                                 ? $"已从 {string.Join("、", compatibleCandidates.Select(v => v.Source).Distinct())} 补全资料：{FormatActorProfileFields(updatedFields)}。"
-                                : $"已核对 {candidate.Source}，现有资料已是最新。");
+                                : stillMissingFields
+                                    ? $"已核对 {candidate.Source}，该来源未提供更多缺失资料。"
+                                    : $"已核对 {candidate.Source}，现有资料已是最新。");
+                        }
 
                         bool avatarReady = existingState.HasAvatar;
                         if (avatarReady) {
@@ -933,11 +937,16 @@ public sealed class AmaneActorProfileProvider(
             .Where(value => value.Length > 0)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         try {
-            IReadOnlyList<AmaneActorCandidate> matches = [];
-            foreach (string query in expandedQueries) {
-                matches = ExactMatches(await api.SearchActorsAsync(query, lookupDeadline.Token), primaryNames, safeReverseNames);
-                if (matches.Count > 0) break;
+            var collectedMatches = new List<AmaneActorCandidate>();
+            var seenAmaneIds = new HashSet<long>();
+            foreach (string query in expandedQueries.Take(4)) {
+                IReadOnlyList<AmaneActorCandidate> hits = ExactMatches(await api.SearchActorsAsync(query, lookupDeadline.Token), primaryNames, safeReverseNames);
+                foreach (AmaneActorCandidate hit in hits) {
+                    if (seenAmaneIds.Add(hit.Id))
+                        collectedMatches.Add(hit);
+                }
             }
+            IReadOnlyList<AmaneActorCandidate> matches = collectedMatches;
             if (matches.Count == 0) return [];
             AmaneActorCandidate? match = matches.Count == 1
                 ? matches[0]
@@ -1349,7 +1358,7 @@ public sealed class MetaTubeActorProfileProvider(IHttpClientFactory? clients = n
             .Select(Normalize)
             .Where(value => value.Length > 0)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var queryOrder = expandedQueries.Take(4).ToArray();
+        var queryOrder = expandedQueries.Take(6).ToArray();
         var rawMatches = new List<(string Provider, string Id, string Name, string? Homepage, string[] Images)>();
         foreach (string query in queryOrder) {
             Uri searchUri = new(new Uri(settings.BaseUrl), $"v1/actors/search?q={Uri.EscapeDataString(query.Trim())}&fallback=True");
@@ -1367,7 +1376,9 @@ public sealed class MetaTubeActorProfileProvider(IHttpClientFactory? clients = n
                 if (!matchedByName && !matchedBySafeAlias) continue;
                 rawMatches.Add((provider, id, itemName, Text(item, "homepage"), Strings(item, "images")));
             }
-            if (rawMatches.Count > 0) break;
+            // Keep querying known aliases if the primary name only returned avatar-only Gfriends entries.
+            if (rawMatches.Any(m => !m.Provider.Equals("Gfriends", StringComparison.OrdinalIgnoreCase)))
+                break;
         }
         if (rawMatches.Count == 0) return [];
 
@@ -1375,16 +1386,22 @@ public sealed class MetaTubeActorProfileProvider(IHttpClientFactory? clients = n
             .DistinctBy(m => $"{m.Provider}\0{m.Id}", StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        // Narrow to exact primary-name hits when available; if multiple distinct people
-        // still match (common on short generic kana names or shared aliases), refuse safely.
+        // Only narrow to exact primary-name hits when primary-name hits already carry a non-Gfriends text profile;
+        // otherwise retain safe-alias hits (e.g. 楓カレン -> 田中レモン) so text profiles are not discarded.
         var exactPrimaryMatches = distinctMatches
             .Where(m => primaryNames.Contains(Normalize(m.Name)))
             .ToArray();
-        if (exactPrimaryMatches.Length > 0)
+        if (exactPrimaryMatches.Length > 0
+            && exactPrimaryMatches.Any(m => !m.Provider.Equals("Gfriends", StringComparison.OrdinalIgnoreCase)))
             distinctMatches = exactPrimaryMatches;
 
+        // Collapse the actor's own primary name and known safe aliases into one canonical identity key
+        // before running the multi-person ambiguity guard.
         string[] distinctPeople = distinctMatches
-            .Select(m => Normalize(m.Name))
+            .Select(m => {
+                string n = Normalize(m.Name);
+                return (primaryNames.Contains(n) || safeReverseNames.Contains(n)) ? "__KNOWN_SELF__" : n;
+            })
             .Where(n => n.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -1941,15 +1958,24 @@ public sealed class WikipediaJpActorProfileProvider(IHttpClientFactory? clients 
         ProviderNetworkSettingsDto network = settingsService is null ? ProviderNetworkSettingsDto.Default : await settingsService.ReadNetworkAsync();
         using HttpClient client = MinnanoActorProfileProvider.ActorHttp(clients, Name, settings, network);
         string[] searchTerms = ActorNameSanitizer.ExpandQueryNames(name, aliases)
-            .Take(4)
+            .Take(6)
             .ToArray();
+        IReadOnlyList<ActorProfileCandidate>? fallbackParsed = null;
         foreach (string term in searchTerms) {
             Uri uri = new(new Uri(settings.BaseUrl), $"w/api.php?action=query&generator=search&gsrsearch={Uri.EscapeDataString(term)}&gsrlimit=5&prop=extracts|info|revisions&exintro=1&explaintext=1&inprop=url&rvprop=content&rvsection=0&rvslots=main&format=json&formatversion=2");
             string json = await MinnanoActorProfileProvider.GetTextAsync(client, uri, settings, cancellationToken, skipHtmlBlockCheck: true);
             IReadOnlyList<ActorProfileCandidate> parsed = WikipediaJpParser.Parse(json, name, aliases);
-            if (parsed.Count > 0) return parsed;
+            if (parsed.Count > 0) {
+                bool hasRichBio = parsed.Any(c =>
+                    !string.IsNullOrWhiteSpace(c.Profile.BirthDate)
+                    || c.Profile.HeightCm is > 0
+                    || !string.IsNullOrWhiteSpace(c.Profile.Cup)
+                    || !string.IsNullOrWhiteSpace(c.Profile.Measurements));
+                if (hasRichBio) return parsed;
+                fallbackParsed ??= parsed;
+            }
         }
-        return [];
+        return fallbackParsed ?? [];
     }
     public async Task<ProviderConnectionResult> TestConnectionAsync(WebMetadataSettingsDto settings, CancellationToken cancellationToken) =>
         await MinnanoActorProfileProvider.TestAsync(clients, Name, settings, cancellationToken, settingsService is null ? null : await settingsService.ReadNetworkAsync());

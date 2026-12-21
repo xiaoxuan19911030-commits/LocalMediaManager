@@ -25,7 +25,7 @@ import ScheduleRoundedIcon from '@mui/icons-material/ScheduleRounded'
 import TuneRoundedIcon from '@mui/icons-material/TuneRounded'
 import VisibilityOffRoundedIcon from '@mui/icons-material/VisibilityOffRounded'
 import VisibilityRoundedIcon from '@mui/icons-material/VisibilityRounded'
-import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, InputAdornment, LinearProgress, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, type SwitchProps } from '@mui/material'
+import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, InputAdornment, LinearProgress, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Slider, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, type SwitchProps } from '@mui/material'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { showToast } from '@/services/toast'
 import { copyTextToClipboard } from '@/utils/clipboard'
@@ -73,7 +73,7 @@ import { desktopPlatform } from '@/services/desktopPlatform'
 import { buildCustomPlayerHref, loadWebDesktopPlayerConfig, saveWebDesktopPlayerConfig, type WebDesktopPlayerKind } from '@/services/externalPlayerLinks'
 import { clientCapabilities, SERVER_MEDIA_STORAGE_ROOT } from '@/services/clientPlatform'
 import { getFrontendErrorSnapshot } from '@/services/frontendErrorBuffer'
-import { flushPerformanceEvents, savePerformanceDiagnosticsPreference, startBrowserPerformanceObservers } from '@/services/performanceDiagnostics'
+import { flushPerformanceEvents } from '@/services/performanceDiagnostics'
 import { describeFolder, FNOS_AUTH_FALLBACK_HINT, openFnosAppSettings, selectFile, selectFolder } from '@/services/pathPicker'
 import { classifyNoticeSeverity, type NoticeSeverity } from '@/services/noticeSeverity'
 import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
@@ -3208,9 +3208,6 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
       }
     }
   }, [])
-  const [confirmMoveSubtitlesOpen, setConfirmMoveSubtitlesOpen] = useState(false)
-  const subtitleAutoManageEnabled = Boolean(mediaStorage.subtitleAutoManageEnabled)
-  const subtitleAutoManageMode = mediaStorage.subtitleAutoManageMode === 'move' ? 'move' : 'copy'
   const chooseRoot = async () => {
     try {
       if (remoteServerMode) { setPickerOpen(true); return }
@@ -3366,6 +3363,32 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
           helpHeading="失败统计范围"
           helpTip={'仅统计自动同步中的番号不可用、无匹配结果和资源不存在。\n代理未开启、Docker 未启动、网络或网络盘异常、图片与 NFO 写入失败均不计入；手动同步始终可用。'}
           control={<SettingSwitch disabled={!metaTube.autoExecute} checked={metaTube.skipRepeatedResourceFailures} onChange={event => setMetaTube({ ...metaTube, skipRepeatedResourceFailures: event.target.checked })}/>}/>
+        <Divider/>
+        <SettingRow
+          label="扫描后自动补全字幕"
+          description="默认关闭；开启后扫描完自动为标准库无字幕有番号影片联网检索外挂字幕"
+          helpHeading="字幕优先级与防重叠规则"
+          helpTip={'• 本地外挂字幕永远优先：每次扫描都会先将媒体库中识别到的 .srt/.ass/.ssa/.vtt 字幕自动剪切归位到 MediaStorage。\n• 仅对仍无字幕、且未带硬字幕（-C / _C / 中字 / 已有「字幕」标签）的标准库有番号影片联网检索所选语言字幕。\n• 绝不覆盖已有本地字幕；全程单并发慢速随机间隔，遇限流自动退避并保留断点续跑。'}
+          control={<SettingSwitch checked={Boolean(scan.autoDownloadSubtitlesAfterScan)} onChange={event => setScan({ ...scan, autoDownloadSubtitlesAfterScan: event.target.checked })}/>}/>
+        <SettingRow
+          label="字幕下载语言"
+          description="详情页搜索、批量补全、扫描后补全与定时字幕同步统一使用此语言"
+          helpHeading="字幕下载优先级说明"
+          helpTip={'本地外挂字幕永远优先于在线下载：扫描先归位媒体库本地字幕，仅对仍无字幕且非 -C / 中字硬字幕的标准番号影片按此处所选语言联网补全，绝不覆盖已有字幕。'}
+          control={
+            <TextField
+              select
+              size="small"
+              value={scan.subtitleDownloadLanguage ?? 'zh-CN'}
+              onChange={event => setScan({ ...scan, subtitleDownloadLanguage: event.target.value as 'zh-CN' | 'zh-TW' | 'ja' | 'en' })}
+              sx={{ width: 160 }}
+            >
+              <MenuItem value="zh-CN">简体中文（默认）</MenuItem>
+              <MenuItem value="zh-TW">繁体中文</MenuItem>
+              <MenuItem value="ja">日文</MenuItem>
+              <MenuItem value="en">英文</MenuItem>
+            </TextField>
+          }/>
       </Stack>
     </SurfaceSection>
     {capabilities.canOpenLocalFolder && mediaStorage.usingFallbackDefault && <Typography variant="caption" color="text.secondary">检测到默认数据目录不可写，当前默认使用“我的文档\Local Media Manager\MediaStorage”。</Typography>}
@@ -3382,20 +3405,21 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
     >
       <Stack spacing={1.5}>
         {remoteServerMode && <SettingRow label="已选择 NAS 目录" helpHeading="显示说明" helpTip="这里显示 fnOS 返回的实际可见目录；后台保存的挂载标识不会展示给用户。" control={<TextField size="small" fullWidth label="已选择 NAS 目录" value={visibleRootPath || (mediaStorage.rootPath ? '正在读取目录名称…' : '未选择')} slotProps={{ input: { readOnly: true } }}/>}/>}
-        <SettingRow
-          label={remoteServerMode ? '容器实际路径' : '当前位置'}
-          helpHeading={remoteServerMode ? '容器映射说明' : '目录迁移说明'}
-          helpTip={remoteServerMode ? 'Server 在容器内始终使用固定路径；fnOS 会把上面的 NAS 目录挂载到这里。' : '可点击「更换文件夹」选择，也可直接输入或粘贴本机目录路径；更换目录保存时会自动将旧目录中已登记的图片与 NFO 复制迁移到新位置。'}
-          control={<TextField
-            size="small"
-            fullWidth
-            label={remoteServerMode ? '容器实际路径' : '当前位置'}
-            value={remoteServerMode ? (runtimeStorage?.mediaStorageContainerPath || SERVER_MEDIA_STORAGE_ROOT) : mediaStorage.rootPath}
-            placeholder={remoteServerMode ? undefined : (defaults.rootPath || '默认位置')}
-            onChange={remoteServerMode ? undefined : (event) => setMediaStorage({ ...mediaStorage, rootPath: event.target.value })}
-            slotProps={remoteServerMode ? { input: { readOnly: true } } : undefined}
-          />}
-        />
+        {!remoteServerMode && (
+          <SettingRow
+            label="当前位置"
+            helpHeading="目录迁移说明"
+            helpTip="可点击「更换文件夹」选择，也可直接输入或粘贴本机目录路径；更换目录保存时会自动将旧目录中已登记的图片与 NFO 复制迁移到新位置。"
+            control={<TextField
+              size="small"
+              fullWidth
+              label="当前位置"
+              value={mediaStorage.rootPath}
+              placeholder={defaults.rootPath || '默认位置'}
+              onChange={(event) => setMediaStorage({ ...mediaStorage, rootPath: event.target.value })}
+            />}
+          />
+        )}
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
           <Button variant="outlined" onClick={chooseRoot}>{remoteServerMode ? '选择 NAS 目录' : '更换文件夹'}</Button>
           {capabilities.canOpenLocalFolder && <Button variant="outlined" onClick={openRoot}>打开文件夹</Button>}
@@ -3461,72 +3485,6 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
       </DialogContent>
       <DialogActions><Button variant="contained" onClick={() => setLayoutDialogOpen(false)}>关闭</Button></DialogActions>
     </Dialog>
-    <Dialog open={confirmMoveSubtitlesOpen} onClose={() => setConfirmMoveSubtitlesOpen(false)} maxWidth="sm" fullWidth>
-      <DialogTitle>确认切换为「迁移托管」？</DialogTitle>
-      <DialogContent>
-        <DialogContentText component="div">
-          <Stack spacing={1}>
-            <Typography variant="body2">切换为「迁移托管」后，扫描识别并复制校验通过同目录外挂字幕后，会自动移除电影目录中的原字幕文件。</Typography>
-            <Typography variant="body2" color="text.secondary">• 外部播放器（如 PotPlayer / VLC）、飞牛影视 / Emby / Jellyfin 将无法再从原电影目录读取该字幕。</Typography>
-            <Typography variant="body2" color="text.secondary">• 若你正在使用 BT / PT 做种，移除原字幕会导致做种校验失败。</Typography>
-            <Typography variant="body2" color="text.secondary">如果不确定，建议保持推荐的「复制托管」（原字幕保留不动，软件内仍会自动去重只显示一份）。</Typography>
-          </Stack>
-        </DialogContentText>
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={() => setConfirmMoveSubtitlesOpen(false)}>保持复制托管</Button>
-        <Button color="warning" variant="contained" onClick={() => { setConfirmMoveSubtitlesOpen(false); setMediaStorage({ ...mediaStorage, subtitleAutoManageEnabled: true, subtitleAutoManageMode: 'move' }) }}>
-          确认切换为迁移托管
-        </Button>
-      </DialogActions>
-    </Dialog>
-    <SurfaceSection
-      title="外挂字幕统一托管"
-      description="将同目录外挂字幕收纳到媒体资源目录的影片专属文件夹。">
-      <Stack spacing={1.5}>
-        <SettingRow
-          label="自动托管识别到的外挂字幕"
-          description="支持 .srt / .ass / .ssa / .vtt，默认关闭"
-          helpHeading="自动托管详情"
-          helpTip="开启后将在媒体库扫描识别到高置信度匹配的外挂字幕时自动执行，并按内容去重避免重复副本。电影文件移动后重新扫描关联回原片，字幕仍会跟随影片保留。"
-          control={<SettingSwitch
-            checked={subtitleAutoManageEnabled}
-            onChange={event => setMediaStorage({
-              ...mediaStorage,
-              subtitleAutoManageEnabled: event.target.checked,
-              subtitleAutoManageMode,
-            })}/>}/>
-        {subtitleAutoManageEnabled && (
-          <>
-            <SettingRow
-              label="托管方式"
-              description="推荐「复制托管」，原字幕保留不动"
-              helpHeading="迁移托管风险说明"
-              helpTip="「复制托管」保留电影目录原字幕（软件内自动去重）；「迁移托管」会在复制校验成功后移除电影目录中的原字幕，可能影响 PotPlayer / Emby 读取或 BT / PT 做种校验。"
-              control={(
-                <Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 156, sm: 220 } }}>
-                  <SegmentedControl
-                    label=""
-                    value={subtitleAutoManageMode}
-                    options={[{ value: 'copy', label: '复制托管' }, { value: 'move', label: '迁移托管' }]}
-                    onChange={nextMode => {
-                      if (nextMode === 'move' && subtitleAutoManageMode !== 'move') {
-                        setConfirmMoveSubtitlesOpen(true)
-                        return
-                      }
-                      setMediaStorage({ ...mediaStorage, subtitleAutoManageMode: 'copy' })
-                    }}/>
-                </Box>
-              )}/>
-            {subtitleAutoManageMode === 'move' && (
-              <Alert severity="warning">
-                当前为「迁移托管」：复制并校验通过后会移除电影目录里的原字幕，可能影响 PotPlayer / VLC、飞牛影视 / Emby / Jellyfin 以及 BT / PT 做种校验。
-              </Alert>
-            )}
-          </>
-        )}
-      </Stack>
-    </SurfaceSection>
   </Stack>
 }
 function PlaybackSection({ playback, setPlayback, isMobile }: { playback: PlaybackSettings; setPlayback: (v: PlaybackSettings) => void; isMobile: boolean }) {
@@ -3651,6 +3609,35 @@ function PlaybackSection({ playback, setPlayback, isMobile }: { playback: Playba
     <SettingRow label="播完自动播放下一部" description="使用内置播放器播放结束时，自动续播合集下一集、分集下一段或列表下一部影片。" control={<SettingSwitch checked={playback.autoPlayNext} onChange={event => setPlayback({ ...playback, autoPlayNext: event.target.checked })}/>}/>
     <SettingRow label="记住播放音量" description="下次打开播放器时恢复上次音量。" control={<SettingSwitch checked={playback.rememberVolume} onChange={event => setPlayback({ ...playback, rememberVolume: event.target.checked })}/>}/>
     <SettingRow label="默认静音播放" description="每次打开影片时默认以静音开始播放。" control={<SettingSwitch checked={playback.defaultMuted} onChange={event => setPlayback({ ...playback, defaultMuted: event.target.checked })}/>}/>
+    <SettingRow
+      label="字幕字号"
+      description="设置内置播放器外挂字幕的显示大小（16px–56px，默认 40px）。"
+      control={
+        <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', width: { xs: '100%', sm: 240 } }}>
+          <Slider
+            size="small"
+            min={16}
+            max={56}
+            step={2}
+            value={Math.min(56, Math.max(16, playback.subtitleFontSize ?? 40))}
+            aria-label="字幕字号"
+            onChange={(_, value) => {
+              const next = Array.isArray(value) ? value[0] : value
+              setPlayback({ ...playback, subtitleFontSize: Math.min(56, Math.max(16, Math.round(next))) })
+            }}
+            sx={{ flex: 1 }}
+          />
+          <Typography variant="body2" sx={{ fontWeight: 700, minWidth: 38, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+            {Math.min(56, Math.max(16, playback.subtitleFontSize ?? 40))}px
+          </Typography>
+          {(playback.subtitleFontSize ?? 40) !== 40 && (
+            <Button size="small" onClick={() => setPlayback({ ...playback, subtitleFontSize: 40 })} sx={{ minWidth: 'auto', px: 0.75 }}>
+              重置
+            </Button>
+          )}
+        </Stack>
+      }
+    />
   </Stack></SurfaceSection>
 }
 function SegmentedControl<T extends string>({ label, value, options, onChange, disabled = false }: { label: string; value: T; options: { value: T; label: ReactNode }[]; onChange: (value: T) => void; disabled?: boolean }) {
@@ -3832,42 +3819,12 @@ function RuntimeLogsSection({ fnosManaged }: { fnosManaged?: boolean }) {
   }, [])
   const refresh = useCallback(() => bridge.runtimeLogStatus().then(setStatus).catch(reason => setMessage((reason as Error).message)), [setMessage])
   useEffect(() => { void refresh() }, [refresh])
-  const isVerbose = status?.mode === 'verbose'
-  useEffect(() => {
-    if (!isVerbose) return
-    return serialPoll(() => refresh(), 8000)
-  }, [isVerbose, refresh])
-
-  const switchMode = async (nextMode: 'normal' | 'verbose') => {
-    if (busy || status?.mode === nextMode) return
-    setBusy(true)
-    try {
-      if (nextMode === 'verbose') {
-        savePerformanceDiagnosticsPreference(true)
-        startBrowserPerformanceObservers()
-      } else {
-        await flushPerformanceEvents().catch(() => undefined)
-        savePerformanceDiagnosticsPreference(false)
-      }
-      const next = await bridge.setRuntimeLogMode(nextMode)
-      setStatus(next)
-      setMessage(nextMode === 'verbose'
-        ? '已切换为「详细档」排障日志（≤50 MB 滚动），24 小时或重启后自动切回「普通档」。'
-        : '已切回「普通档」运行日志（≤15 MB 滚动）。')
-    } catch (reason) {
-      setMessage((reason as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
 
   const exportBundle = async () => {
     if (exporting) return
     setExporting(true)
     try {
-      if (isVerbose) {
-        await flushPerformanceEvents().catch(() => undefined)
-      }
+      await flushPerformanceEvents().catch(() => undefined)
       const [desktopSnapshot, frontendErrors] = await Promise.all([
         desktopPlatform.collectDesktopLogSnapshot(),
         Promise.resolve(getFrontendErrorSnapshot()),
@@ -3920,31 +3877,12 @@ function RuntimeLogsSection({ fnosManaged }: { fnosManaged?: boolean }) {
 
   return <SurfaceSection
     title="运行日志"
-    titleExtra={<HelpTip heading="日志包范围与隐私脱敏" title={'一键导出日志包包含 8 项运行诊断信息：系统与报错摘要、后端运行日志、桌面端部署日志、Docker 刮削器状态与最近 150 行日志、网盘/远程故障日志、最近 30 条失败任务日志、前端异常缓冲，以及详细档下的耗时与 SQLite 锁追踪。\n任何档位均不打包数据库、原始影片或图片，并自动剔除密码、Token、Cookie、API Key、代理账密与签名直链参数。'} />}
-    description="默认常开「普通档」记录报错与关键节点；反馈问题时可随时一键导出脱敏日志包。"
+    titleExtra={<HelpTip heading="日志包范围与隐私脱敏" title={'一键导出日志包包含完整排障诊断信息：系统与代理/AI 脱敏摘要、后端运行日志、4xx/慢请求摘要、桌面端部署日志、Docker 刮削器状态与最近 150 行日志、网盘/远程故障日志、最近 30 条失败任务日志与前端超时/异常缓冲。\n绝不打包数据库、原始影片或图片，并自动剔除密码、Token、Cookie、API Key、代理账密与签名直链参数。'} />}
+    description="默认常开详细运行日志（自动滚动限容 ≤20 MB，不占硬盘）；反馈问题时可随时一键导出脱敏日志包。"
   >
     <Stack spacing={1.75}>
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
-        <Box>
-          <Typography variant="body2" sx={{ fontWeight: 750 }}>日志记录级别</Typography>
-          <Typography variant="caption" color="text.secondary">
-            {isVerbose
-              ? `详细档（≤50 MB 滚动）：含全量 API/SQLite/刮削明细，将于 ${status?.verboseExpiresAt ? new Date(status.verboseExpiresAt).toLocaleString() : '24 小时后'} 或重启后自动切回普通档。`
-              : '普通档（默认常开 · ≤15 MB 滚动）：持续记录全部 Error/Warn、扫描同步、网盘风控与 Docker 部署输出。'}
-          </Typography>
-        </Box>
-        <Stack direction="row" spacing={0.75} sx={{ flexShrink: 0 }}>
-          <Button size="small" variant={!isVerbose ? 'contained' : 'outlined'} disabled={busy} onClick={() => void switchMode('normal')}>
-            普通
-          </Button>
-          <Button size="small" variant={isVerbose ? 'contained' : 'outlined'} color={isVerbose ? 'warning' : 'primary'} disabled={busy} onClick={() => void switchMode('verbose')}>
-            详细
-          </Button>
-        </Stack>
-      </Stack>
-
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1 }}>
-        <DiagnosticValue label="当前日志档位" value={isVerbose ? '详细（排障专用）' : '普通（常开）'}/>
+        <DiagnosticValue label="日志记录模式" value="常开详细日志（滚动限容）"/>
         <DiagnosticValue label="当前日志体积" value={formatBytes(status?.totalBytes, { empty: '0 B', decimals: 1 })}/>
       </Box>
 

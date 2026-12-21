@@ -854,6 +854,52 @@ export interface ActorMaintenanceTaskRecordCommand {
   misclassifiedCustomCount?: number
   safeEmptyWasteCount?: number
 }
+export interface SubtitleSearchCandidate {
+  id: string
+  title: string
+  code: string
+  language: string
+  source: string
+  detailUrl: string
+  downloadUrl: string
+  fileName: string
+}
+export interface SubtitleSearchResult {
+  movieId: number
+  movieCode: string
+  candidates: SubtitleSearchCandidate[]
+  notice?: string | null
+}
+export interface SubtitleBatchCompletePreview {
+  eligibleCount: number
+  skippedHasSubtitleCount: number
+  skippedNoCodeCount: number
+  sampleCodes: string[]
+}
+export interface SubtitleBatchCompleteLaunchResult {
+  taskId?: number | null
+  totalCount: number
+  message: string
+}
+export interface MissingSubtitleMovieItem {
+  movieId: number
+  code: string
+  title: string
+  libraryId: number
+  libraryName: string
+}
+export interface MissingSubtitlesReport {
+  totalMissing: number
+  preferredLanguage: string
+  items: MissingSubtitleMovieItem[]
+}
+export interface LocalSubtitleScanResult {
+  moved: number
+  copied: number
+  skipped: number
+  failed: number
+  message: string
+}
 export interface MaintenancePath { kind: string; path: string; reason: string }
 export interface MaintenanceReport {
   stats: MaintenanceStats

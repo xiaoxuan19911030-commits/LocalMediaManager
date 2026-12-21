@@ -111,7 +111,8 @@ public sealed class RuntimeLogService
     private const long CloudMaxFileBytes = 2560L * 1024;      // 2.5 MB * 2 files = <= 5 MB rolling cap
     private const int CloudMaxBackups = 1;
     private const int RecentErrorRingCapacity = 10;
-    private static readonly TimeSpan VerboseAutoRevertAfter = TimeSpan.FromHours(24);
+    private const int RecentApiIssueRingCapacity = 30;
+    private const double SlowApiThresholdMs = 3000d;
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) {
         WriteIndented = true,
@@ -143,7 +144,8 @@ public sealed class RuntimeLogService
     private readonly PerformanceDiagnosticsService perfDiagnostics;
     private readonly FnosScraperDeployService? fnosScraper;
     private readonly Queue<string> recentErrors = new();
-    private volatile bool verboseEnabled;
+    private readonly Queue<string> recentApiIssues = new();
+    private volatile bool verboseEnabled = true;
     private DateTimeOffset? verboseExpiresAt;
 
     public RuntimeLogService(
@@ -169,16 +171,32 @@ public sealed class RuntimeLogService
         Directory.CreateDirectory(exportTempDir);
 
         RuntimeLogHub.Attach(this);
-        AppendAppLog("INFO", "Startup", $"Local Media Manager Server v{ProductVersion.Current} ({ResolveRuntimeMode(null)}) 启动，日志档位=normal");
+        AppendAppLog("INFO", "Startup", $"Local Media Manager Server v{ProductVersion.Current} ({ResolveRuntimeMode(null)}) 启动，日志模式=always-on-detailed");
     }
 
     public string LogDirectory => runtimeLogDir;
 
-    public bool IsVerbose
+    public bool IsVerbose => true;
+
+    public void RecordApiDiagnostic(string method, string path, int statusCode, double elapsedMs)
     {
-        get {
-            CheckVerboseExpiry();
-            return verboseEnabled;
+        if (string.IsNullOrWhiteSpace(path)
+            || path.StartsWith("/api/runtime-logs/", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("/api/performance-diagnostics/", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        bool isError = statusCode >= 400;
+        bool isSlow = elapsedMs >= SlowApiThresholdMs;
+        if (!isError && !isSlow) return;
+
+        string tag = isError && isSlow ? "ERR+SLOW" : isError ? "HTTP_ERR" : "SLOW_API";
+        string entry = $"{DateTimeOffset.UtcNow:yyyy-MM-dd HH:mm:ss}Z [{tag}] {method} {path} -> HTTP {statusCode} ({elapsedMs:F0}ms)";
+        lock (gate) {
+            recentApiIssues.Enqueue(entry);
+            while (recentApiIssues.Count > RecentApiIssueRingCapacity) recentApiIssues.Dequeue();
+        }
+        if (statusCode >= 500 || isSlow) {
+            AppendAppLog(statusCode >= 500 ? "ERROR" : "WARN", "ApiDiag", $"{method} {path} -> HTTP {statusCode} ({elapsedMs:F0}ms)");
         }
     }
 
@@ -203,30 +221,13 @@ public sealed class RuntimeLogService
         }
     }
 
-    public async Task<RuntimeLogStatusDto> SetModeAsync(string mode, CancellationToken token = default)
+    public Task<RuntimeLogStatusDto> SetModeAsync(string mode, CancellationToken token = default)
     {
-        bool wantVerbose = string.Equals(mode?.Trim(), "verbose", StringComparison.OrdinalIgnoreCase);
-        if (wantVerbose) {
-            DateTimeOffset expires = DateTimeOffset.UtcNow.Add(VerboseAutoRevertAfter);
-            lock (gate) {
-                verboseEnabled = true;
-                verboseExpiresAt = expires;
-            }
-            if (!perfDiagnostics.Enabled) {
-                await perfDiagnostics.StartAsync(new PerformanceSessionStartCommand("runtime-log-verbose", ProductVersion.Current, null, null), token);
-            }
-            AppendAppLog("INFO", "RuntimeLog", $"日志档位已切换为「详细档」，将于 {expires:yyyy-MM-dd HH:mm:ss} UTC 或重启后自动切回「普通档」。");
-        } else {
-            lock (gate) {
-                verboseEnabled = false;
-                verboseExpiresAt = null;
-            }
-            if (perfDiagnostics.Enabled) {
-                perfDiagnostics.Stop();
-            }
-            AppendAppLog("INFO", "RuntimeLog", "日志档位已切换为「普通档」。");
+        lock (gate) {
+            verboseEnabled = true;
+            verboseExpiresAt = null;
         }
-        return Status();
+        return Task.FromResult(Status());
     }
 
     public void AppendAppLog(string level, string category, string message)
@@ -383,18 +384,7 @@ public sealed class RuntimeLogService
 
     private void CheckVerboseExpiry()
     {
-        bool expired = false;
-        lock (gate) {
-            if (verboseEnabled && verboseExpiresAt.HasValue && DateTimeOffset.UtcNow >= verboseExpiresAt.Value) {
-                verboseEnabled = false;
-                verboseExpiresAt = null;
-                expired = true;
-            }
-        }
-        if (expired) {
-            if (perfDiagnostics.Enabled) perfDiagnostics.Stop();
-            AppendAppLog("INFO", "RuntimeLog", "详细档已满 24 小时，已自动切回「普通档」。");
-        }
+        // Runtime log now runs in single always-on detailed mode with rolling file caps.
     }
 
     private async Task<string> BuildSummaryTextAsync(RuntimeLogExportCommand command, bool hideNames, CancellationToken token)
@@ -406,10 +396,9 @@ public sealed class RuntimeLogService
         sb.AppendLine($"软件版本: v{ProductVersion.Current} (rev={Environment.GetEnvironmentVariable("LMM_SOURCE_REVISION") ?? "unknown"})");
         sb.AppendLine($"运行模式: {ResolveRuntimeMode(command.DesktopSnapshot)}");
         sb.AppendLine($"操作系统: {RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture})");
-        sb.AppendLine($"当前日志档位: {(status.Mode == "verbose" ? "详细档 (verbose)" : "普通档 (normal)")}");
-        if (!string.IsNullOrWhiteSpace(status.VerboseExpiresAt))
-            sb.AppendLine($"详细档自动回退时间: {status.VerboseExpiresAt}");
+        sb.AppendLine($"当前日志模式: 常开详细日志 (rolling cap <= 20 MiB)");
         sb.AppendLine($"隐藏媒体文件名: {(hideNames ? "是" : "否")}");
+        AppendWindowsProxySnapshot(sb, hideNames);
 
         try {
             string rootPath = Path.GetPathRoot(Path.GetFullPath(dataRoot)) ?? dataRoot;
@@ -459,11 +448,29 @@ public sealed class RuntimeLogService
                     string? val = await ScalarStringAsync(db, $"SELECT ValueJson FROM AppSettings WHERE Key='{key}'", token);
                     if (val is not null) sb.AppendLine($"  - {key} = {RedactText(val, hideNames)}");
                 }
+                string? aiEnabled = await ScalarStringAsync(db, "SELECT ValueJson FROM AppSettings WHERE Key='ai.provider.enabled'", token);
+                string? aiModel = await ScalarStringAsync(db, "SELECT ValueJson FROM AppSettings WHERE Key='ai.provider.model'", token);
+                string? aiProtocol = await ScalarStringAsync(db, "SELECT ValueJson FROM AppSettings WHERE Key='ai.provider.protocolMode'", token);
+                string? aiApiKey = await ScalarStringAsync(db, "SELECT ValueJson FROM AppSettings WHERE Key='ai.provider.apiKey'", token);
+                bool hasAiKey = !string.IsNullOrWhiteSpace(aiApiKey) && aiApiKey.Trim() != "\"\"" && aiApiKey.Trim() != "null";
+                sb.AppendLine($"  - ai.summary: enabled={aiEnabled ?? "false"}, hasApiKey={hasAiKey}, model={RedactText(aiModel ?? "(empty)", hideNames)}, protocolMode={RedactText(aiProtocol ?? "auto", hideNames)}");
             } catch (Exception ex) {
                 sb.AppendLine($"读取数据库摘要失败: {ex.GetType().Name}: {RedactText(ex.Message, hideNames)}");
             }
         } else {
             sb.AppendLine("数据库状态: 文件不存在");
+        }
+
+        sb.AppendLine();
+        sb.AppendLine("--- 最近 4xx/5xx 与慢请求摘要（>= 3s） ---");
+        string[] apiIssuesSnapshot;
+        lock (gate) apiIssuesSnapshot = recentApiIssues.ToArray();
+        if (apiIssuesSnapshot.Length == 0) {
+            sb.AppendLine("  (当前进程无异常或慢接口记录)");
+        } else {
+            foreach (string issue in apiIssuesSnapshot) {
+                sb.AppendLine("  " + RedactText(issue, hideNames));
+            }
         }
 
         sb.AppendLine();
@@ -476,6 +483,47 @@ public sealed class RuntimeLogService
             }
         }
         return sb.ToString();
+    }
+
+    private static void AppendWindowsProxySnapshot(StringBuilder sb, bool hideNames)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        try {
+            var psi = new System.Diagnostics.ProcessStartInfo("reg.exe", @"query ""HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings""") {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            using var proc = System.Diagnostics.Process.Start(psi);
+            if (proc is null) return;
+            string output = proc.StandardOutput.ReadToEnd();
+            proc.WaitForExit(1500);
+            string? proxyEnable = null;
+            string? proxyServer = null;
+            string? proxyOverride = null;
+            string? autoConfigUrl = null;
+            foreach (string rawLine in output.Split('\n')) {
+                string line = rawLine.Trim();
+                if (line.StartsWith("ProxyEnable", StringComparison.OrdinalIgnoreCase)) proxyEnable = line;
+                else if (line.StartsWith("ProxyServer", StringComparison.OrdinalIgnoreCase)) proxyServer = RedactText(line, hideNames);
+                else if (line.StartsWith("ProxyOverride", StringComparison.OrdinalIgnoreCase)) proxyOverride = RedactText(line, hideNames);
+                else if (line.StartsWith("AutoConfigURL", StringComparison.OrdinalIgnoreCase)) autoConfigUrl = RedactText(line, hideNames);
+            }
+            bool bypassesLoopback = !string.IsNullOrWhiteSpace(proxyOverride)
+                && (proxyOverride.Contains("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+                    || proxyOverride.Contains("127.*", StringComparison.OrdinalIgnoreCase)
+                    || proxyOverride.Contains("<local>", StringComparison.OrdinalIgnoreCase));
+            string webviewArgs = Environment.GetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") ?? "";
+            sb.AppendLine("--- Windows 系统代理快照 ---");
+            sb.AppendLine($"  {proxyEnable ?? "ProxyEnable: (unknown)"} | loopbackBypass={bypassesLoopback}");
+            if (!string.IsNullOrWhiteSpace(proxyServer)) sb.AppendLine($"  {proxyServer}");
+            if (!string.IsNullOrWhiteSpace(proxyOverride)) sb.AppendLine($"  {proxyOverride}");
+            if (!string.IsNullOrWhiteSpace(autoConfigUrl)) sb.AppendLine($"  {autoConfigUrl}");
+            sb.AppendLine($"  WebView2ProxyBypassInjected: {webviewArgs.Contains("--proxy-bypass-list=", StringComparison.OrdinalIgnoreCase) || webviewArgs.Contains("--no-proxy-server", StringComparison.OrdinalIgnoreCase)}");
+        } catch {
+            // Non-fatal diagnostic probe
+        }
     }
 
     private async Task<string> BuildRecentTasksJsonAsync(bool hideNames, CancellationToken token)

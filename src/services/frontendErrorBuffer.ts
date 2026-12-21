@@ -1,8 +1,43 @@
 import type { FrontendErrorEntry } from '@/types/settings'
 
 const MAX_ENTRIES = 100
+const STORAGE_KEY = 'lmm.frontendErrorBuffer.v1'
 const buffer: FrontendErrorEntry[] = []
 let installed = false
+
+function loadPersistedBuffer() {
+  if (typeof window === 'undefined') return
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY)
+    if (!raw) return
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return
+    for (const entry of parsed.slice(-MAX_ENTRIES)) {
+      if (entry && typeof entry.message === 'string' && typeof entry.type === 'string') {
+        buffer.push({
+          timestamp: typeof entry.timestamp === 'string' ? entry.timestamp : new Date().toISOString(),
+          type: entry.type,
+          message: redactString(entry.message) || '(empty error)',
+          route: typeof entry.route === 'string' ? entry.route : '',
+          viewport: typeof entry.viewport === 'string' ? entry.viewport : '',
+          url: typeof entry.url === 'string' ? redactString(entry.url) : undefined,
+          status: typeof entry.status === 'number' ? entry.status : undefined,
+        })
+      }
+    }
+  } catch {
+    // Ignore storage read/parse failures
+  }
+}
+
+function persistBuffer() {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(buffer.slice(-MAX_ENTRIES)))
+  } catch {
+    // Ignore storage quota/security errors
+  }
+}
 
 function redactString(value?: string): string {
   if (!value) return ''
@@ -40,6 +75,7 @@ export function recordFrontendError(entry: Omit<FrontendErrorEntry, 'timestamp' 
   if (buffer.length > MAX_ENTRIES) {
     buffer.splice(0, buffer.length - MAX_ENTRIES)
   }
+  persistBuffer()
 }
 
 export function getFrontendErrorSnapshot(): FrontendErrorEntry[] {
@@ -48,11 +84,19 @@ export function getFrontendErrorSnapshot(): FrontendErrorEntry[] {
 
 export function clearFrontendErrorBuffer() {
   buffer.length = 0
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(STORAGE_KEY)
+    } catch {
+      // Ignore storage errors
+    }
+  }
 }
 
 export function installFrontendErrorBuffer() {
   if (installed || typeof window === 'undefined') return
   installed = true
+  loadPersistedBuffer()
 
   window.addEventListener('error', (event) => {
     const detail = event.error instanceof Error

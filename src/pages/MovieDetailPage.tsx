@@ -1699,6 +1699,54 @@ export default function MovieDetailPage() {
     }
   }, [movie?.id, selectedPrimaryFileId, selectedFile?.sourceType])
 
+  const [subtitleSearchOpen, setSubtitleSearchOpen] = useState(false)
+  const [subtitleSearchLoading, setSubtitleSearchLoading] = useState(false)
+  const [subtitleSearchResult, setSubtitleSearchResult] = useState<{
+    movieCode: string
+    candidates: Array<{ id: string; title: string; language: string; source: string; downloadUrl: string; fileName: string }>
+    notice?: string | null
+  }>()
+  const [subtitleDownloadingId, setSubtitleDownloadingId] = useState<string>()
+
+  const openSubtitleSearch = async () => {
+    if (!movie) return
+    setSubtitleSearchOpen(true)
+    setSubtitleSearchLoading(true)
+    setSubtitleSearchResult(undefined)
+    try {
+      const res = await bridge.searchMovieSubtitles(movie.id)
+      setSubtitleSearchResult(res)
+    } catch (reason) {
+      setSubtitleSearchResult({
+        movieCode: movie.code || '',
+        candidates: [],
+        notice: reason instanceof Error ? reason.message : '检索简体中文字幕失败。',
+      })
+    } finally {
+      setSubtitleSearchLoading(false)
+    }
+  }
+
+  const handleDownloadSubtitleCandidate = async (cand: { id: string; downloadUrl: string; fileName: string }) => {
+    if (!movie || subtitleDownloadingId) return
+    setSubtitleDownloadingId(cand.id)
+    try {
+      const res = await bridge.downloadMovieSubtitle(movie.id, {
+        downloadUrl: cand.downloadUrl,
+        fileName: cand.fileName,
+        mediaFileId: selectedPrimaryFileId,
+      })
+      setSubtitleTracks(res?.items ?? subtitleTracks)
+      setNotice(`已下载并托管简体中文字幕：${cand.fileName}`)
+      window.dispatchEvent(new CustomEvent('lmm:movie-subtitles-updated', { detail: { movieId: movie.id } }))
+      setSubtitleSearchOpen(false)
+    } catch (reason) {
+      setNotice(`下载字幕失败：${reason instanceof Error ? reason.message : String(reason)}`)
+    } finally {
+      setSubtitleDownloadingId(undefined)
+    }
+  }
+
   const handleUploadSubtitles = async (fileList: FileList | null) => {
     if (!movie || !fileList?.length || subtitleBusy) return
     setSubtitleBusy(true)
@@ -3306,6 +3354,12 @@ export default function MovieDetailPage() {
               <ListItemIcon sx={{ minWidth: 32 }}><SubtitlesRoundedIcon fontSize="small"/></ListItemIcon>
               <ListItemText primary={subtitleBusy ? '导入字幕中…' : '导入字幕'}/>
             </MenuItem>
+            {!isNonStandardLibrary && Boolean(movie.code?.trim()) && (
+              <MenuItem disabled={subtitleBusy || subtitleSearchLoading} onClick={() => { setDetailMoreAnchor(null); void openSubtitleSearch() }}>
+                <ListItemIcon sx={{ minWidth: 32 }}><SubtitlesRoundedIcon fontSize="small"/></ListItemIcon>
+                <ListItemText primary="搜索下载简中字幕"/>
+              </MenuItem>
+            )}
             <MenuItem disabled={busy} onClick={() => { setDetailMoreAnchor(null); setAiVisionOpen(true) }}>
               <ListItemIcon sx={{ minWidth: 32 }}><ImageSearchRoundedIcon fontSize="small"/></ListItemIcon>
               <ListItemText primary="AI 识图查番号"/>
@@ -4088,5 +4142,41 @@ export default function MovieDetailPage() {
         </MenuItem>,
       ]}
     </Menu>
+    <Dialog open={subtitleSearchOpen} onClose={() => { if (!subtitleDownloadingId) setSubtitleSearchOpen(false) }} fullWidth maxWidth="sm">
+      <DialogTitle>搜索简体中文字幕{subtitleSearchResult?.movieCode ? ` · ${subtitleSearchResult.movieCode}` : movie?.code ? ` · ${movie.code}` : ''}</DialogTitle>
+      <DialogContent dividers>
+        {subtitleSearchLoading ? (
+          <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', py: 3, justifyContent: 'center' }}>
+            <CircularProgress size={20}/>
+            <Typography variant="body2" color="text.secondary">正在从 SubtitleCat 检索简体中文字幕…</Typography>
+          </Stack>
+        ) : (
+          <Stack spacing={1.25}>
+            {subtitleSearchResult?.notice && <Alert severity="info">{subtitleSearchResult.notice}</Alert>}
+            {(subtitleSearchResult?.candidates ?? []).map((cand) => (
+              <Paper key={cand.id} variant="outlined" sx={{ p: 1.25, borderRadius: 1.5 }}>
+                <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                  <Box sx={{ minWidth: 0, flex: 1 }}>
+                    <Typography variant="body2" sx={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{cand.fileName}</Typography>
+                    <Typography variant="caption" color="text.secondary">{cand.source} · {cand.language}</Typography>
+                  </Box>
+                  <Button
+                    size="small"
+                    variant="contained"
+                    disabled={Boolean(subtitleDownloadingId)}
+                    onClick={() => void handleDownloadSubtitleCandidate(cand)}
+                  >
+                    {subtitleDownloadingId === cand.id ? '下载中…' : '下载托管'}
+                  </Button>
+                </Stack>
+              </Paper>
+            ))}
+          </Stack>
+        )}
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={() => setSubtitleSearchOpen(false)} disabled={Boolean(subtitleDownloadingId)}>关闭</Button>
+      </DialogActions>
+    </Dialog>
   </Box>
 }

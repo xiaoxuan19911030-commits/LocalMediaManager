@@ -897,7 +897,8 @@ public static class ProductReader
             string rawOverride = layoutOverrides.TryGetValue(library.Id, out string? ov) ? ov : "inherit";
             string effectiveLayout = LibraryStorageLayoutStore.ResolveEffective(library.Type, library.IsFolder, library.IsReadOnlySidecar, rawOverride, globalLayoutMode);
             string displayOverride = string.Equals(effectiveType, nameof(LibraryType.Standard), StringComparison.OrdinalIgnoreCase) ? rawOverride : "centralized";
-            bool autoImportLocalSidecar = string.Equals(effectiveType, nameof(LibraryType.Standard), StringComparison.OrdinalIgnoreCase)
+            bool autoImportLocalSidecar = (string.Equals(effectiveType, nameof(LibraryType.Standard), StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(effectiveType, nameof(LibraryType.Folder), StringComparison.OrdinalIgnoreCase))
                 && string.Equals(library.StorageType, "local", StringComparison.OrdinalIgnoreCase)
                 && autoSidecarIds.Contains(library.Id);
             result.Add(new(library.Id,library.Name,library.Description,library.Enabled,library.Movies,library.Missing,folders,

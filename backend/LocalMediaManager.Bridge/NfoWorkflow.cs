@@ -222,9 +222,31 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
                     cancellationToken, preferredMovieActorIds: existingMovieActorIds);
             }
         }
-        foreach (string value in preview.Data.Tags) await AddRelationAsync(connection, transaction, movieId, "Tags", "MovieTags", "TagId", value, cancellationToken, excludedTagIds);
-        if (!lockGenres)
-            foreach (string value in preview.Data.Genres) await AddRelationAsync(connection, transaction, movieId, "Genres", "MovieGenres", "GenreId", value, cancellationToken);
+        TagGovernanceRules tagRules = await TagGovernanceStore.ReadRulesAsync(connection, transaction, cancellationToken);
+        foreach (string value in preview.Data.Tags) {
+            var (action, resolvedName, resolvedCategoryId) = TagGovernanceStore.ResolveIncoming(tagRules, "tag", value);
+            if (action == "skip") continue;
+            if (action == "genre") {
+                if (!lockGenres)
+                    await TagGovernanceStore.EnsureGenreAndLinkMovieAsync(connection, transaction, movieId, resolvedName, cancellationToken);
+                continue;
+            }
+            if (resolvedCategoryId.HasValue)
+                await TagGovernanceStore.EnsureTagAndLinkMovieAsync(connection, transaction, movieId, resolvedName, resolvedCategoryId, "User", excludedTagIds, cancellationToken);
+            else
+                await AddRelationAsync(connection, transaction, movieId, "Tags", "MovieTags", "TagId", resolvedName, cancellationToken, excludedTagIds);
+        }
+        if (!lockGenres) {
+            foreach (string value in preview.Data.Genres) {
+                var (action, resolvedName, resolvedCategoryId) = TagGovernanceStore.ResolveIncoming(tagRules, "genre", value);
+                if (action == "skip") continue;
+                if (action == "tag") {
+                    await TagGovernanceStore.EnsureTagAndLinkMovieAsync(connection, transaction, movieId, resolvedName, resolvedCategoryId, "User", excludedTagIds, cancellationToken);
+                    continue;
+                }
+                await AddRelationAsync(connection, transaction, movieId, "Genres", "MovieGenres", "GenreId", resolvedName, cancellationToken);
+            }
+        }
         if (!lockDirector && !string.IsNullOrWhiteSpace(preview.Data.Director)) await AddRelationAsync(connection, transaction, movieId, "Directors", "MovieDirectors", "DirectorId", preview.Data.Director!, cancellationToken);
         if (!lockSeries)
             foreach (string value in preview.Data.Series) await AddRelationAsync(connection, transaction, movieId, "Series", "MovieSeries", "SeriesId", value, cancellationToken);

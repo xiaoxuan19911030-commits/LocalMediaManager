@@ -318,8 +318,11 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         string movieNumber = SafePathSegment(MetadataNamingPolicy.NormalizeMovieNumber(movie.Code, movie.Id));
         string normalizedExtension = NormalizeExtension(extension);
         string movieFolder = movieNumber;
+        string? fallbackNfoStem = normalizedType == "NFO" && string.IsNullOrWhiteSpace(movie.Code) && !string.IsNullOrWhiteSpace(movie.Title)
+            ? movie.Title.Trim()
+            : null;
         (string subDir, string fileName) = ResolveEmbyFolderRelativePath(
-            normalizedType, movieNumber, videoStem: null, normalizedExtension, index, uniqueSuffix);
+            normalizedType, movieNumber, videoStem: fallbackNfoStem, normalizedExtension, index, uniqueSuffix);
         string directory = string.IsNullOrEmpty(subDir) ? movieFolder : Path.Combine(movieFolder, subDir);
         string fullPath = string.IsNullOrEmpty(subDir)
             ? Path.Combine(settings.RootPath, movieFolder, fileName)
@@ -372,7 +375,9 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         if (string.IsNullOrWhiteSpace(looseDir))
             return ResolveForMovie(settings, ctx.Movie, resourceType, extension, index, uniqueSuffix);
         string looseFolder = Path.GetFileName(looseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        string looseName = ResourceFileName(normalizedType, movieNumber, normalizedExtension, index, uniqueSuffix);
+        string looseName = normalizedType == "NFO" && !string.IsNullOrWhiteSpace(ctx.VideoFileStem)
+            ? SafePathSegment(ctx.VideoFileStem) + ".nfo"
+            : ResourceFileName(normalizedType, movieNumber, normalizedExtension, index, uniqueSuffix);
         return new(normalizedType, looseFolder, looseFolder, looseName, Path.Combine(looseDir, looseName));
     }
 

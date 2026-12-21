@@ -78,6 +78,7 @@
         <a href="features.html">功能说明</a>
         <a href="index.html#versions">选哪个版本</a>
         <a href="guide.html" aria-current="page">安装教程</a>
+        <a href="#upgrade">软件升级更新</a>
         <a class="nav-github" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager" target="_blank" rel="noopener noreferrer">
           GitHub <svg class="icon" aria-hidden="true"><use href="#i-external"></use></svg>
         </a>
@@ -176,7 +177,9 @@
             </div>
           </div>
 
-          <a class="toc-link toc-root" href="#faq" data-toc-link data-keywords="faq 常见问题 报错 no such image 海报 ssl token">常见问题 FAQ</a>
+          <a class="toc-link toc-root" href="#upgrade" data-toc-link data-keywords="升级 更新 版本 windows 飞牛 fnos fpk docker pull 覆盖安装 备份">软件升级更新</a>
+          <a class="toc-link toc-root" href="#subtitles-playback" data-toc-link data-keywords="字幕 外挂 归位 下载 语言 iso 播放 偏移 potplayer">字幕与播放贴士</a>
+          <a class="toc-link toc-root" href="#faq" data-toc-link data-keywords="faq 常见问题 报错 no such image 海报 ssl token vpn 超时 日志包">常见问题 FAQ</a>
         </nav>
 
         <p class="toc-empty" id="tocEmpty" hidden aria-live="polite">没有匹配的章节，换个关键词试试。</p>
@@ -767,7 +770,7 @@
             <tbody>
               <tr>
                 <td><strong>默认开箱（推荐，无需手填）</strong></td>
-                <td>保持默认 <strong>「自动（推荐）」</strong>。软件自动按顺序探测：<strong>① 直连 → ② 系统/环境代理 → ③ 已填备用代理 → ④ 自动查找本机/宿主机运行中的代理端口（覆盖 Clash / Mihomo / v2rayN / NekoRay / Hiddify / Karing 等 34 个常用端口，Windows 额外兜底扫描自定义监听端口）</strong>并自动填入，可随时点 <strong>「自动检测网络」</strong> 刷新。</td>
+                <td>保持默认 <strong>「自动（推荐）」</strong>。软件自动按顺序探测：<strong>① 直连 → ② 系统/环境代理 → ③ 已填备用代理 → ④ 自动查找本机/宿主机运行中的本机 HTTP 代理服务端口（覆盖常见本地代理端口，Windows 额外兜底扫描自定义监听端口）</strong>并自动填入，可随时点 <strong>「自动检测网络」</strong> 刷新。</td>
                 <td>本机、局域网与国内主流网盘默认直连，不会被代理误拦截；如果直连与本机代理都不通，状态会标橙色 <strong>「未检测到代理」</strong> 提醒开启代理软件。</td>
               </tr>
               <tr>
@@ -1137,13 +1140,103 @@ services:
         </div>
       </section>
 
-      <section class="guide-section" id="faq" data-spy>
+      <section class="guide-section" id="upgrade" data-spy>
         <header class="guide-section-head">
           <span class="section-index">08</span>
           <div>
+            <p class="eyebrow">UPGRADE GUIDE</p>
+            <h2>各版本软件升级更新教程</h2>
+            <p>所有正常升级流程均会<strong>完整保留</strong>你的数据库、收藏、评分、自定义标签与已下载图片。仍建议升级前先在软件内「设置 → 备份」点一次立即备份。</p>
+          </div>
+        </header>
+
+        <div class="callout callout-info">
+          <svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>
+          <div>
+            <strong>升级核心原则：直接覆盖升级，切勿先卸载再重装！</strong>
+            卸载飞牛 FPK 或手动清空数据目录会丢失本地配置，按下方对应平台步骤直接升级即可无损保留全部数据。
+          </div>
+        </div>
+
+        <div class="step-list">
+          <div class="step-item">
+            <span class="step-num">1</span>
+            <div class="step-body">
+              <h3>Windows 桌面端升级（最简单）</h3>
+              <p><strong>方式 A（推荐）</strong>：软件启动自动弹窗提示新版本时，或在「设置 → 关于与更新」中点击 <strong>「一键更新」</strong>，自动下载校验并拉起安装。</p>
+              <p><strong>方式 B（手动覆盖）</strong>：前往 GitHub Releases 下载最新 <code>Local.Media.Manager_&lt;版本&gt;_x64-setup.exe</code>，先退出正在运行的 LMM，直接双击安装到原目录即可，所有数据自动保留。</p>
+            </div>
+          </div>
+
+          <div class="step-item">
+            <span class="step-num">2</span>
+            <div class="step-body">
+              <h3>飞牛 fnOS 原生应用（FPK）升级</h3>
+              <p>飞牛升级固定为<strong>两步走</strong>（缺一不可，且版本必须严格一致）：</p>
+              <ol>
+                <li>先下载新版本的 <code>localmediamanager-images-&lt;版本&gt;.tar</code>，打开飞牛 <strong>「Docker → 本地镜像 → 导入」</strong> 完成导入（固定 FFmpeg 运行层会自动复用，速度很快）；</li>
+                <li>确认本地镜像中已出现新版本的 <code>server</code>、<code>remote-edge</code>、<code>gateway</code> 三个镜像后，再打开 <strong>「应用中心 → 手动安装」</strong> 上传同版本的 <code>localmediamanager-&lt;版本&gt;.fpk</code> 直接覆盖升级，无需卸载旧版。</li>
+              </ol>
+            </div>
+          </div>
+
+          <div class="step-item">
+            <span class="step-num">3</span>
+            <div class="step-body">
+              <h3>通用 NAS / Linux Docker Compose 升级</h3>
+              <p>在你的 <code>docker-compose.yml</code> 所在目录执行两行命令即可平滑更新（<code>/data</code> 持久卷数据完全不动）：</p>
+              <pre><code>docker compose pull
+docker compose up -d</code></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="guide-section" id="subtitles-playback" data-spy>
+        <header class="guide-section-head">
+          <span class="section-index">09</span>
+          <div>
+            <p class="eyebrow">SUBTITLES &amp; PLAYBACK</p>
+            <h2>外挂字幕自动归位与播放小贴士</h2>
+            <p>让外挂字幕管理与多格式播放同样省心，零手工折腾。</p>
+          </div>
+        </header>
+
+        <div class="step-list">
+          <div class="step-item">
+            <span class="step-num">A</span>
+            <div class="step-body">
+              <h3>本地外挂字幕自动归位（本地永远优先）</h3>
+              <p>把下载好的 <code>.srt / .ass / .ssa / .vtt</code> 字幕直接放进<strong>影片同目录</strong>或<strong>媒体库根目录 / 任意子目录</strong>，触发一次扫描（增量扫描即可），LMM 会自动从文件名提取标准番号、校验后安全剪切归位到 <code>MediaStorage</code> 影片专属目录并补打「字幕」标签；无法识别的字幕原样保留不动。</p>
+            </div>
+          </div>
+
+          <div class="step-item">
+            <span class="step-num">B</span>
+            <div class="step-body">
+              <h3>标准番号在线检索与批量补全字幕</h3>
+              <p>支持在影片详情页手动「搜索下载字幕」、首页「数据问题处理 → 缺少字幕」或任务中心批量补全、以及「自动化任务」定时同步。可在 <strong>「设置 → 媒体资源」</strong> 中选择首选字幕语言（默认简体中文）。</p>
+              <p><strong>防重叠保护</strong>：批量与自动同步会自动跳过本地已有字幕及自带硬字幕（<code>-C</code> / 中字 / 已有「字幕」标签）的影片，且全程慢速随机间隔 + 遇限流自动退避，绝不覆盖本地字幕。</p>
+            </div>
+          </div>
+
+          <div class="step-item">
+            <span class="step-num">C</span>
+            <div class="step-body">
+              <h3>内置播放与外置播放器选择</h3>
+              <p>内置播放器支持自适应转码与 <strong>ISO 光盘镜像零解压直接流式播放</strong>，并提供音量/倍速记忆与字幕时间轴偏移微调；若需要硬件直通解码或原盘导航菜单，可随时在播放菜单选择本地 <strong>PotPlayer / VLC / 飞牛播放器</strong> 或下载 <code>.m3u</code> 播放。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="guide-section" id="faq" data-spy>
+        <header class="guide-section-head">
+          <span class="section-index">10</span>
+          <div>
             <p class="eyebrow">TROUBLESHOOTING</p>
             <h2>常见问题速查（FAQ）</h2>
-            <p>先把最常见的 6 个问题放在这里。遇到报错时，优先按顺序核对版本、镜像、授权目录与证书存储位置。</p>
+            <p>先把最常见的 9 个问题放在这里。想了解 LMM 的设计理念与功能边界，也可以先看 <a href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/issues/22" target="_blank" rel="noopener noreferrer">置顶说明（#22）</a>。</p>
           </div>
         </header>
 
@@ -1195,7 +1288,7 @@ services:
             </button>
             <div class="accordion-panel" id="faq-4" role="region" aria-labelledby="faq-4-trigger" hidden>
               <div class="accordion-body">
-                <p>先打开「设置 → 插件中心 → 外网刮削与更新代理」，点 <strong>「自动检测网络」</strong> 查看 4 步探测结果：若状态显示橙色 <strong>「未检测到代理」</strong>，请先在本机或 NAS 启动代理软件（Clash / v2rayN 等），再点一次自动检测；若代理运行在局域网另一台设备上，请在代理软件里打开 <strong>「允许局域网连接」</strong> 并在「备用代理地址」填入 <code>http://&lt;局域网IP&gt;:&lt;HTTP端口&gt;</code>（不支持 <code>socks5://</code>）。</p>
+                <p>先打开「设置 → 插件中心 → 外网刮削与更新代理」，点 <strong>「自动检测网络」</strong> 查看 4 步探测结果：若状态显示橙色 <strong>「未检测到代理」</strong>，请先在本机或 NAS 启动本机 HTTP 代理服务，再点一次自动检测；若代理运行在局域网另一台设备上，请在代理服务里打开 <strong>「允许局域网连接」</strong> 并在「备用代理地址」填入 <code>http://&lt;局域网IP&gt;:&lt;HTTP端口&gt;</code>（不支持 <code>socks5://</code>）。</p>
               </div>
             </div>
           </div>
@@ -1222,6 +1315,45 @@ services:
             <div class="accordion-panel" id="faq-6" role="region" aria-labelledby="faq-6-trigger" hidden>
               <div class="accordion-body">
                 <p>如果在 Windows 或飞牛 NAS 上使用软件内的<strong>一键部署</strong>，系统会自动读取并填入保存，完全不需要手动找 Token。如果是在通用 NAS 上手工用 Compose 启动：Amane Token 在项目目录下的 <code>scraper-data/amane-data/token</code> 文件中。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="accordion-item">
+            <button class="accordion-trigger" type="button" aria-expanded="false" aria-controls="faq-7" id="faq-7-trigger">
+              <span class="faq-index">07</span>
+              <span>Windows 桌面端开了 VPN 后提示「服务连接超时」？</span>
+              <span class="accordion-chevron"><svg class="icon" aria-hidden="true"><use href="#i-chevron"></use></svg></span>
+            </button>
+            <div class="accordion-panel" id="faq-7" role="region" aria-labelledby="faq-7-trigger" hidden>
+              <div class="accordion-body">
+                <p>新版桌面端已在启动时强制为内置视图注入 <code>127.0.0.1;localhost;&lt;local&gt;</code> 代理绕过。若使用 TUN 虚拟网卡类 VPN 仍被拦截，请在 VPN 的分流/白名单规则中放行 <code>127.0.0.1</code>、<code>localhost</code> 或 <code>Local Media Manager</code> 进程。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="accordion-item">
+            <button class="accordion-trigger" type="button" aria-expanded="false" aria-controls="faq-8" id="faq-8-trigger">
+              <span class="faq-index">08</span>
+              <span>导入旧 MDCx 目录后横版海报墙显示成竖图裁切？</span>
+              <span class="accordion-chevron"><svg class="icon" aria-hidden="true"><use href="#i-chevron"></use></svg></span>
+            </button>
+            <div class="accordion-panel" id="faq-8" role="region" aria-labelledby="faq-8-trigger" hidden>
+              <div class="accordion-body">
+                <p>部分旧版 MDCx 会将横图保存为 <code>*-poster.jpg</code>、竖图保存为 <code>*-thumb.jpg</code>（与 Emby/Kodi 标准相反）。新版导入器已加入按实际宽高比自动对调纠偏；同时更推荐直接使用 LMM 自身的同步/补全功能重新下载资源以获得最统一的展示效果。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="accordion-item">
+            <button class="accordion-trigger" type="button" aria-expanded="false" aria-controls="faq-9" id="faq-9-trigger">
+              <span class="faq-index">09</span>
+              <span>遇到 Bug 或异常，怎么反馈最容易一次定位？</span>
+              <span class="accordion-chevron"><svg class="icon" aria-hidden="true"><use href="#i-chevron"></use></svg></span>
+            </button>
+            <div class="accordion-panel" id="faq-9" role="region" aria-labelledby="faq-9-trigger" hidden>
+              <div class="accordion-body">
+                <p>请打开 <strong>「设置 → 运行日志 → 一键导出日志包」</strong>，将导出的 <code>.zip</code> 随 GitHub Issue 一起附上。日志包会自动完成全量脱敏，绝不包含你的数据库、原始影片、图片、密码、Cookie 或 API Key。</p>
               </div>
             </div>
           </div>

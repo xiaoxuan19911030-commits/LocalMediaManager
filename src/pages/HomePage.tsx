@@ -12,12 +12,13 @@ import PermMediaRoundedIcon from '@mui/icons-material/PermMediaRounded'
 import PlayCircleRoundedIcon from '@mui/icons-material/PlayCircleRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded'
+import SubtitlesRoundedIcon from '@mui/icons-material/SubtitlesRounded'
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import TaskAltRoundedIcon from '@mui/icons-material/TaskAltRounded'
 import TuneRoundedIcon from '@mui/icons-material/TuneRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
-import { Alert, Box, Button, Chip, CircularProgress, Collapse, IconButton, LinearProgress, Paper, Stack, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Chip, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, LinearProgress, Paper, Stack, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { MediaCard } from '@/components/MediaCard'
@@ -31,7 +32,7 @@ import { playMovie } from '@/services/desktopPlayback'
 import { prefetchMovieImageTickets } from '@/services/imageResources'
 import { FNOS_AUTH_FALLBACK_HINT, openFnosAppSettings } from '@/services/pathPicker'
 import { showToast } from '@/services/toast'
-import type { OrphanResourceSummary, DashboardPending, DashboardSummary, MediaItem, SmartOrganizationReport } from '@/types/media'
+import type { OrphanResourceSummary, DashboardPending, DashboardSummary, MediaItem, MissingSubtitlesReport, SmartOrganizationReport } from '@/types/media'
 import type { LocalDockerScrapersStatus, RuntimeStorageInfo } from '@/types/settings'
 
 const ONBOARDING_DISMISSED_KEY = 'lmm.onboarding.dismissed.v1'
@@ -187,6 +188,63 @@ export default function HomePage() {
   const cooldownUntil = useRef(0)
   const dashboardView = dashboard ? normalizeDashboard(dashboard) : undefined
   const recommendations = dashboardView?.recommendations ?? []
+
+  const [missingSubtitles, setMissingSubtitles] = useState<MissingSubtitlesReport>()
+  const [missingSubtitlesOpen, setMissingSubtitlesOpen] = useState(false)
+  const [missingSubtitlesBusy, setMissingSubtitlesBusy] = useState<'scan' | 'online' | 'load'>()
+
+  const loadMissingSubtitles = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const report = await bridge.missingSubtitlesReport(signal)
+      if (!signal?.aborted) setMissingSubtitles(report)
+    } catch {
+      // Non-fatal on dashboard load
+    }
+  }, [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void loadMissingSubtitles(controller.signal)
+    return () => controller.abort()
+  }, [loadMissingSubtitles])
+
+  const openMissingSubtitlesDialog = async () => {
+    setMissingSubtitlesOpen(true)
+    setMissingSubtitlesBusy('load')
+    try {
+      await loadMissingSubtitles()
+    } finally {
+      setMissingSubtitlesBusy(undefined)
+    }
+  }
+
+  const handleScanLocalSubtitles = async () => {
+    if (missingSubtitlesBusy) return
+    setMissingSubtitlesBusy('scan')
+    try {
+      const res = await bridge.scanLocalSubtitles()
+      showToast({ message: res.message, severity: res.failed > 0 ? 'warning' : 'success' })
+      await loadMissingSubtitles()
+    } catch (reason) {
+      showToast({ message: reason instanceof Error ? reason.message : '扫描本地字幕失败', severity: 'error' })
+    } finally {
+      setMissingSubtitlesBusy(undefined)
+    }
+  }
+
+  const handleBatchOnlineSubtitles = async () => {
+    if (missingSubtitlesBusy) return
+    setMissingSubtitlesBusy('online')
+    try {
+      const res = await bridge.startBatchSubtitles()
+      showToast({ message: res.message, severity: res.totalCount > 0 ? 'success' : 'info' })
+      setMissingSubtitlesOpen(false)
+    } catch (reason) {
+      showToast({ message: reason instanceof Error ? reason.message : '发起批量补全字幕失败', severity: 'error' })
+    } finally {
+      setMissingSubtitlesBusy(undefined)
+    }
+  }
 
   const load = useCallback(async (showLoading = false, forceRefresh = false, userStateOnly = false, refreshOrganization = false, preferFast = false) => {
     if (disposed.current) return
@@ -953,11 +1011,12 @@ export default function HomePage() {
           </Box>
         </Box>
       </SurfaceSection></Box>
-      <Box sx={{ gridArea: 'data', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection title="数据问题处理" description="资料不完整按标准库统计，图片异常与缺失文件按全库统计；点击卡片查看详情。">
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', sm: 'repeat(3,minmax(0,1fr))' }, gap: 1.25 }}>
+      <Box sx={{ gridArea: 'data', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection title="数据问题处理" description="资料不完整与缺少字幕按标准库统计，图片异常与缺失文件按全库统计；点击卡片查看详情。">
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', sm: 'repeat(4,minmax(0,1fr))' }, gap: 1.25 }}>
           <Box onClick={() => navigate('/smart-organization?category=missing-media')} sx={{ cursor: 'pointer' }}><StatCard label="缺失文件" value={organizationCount('missing-media')} icon={<FolderOffRoundedIcon/>} tone="warning.main"/></Box>
           <Box onClick={() => navigate('/smart-organization?category=metadata')} sx={{ cursor: 'pointer' }}><StatCard label="资料不完整" value={organizationCount('metadata')} icon={<DescriptionRoundedIcon/>} tone="warning.main"/></Box>
           <Box onClick={() => navigate('/smart-organization?category=images')} sx={{ cursor: 'pointer' }}><StatCard label="图片异常" value={organizationCount('images')} icon={<BrokenImageRoundedIcon/>} tone="warning.main"/></Box>
+          <Box onClick={() => void openMissingSubtitlesDialog()} sx={{ cursor: 'pointer' }}><StatCard label="缺少字幕" value={missingSubtitles ? missingSubtitles.totalMissing : '…'} icon={<SubtitlesRoundedIcon/>} tone="warning.main"/></Box>
         </Box>
       </SurfaceSection></Box>
       </Box>
@@ -969,6 +1028,54 @@ export default function HomePage() {
       </SurfaceSection>
     </Stack>}
     {metadataRulesDialog}
+    <Dialog open={missingSubtitlesOpen} onClose={() => { if (!missingSubtitlesBusy) setMissingSubtitlesOpen(false) }} fullWidth maxWidth="md">
+      <DialogTitle>缺少字幕（标准库无外挂/硬字幕 · 共 {missingSubtitles?.totalMissing ?? 0} 部）</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={1.5}>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+            <Typography variant="caption" color="text.secondary">
+              本地外挂字幕永远优先：建议先扫描本地已有字幕归位，再对剩余影片联网补全（自动跳过自带 -C / 中字硬字幕影片）。
+            </Typography>
+            <Stack direction="row" spacing={1}>
+              <Button size="small" variant="outlined" startIcon={<FolderRoundedIcon/>} disabled={Boolean(missingSubtitlesBusy)} onClick={() => void handleScanLocalSubtitles()}>
+                {missingSubtitlesBusy === 'scan' ? '扫描本地中…' : '扫描本地已有字幕'}
+              </Button>
+              <Button size="small" variant="contained" startIcon={<SubtitlesRoundedIcon/>} disabled={Boolean(missingSubtitlesBusy) || (missingSubtitles?.totalMissing ?? 0) === 0} onClick={() => void handleBatchOnlineSubtitles()}>
+                {missingSubtitlesBusy === 'online' ? '提交中…' : '批量在线补全字幕'}
+              </Button>
+            </Stack>
+          </Stack>
+          {missingSubtitlesBusy === 'load' && !missingSubtitles ? (
+            <Box sx={{ py: 4, display: 'grid', placeItems: 'center' }}><CircularProgress size={24}/></Box>
+          ) : (missingSubtitles?.items.length ?? 0) === 0 ? (
+            <EmptyState title="暂无缺少字幕的标准番号影片" description="标准库有番号影片均已有外挂字幕或自带硬字幕。"/>
+          ) : (
+            <Stack spacing={0.75} sx={{ maxHeight: 420, overflowY: 'auto' }}>
+              {missingSubtitles!.items.map(item => (
+                <Paper key={item.movieId} variant="outlined" onClick={() => { setMissingSubtitlesOpen(false); navigate(`/movies/${item.movieId}`) }}
+                  sx={{ px: 1.5, py: 1, borderRadius: 1.5, cursor: 'pointer', '&:hover': { borderColor: 'primary.main' } }}>
+                  <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                    <Box sx={{ minWidth: 0, flex: 1 }}>
+                      <Typography variant="body2" sx={{ fontWeight: 700 }} noWrap>{item.code} {item.title}</Typography>
+                      <Typography variant="caption" color="text.secondary">{item.libraryName}</Typography>
+                    </Box>
+                    <Chip size="small" label="查看详情" variant="outlined"/>
+                  </Stack>
+                </Paper>
+              ))}
+              {(missingSubtitles?.totalMissing ?? 0) > (missingSubtitles?.items.length ?? 0) && (
+                <Typography variant="caption" color="text.secondary" sx={{ textAlign: 'center', pt: 0.5 }}>
+                  仅展示前 {missingSubtitles?.items.length} 部；点击右上角「批量在线补全字幕」将覆盖全部 {missingSubtitles?.totalMissing} 部。
+                </Typography>
+              )}
+            </Stack>
+          )}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={() => setMissingSubtitlesOpen(false)} disabled={Boolean(missingSubtitlesBusy)}>关闭</Button>
+      </DialogActions>
+    </Dialog>
   </Box>
 }
 

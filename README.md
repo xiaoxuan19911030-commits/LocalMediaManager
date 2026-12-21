@@ -146,3 +146,9 @@ docker compose -f deploy/docker/docker-compose.yml -f deploy/docker/docker-compo
 ## 开源协议
 
 本项目基于 [GPL-3.0-only](LICENSE) 协议开源。第三方组件与致谢声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+## 免责声明
+
+- 本项目仅为纯本地及自托管的个人媒体库管理工具，**不提供、不存储、不传播任何影视内容、字幕文件或网络代理服务**。
+- 所有第三方元数据刮削插件、AI 接口及网络配置均由用户自行部署与配置，请遵守所在地区的相关法律法规及第三方服务条款。
+- 本软件按「现状（AS IS）」提供，用户应对自身媒体文件与数据备份负责，软件作者不对因违规使用或外部环境导致的问题承担责任。

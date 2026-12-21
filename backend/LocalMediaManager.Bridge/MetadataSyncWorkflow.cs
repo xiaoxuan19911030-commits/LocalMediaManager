@@ -895,8 +895,18 @@ public sealed class MetadataWriteService(string databasePath)
                 await ExecuteAsync(connection, transaction, "DELETE FROM MovieDirectors WHERE MovieId=$movie", ("$movie", movie.Id));
         }
         if (!genresManuallyLocked) {
+            TagGovernanceRules tagRules = await TagGovernanceStore.ReadRulesAsync(connection, transaction, cancellationToken);
+            HashSet<long>? excludedTagIds = tagRules.MergeRedirects.Count > 0
+                ? await MovieManualEditLocks.ReadExcludedTagIdsAsync(connection, transaction, movie.Id, cancellationToken)
+                : null;
             foreach (string genre in metadata.Genres) {
-                long id = await EnsureNamedAsync(connection, transaction, "Genres", genre);
+                var (action, resolvedName, resolvedCategoryId) = TagGovernanceStore.ResolveIncoming(tagRules, "genre", genre);
+                if (action == "skip") continue;
+                if (action == "tag") {
+                    await TagGovernanceStore.EnsureTagAndLinkMovieAsync(connection, transaction, movie.Id, resolvedName, resolvedCategoryId, "User", excludedTagIds, cancellationToken);
+                    continue;
+                }
+                long id = await EnsureNamedAsync(connection, transaction, "Genres", resolvedName);
                 if (await ExecuteCountAsync(connection, transaction, "INSERT OR IGNORE INTO MovieGenres(MovieId,GenreId) VALUES($movie,$id)", ("$movie", movie.Id), ("$id", id)) > 0)
                     genresWritten++;
             }
@@ -911,6 +921,7 @@ public sealed class MetadataWriteService(string databasePath)
                     || ActorNameSanitizer.IsDirtyUiActorName(actor)
                     || ActorNameSanitizer.IsAmateurPersonaName(actor)) continue;
                 long id = await EnsureActorAsync(connection, transaction, actor, metadata.Provider, existingMovieActorIds, cancellationToken);
+                if (id <= 0) continue;
                 if (await ExecuteCountAsync(connection, transaction, "INSERT OR IGNORE INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES($movie,$id,'',999)", ("$movie", movie.Id), ("$id", id)) > 0)
                     actorsWritten++;
             }
@@ -1217,6 +1228,9 @@ public sealed class MetadataWriteService(string databasePath)
         long existing = await ActorCatalogService.ResolveExistingActorForSyncAsync(
             c, tx as SqliteTransaction, name, preferredMovieActorIds, cancellationToken);
         if (existing > 0) return existing;
+        // Prevent short pure-kana / single-Han amateur pseudonym buckets (e.g. もみじ / アイ / なの)
+        // from repeatedly regenerating after the user cleans them in Actor Maintenance.
+        if (ActorCatalogService.IsShortKanaNoProfileBucketName(name)) return 0;
         return await InsertIdAsync(c, tx, """
             INSERT INTO Actors(Name,NormalizedName,LegacySource,CreatedAt,UpdatedAt)
             VALUES($name,$normalized,$source,$at,$at); SELECT last_insert_rowid();
@@ -3047,6 +3061,12 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
             await using var transaction = await connection.BeginTransactionAsync();
             connection.CreateFunction<string,string,string?,long,string>("lmm_task_status", MetadataCompletionTaskStatus.NormalizeSummary);
             connection.CreateFunction<long,bool>("lmm_task_executing", IsExecuting);
+            bool hasMovieDeleteProtections = await TableExistsAsync(connection, transaction, "DeleteProtections")
+                && await ScalarLongAsync(connection, "SELECT COUNT(*) FROM DeleteProtections WHERE TaskId=$id AND MovieId IS NOT NULL", transaction, ("$id", id)) > 0;
+            if (hasMovieDeleteProtections) {
+                await transaction.RollbackAsync();
+                throw new InvalidOperationException("该删除任务仍持有影片删除保护锁，不能从任务中心移除或隐藏；请先点击「重试」继续删除，或点击「解除保护」放弃删除。");
+            }
             string references = await TableExistsAsync(connection, transaction, "DeleteProtections") ? "EXISTS(SELECT 1 FROM DeleteProtections dp WHERE dp.TaskId=t.Id)" : "0";
             if (await TableExistsAsync(connection, transaction, "FileOperationJournal")) references += " OR EXISTS(SELECT 1 FROM FileOperationJournal j WHERE j.TaskId=t.Id AND j.Status IN ('Planned','Moved','RecoveryRequired','Failed'))";
             long retained = await ScalarLongAsync(connection, $"""

@@ -574,16 +574,26 @@ public sealed class AiProviderClient(
         CancellationToken cancellationToken)
     {
         string json = JsonSerializer.Serialize(payload, SerializerOptions);
-        using var request = new HttpRequestMessage(HttpMethod.Post, url)
+        for (int attempt = 0; ; attempt++)
         {
-            Content = new StringContent(json, Encoding.UTF8, "application/json"),
-        };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, url)
+                {
+                    Content = new StringContent(json, Encoding.UTF8, "application/json"),
+                };
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
-        using HttpResponseMessage response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        return (response.StatusCode, response.IsSuccessStatusCode, body);
+                using HttpResponseMessage response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                return (response.StatusCode, response.IsSuccessStatusCode, body);
+            }
+            catch (Exception ex) when (attempt == 0 && SubtitleCatSyncService.IsTransientNetworkError(ex, cancellationToken))
+            {
+                await Task.Delay(1500, cancellationToken).ConfigureAwait(false);
+            }
+        }
     }
 
     private static AiCallResult ParseChatBody(string body, string apiKey, long elapsedMs)

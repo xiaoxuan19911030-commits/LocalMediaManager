@@ -14,6 +14,11 @@ import type {
   ActorLinkFoldersResult,
   ActorHealthAuditSummary,
   ActorMaintenanceTaskRecordCommand,
+  SubtitleSearchResult,
+  SubtitleBatchCompletePreview,
+  SubtitleBatchCompleteLaunchResult,
+  MissingSubtitlesReport,
+  LocalSubtitleScanResult,
   DirectWebAccessStatus,
   LibraryFolderOption,
   SyncBatchLaunchResult,
@@ -299,9 +304,25 @@ async function request<T>(path: string, init?: RequestInit, retrySession = true,
     }
     return result
   } catch (error) {
+    const cleanPath = path.split('?')[0]
+    const shouldLogTransport = !cleanPath.startsWith('/api/performance-diagnostics/') && !cleanPath.startsWith('/api/runtime-logs/')
     if (error instanceof DOMException && error.name === 'AbortError') {
       if (externalSignal?.aborted) throw error
+      if (shouldLogTransport) {
+        recordFrontendError({
+          type: 'network_timeout',
+          message: `${method} ${cleanPath} -> Timeout (${timeoutMs}ms)`,
+          url: cleanPath,
+        })
+      }
       throw new Error('服务连接超时，请稍后重试。')
+    }
+    if (shouldLogTransport && (error instanceof TypeError || (error instanceof Error && /failed to fetch|networkerror|load failed|err_connection|econnrefused/i.test(error.message)))) {
+      recordFrontendError({
+        type: 'network_error',
+        message: `${method} ${cleanPath} -> ${error instanceof Error ? error.message : String(error)}`,
+        url: cleanPath,
+      })
     }
     throw error
   } finally {
@@ -744,6 +765,7 @@ export const bridge = {
   retryTasks: (taskIds: number[]) => request<{ count: number; message: string }>('/api/tasks/batch/retry', { method: 'POST', body: JSON.stringify(taskIds) }),
   cancelSyncTasks: (taskIds: number[]) => request<{ count: number; message: string }>('/api/tasks/batch/cancel-sync', { method: 'POST', body: JSON.stringify(taskIds) }),
   retryTask: (taskId: number, localUpdate = false) => request<ScanLaunchResult>(`/api/tasks/${taskId}/retry`, { method: 'POST' }, true, bridgeRequestTimeoutMs, undefined, !localUpdate),
+  abandonDeleteProtection: (taskId: number) => request<TaskMutationResult>(`/api/tasks/${taskId}/abandon-delete-protection`, { method: 'POST' }),
   deleteTask: (taskId: number) => request<TaskCleanupResult>(`/api/tasks/${taskId}`, { method: 'DELETE' }),
   cleanupTasks: (status: string, types?: string) => request<TaskCleanupResult>('/api/tasks/cleanup', { method: 'POST', body: JSON.stringify({ status, types }) }),
   pauseQueuedTasks: () => request<TaskCleanupResult>('/api/tasks/pause-queued', { method: 'POST' }),
@@ -928,6 +950,18 @@ export const bridge = {
     const query = mediaFileId && mediaFileId > 0 ? `?mediaFileId=${mediaFileId}` : ''
     return request<VideoSubtitleList>(`/api/videos/${dataId}/subtitles${query}`, undefined, true, bridgeRequestTimeoutMs, signal, false)
   },
+  fetchSubtitleText: async (subtitleUrl: string, signal?: AbortSignal): Promise<string | null> => {
+    const clean = subtitleUrl.trim()
+    if (!clean) return null
+    const headers = new Headers()
+    const token = await sessionToken()
+    if (token) headers.set('X-LMM-Session', token)
+    const target = clean.startsWith('http://') || clean.startsWith('https://') ? clean : `${serverOrigin()}${clean.startsWith('/') ? '' : '/'}${clean}`
+    const response = await fetch(target, { headers, signal })
+    if (!response.ok) return null
+    const text = await response.text()
+    return text.trim().length > 0 ? text : null
+  },
   uploadVideoSubtitle: (dataId: number, file: File, mediaFileId?: number) => {
     const query = mediaFileId && mediaFileId > 0 ? `?mediaFileId=${mediaFileId}` : ''
     const form = new FormData()
@@ -938,11 +972,36 @@ export const bridge = {
     const query = mediaFileId && mediaFileId > 0 ? `?mediaFileId=${mediaFileId}` : ''
     return request<VideoSubtitleList>(`/api/videos/${dataId}/subtitles/${encodeURIComponent(fileName)}${query}`, { method: 'DELETE' })
   },
+  searchMovieSubtitles: (dataId: number) =>
+    request<SubtitleSearchResult>(`/api/videos/${dataId}/subtitles/search`, undefined, true, 45_000, undefined, false),
+  downloadMovieSubtitle: (dataId: number, payload: { downloadUrl: string; fileName?: string; mediaFileId?: number }) =>
+    request<VideoSubtitleList>(`/api/videos/${dataId}/subtitles/download`, { method: 'POST', body: JSON.stringify(payload) }, true, 60_000),
+  previewBatchSubtitles: (payload?: { movieIds?: number[]; libraryId?: number }) =>
+    request<SubtitleBatchCompletePreview>('/api/subtitles/batch-complete/preview', { method: 'POST', body: JSON.stringify(payload ?? {}) }, true, 60_000, undefined, false),
+  startBatchSubtitles: (payload?: { movieIds?: number[]; libraryId?: number }) =>
+    request<SubtitleBatchCompleteLaunchResult>('/api/subtitles/batch-complete/start', { method: 'POST', body: JSON.stringify(payload ?? {}) }, true, 30_000),
+  missingSubtitlesReport: (signal?: AbortSignal) =>
+    request<MissingSubtitlesReport>('/api/subtitles/missing', undefined, true, 30_000, signal, false),
+  scanLocalSubtitles: () =>
+    request<LocalSubtitleScanResult>('/api/subtitles/scan-local', { method: 'POST' }, true, 120_000),
   clientPlaybackSettings: () => invoke<ClientPlaybackSettings>('get_client_playback'),
   saveClientPlaybackSettings: (settings: ClientPlaybackSettings) => invoke<ClientPlaybackSettings>('save_client_playback', { settings }),
   savePlaybackSettings: (settings: UnifiedSettings['playback']) => request<UnifiedSettings['playback']>('/api/settings/playback/preferences', { method: 'PUT', body: JSON.stringify(settings) }),
   saveClientRuntime,
-  openMedia: (playerPath: string, source: string, extension = '.mp4', remote = false) => invoke<void>('open_media', { playerPath, source, extension, remote }),
+  openMedia: (
+    playerPath: string,
+    source: string,
+    extension = '.mp4',
+    remote = false,
+    subtitle?: { fileName: string; content: string },
+  ) => invoke<void>('open_media', {
+    playerPath,
+    source,
+    extension,
+    remote,
+    subtitleFileName: subtitle?.fileName,
+    subtitleContent: subtitle?.content,
+  }),
   recordPlayback: (dataId: number, value: PlaybackRecordCommand) => request<{ recorded: boolean }>(`/api/videos/${dataId}/playback-record`, { method: 'POST', body: JSON.stringify(value) }),
   savePlaybackPosition: (dataId: number, positionSeconds: number) => request<{ saved: boolean }>(`/api/videos/${dataId}/playback-position`, { method: 'PUT', body: JSON.stringify({ positionSeconds }) }),
   setUserState: (movieId: number, value: { favorite?: boolean; rating?: number; clearRating?: boolean }) =>
@@ -999,6 +1058,10 @@ export const bridge = {
   deleteTagCategory: (id: number) => request<MutationResult>(`/api/tag-categories/${id}`, { method: 'DELETE', body: JSON.stringify({ confirm: true }) }),
   moveTag: (tagId: number, categoryId: number) => request<MutationResult>(`/api/tags/${tagId}/category`, { method: 'PUT', body: JSON.stringify({ categoryId }) }),
   mergeTags: (sourceTagIds: number[], targetName: string, categoryId: number) => request<MutationResult & { targetId: number; movieCount: number }>('/api/tags/merge', { method: 'POST', body: JSON.stringify({ sourceTagIds, targetName, categoryId }) }),
+  crossMergeTags: (payload: { sources: { kind: 'genre' | 'tag'; id: number }[]; targetKind: 'genre' | 'tag'; targetName: string; targetCategoryId?: number | null }) =>
+    request<{ changed: boolean; message: string; targetKind: 'genre' | 'tag'; targetId: number; movieCount: number; mergedSources: number }>('/api/tags/cross-merge', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteGenre: (genreId: number) => request<MutationResult>(`/api/entities/genres/${genreId}`, { method: 'DELETE' }),
+  forceDeleteTag: (tagId: number) => request<MutationResult>(`/api/tags/${tagId}/force`, { method: 'DELETE' }),
   createTag: (value: { name: string; description?: string; color?: string; categoryId?: number }) => request<MutationResult & { id: number }>('/api/tags', { method: 'POST', body: JSON.stringify(value) }),
   updateTag: (tagId: number, value: { name: string; description?: string; color?: string }) => request<MutationResult>(`/api/tags/${tagId}`, { method: 'PUT', body: JSON.stringify(value) }),
   previewDeleteTag: (tagId: number) => request<ImpactPreview>(`/api/tags/${tagId}/delete-preview`),

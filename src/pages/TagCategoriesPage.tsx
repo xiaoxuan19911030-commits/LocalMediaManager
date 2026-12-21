@@ -1,7 +1,10 @@
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
 import BusinessRoundedIcon from '@mui/icons-material/BusinessRounded'
 import CategoryRoundedIcon from '@mui/icons-material/CategoryRounded'
+import CheckBoxOutlineBlankRoundedIcon from '@mui/icons-material/CheckBoxOutlineBlankRounded'
+import CheckBoxRoundedIcon from '@mui/icons-material/CheckBoxRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
+import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import MergeTypeRoundedIcon from '@mui/icons-material/MergeTypeRounded'
@@ -11,7 +14,7 @@ import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import StarBorderRoundedIcon from '@mui/icons-material/StarBorderRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
-import { Alert, Box, Button, Card, CardActionArea, CardContent, CircularProgress, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CardActionArea, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
 import { ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
@@ -26,7 +29,9 @@ import { bridge, invalidateBridgeCache } from '@/services/bridge'
 import { showToast } from '@/services/toast'
 import { CustomTagsBoard, type CustomTagsBoardHandle } from '@/pages/EntityPage'
 import { getMainScrollContainer, getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
-import type { EntityCard, FavoriteEntityType, MediaLibrary } from '@/types/media'
+import type { EntityCard, FavoriteEntityType, MediaLibrary, TagCategory } from '@/types/media'
+
+type CrossMergeSelection = { kind: 'genre' | 'tag'; id: number; name: string; movieCount: number }
 
 const defaultPageSize = 48
 const stateKey = 'lmm.tags.categoryPage'
@@ -323,6 +328,95 @@ export default function TagCategoriesPage() {
   const displayCount = customTabActive ? customTagTotal : total
   const selectedLibrary = useMemo(() => libraries.find(value => value.id === libraryId), [libraries, libraryId])
 
+  const [crossMergeMode, setCrossMergeMode] = useState(false)
+  const [crossSelected, setCrossSelected] = useState<CrossMergeSelection[]>([])
+  const [crossMergeOpen, setCrossMergeOpen] = useState(false)
+  const [crossMergeName, setCrossMergeName] = useState('')
+  const [crossMergeTarget, setCrossMergeTarget] = useState('genre')
+  const [crossMergeSubmitting, setCrossMergeSubmitting] = useState(false)
+  const [tagCategoryGroups, setTagCategoryGroups] = useState<TagCategory[]>([])
+  const [deleteGenreTarget, setDeleteGenreTarget] = useState<DisplayEntityCard | null>(null)
+  const [deletingGenre, setDeletingGenre] = useState(false)
+
+  const canCrossMergeTab = category === 'all' || category === 'genres'
+  useEffect(() => {
+    if (!canCrossMergeTab && crossMergeMode) {
+      setCrossMergeMode(false)
+      setCrossSelected([])
+    }
+  }, [canCrossMergeTab, crossMergeMode])
+
+  const mergeKindForCard = (item: DisplayEntityCard): 'genre' | 'tag' | null => {
+    const key = item.categoryKey ?? category
+    if (key === 'genres') return 'genre'
+    if (key === 'tags') return 'tag'
+    return null
+  }
+  const toggleCrossSelect = (item: DisplayEntityCard) => {
+    const kind = mergeKindForCard(item)
+    if (!kind) {
+      showToast({ message: '仅支持合并「标签」与「自定义标签」类型的条目。', severity: 'info' })
+      return
+    }
+    setCrossSelected((prev) => {
+      const exists = prev.some(entry => entry.kind === kind && entry.id === item.id)
+      if (exists) return prev.filter(entry => !(entry.kind === kind && entry.id === item.id))
+      return [...prev, { kind, id: item.id, name: readable(item.name), movieCount: item.movieCount }]
+    })
+  }
+  const openCrossMergeDialog = () => {
+    if (crossSelected.length < 2) {
+      showToast({ message: '请先选择至少 2 个标签（可自由混选主标签与自定义标签）。', severity: 'info' })
+      return
+    }
+    setCrossMergeName(crossSelected[0].name)
+    setCrossMergeTarget(crossSelected[0].kind === 'genre' ? 'genre' : 'tag:0')
+    setCrossMergeOpen(true)
+    void bridge.tagGroups().then(groups => setTagCategoryGroups(groups.filter(g => !g.isSystem))).catch(() => undefined)
+  }
+  const submitCrossMerge = async () => {
+    if (crossSelected.length < 2 || !crossMergeName.trim() || crossMergeSubmitting) return
+    setCrossMergeSubmitting(true)
+    try {
+      const isGenreTarget = crossMergeTarget === 'genre'
+      const categoryId = isGenreTarget ? null : Number(crossMergeTarget.replace('tag:', ''))
+      const result = await bridge.crossMergeTags({
+        sources: crossSelected.map(s => ({ kind: s.kind, id: s.id })),
+        targetKind: isGenreTarget ? 'genre' : 'tag',
+        targetName: crossMergeName.trim(),
+        targetCategoryId: isGenreTarget ? null : (Number.isFinite(categoryId) ? categoryId : 0),
+      })
+      invalidateBridgeCache('/api/entities')
+      invalidateBridgeCache('/api/tags/groups')
+      showToast({ message: result.message, severity: 'success' })
+      setCrossMergeOpen(false)
+      setCrossMergeMode(false)
+      setCrossSelected([])
+      load()
+    } catch (reason) {
+      showToast({ message: reason instanceof Error ? reason.message : '合并标签失败', severity: 'error' })
+    } finally {
+      setCrossMergeSubmitting(false)
+    }
+  }
+  const confirmDeleteGenre = async () => {
+    if (!deleteGenreTarget || deletingGenre) return
+    setDeletingGenre(true)
+    try {
+      const result = await bridge.deleteGenre(deleteGenreTarget.id)
+      invalidateBridgeCache('/api/entities')
+      showToast({ message: result.message, severity: 'success' })
+      setItems(prev => prev.filter(entry => !((entry.categoryKey ?? category) === 'genres' && entry.id === deleteGenreTarget.id)))
+      setTotal(prev => Math.max(0, prev - 1))
+      setCrossSelected(prev => prev.filter(entry => !(entry.kind === 'genre' && entry.id === deleteGenreTarget.id)))
+      setDeleteGenreTarget(null)
+    } catch (reason) {
+      showToast({ message: reason instanceof Error ? reason.message : '删除标签失败', severity: 'error' })
+    } finally {
+      setDeletingGenre(false)
+    }
+  }
+
   const customTagActions: WorkspaceAction[] = customTabActive ? [
     { key: 'create-tag', label: '新建标签', icon: <AddRoundedIcon/>, variant: 'contained', onClick: () => customTagsRef.current?.openCreate() },
     { key: 'suffix-backfill', label: customTagBusy.suffixBackfilling ? '识别补全中…' : '按文件名后缀补全标签', icon: <LocalOfferRoundedIcon/>, variant: 'outlined', disabled: customTagBusy.suffixBackfilling, onClick: () => customTagsRef.current?.openSuffixBackfill() },
@@ -334,6 +428,26 @@ export default function TagCategoriesPage() {
       icon: <MergeTypeRoundedIcon/>,
       variant: customTagBusy.mergeMode && customTagBusy.selectedCount >= 2 ? 'contained' : 'outlined',
       onClick: () => customTagsRef.current?.toggleMergeMode(),
+    },
+  ] : canCrossMergeTab ? [
+    {
+      key: 'cross-merge-tags',
+      label: crossMergeMode
+        ? (crossSelected.length >= 2 ? `合并所选 (${crossSelected.length})` : '退出合并')
+        : '跨类型合并',
+      icon: <MergeTypeRoundedIcon/>,
+      variant: crossMergeMode && crossSelected.length >= 2 ? 'contained' : 'outlined',
+      onClick: () => {
+        if (!crossMergeMode) {
+          setCrossMergeMode(true)
+          setCrossSelected([])
+        } else if (crossSelected.length >= 2) {
+          openCrossMergeDialog()
+        } else {
+          setCrossMergeMode(false)
+          setCrossSelected([])
+        }
+      },
     },
   ] : []
 
@@ -526,7 +640,63 @@ export default function TagCategoriesPage() {
             <ListItemText primary={tagCtxMenu.item.isFavorite ? `取消收藏「${readable(tagCtxMenu.item.name)}」` : `收藏「${readable(tagCtxMenu.item.name)}」`}/>
           </MenuItem>
         )}
+        {tagCtxMenu && (tagCtxMenu.item.categoryKey ?? category) === 'genres' && (
+          <MenuItem onClick={() => { const target = tagCtxMenu.item; setTagCtxMenu(null); setDeleteGenreTarget(target) }}>
+            <ListItemIcon sx={{ minWidth: 32, color: 'error.main' }}>
+              <DeleteOutlineRoundedIcon fontSize="small"/>
+            </ListItemIcon>
+            <ListItemText primary={`删除标签「${readable(tagCtxMenu.item.name)}」`}/>
+          </MenuItem>
+        )}
       </Menu>
+      <Dialog open={crossMergeOpen} onClose={crossMergeSubmitting ? undefined : () => setCrossMergeOpen(false)} fullWidth maxWidth="sm">
+        <DialogTitle>跨类型合并标签</DialogTitle>
+        <DialogContent dividers>
+          <Stack spacing={1.5}>
+            <Alert severity="info">
+              将合并所选的 {crossSelected.length} 个标签，影片关联会自动去重聚合，并记录归并规则防止后续同步或 NFO 导入再次复活重复标签。
+            </Alert>
+            <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
+              {crossSelected.map(s => (
+                <Chip
+                  key={`${s.kind}-${s.id}`}
+                  size="small"
+                  label={`${s.kind === 'genre' ? '主标签' : '自定义标签'} · ${s.name} (${s.movieCount})`}
+                  onDelete={crossMergeSubmitting ? undefined : () => setCrossSelected(prev => prev.filter(item => !(item.kind === s.kind && item.id === s.id)))}
+                />
+              ))}
+            </Stack>
+            <TextField size="small" fullWidth label="合并后名称" value={crossMergeName} onChange={(event) => setCrossMergeName(event.target.value)} disabled={crossMergeSubmitting}/>
+            <TextField select size="small" fullWidth label="目标归属分类" value={crossMergeTarget} onChange={(event) => setCrossMergeTarget(event.target.value)} disabled={crossMergeSubmitting}>
+              <MenuItem value="genre">一级分类 · 主标签（同步标签）</MenuItem>
+              {tagCategoryGroups.filter(g => g.id > 0).map(group => (
+                <MenuItem key={group.id} value={`tag:${group.id}`}>自定义标签 · {group.name}</MenuItem>
+              ))}
+              <MenuItem value="tag:0">自定义标签 · 未分类（NFO 导入）</MenuItem>
+            </TextField>
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setCrossMergeOpen(false)} disabled={crossMergeSubmitting}>取消</Button>
+          <Button variant="contained" disabled={crossMergeSubmitting || crossSelected.length < 2 || !crossMergeName.trim()} onClick={() => void submitCrossMerge()}>
+            {crossMergeSubmitting ? '合并中…' : '确认合并'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+      <Dialog open={Boolean(deleteGenreTarget)} onClose={deletingGenre ? undefined : () => setDeleteGenreTarget(null)} fullWidth maxWidth="xs">
+        <DialogTitle>删除标签</DialogTitle>
+        <DialogContent dividers>
+          <DialogContentText>
+            确定删除标签「{deleteGenreTarget ? readable(deleteGenreTarget.name) : ''}」（当前关联 {deleteGenreTarget?.movieCount ?? 0} 部影片）吗？删除后将解除所有影片的该标签关联，并阻止后续同步与 NFO 导入再次自动复活；影片本身不受影响。
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setDeleteGenreTarget(null)} disabled={deletingGenre}>取消</Button>
+          <Button color="error" variant="contained" disabled={deletingGenre} onClick={() => void confirmDeleteGenre()}>
+            {deletingGenre ? '删除中…' : '确认删除'}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   }
 
@@ -539,26 +709,64 @@ export default function TagCategoriesPage() {
     {customTabActive ? customTagsContent : (
       items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(260px,1fr))', gap: 1, pb: total > pageSize ? { xs: 9, md: 10 } : 0 }}>
         {items.map((item) => {
-          const cardFavType = favTypeForCategory(item.categoryKey ?? category)
-          return <Card key={`${item.categoryKey ?? category}-${item.id}`} variant="outlined" sx={{
+          const itemCategory = item.categoryKey ?? category
+          const cardFavType = favTypeForCategory(itemCategory)
+          const mergeKind = mergeKindForCard(item)
+          const selectedForMerge = Boolean(mergeKind && crossSelected.some(s => s.kind === mergeKind && s.id === item.id))
+          const isGenreCard = itemCategory === 'genres'
+          return <Card key={`${itemCategory}-${item.id}`} variant="outlined" sx={{
             position: 'relative',
             minWidth: 0,
-            borderColor: cardFavType && item.isFavorite ? 'warning.main' : undefined,
-            '&:hover .card-fav-btn, &:focus-within .card-fav-btn': { opacity: 1, pointerEvents: 'auto' },
+            borderColor: selectedForMerge ? 'primary.main' : (cardFavType && item.isFavorite ? 'warning.main' : undefined),
+            boxShadow: selectedForMerge ? (theme) => `0 0 0 1px ${theme.palette.primary.main}` : undefined,
+            '&:hover .card-fav-btn, &:focus-within .card-fav-btn, &:hover .card-del-btn, &:focus-within .card-del-btn': { opacity: 1, pointerEvents: 'auto' },
           }}>
             <CardActionArea
-              onClick={() => open(item)}
+              onClick={() => crossMergeMode ? toggleCrossSelect(item) : open(item)}
               onContextMenu={cardFavType ? (event) => { event.preventDefault(); event.stopPropagation(); setTagCtxMenu({ mouseX: event.clientX, mouseY: event.clientY, item, favType: cardFavType }) } : undefined}
             >
-              <CardContent sx={{ display: 'flex', alignItems: 'center', gap: 1.25, pr: cardFavType ? 5 : 2 }}>
-                <Box sx={{ width: 38, height: 38, flex: '0 0 auto', borderRadius: 1.5, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center' }}>{categories[item.categoryKey ?? category].icon}</Box>
+              <CardContent sx={{ display: 'flex', alignItems: 'center', gap: 1.25, pr: isGenreCard ? 8.5 : (cardFavType ? 5 : 2) }}>
+                <Box sx={{ width: 38, height: 38, flex: '0 0 auto', borderRadius: 1.5, bgcolor: selectedForMerge ? 'primary.main' : 'action.hover', color: selectedForMerge ? 'primary.contrastText' : 'primary.main', display: 'grid', placeItems: 'center' }}>
+                  {crossMergeMode && mergeKind
+                    ? (selectedForMerge ? <CheckBoxRoundedIcon/> : <CheckBoxOutlineBlankRoundedIcon/>)
+                    : categories[itemCategory].icon}
+                </Box>
                 <Box sx={{ minWidth: 0, flex: 1 }}>
                   <Typography sx={{ fontWeight: 850, overflowWrap: 'anywhere' }}>{readable(item.name)}</Typography>
-                  <Typography variant="body2" color="text.secondary">{category === 'all' ? `${categories[item.categoryKey ?? category].noun} · ` : ''}{item.movieCount} 部影片</Typography>
+                  <Typography variant="body2" color="text.secondary">{category === 'all' ? `${categories[itemCategory].noun} · ` : ''}{item.movieCount} 部影片</Typography>
                 </Box>
               </CardContent>
             </CardActionArea>
-            {cardFavType && (
+            {isGenreCard && !crossMergeMode && (
+              <Tooltip title="删除该源站标签并防止后续复活">
+                <IconButton
+                  className="card-del-btn"
+                  size="small"
+                  aria-label={`删除标签${readable(item.name)}`}
+                  onClick={(event) => { event.stopPropagation(); setDeleteGenreTarget(item) }}
+                  sx={theme => ({
+                    position: 'absolute',
+                    top: 8,
+                    right: cardFavType ? 40 : 8,
+                    zIndex: 2,
+                    width: 28,
+                    height: 28,
+                    p: 0,
+                    bgcolor: 'background.paper',
+                    border: 1,
+                    borderColor: 'divider',
+                    color: 'text.secondary',
+                    opacity: 0,
+                    pointerEvents: 'none',
+                    transition: theme.transitions.create(['opacity', 'border-color', 'color'], { duration: theme.transitions.duration.shortest }),
+                    '&:hover': { opacity: 1, pointerEvents: 'auto', color: 'error.main', borderColor: 'error.main', bgcolor: 'background.paper' },
+                  })}
+                >
+                  <DeleteOutlineRoundedIcon sx={{ fontSize: 16 }}/>
+                </IconButton>
+              </Tooltip>
+            )}
+            {cardFavType && !crossMergeMode && (
               <Tooltip title={item.isFavorite ? '取消收藏' : '加入收藏'}>
                 <IconButton
                   className="card-fav-btn"
@@ -621,7 +829,78 @@ export default function TagCategoriesPage() {
           <ListItemText primary={tagCtxMenu.item.isFavorite ? `取消收藏「${readable(tagCtxMenu.item.name)}」` : `收藏「${readable(tagCtxMenu.item.name)}」`}/>
         </MenuItem>
       )}
+      {tagCtxMenu && (tagCtxMenu.item.categoryKey ?? category) === 'genres' && (
+        <MenuItem onClick={() => { const target = tagCtxMenu.item; setTagCtxMenu(null); setDeleteGenreTarget(target) }}>
+          <ListItemIcon sx={{ minWidth: 32, color: 'error.main' }}>
+            <DeleteOutlineRoundedIcon fontSize="small"/>
+          </ListItemIcon>
+          <ListItemText primary={`删除标签「${readable(tagCtxMenu.item.name)}」`}/>
+        </MenuItem>
+      )}
     </Menu>
+    <Dialog open={crossMergeOpen} onClose={crossMergeSubmitting ? undefined : () => setCrossMergeOpen(false)} fullWidth maxWidth="sm">
+      <DialogTitle>跨类型合并标签</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={1.5}>
+          <Alert severity="info">
+            将合并所选的 {crossSelected.length} 个标签，影片关联会自动去重聚合，并记录归并规则防止后续同步或 NFO 导入再次复活重复标签。
+          </Alert>
+          <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
+            {crossSelected.map(s => (
+              <Chip
+                key={`${s.kind}-${s.id}`}
+                size="small"
+                label={`${s.kind === 'genre' ? '主标签' : '自定义标签'} · ${s.name} (${s.movieCount})`}
+                onDelete={crossMergeSubmitting ? undefined : () => setCrossSelected(prev => prev.filter(item => !(item.kind === s.kind && item.id === s.id)))}
+              />
+            ))}
+          </Stack>
+          <TextField
+            size="small"
+            fullWidth
+            label="合并后名称"
+            value={crossMergeName}
+            onChange={(event) => setCrossMergeName(event.target.value)}
+            disabled={crossMergeSubmitting}
+          />
+          <TextField
+            select
+            size="small"
+            fullWidth
+            label="目标归属分类"
+            value={crossMergeTarget}
+            onChange={(event) => setCrossMergeTarget(event.target.value)}
+            disabled={crossMergeSubmitting}
+          >
+            <MenuItem value="genre">一级分类 · 主标签（同步标签）</MenuItem>
+            {tagCategoryGroups.filter(g => g.id > 0).map(group => (
+              <MenuItem key={group.id} value={`tag:${group.id}`}>自定义标签 · {group.name}</MenuItem>
+            ))}
+            <MenuItem value="tag:0">自定义标签 · 未分类（NFO 导入）</MenuItem>
+          </TextField>
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={() => setCrossMergeOpen(false)} disabled={crossMergeSubmitting}>取消</Button>
+        <Button variant="contained" disabled={crossMergeSubmitting || crossSelected.length < 2 || !crossMergeName.trim()} onClick={() => void submitCrossMerge()}>
+          {crossMergeSubmitting ? '合并中…' : '确认合并'}
+        </Button>
+      </DialogActions>
+    </Dialog>
+    <Dialog open={Boolean(deleteGenreTarget)} onClose={deletingGenre ? undefined : () => setDeleteGenreTarget(null)} fullWidth maxWidth="xs">
+      <DialogTitle>删除标签</DialogTitle>
+      <DialogContent dividers>
+        <DialogContentText>
+          确定删除标签「{deleteGenreTarget ? readable(deleteGenreTarget.name) : ''}」（当前关联 {deleteGenreTarget?.movieCount ?? 0} 部影片）吗？删除后将解除所有影片的该标签关联，并阻止后续同步与 NFO 导入再次自动复活；影片本身不受影响。
+        </DialogContentText>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={() => setDeleteGenreTarget(null)} disabled={deletingGenre}>取消</Button>
+        <Button color="error" variant="contained" disabled={deletingGenre} onClick={() => void confirmDeleteGenre()}>
+          {deletingGenre ? '删除中…' : '确认删除'}
+        </Button>
+      </DialogActions>
+    </Dialog>
   </WorkspacePage>
 }
 

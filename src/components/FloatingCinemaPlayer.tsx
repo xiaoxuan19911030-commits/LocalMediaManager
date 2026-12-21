@@ -15,7 +15,7 @@ import SubtitlesRoundedIcon from '@mui/icons-material/SubtitlesRounded'
 import VolumeOffRoundedIcon from '@mui/icons-material/VolumeOffRounded'
 import VolumeUpRoundedIcon from '@mui/icons-material/VolumeUpRounded'
 import { Alert, Box, Button, ButtonBase, CircularProgress, Typography } from '@mui/material'
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { clearImageMemoryCacheForMovie } from '@/components/SmartImage'
 import { bridge } from '@/services/bridge'
 import { clientCapabilities } from '@/services/clientPlatform'
@@ -31,6 +31,9 @@ import { copyTextToClipboard } from '@/utils/clipboard'
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
 const GIF_DURATIONS = [3, 5, 8, 10] as const
 const SUBTITLE_ENABLED_KEY = 'lmm.subtitleEnabled.v1'
+const SUBTITLE_FONT_SIZE_DEFAULT = 40
+const SUBTITLE_FONT_SIZE_MIN = 16
+const SUBTITLE_FONT_SIZE_MAX = 56
 export const MIN_PLAYER_WIDTH = 360
 export const MIN_PLAYER_HEIGHT = 240
 
@@ -76,6 +79,11 @@ function writeSubtitlePreference(enabled: boolean) {
   } catch {
     // ignore storage quota errors
   }
+}
+
+function clampSubtitleFontSize(value: number): number {
+  if (!Number.isFinite(value)) return SUBTITLE_FONT_SIZE_DEFAULT
+  return Math.min(SUBTITLE_FONT_SIZE_MAX, Math.max(SUBTITLE_FONT_SIZE_MIN, Math.round(value)))
 }
 
 export interface FloatingCinemaPlayerProps {
@@ -200,6 +208,7 @@ export function FloatingCinemaPlayer({
   const [subtitleTracks, setSubtitleTracks] = useState<VideoSubtitleTrack[]>([])
   const [activeSubtitleIndex, setActiveSubtitleIndex] = useState(-1)
   const [subtitleMenuOpen, setSubtitleMenuOpen] = useState(false)
+  const subtitleFontSize = clampSubtitleFontSize(playbackSettings.subtitleFontSize ?? SUBTITLE_FONT_SIZE_DEFAULT)
   const [uploadingSubtitle, setUploadingSubtitle] = useState(false)
   const subtitleInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -1235,13 +1244,15 @@ export function FloatingCinemaPlayer({
           setControlsIdle(false)
           onEnded()
         }}
+        className="lmm-cinema-video"
         style={{
           width: '100%',
           height: '100%',
           display: 'block',
           objectFit: 'contain',
           background: '#000',
-        }}
+          '--lmm-subtitle-size': `${subtitleFontSize}px`,
+        } as CSSProperties}
       >
         {subtitleTracks.map((track, idx) => {
           const baseSrc = resolvePlaybackUrl(track.url)
@@ -2223,9 +2234,9 @@ export function FloatingCinemaPlayer({
                     disabled={uploadingSubtitle}
                     onClick={() => subtitleInputRef.current?.click()}
                     sx={{
-                      mt: subtitleTracks.length > 0 ? 0.4 : 0,
-                      pt: subtitleTracks.length > 0 ? 0.75 : 0.65,
-                      borderTop: subtitleTracks.length > 0 ? '1px solid rgba(255,255,255,0.12)' : 'none',
+                      mt: 0.3,
+                      pt: 0.75,
+                      borderTop: '1px solid rgba(255,255,255,0.12)',
                       px: 1.25,
                       py: 0.65,
                       borderRadius: '6px',

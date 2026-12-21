@@ -6,6 +6,7 @@ import KeyboardArrowRightRoundedIcon from '@mui/icons-material/KeyboardArrowRigh
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
+import SubtitlesRoundedIcon from '@mui/icons-material/SubtitlesRounded'
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import { Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, MenuItem, MenuList, Paper, Rating, Stack, Typography } from '@mui/material'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
@@ -88,6 +89,7 @@ export function useMovieWallBatchControls({
   const [batchAddTagIds, setBatchAddTagIds] = useState<number[]>([])
   const [batchRemoveTagIds, setBatchRemoveTagIds] = useState<number[]>([])
   const [batchBusy, setBatchBusy] = useState(false)
+  const [subtitleBatchBusy, setSubtitleBatchBusy] = useState(false)
   const contextMenuRef = useRef<HTMLDivElement>(null)
   const cropSubmenuRef = useRef<HTMLDivElement>(null)
   const renameRequestSeqRef = useRef(0)
@@ -469,6 +471,31 @@ export function useMovieWallBatchControls({
     }
   }
 
+  const createBatchSubtitles = async () => {
+    if (!selected.length || subtitleBatchBusy) return
+    setSubtitleBatchBusy(true)
+    try {
+      const preview = await bridge.previewBatchSubtitles({ movieIds: selected })
+      if (preview.eligibleCount === 0) {
+        onNotice(`所选影片中没有需要补全简中字幕的标准番号片（跳过已有字幕 ${preview.skippedHasSubtitleCount} 部）。`)
+        return
+      }
+      const confirmed = await appConfirm({
+        title: '批量补全简体中文字幕',
+        message: `将为所选 ${preview.eligibleCount} 部暂无字幕的标准番号影片检索并下载简体中文字幕（跳过已有字幕 ${preview.skippedHasSubtitleCount} 部，绝不覆盖已有字幕）。`,
+        confirmText: '开始补全',
+      })
+      if (!confirmed) return
+      const res = await bridge.startBatchSubtitles({ movieIds: selected })
+      onNotice(res.message)
+      clearSelection()
+    } catch (reason) {
+      onNotice(reason instanceof Error ? reason.message : '发起字幕补全失败')
+    } finally {
+      setSubtitleBatchBusy(false)
+    }
+  }
+
   const runBatchSyncFromBar = async (context: MovieWallRenderContext, allFilteredSelected: boolean) => {
     if (!selected.length || syncAllBusy) return
     if (allFilteredSelected && !context.folderMode) {
@@ -634,6 +661,17 @@ export function useMovieWallBatchControls({
         >
           重命名
         </Button>
+        {!hideSyncActions && (
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<SubtitlesRoundedIcon fontSize="small"/>}
+            disabled={selected.length === 0 || subtitleBatchBusy}
+            onClick={() => void createBatchSubtitles()}
+          >
+            {subtitleBatchBusy ? '检查中…' : '补全字幕'}
+          </Button>
+        )}
         {extraBatchActions?.(context, selected)}
         <Stack direction="row" spacing={inline ? 0.5 : 0.75} sx={{ ...(inline ? {} : { ml: 'auto' }), alignItems: 'center' }}>
           <Button
@@ -729,6 +767,7 @@ export function useMovieWallBatchControls({
     closeDeleteDialog,
     handleDeleteLaunched,
     createBatchSync,
+    createBatchSubtitles,
     createBatchImageTasks,
     handleSelectMovie,
     handleOpenMovie,
@@ -767,6 +806,7 @@ export function MovieWallContextOverlay({
     selected,
     closeContextMenu,
     createBatchSync,
+    createBatchSubtitles,
     createBatchImageTasks,
     openContextRename,
     openSafeDelete,
@@ -817,6 +857,7 @@ export function MovieWallContextOverlay({
       <MenuList dense autoFocusItem={false}>
         {editMode && selected.length > 0 ? [
         ...(hideSyncActions ? [] : [<MenuItem key="batch-sync" onClick={() => { closeContextMenu(); void createBatchSync() }}>批量同步信息</MenuItem>]),
+        ...(hideSyncActions ? [] : [<MenuItem key="batch-subtitles" onClick={() => { closeContextMenu(); void createBatchSubtitles() }}>批量补全字幕</MenuItem>]),
         <MenuItem key="batch-rating" onClick={() => { closeContextMenu(); openBatchRating() }}>批量评分</MenuItem>,
         <MenuItem key="batch-tags" onClick={() => { closeContextMenu(); openBatchTags() }}>批量编辑标签</MenuItem>,
         ...(extraBatchMenuAfterSync ?? []),

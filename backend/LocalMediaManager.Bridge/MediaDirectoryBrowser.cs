@@ -76,33 +76,45 @@ public sealed class MediaDirectoryBrowser
         // fnOS also runs Compose with LMM_DEPLOY_MODE=docker, but it supplies a
         // host-to-container label map. Only fall back to raw container names
         // for an unmanaged generic-Docker mount with no such map.
-        if (standardDockerMode && rootLabels.Count == 0)
+        try
         {
+            if (standardDockerMode && rootLabels.Count == 0)
+            {
+                if (!Directory.Exists(path))
+                    return new(false, path, displayName, Array.Empty<MediaDirectoryItem>(),
+                        "当前媒体存储尚未挂载，请在 Docker Compose 中将宿主机媒体目录挂载到 /media-roots/<名称> 后重启容器。");
+
+                var dockerDirectories = EnumerateVisibleDirectories(path, useHostLabels: false);
+                if (path == mediaRoot && dockerDirectories.Length == 0)
+                    return new(false, path, displayName, Array.Empty<MediaDirectoryItem>(),
+                        "当前媒体存储尚未挂载，请在 Docker Compose 中将宿主机媒体目录挂载到 /media-roots/<名称>（例如 /volume1/movies:/media-roots/movies）后重启容器。");
+
+                return new(true, path, displayName, dockerDirectories, null);
+            }
+            if (rootLabels.Count == 0)
+                return new(false, path, displayName, Array.Empty<MediaDirectoryItem>(),
+                    "当前媒体目录尚未授权。请点击应用内的「授权媒体目录」授权顶层媒体文件夹（或在 fnOS 应用设置 → 访问权限中勾选），授权后会在十余秒内自动同步挂载。");
             if (!Directory.Exists(path))
                 return new(false, path, displayName, Array.Empty<MediaDirectoryItem>(),
-                    "当前媒体存储尚未挂载，请在 Docker Compose 中将宿主机媒体目录挂载到 /media-roots/<名称> 后重启容器。");
+                    "当前媒体存储正在等待挂载生效。如刚完成授权，请稍候十余秒后刷新；如尚未授权，请点击「授权媒体目录」授权顶层媒体文件夹。");
 
-            var dockerDirectories = EnumerateVisibleDirectories(path, useHostLabels: false);
-            if (path == mediaRoot && dockerDirectories.Length == 0)
-                return new(false, path, displayName, Array.Empty<MediaDirectoryItem>(),
-                    "当前媒体存储尚未挂载，请在 Docker Compose 中将宿主机媒体目录挂载到 /media-roots/<名称>（例如 /volume1/movies:/media-roots/movies）后重启容器。");
-
-            return new(true, path, displayName, dockerDirectories, null);
+            return new(true, path, displayName, EnumerateVisibleDirectories(path, useHostLabels: true), null);
         }
-        // The environment flag is a runtime hint written into Compose. It can
-        // briefly lag behind the fnOS managed authorization mount after an
-        // install, restart, or lifecycle reconcile. The authoritative local
-        // state for this browser is the validated host-to-container mapping
-        // plus the actual directory mount. Do not hide an already authorized
-        // folder merely because the stale flag still says "0".
-        if (rootLabels.Count == 0)
+        catch (PathTooLongException)
+        {
             return new(false, path, displayName, Array.Empty<MediaDirectoryItem>(),
-                "当前媒体目录尚未授权。请点击应用内的「授权媒体目录」授权顶层媒体文件夹（或在 fnOS 应用设置 → 访问权限中勾选），授权后会在十余秒内自动同步挂载。");
-        if (!Directory.Exists(path))
+                "检测到目录路径超长或存在循环软链接/嵌套挂载（例如重复嵌套的子目录），请检查宿主机目录映射或网盘挂载点后重试。");
+        }
+        catch (IOException ex)
+        {
             return new(false, path, displayName, Array.Empty<MediaDirectoryItem>(),
-                "当前媒体存储正在等待挂载生效。如刚完成授权，请稍候十余秒后刷新；如尚未授权，请点击「授权媒体目录」授权顶层媒体文件夹。");
-
-        return new(true, path, displayName, EnumerateVisibleDirectories(path, useHostLabels: true), null);
+                $"读取目录失败（可能存在循环软链接、失效挂载或网盘断开）：{ex.Message}");
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return new(false, path, displayName, Array.Empty<MediaDirectoryItem>(),
+                "当前目录无访问权限，请检查宿主机目录权限或飞牛应用授权设置。");
+        }
     }
 
     private MediaDirectoryItem[] EnumerateVisibleDirectories(string path, bool useHostLabels) =>

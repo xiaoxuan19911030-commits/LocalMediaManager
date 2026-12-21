@@ -265,6 +265,9 @@ public sealed class LocalSidecarImportService(
             string? matchedFanart = options.ImportImages
                 ? MatchFanart(snapshot.TopFiles, videoStem, codeStem, dedicatedFolder, matchedPoster)
                 : null;
+            if (matchedPoster is not null && matchedFanart is not null) {
+                (matchedPoster, matchedFanart) = await TryCorrectInvertedPosterFanartPairAsync(matchedPoster, matchedFanart, cancellationToken);
+            }
             string[] matchedExtra = options.ImportImages && options.ImportExtrafanart && dedicatedFolder
                 ? snapshot.ExtrafanartFiles.Take(MaxExtrafanartPerMovie).ToArray()
                 : [];
@@ -841,23 +844,15 @@ public sealed class LocalSidecarImportService(
 
         if (!skipTagsImport && nfoData.Tags.Count > 0) {
             HashSet<long> excludedTagIds = await MovieManualEditLocks.ReadExcludedTagIdsAsync(connection, transaction, movieId, token);
+            TagGovernanceRules tagRules = await TagGovernanceStore.ReadRulesAsync(connection, transaction, token);
             foreach (string rawTag in nfoData.Tags) {
-                string clean = rawTag.Trim();
-                if (clean.Length == 0) continue;
-                string normalized = NormalizeName(clean);
-                long tagId = await ScalarLongAsync(connection, transaction,
-                    "SELECT COALESCE(MAX(Id),0) FROM Tags WHERE NormalizedName=$name", token, ("$name", normalized));
-                if (tagId == 0) {
-                    tagId = await InsertIdAsync(connection, transaction, """
-                        INSERT INTO Tags(Name,NormalizedName,Source,CreatedAt,UpdatedAt)
-                        VALUES($name,$norm,'NFO',$at,$at);
-                        SELECT last_insert_rowid();
-                        """, token, ("$name", clean), ("$norm", normalized), ("$at", at));
+                var (action, resolvedName, resolvedCategoryId) = TagGovernanceStore.ResolveIncoming(tagRules, "tag", rawTag);
+                if (action == "skip") continue;
+                if (action == "genre") {
+                    await TagGovernanceStore.EnsureGenreAndLinkMovieAsync(connection, transaction, movieId, resolvedName, token);
+                    continue;
                 }
-                if (excludedTagIds.Contains(tagId)) continue;
-                await ExecuteAsync(connection, transaction,
-                    "INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt) VALUES($movie,$tag,$at)",
-                    token, ("$movie", movieId), ("$tag", tagId), ("$at", at));
+                await TagGovernanceStore.EnsureTagAndLinkMovieAsync(connection, transaction, movieId, resolvedName, resolvedCategoryId, "NFO", excludedTagIds, token);
             }
         }
 
@@ -976,6 +971,31 @@ public sealed class LocalSidecarImportService(
         if (result is null && dedicatedFolder)
             result = FindImage("fanart", "backdrop", "background", "landscape", "thumb");
         return result;
+    }
+
+    private static async Task<(string Poster, string Fanart)> TryCorrectInvertedPosterFanartPairAsync(
+        string posterPath,
+        string fanartPath,
+        CancellationToken token)
+    {
+        try {
+            ImageValidationResult posterInfo = await ImageFileValidator.ValidateAsync(posterPath, null, token);
+            ImageValidationResult fanartInfo = await ImageFileValidator.ValidateAsync(fanartPath, null, token);
+            if (!posterInfo.Valid || !fanartInfo.Valid
+                || posterInfo.Width is not > 0 || posterInfo.Height is not > 0
+                || fanartInfo.Width is not > 0 || fanartInfo.Height is not > 0)
+                return (posterPath, fanartPath);
+
+            bool posterClearlyLandscape = posterInfo.Width > posterInfo.Height * 1.15;
+            bool fanartClearlyPortrait = fanartInfo.Height > fanartInfo.Width * 1.15;
+            if (posterClearlyLandscape && fanartClearlyPortrait)
+                return (fanartPath, posterPath);
+        } catch (OperationCanceledException) {
+            throw;
+        } catch {
+            // Non-fatal: keep filename-based mapping on probe error
+        }
+        return (posterPath, fanartPath);
     }
 
     private static SidecarImportOptionsCommand NormalizeOptions(SidecarImportOptionsCommand command) => new(

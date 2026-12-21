@@ -843,7 +843,9 @@ public sealed class ProductWriter(string databasePath)
     private static string ValidateName(string value, string label) { string name = value?.Trim() ?? ""; if (name.Length is < 1 or > 100) throw new ArgumentException($"{label}名称长度必须为 1 到 100 个字符。"); return name; }
     private static string Normalize(string value) => value.Trim().ToLowerInvariant();
     private static bool IsManagedUserTag(string source, string name) =>
-        (string.Equals(source, "User", StringComparison.OrdinalIgnoreCase) || string.Equals(source, "LegacyLabel", StringComparison.OrdinalIgnoreCase)) &&
+        (string.Equals(source, "User", StringComparison.OrdinalIgnoreCase)
+         || string.Equals(source, "LegacyLabel", StringComparison.OrdinalIgnoreCase)
+         || string.Equals(source, "NFO", StringComparison.OrdinalIgnoreCase)) &&
         !ProtectedTagNames.Contains(name);
     private static string NormalizeFile(string value) => Path.GetFileName(value).Trim().ToLowerInvariant();
     public async Task<MutationResult> SetFolderCollectionCoverAsync(long libraryId, string folderPath, long movieId, CancellationToken token = default)

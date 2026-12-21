@@ -1833,8 +1833,75 @@ fn remote_player_arguments(
     }
 }
 
+#[cfg(windows)]
+fn stage_external_subtitle_file(file_name: &str, content: &str) -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join("lmm-external-subtitles");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建临时字幕目录失败：{e}"))?;
+    // Best-effort cleanup of stale staged subtitle files older than 24 hours.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        let cutoff = std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(24 * 60 * 60));
+        for entry in entries.flatten() {
+            if let (Some(limit), Ok(meta)) = (cutoff, entry.metadata()) {
+                if meta.is_file() {
+                    if let Ok(modified) = meta.modified() {
+                        if modified < limit {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let clean_name: String = Path::new(file_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("subtitle.srt")
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = clean_name.trim_matches(|c| c == '.' || c == ' ');
+    let final_name = if trimmed.is_empty() { "subtitle.srt" } else { trimmed };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = dir.join(format!("{stamp}_{final_name}"));
+    std::fs::write(&path, content.as_bytes()).map_err(|e| format!("写入临时字幕文件失败：{e}"))?;
+    Ok(path)
+}
+
+#[cfg(windows)]
+fn append_external_subtitle_argument(player_path: &Path, arguments: &mut Vec<String>, subtitle_path: &Path) {
+    let exe = player_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let sub = subtitle_path.to_string_lossy().to_string();
+    if exe.contains("potplayer") {
+        arguments.push(format!("/sub={sub}"));
+    } else if exe.contains("vlc") || exe.contains("mpv") {
+        arguments.push(format!("--sub-file={sub}"));
+    } else if exe.contains("mpc-hc") || exe.contains("mpc-be") || exe.contains("mpc64") {
+        arguments.push("/sub".to_string());
+        arguments.push(sub);
+    }
+}
+
 #[tauri::command]
-async fn open_media(player_path: String, source: String, extension: String, remote: bool) -> Result<(), String> {
+async fn open_media(
+    player_path: String,
+    source: String,
+    extension: String,
+    remote: bool,
+    subtitle_file_name: Option<String>,
+    subtitle_content: Option<String>,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
         tauri::async_runtime::spawn_blocking(move || {
@@ -1887,7 +1954,7 @@ async fn open_media(player_path: String, source: String, extension: String, remo
                 }
                 return Err("配置的外部播放器不存在。".into());
             }
-            let (launch_source, arguments) = if remote {
+            let (launch_source, mut arguments) = if remote {
                 let relay_url = playback_relay::register_remote_stream(&source, &normalized_extension)?;
                 let arguments = remote_player_arguments(&path, &normalized_extension, &relay_url, use_associated_template);
                 (relay_url, arguments)
@@ -1896,6 +1963,12 @@ async fn open_media(player_path: String, source: String, extension: String, remo
             } else {
                 (source.clone(), vec![source.clone()])
             };
+            if let Some(sub_content) = subtitle_content.as_deref().filter(|s| !s.is_empty()) {
+                let sub_name = subtitle_file_name.as_deref().unwrap_or("subtitle.srt");
+                if let Ok(staged_sub) = stage_external_subtitle_file(sub_name, sub_content) {
+                    append_external_subtitle_argument(&path, &mut arguments, &staged_sub);
+                }
+            }
             if std::env::var("LMM_DESKTOP_TEST_MODE").ok().as_deref() == Some("1") {
                 let safe_source = if remote {
                     playback_relay::redact_relay_url(&launch_source)
@@ -1921,7 +1994,7 @@ async fn open_media(player_path: String, source: String, extension: String, remo
     }
     #[cfg(not(windows))]
     {
-        let _ = (player_path, source, extension, remote);
+        let _ = (player_path, source, extension, remote, subtitle_file_name, subtitle_content);
         Err("PlatformNotSupported: Windows 外部播放器仅支持 Windows Desktop。".into())
     }
 }
@@ -4254,8 +4327,37 @@ fn init_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+const WEBVIEW2_LOOPBACK_BYPASS_ARG: &str = "--proxy-bypass-list=127.0.0.1;localhost;[::1];<local>";
+
+pub(crate) fn merge_webview2_proxy_bypass_args(existing: Option<&str>) -> String {
+    let trimmed = existing.unwrap_or("").trim();
+    if trimmed.is_empty() {
+        return WEBVIEW2_LOOPBACK_BYPASS_ARG.to_string();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("--proxy-bypass-list=") || lower.contains("--no-proxy-server") {
+        return trimmed.to_string();
+    }
+    format!("{} {}", trimmed, WEBVIEW2_LOOPBACK_BYPASS_ARG)
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_webview2_loopback_proxy_bypass() {
+    let existing = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
+    let merged = merge_webview2_proxy_bypass_args(existing.as_deref());
+    if existing.as_deref() != Some(merged.as_str()) {
+        // Safe: invoked synchronously at the very start of run() before spawning any threads.
+        unsafe {
+            std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", merged);
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "windows")]
+    ensure_webview2_loopback_proxy_bypass();
+
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             bridge_session_token,
@@ -5157,5 +5259,25 @@ mod tests {
             None
         );
         assert_eq!(crate::rewrite_ghcr_mirror_image("ghcr.io/", "ghcr.nju.edu.cn"), None);
+    }
+
+    #[test]
+    fn merge_webview2_proxy_bypass_args_preserves_existing_and_avoids_duplicates() {
+        assert_eq!(
+            crate::merge_webview2_proxy_bypass_args(None),
+            "--proxy-bypass-list=127.0.0.1;localhost;[::1];<local>"
+        );
+        assert_eq!(
+            crate::merge_webview2_proxy_bypass_args(Some("--disable-gpu")),
+            "--disable-gpu --proxy-bypass-list=127.0.0.1;localhost;[::1];<local>"
+        );
+        assert_eq!(
+            crate::merge_webview2_proxy_bypass_args(Some("--proxy-bypass-list=127.0.0.1")),
+            "--proxy-bypass-list=127.0.0.1"
+        );
+        assert_eq!(
+            crate::merge_webview2_proxy_bypass_args(Some("--no-proxy-server")),
+            "--no-proxy-server"
+        );
     }
 }

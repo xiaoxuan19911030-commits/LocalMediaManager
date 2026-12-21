@@ -1078,7 +1078,7 @@ public sealed class AiMetadataService(
         }
         catch (Exception ex)
         {
-            return new(null, SanitizeBriefError(ex.Message, "AI 请求异常"));
+            return new(null, SanitizeBriefError(SubtitleCatSyncService.FormatFriendlyNetworkError(ex), "AI 请求异常"));
         }
     }
 

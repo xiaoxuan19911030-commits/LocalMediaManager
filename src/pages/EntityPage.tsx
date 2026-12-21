@@ -349,9 +349,13 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
     const target = deletePreview
     deletePendingRef.current = true
     setDeletePending(true)
-    bridge.deleteTag(target.item.id, target.token)
+    const op = target.count > 0
+      ? bridge.forceDeleteTag(target.item.id)
+      : bridge.deleteTag(target.item.id, target.token)
+    op
       .then((result) => {
         invalidateBridgeCache('/api/tags/groups')
+        invalidateBridgeCache('/api/entities')
         showToast({
           message: result.message,
           severity: 'success',
@@ -364,10 +368,12 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
           } : undefined,
         })
         setBatchTagIds(ids => ids.filter(id => id !== target.item.id))
-        setTagCategories(categories => categories.map(category => ({
-          ...category,
-          tags: category.tags.filter(tag => tag.id !== target.item.id),
-        })))
+        setTagCategories(categories => categories
+          .map(category => ({
+            ...category,
+            tags: category.tags.filter(tag => tag.id !== target.item.id),
+          }))
+          .filter(category => category.id !== 0 || category.tags.length > 0))
         setDeletePreview(null); setDeleteFeedback(null)
       })
       .catch((reason: Error) => {
@@ -517,6 +523,7 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
                         {category.tags.length} 个标签 · {totalLinks} 次关联
                       </Typography>
                       <Box sx={{ flex: 1 }}/>
+                      {category.id > 0 && (
                       <Stack className="cat-actions" direction="row" spacing={0.25} sx={{ flexShrink: 0 }}>
                         <Tooltip title="在此分类下新建标签">
                           <IconButton size="small" onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); startCreate(category.id) }}>
@@ -550,6 +557,7 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
                           </Tooltip>
                         )}
                       </Stack>
+                      )}
                     </Stack>
                   )}
                 </Box>
@@ -789,9 +797,9 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
       </Dialog>
 
       <Dialog open={Boolean(deletePreview || deleteFeedback)} onClose={() => { if (deletePending) return; setDeletePreview(null); setDeleteFeedback(null) }} fullWidth maxWidth="xs">
-        <DialogTitle>{deleteFeedback?.title ?? (deletePreview && deletePreview.count > 0 ? '无法删除标签' : '确认删除标签')}</DialogTitle>
+        <DialogTitle>{deleteFeedback?.title ?? '确认删除标签'}</DialogTitle>
         <DialogContent dividers>
-          <DialogContentText>{deletePending ? '正在处理，请稍候…' : deleteFeedback?.message ?? (deletePreview && deletePreview.count > 0 ? `标签“${deletePreview.item.name}”当前关联 ${deletePreview.count} 部影片，不能直接删除。请先处理这些影片的标签关联。` : `确定删除标签“${deletePreview?.item.name ?? ''}”吗？该标签目前没有关联影片。`)}</DialogContentText>
+          <DialogContentText>{deletePending ? '正在处理，请稍候…' : deleteFeedback?.message ?? (deletePreview && deletePreview.count > 0 ? `标签“${deletePreview.item.name}”当前关联 ${deletePreview.count} 部影片。确认删除将解除这些影片的该标签关联（若来自 NFO 导入会同步阻止后续复活），影片本身不受影响。` : `确定删除标签“${deletePreview?.item.name ?? ''}”吗？该标签目前没有关联影片。`)}</DialogContentText>
         </DialogContent>
         <DialogActions>
           {deleteFeedback ? (
@@ -802,9 +810,10 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
           ) : (
             <>
               <Button disabled={deletePending} onClick={() => setDeletePreview(null)}>取消</Button>
-              {deletePreview && deletePreview.count > 0
-                ? <Button variant="contained" disabled={deletePending} onClick={viewRelatedMovies}>查看关联影片</Button>
-                : <Button color="error" variant="contained" disabled={deletePending} onClick={confirmDelete}>{deletePending ? '删除中…' : '确认删除'}</Button>}
+              {deletePreview && deletePreview.count > 0 && (
+                <Button variant="outlined" disabled={deletePending} onClick={viewRelatedMovies}>查看关联影片</Button>
+              )}
+              <Button color="error" variant="contained" disabled={deletePending} onClick={confirmDelete}>{deletePending ? '删除中…' : deletePreview && deletePreview.count > 0 ? '解除关联并删除' : '确认删除'}</Button>
             </>
           )}
         </DialogActions>

@@ -146,6 +146,7 @@ export interface PlaybackSettings {
   rememberPosition: boolean; rememberSize: boolean; defaultMode: 'floating' | 'fullscreen'
   seekForwardSeconds: number; seekBackwardSeconds: number; rememberProgress: boolean
   playbackRate: number; autoPlayNext: boolean; rememberVolume: boolean; defaultMuted: boolean; volume: number
+  subtitleFontSize?: number
   windowX: number; windowY: number; windowWidth: number; windowHeight: number
   webPlayerKind?: WebDesktopPlayerKind
   webCustomPlayerTemplate?: string
@@ -165,7 +166,11 @@ export interface MovieWallDisplaySettings {
   browseMode?: 'pagination' | 'waterfall'
   cardScale?: number
 }
-export interface ScanSettings { minFileSizeMb: number }
+export interface ScanSettings {
+  minFileSizeMb: number
+  autoDownloadSubtitlesAfterScan?: boolean
+  subtitleDownloadLanguage?: 'zh-CN' | 'zh-TW' | 'ja' | 'en'
+}
 export interface SearchSettings { defaultSort: string; defaultFilter: 'all' }
 export interface DataBackupSettings { enabled: boolean; frequencyDays: 1 | 3 | 7; retentionCount: 5 | 10 | 20; backupDirectory: string }
 export interface SystemSettings {

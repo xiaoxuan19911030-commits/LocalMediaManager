@@ -30,3 +30,11 @@ body { overflow: hidden; }
   }
 }
 
+video.lmm-cinema-video::cue {
+  font-size: var(--lmm-subtitle-size, clamp(22px, 3.2vw, 34px));
+  line-height: 1.35;
+  color: #ffffff;
+  background-color: rgba(0, 0, 0, 0.56);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+}
+

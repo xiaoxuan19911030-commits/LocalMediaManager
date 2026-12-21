@@ -405,6 +405,69 @@ public sealed partial class SafeDeleteWorkflowService(
             await IsDuplicateDeleteTaskAsync(id) ? "重复影片删除已重新进入队列；恢复保护将在未完成项成功后解除。" : "删除任务已重新进入队列。");
     }
 
+    public async Task<TaskMutationResult> AbandonProtectionAsync(long id, CancellationToken token = default)
+    {
+        if (IsExecuting(id))
+            throw new InvalidOperationException("删除任务正在执行中，请先暂停或取消后再解除保护。");
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
+        TaskSnapshot snapshot = await ReadSnapshotAsync(connection, id);
+        if (!IsDeleteTask(snapshot.Type)) throw new KeyNotFoundException("删除任务不存在。");
+        if (snapshot.Status is not ("Failed" or "Cancelled" or "CompletedWithErrors" or "Paused" or "Pending"))
+            throw new InvalidOperationException("只有未完成（失败、部分失败、已取消或已暂停）的删除任务可以放弃并解除保护。");
+
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        bool hasProtections = await SqlitePriority.TableExistsAsync(connection, "DeleteProtections", token, (SqliteTransaction)transaction);
+        int released = 0;
+        if (hasProtections) {
+            await using SqliteCommand releasePaths = connection.CreateCommand();
+            releasePaths.Transaction = (SqliteTransaction)transaction;
+            releasePaths.CommandText = """
+                DELETE FROM DeleteProtectedPaths
+                 WHERE ProtectionKey IN (SELECT ProtectionKey FROM DeleteProtections WHERE TaskId=$id);
+                """;
+            releasePaths.Parameters.AddWithValueSafe("$id", id);
+            await releasePaths.ExecuteNonQueryAsync(token);
+
+            await using SqliteCommand releaseProtections = connection.CreateCommand();
+            releaseProtections.Transaction = (SqliteTransaction)transaction;
+            releaseProtections.CommandText = "DELETE FROM DeleteProtections WHERE TaskId=$id";
+            releaseProtections.Parameters.AddWithValueSafe("$id", id);
+            released = await releaseProtections.ExecuteNonQueryAsync(token);
+        }
+        if (await SqlitePriority.TableExistsAsync(connection, "TaskHistoryDismissals", token, (SqliteTransaction)transaction)) {
+            await using SqliteCommand undismiss = connection.CreateCommand();
+            undismiss.Transaction = (SqliteTransaction)transaction;
+            undismiss.CommandText = "DELETE FROM TaskHistoryDismissals WHERE TaskId=$id";
+            undismiss.Parameters.AddWithValueSafe("$id", id);
+            await undismiss.ExecuteNonQueryAsync(token);
+        }
+        string at = Now();
+        await using (SqliteCommand update = connection.CreateCommand()) {
+            update.Transaction = (SqliteTransaction)transaction;
+            update.CommandText = """
+                UPDATE Tasks
+                   SET Status='Cancelled',
+                       Stage='Cancelled',
+                       ErrorMessage=$msg,
+                       CompletedAt=COALESCE(CompletedAt,$at),
+                       CancellationRequested=1,
+                       UpdatedAt=$at
+                 WHERE Id=$id
+                """;
+            update.Parameters.AddWithValueSafe("$msg", "已手动放弃删除并解除保护锁。");
+            update.Parameters.AddWithValueSafe("$at", at);
+            update.Parameters.AddWithValueSafe("$id", id);
+            await update.ExecuteNonQueryAsync(token);
+        }
+        await transaction.CommitAsync(token);
+        await logs.WriteAsync(id, "Warning", released > 0
+            ? $"用户已手动放弃未完成的删除任务，解除 {released} 条影片保护锁；已删除的项目不会回滚。"
+            : "用户已手动放弃未完成的删除任务（无残留保护锁）。");
+        return new(id, "Cancelled", released > 0
+            ? $"已放弃删除并解除 {released} 条影片保护锁；现在可以重新扫描、清理缺失记录或修改影片。"
+            : "该任务当前已无保护锁，任务状态已标记为已取消。");
+    }
+
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         try { await postDeleteShutdown.CancelAsync(); } catch { /* ignore */ }
@@ -2370,6 +2433,13 @@ public sealed partial class SafeDeleteWorkflowService(
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
         await ExecuteAsync(connection, "UPDATE Tasks SET Status='Pending',Stage='Pending',ErrorMessage='上次运行异常中断，已恢复到队列。',UpdatedAt=$at WHERE TaskType IN ('DeleteMetadata','DeleteMedia','OrphanResourceScan','DeleteResources') AND Status='Running'",
             token, ("$at", Now()));
+        // Self-heal historical deadlocks (Issue #28): never leave a task holding DeleteProtections hidden in TaskHistoryDismissals.
+        if (await SqlitePriority.TableExistsAsync(connection, "DeleteProtections", token)
+            && await SqlitePriority.TableExistsAsync(connection, "TaskHistoryDismissals", token)) {
+            await ExecuteAsync(connection,
+                "DELETE FROM TaskHistoryDismissals WHERE TaskId IN (SELECT DISTINCT TaskId FROM DeleteProtections WHERE MovieId IS NOT NULL)",
+                token);
+        }
     }
 
     private async Task EnsureRunnableAsync(long id, CancellationToken token)

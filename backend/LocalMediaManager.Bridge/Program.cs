@@ -124,7 +124,9 @@ builder.Services.AddSingleton(serviceProvider => new LibraryWorkflowService(
         serviceProvider.GetRequiredService<LocalSidecarImportService>().EnqueueAutoImportForLibraryAsync(libraryId, ct),
     metadataSync: serviceProvider.GetRequiredService<MetadataSyncExecutor>(),
     safeDelete: serviceProvider.GetRequiredService<SafeDeleteWorkflowService>(),
-    cloudScan: serviceProvider.GetRequiredService<CloudLibraryScanService>()));
+    cloudScan: serviceProvider.GetRequiredService<CloudLibraryScanService>(),
+    onSubtitlesAutoManaged: (libIds, ct) =>
+        serviceProvider.GetRequiredService<SubtitleCatSyncService>().TriggerPostScanSubtitleSyncIfEnabledAsync(libIds, ct)));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<LibraryWorkflowService>());
 var mediaStorageResolver = new MediaStoragePathResolver(databasePath, installRoot, configuredImageRoot);
 builder.Services.AddSingleton(mediaStorageResolver);
@@ -380,6 +382,11 @@ builder.Services.AddSingleton(serviceProvider => new ActorHealthAuditTaskService
     serviceProvider.GetRequiredService<ActorCatalogService>(),
     serviceProvider.GetRequiredService<TaskLogService>(),
     bridgeUrl));
+builder.Services.AddSingleton(serviceProvider => new SubtitleCatSyncService(
+    databasePath,
+    serviceProvider.GetRequiredService<VideoSubtitleService>(),
+    serviceProvider.GetRequiredService<MetadataProviderSettingsService>(),
+    serviceProvider.GetRequiredService<TaskLogService>()));
 builder.Services.AddSingleton(serviceProvider => new ProviderDiagnosticsService(
     serviceProvider.GetRequiredService<MetadataProviderSettingsService>(),
     serviceProvider.GetRequiredService<MetaTubeProvider>(),
@@ -545,6 +552,8 @@ var app = builder.Build();
         (await actorComplete.EnqueueAsync(new ActorProfileCompleteCommand("", 24, AllActors: true), token)).TaskId);
     ActorHealthAuditTaskService actorHealthAudit = app.Services.GetRequiredService<ActorHealthAuditTaskService>();
     scheduler.RegisterHandler("ActorHealthAudit", actorHealthAudit.ExecuteScheduledAsync);
+    SubtitleCatSyncService subtitleSync = app.Services.GetRequiredService<SubtitleCatSyncService>();
+    scheduler.RegisterHandler(SubtitleCatSyncService.TaskTypeName, subtitleSync.ExecuteScheduledAsync);
     scheduler.RegisterHandler("SmartAutoTag", async (_, _, token) => {
         await FilenameSuffixTagService.BackfillAllMoviesAsync(databasePath, null, token, background: true);
         return null;
@@ -681,8 +690,20 @@ app.Use(async (context, next) => {
 });
 app.Use(async (context, next) => {
     PerformanceDiagnosticsService diagnostics = context.RequestServices.GetRequiredService<PerformanceDiagnosticsService>();
+    RuntimeLogService? runtimeLog = context.RequestServices.GetService<RuntimeLogService>();
+    long apiDiagStarted = Stopwatch.GetTimestamp();
     if (!diagnostics.Enabled || context.Request.Path.StartsWithSegments("/api/performance-diagnostics/events")) {
-        await next();
+        try {
+            await next();
+        } finally {
+            if (runtimeLog is not null && context.Request.Path.StartsWithSegments("/api")) {
+                runtimeLog.RecordApiDiagnostic(
+                    context.Request.Method,
+                    context.Request.Path.Value ?? "/",
+                    context.Response.StatusCode,
+                    Stopwatch.GetElapsedTime(apiDiagStarted).TotalMilliseconds);
+            }
+        }
         return;
     }
     string supplied = context.Request.Headers["X-LMM-Operation-Id"].FirstOrDefault() ?? string.Empty;
@@ -725,6 +746,13 @@ app.Use(async (context, next) => {
                 ["responseBytes"] = context.Response.ContentLength,
                 ["route"] = context.Request.Path.Value,
             });
+        if (runtimeLog is not null && context.Request.Path.StartsWithSegments("/api")) {
+            runtimeLog.RecordApiDiagnostic(
+                context.Request.Method,
+                context.Request.Path.Value ?? "/",
+                context.Response.StatusCode,
+                Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
     }
 });
 app.Use(async (context, next) => {
@@ -1122,8 +1150,13 @@ app.MapPost("/api/videos/{movieId:long}/ai/vision-lookup", async (long movieId, 
     Results.Ok(await ai.LookupCodeByVisionAsync(movieId, command.ImageIds ?? [], token)));
 app.MapPost("/api/settings/providers/metatube/test", async (MetaTubeSettingsDto input, MetaTubeProvider provider,
     MetadataProviderSettingsService settingsService, ProviderDiagnosticsService diagnostics, CancellationToken token) => {
+    string trimmedBaseUrl = (input.BaseUrl ?? string.Empty).Trim();
+    if (!Uri.TryCreate(trimmedBaseUrl, UriKind.Absolute, out Uri? parsedUri)
+        || (parsedUri.Scheme != Uri.UriSchemeHttp && parsedUri.Scheme != Uri.UriSchemeHttps)) {
+        return Results.BadRequest(new { code = "InvalidInput", message = "请先填写有效的 MetaTube 服务地址（例如 http://127.0.0.1:8080）。" });
+    }
     ProviderConnectionResult result = await provider.TestConnectionAsync(new(input with {
-        BaseUrl = input.BaseUrl.Trim().TrimEnd('/') + "/",
+        BaseUrl = trimmedBaseUrl.TrimEnd('/') + "/",
     }, await settingsService.ReadJavBusAsync(), Network: await settingsService.ReadNetworkAsync()) {
         DiagnosticDryRun = true,
     }, token);
@@ -1509,6 +1542,8 @@ app.MapPost("/api/tasks/{taskId:long}/pause", async (long taskId, TaskCommandSer
 app.MapPost("/api/tasks/{taskId:long}/resume", async (long taskId, TaskCommandService service) => Results.Ok(await service.ResumeAsync(taskId)));
 app.MapPost("/api/tasks/{taskId:long}/cancel", async (long taskId, TaskCommandService service) => Results.Ok(await service.CancelAsync(taskId)));
 app.MapPost("/api/tasks/{taskId:long}/retry", async (long taskId, TaskCommandService service) => Results.Ok(await service.RetryAsync(taskId)));
+app.MapPost("/api/tasks/{taskId:long}/abandon-delete-protection", async (long taskId, SafeDeleteWorkflowService safeDelete, CancellationToken token) =>
+    Results.Ok(await safeDelete.AbandonProtectionAsync(taskId, token)));
 app.MapDelete("/api/tasks/{taskId:long}", async (long taskId, TaskCommandService service) => Results.Ok(await service.DeleteAsync(taskId)));
 app.MapPost("/api/tasks/cleanup", async (TaskCleanupCommand command, TaskCommandService service) => Results.Ok(await service.CleanupAsync(command.Status, command.Types)));
 app.MapPost("/api/tasks/pause-queued", async (TaskCommandService service) => Results.Ok(await service.PauseQueuedAsync()));
@@ -1919,6 +1954,9 @@ app.MapPut("/api/tag-categories/{categoryId:long}/tags/order", async (long categ
 app.MapDelete("/api/tag-categories/{categoryId:long}", async (long categoryId, TagCatalogService catalog) => Results.Ok(await catalog.DeleteCategoryAsync(categoryId, new(true))));
 app.MapPut("/api/tags/{tagId:long}/category", async (long tagId, TagCategoryAssignmentCommand command, TagCatalogService catalog) => Results.Ok(await catalog.AssignTagAsync(tagId, command)));
 app.MapPost("/api/tags/merge", async (TagMergeCommand command, TagCatalogService catalog) => Results.Ok(await catalog.MergeAsync(command)));
+app.MapPost("/api/tags/cross-merge", async (TagCrossMergeCommand command, TagCatalogService catalog, CancellationToken token) => Results.Ok(await catalog.CrossMergeAsync(command, token)));
+app.MapDelete("/api/entities/genres/{genreId:long}", async (long genreId, TagCatalogService catalog, CancellationToken token) => Results.Ok(await catalog.DeleteGenreAsync(genreId, token)));
+app.MapDelete("/api/tags/{tagId:long}/force", async (long tagId, TagCatalogService catalog, CancellationToken token) => Results.Ok(await catalog.DeleteManagedTagAsync(tagId, token)));
 
 app.MapPost("/api/tags", async (TagCommand command, ProductWriter writer) => {
     var created = await writer.CreateTagAsync(command);
@@ -2538,6 +2576,24 @@ app.MapPost("/api/videos/{movieId:long}/subtitles", async (long movieId, long? m
 
 app.MapDelete("/api/videos/{movieId:long}/subtitles/{fileName}", async (long movieId, string fileName, long? mediaFileId, VideoSubtitleService subtitles, CancellationToken token) =>
     Results.Ok(await subtitles.DeleteManagedSubtitleAsync(movieId, mediaFileId, fileName, token)));
+
+app.MapGet("/api/videos/{movieId:long}/subtitles/search", async (long movieId, SubtitleCatSyncService subtitleSync, CancellationToken token) =>
+    Results.Ok(await subtitleSync.SearchMovieSubtitlesAsync(movieId, token)));
+
+app.MapPost("/api/videos/{movieId:long}/subtitles/download", async (long movieId, SubtitleDownloadCommand command, SubtitleCatSyncService subtitleSync, CancellationToken token) =>
+    Results.Ok(await subtitleSync.DownloadCandidateAsync(movieId, command, token)));
+
+app.MapPost("/api/subtitles/batch-complete/preview", async (SubtitleBatchCompletePreviewCommand command, SubtitleCatSyncService subtitleSync, CancellationToken token) =>
+    Results.Ok(await subtitleSync.PreviewBatchAsync(command, token)));
+
+app.MapPost("/api/subtitles/batch-complete/start", async (SubtitleBatchCompleteStartCommand command, SubtitleCatSyncService subtitleSync, CancellationToken token) =>
+    Results.Ok(await subtitleSync.StartBatchAsync(command, token)));
+
+app.MapGet("/api/subtitles/missing", async (SubtitleCatSyncService subtitleSync, CancellationToken token) =>
+    Results.Ok(await subtitleSync.ReadMissingSubtitlesReportAsync(token)));
+
+app.MapPost("/api/subtitles/scan-local", async (SubtitleCatSyncService subtitleSync, CancellationToken token) =>
+    Results.Ok(await subtitleSync.ScanLocalSubtitlesAsync(token)));
 
 app.MapGet("/api/videos/{movieId:long}/subtitles/{index:int}/content", async (long movieId, int index, long? mediaFileId, double? offset, HttpContext context, ResourceAccessTicketService tickets, VideoSubtitleService subtitles, CancellationToken token) => {
     string suppliedTicket = context.Items["LMM.ResourceTicket"] as string ?? string.Empty;

@@ -10,7 +10,7 @@ public sealed record PlaybackSettingsDto(
     int SeekForwardSeconds = 30, int SeekBackwardSeconds = 5, bool RememberProgress = true,
     double WindowX = 0, double WindowY = 0, double WindowWidth = 960, double WindowHeight = 600,
     double PlaybackRate = 1, bool AutoPlayNext = false, bool RememberVolume = true, bool DefaultMuted = false,
-    double Volume = 1);
+    double Volume = 1, int SubtitleFontSize = 40);
 
 public sealed class PlaybackSettingsService(string databasePath, string legacyConfigDatabasePath)
 {
@@ -90,13 +90,12 @@ public sealed class PlaybackSettingsService(string databasePath, string legacyCo
 
     private static PlaybackSettingsDto Normalize(PlaybackSettingsDto value) => value with {
         DefaultMode = value.DefaultMode == "fullscreen" ? "fullscreen" : "floating",
-        // Auto-play-next was removed from the UI. Ignore legacy persisted true
-        // values so an upgrade cannot silently turn it back on.
-        AutoPlayNext = false,
+        AutoPlayNext = value.AutoPlayNext,
         SeekForwardSeconds = Math.Clamp(value.SeekForwardSeconds, 1, 600),
         SeekBackwardSeconds = Math.Clamp(value.SeekBackwardSeconds, 1, 600),
         PlaybackRate = double.IsFinite(value.PlaybackRate) && value.PlaybackRate is >= .5 and <= 2 ? value.PlaybackRate : 1,
         Volume = Math.Clamp(double.IsFinite(value.Volume) ? value.Volume : 1, 0, 1),
+        SubtitleFontSize = Math.Clamp(value.SubtitleFontSize <= 0 ? 40 : value.SubtitleFontSize, 16, 56),
         WindowX = double.IsFinite(value.WindowX) ? value.WindowX : 0,
         WindowY = double.IsFinite(value.WindowY) ? value.WindowY : 0,
         WindowWidth = Math.Clamp(double.IsFinite(value.WindowWidth) ? value.WindowWidth : 960, 480, 2400),
@@ -116,6 +115,7 @@ public sealed class PlaybackSettingsService(string databasePath, string legacyCo
         yield return ("playback.rememberVolume", s.RememberVolume, "boolean");
         yield return ("playback.defaultMuted", s.DefaultMuted, "boolean");
         yield return ("playback.volume", s.Volume, "number");
+        yield return ("playback.subtitleFontSize", s.SubtitleFontSize, "integer");
         yield return ("playback.windowX", s.WindowX, "number");
         yield return ("playback.windowY", s.WindowY, "number");
         yield return ("playback.windowWidth", s.WindowWidth, "number");
@@ -134,6 +134,7 @@ public sealed class PlaybackSettingsService(string databasePath, string legacyCo
         yield return ("playback.rememberVolume", (s,v) => s with { RememberVolume = Read<bool>(v, true) });
         yield return ("playback.defaultMuted", (s,v) => s with { DefaultMuted = Read<bool>(v, false) });
         yield return ("playback.volume", (s,v) => s with { Volume = Read<double>(v, 1) });
+        yield return ("playback.subtitleFontSize", (s,v) => s with { SubtitleFontSize = Read<int>(v, 40) });
         yield return ("playback.windowX", (s,v) => s with { WindowX = Read<double>(v, 0) });
         yield return ("playback.windowY", (s,v) => s with { WindowY = Read<double>(v, 0) });
         yield return ("playback.windowWidth", (s,v) => s with { WindowWidth = Read<double>(v, 960) });

@@ -9,7 +9,10 @@ public sealed record AppearanceSettingsDto(string ThemeMode);
 public sealed record MovieWallDisplaySettingsDto(string PosterOrientation, string PosterSize,
     string WallImageSource = "poster", string DetailImageSource = "fanart", string DefaultViewMode = "grid", string CoverCropMode = "AutoFace",
     string BrowseMode = "pagination", int? CardScale = null);
-public sealed record ScanSettingsDto(double MinFileSizeMb);
+public sealed record ScanSettingsDto(
+    double MinFileSizeMb,
+    bool AutoDownloadSubtitlesAfterScan = false,
+    string SubtitleDownloadLanguage = "zh-CN");
 public sealed record SearchSettingsDto(string DefaultSort, string DefaultFilter);
 public sealed record DataBackupSettingsDto(bool Enabled, int FrequencyDays, int RetentionCount,
     string BackupDirectory = "");
@@ -235,6 +238,7 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "playback.rememberVolume", clean.Playback.RememberVolume, "boolean", token);
         await StoreAsync(connection, transaction, "playback.defaultMuted", clean.Playback.DefaultMuted, "boolean", token);
         await StoreAsync(connection, transaction, "playback.volume", clean.Playback.Volume, "number", token);
+        await StoreAsync(connection, transaction, "playback.subtitleFontSize", clean.Playback.SubtitleFontSize, "integer", token);
         await StoreAsync(connection, transaction, "playback.windowX", clean.Playback.WindowX, "number", token);
         await StoreAsync(connection, transaction, "playback.windowY", clean.Playback.WindowY, "number", token);
         await StoreAsync(connection, transaction, "playback.windowWidth", clean.Playback.WindowWidth, "number", token);
@@ -255,6 +259,8 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "dataBackup.retentionCount", clean.DataBackup.RetentionCount, "integer", token);
         await StoreAsync(connection, transaction, "dataBackup.backupDirectory", clean.DataBackup.BackupDirectory, "string", token);
         await StoreAsync(connection, transaction, "scan.minFileSizeMb", clean.Scan.MinFileSizeMb, "number", token);
+        await StoreAsync(connection, transaction, "scan.autoDownloadSubtitlesAfterScan", clean.Scan.AutoDownloadSubtitlesAfterScan, "boolean", token);
+        await StoreAsync(connection, transaction, "scan.subtitleDownloadLanguage", clean.Scan.SubtitleDownloadLanguage, "string", token);
         await StoreAsync(connection, transaction, "system.language", clean.System.Language, "string", token);
         await StoreAsync(connection, transaction, "system.closeBehavior", clean.System.CloseBehavior, "string", token);
         await StoreAsync(connection, transaction, "system.startMinimizedToTray", clean.System.StartMinimizedToTray, "boolean", token);
@@ -428,11 +434,12 @@ public sealed class SettingsSaveCoordinator(
             new(nfoPolicy, nfoOutput, true, true),
             input.Playback with { PlayerPath = player, UseSystemDefault = useSystemDefault,
                 DefaultMode = input.Playback.DefaultMode == "fullscreen" ? "fullscreen" : "floating",
-                AutoPlayNext = false,
+                AutoPlayNext = input.Playback.AutoPlayNext,
                 SeekForwardSeconds = Math.Clamp(input.Playback.SeekForwardSeconds, 1, 600),
                 SeekBackwardSeconds = Math.Clamp(input.Playback.SeekBackwardSeconds, 1, 600),
                 PlaybackRate = double.IsFinite(input.Playback.PlaybackRate) && input.Playback.PlaybackRate is >= .5 and <= 2 ? input.Playback.PlaybackRate : 1,
                 Volume = Math.Clamp(double.IsFinite(input.Playback.Volume) ? input.Playback.Volume : 1, 0, 1),
+                SubtitleFontSize = Math.Clamp(input.Playback.SubtitleFontSize <= 0 ? 40 : input.Playback.SubtitleFontSize, 16, 56),
                 WindowWidth = Math.Clamp(input.Playback.WindowWidth, 480, 2400),
                 WindowHeight = Math.Clamp(input.Playback.WindowHeight, 320, 1600),
                 WindowX = double.IsFinite(input.Playback.WindowX) ? input.Playback.WindowX : 0,
@@ -593,13 +600,25 @@ public sealed class SettingsSaveCoordinator(
     private async Task<ScanSettingsDto> ReadScanAsync(CancellationToken token)
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
-        double fallback = SettingsDefaults.Unified.Scan.MinFileSizeMb;
+        double minMb = SettingsDefaults.Unified.Scan.MinFileSizeMb;
         string? raw = await ScalarTextAsync(connection, "SELECT ValueJson FROM AppSettings WHERE Key='scan.minFileSizeMb'", token);
         if (!string.IsNullOrWhiteSpace(raw)) {
-            try { return NormalizeScan(new(JsonSerializer.Deserialize<double>(raw))); }
+            try { minMb = JsonSerializer.Deserialize<double>(raw); }
             catch (JsonException) { }
         }
-        return new(fallback);
+        bool autoSub = false;
+        string? rawAutoSub = await ScalarTextAsync(connection, "SELECT ValueJson FROM AppSettings WHERE Key='scan.autoDownloadSubtitlesAfterScan'", token);
+        if (!string.IsNullOrWhiteSpace(rawAutoSub)) {
+            try { autoSub = JsonSerializer.Deserialize<bool>(rawAutoSub); }
+            catch (JsonException) { }
+        }
+        string subLang = "zh-CN";
+        string? rawSubLang = await ScalarTextAsync(connection, "SELECT ValueJson FROM AppSettings WHERE Key='scan.subtitleDownloadLanguage'", token);
+        if (!string.IsNullOrWhiteSpace(rawSubLang)) {
+            try { subLang = JsonSerializer.Deserialize<string>(rawSubLang) ?? "zh-CN"; }
+            catch (JsonException) { }
+        }
+        return NormalizeScan(new(minMb, autoSub, subLang));
     }
 
     private async Task<MediaStorageSettingsDto> ReadMediaStorageAsync(CancellationToken token)
@@ -1237,7 +1256,15 @@ public sealed class SettingsSaveCoordinator(
     {
         double value = input?.MinFileSizeMb ?? SettingsDefaults.Unified.Scan.MinFileSizeMb;
         if (double.IsNaN(value) || double.IsInfinity(value)) value = SettingsDefaults.Unified.Scan.MinFileSizeMb;
-        return new(Math.Clamp(value, 0, 1024 * 1024));
+        bool autoSub = input?.AutoDownloadSubtitlesAfterScan ?? false;
+        string lang = (input?.SubtitleDownloadLanguage ?? "zh-CN").Trim();
+        lang = lang switch {
+            "zh-TW" or "zh-Hant" => "zh-TW",
+            "ja" or "jp" => "ja",
+            "en" => "en",
+            _ => "zh-CN",
+        };
+        return new(Math.Clamp(value, 0, 1024 * 1024), autoSub, lang);
     }
 
     private static async Task<long> ScalarLongAsync(SqliteConnection connection, SqliteTransaction transaction, string sql, CancellationToken token, params (string Name, object? Value)[] values)

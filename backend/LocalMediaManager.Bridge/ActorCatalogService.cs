@@ -1239,6 +1239,17 @@ public sealed class ActorCatalogService(
         return eligibleIds.Count;
     }
 
+    internal static bool IsShortKanaNoProfileBucketName(string? name)
+    {
+        string trimmed = (name ?? string.Empty).Trim();
+        if (trimmed.Length == 0) return false;
+        // Never include pure ASCII names (protects miru / Nia / RUU / JULIA) or >=2-Han full names (似鳥 / 小桃).
+        if (trimmed.All(ch => ch < 128)) return false;
+        string canon = CanonicalKey(trimmed);
+        return ActorNameSanitizer.IsShortPureKanaName(trimmed, canon)
+            || ActorNameSanitizer.IsUltraShortGenericName(trimmed, canon);
+    }
+
     private static bool IsShortKanaNoProfileBucket(
         string name,
         bool hasAvatar,
@@ -1252,13 +1263,7 @@ public sealed class ActorCatalogService(
         if (!string.IsNullOrWhiteSpace(description)) return false;
         if (heightCm is >= 100 and <= 250) return false;
         if (!string.IsNullOrWhiteSpace(cup)) return false;
-        string trimmed = (name ?? string.Empty).Trim();
-        if (trimmed.Length == 0) return false;
-        // Never include pure ASCII names (protects miru / Nia / RUU / JULIA) or >=2-Han full names (似鳥 / 小桃).
-        if (trimmed.All(ch => ch < 128)) return false;
-        string canon = CanonicalKey(trimmed);
-        return ActorNameSanitizer.IsShortPureKanaName(trimmed, canon)
-            || ActorNameSanitizer.IsUltraShortGenericName(trimmed, canon);
+        return IsShortKanaNoProfileBucketName(name);
     }
 
     public async Task<EmptyActorCleanPreviewDto> PreviewEmptyActorsCleanAsync(

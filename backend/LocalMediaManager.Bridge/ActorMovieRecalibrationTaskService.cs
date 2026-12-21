@@ -672,6 +672,7 @@ public sealed class ActorMovieRecalibrationTaskService(
                 connection, tx, actorName, existingIdSet, ct);
             string resolvedDisplayName = actorName;
             if (resolvedId <= 0) {
+                if (ActorCatalogService.IsShortKanaNoProfileBucketName(actorName)) continue;
                 string normalized = NormalizeActorName(actorName);
                 await using SqliteCommand insert = connection.CreateCommand();
                 insert.Transaction = tx;

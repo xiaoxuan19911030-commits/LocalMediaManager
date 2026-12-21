@@ -65,6 +65,31 @@ function isConnectivityError(error: unknown) {
   return /超时|不可达|failed to fetch|networkerror|load failed|连接失败|连接被拒绝/i.test(message)
 }
 
+async function resolveExternalSubtitle(
+  movieId: number,
+  mediaFileId: number,
+  isRemoteCloud: boolean,
+): Promise<{ fileName: string; content: string } | undefined> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), 2500)
+  try {
+    const list = isRemoteCloud
+      ? await bridge.cloudSubtitles(movieId, mediaFileId || undefined, controller.signal).catch(() => ({ items: [] }))
+      : await bridge.videoSubtitles(movieId, mediaFileId || undefined, controller.signal).catch(() => ({ items: [] }))
+    const track = list.items?.[0]
+    if (!track?.url) return undefined
+    const content = await bridge.fetchSubtitleText(track.url, controller.signal)
+    if (!content) return undefined
+    const base = (track.fileName || `subtitle-${movieId}`).replace(/\.[^.]+$/, '')
+    const ext = content.trimStart().startsWith('WEBVTT') ? '.vtt' : (track.fileName?.match(/\.[^.]+$/)?.[0] || '.srt')
+    return { fileName: `${base}${ext}`, content }
+  } catch {
+    return undefined
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
 export function resolvePlaybackUrl(url: string, base = serverOrigin(), web = isWebClient()) {
   try {
     // Server APIs intentionally return root-relative paths. In fnOS Web the
@@ -345,7 +370,8 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
   const url = resolvePlaybackUrl(preAuthorizedUrl || ticket!.url)
   if (!url) throw new Error('Server 没有返回合法的远程播放地址。')
   const extension = resolved.extension || '.mp4'
-  await bridge.openMedia(customPlayerPath, url, extension, true)
+  const externalSubtitle = await resolveExternalSubtitle(movieId, resolvedMediaFileId, preAuthorized)
+  await bridge.openMedia(customPlayerPath, url, extension, true, externalSubtitle)
   setActivePlayback({ movieId, mediaFileId: resolvedMediaFileId, mode: 'external' })
   if (ticket) {
     void recordRemotePlaybackAfterStream(movieId, mediaFileId ?? 0, resolved.mediaFileId ?? 0, ticket).catch(() => {
