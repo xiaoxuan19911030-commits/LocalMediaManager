@@ -278,12 +278,9 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(playerSource, /导入字幕/)
   assert.match(playerSource, /uploadVideoSubtitle/)
 
-  // Optional unified external subtitle auto-management settings
-  assert.match(settings, /外挂字幕统一托管/)
-  assert.match(settings, /复制托管/)
-  assert.match(settings, /迁移托管/)
-  assert.match(settings, /确认切换为「迁移托管」？/)
-  assert.match(settings, /subtitles\//)
+  // Subtitle font size setting in Playback settings (migrated out of FloatingCinemaPlayer in 3.6.8)
+  assert.match(settings, /label="字幕字号"/)
+  assert.match(settings, /subtitleFontSize/)
 
   // Replace sticky MovieWall sync banner with global sidebar active-task badge + silent MovieWall refresh
   const mediaPage = read('src/pages/MediaPage.tsx')
@@ -384,8 +381,8 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(movieWallSource, /buildVisibleSortOptions/)
   assert.match(movieWallSource, /收藏评分/)
 
-  // Item 2: library source folder limit = 5, hide 导入资料 on non-Imported libraries while retaining 刷新本地资料 on Imported
-  assert.match(librariesSource, /maxSourceFolders\s*=\s*5/)
+  // Library folder list supports unlimited source folders (5-folder cap removed in 3.6.8); retain 刷新本地资料 on Imported
+  assert.match(librariesSource, /添加目录 \(\{editor\.value\.folders\.length\}\)/)
   assert.match(librariesSource, /刷新本地资料/)
   assert.doesNotMatch(librariesSource, />导入资料</)
 

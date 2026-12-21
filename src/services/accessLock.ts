@@ -1,4 +1,4 @@
-import { bridge } from '@/services/bridge'
+import { bridge, currentClientRuntime } from '@/services/bridge'
 import { clearAccessToken, setAccessToken } from '@/services/accessTokenStore'
 import { clearImageTicketCaches } from '@/services/imageResources'
 import type { AccessLockResult, AccessLockStatus } from '@/types/accessLock'
@@ -45,6 +45,8 @@ export const accessLock = {
     clearImageTicketCaches()
     return result
   },
+  currentRuntime: () => currentClientRuntime(),
+  switchToLocalMode: () => bridge.saveClientRuntime({ serverMode: 'Local', serverUrl: 'http://127.0.0.1:47831' }),
 }
 
 export const ACCESS_LOCK_CHANGED_EVENT = 'lmm:access-lock-changed'

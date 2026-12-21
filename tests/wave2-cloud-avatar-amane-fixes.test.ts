@@ -111,7 +111,7 @@ test('LibrariesPage moves force refresh onto remote_cloud cards and externalizes
   assert.doesNotMatch(source, /定时增量扫/)
   assert.match(source, /请先选择上方远程网盘连接，或点击「管理连接」新建后再添加目录/)
   assert.match(source, /媒体文件夹/)
-  assert.match(source, /添加目录 \(\{editor\.value\.folders\.length\}\/\{maxSourceFolders\}\)/)
+  assert.match(source, /添加目录 \(\{editor\.value\.folders\.length\}\)/)
   assert.match(source, /setRemoteBrowseIndex\(undefined\); setRemoteDialogMode\('browse'\); setRemoteManagerOpen\(true\)/)
   assert.match(source, /setRemoteDialogMode\('edit'\); setRemoteManagerOpen\(true\)/)
   assert.match(source, /initialMode=\{remoteDialogMode\}/)
