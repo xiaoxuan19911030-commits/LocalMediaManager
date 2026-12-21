@@ -939,8 +939,22 @@ public sealed class AmaneActorProfileProvider(
         try {
             var collectedMatches = new List<AmaneActorCandidate>();
             var seenAmaneIds = new HashSet<long>();
-            foreach (string query in expandedQueries.Take(4)) {
+            // First try primary name variants (stop once an exact primary hit is found to avoid redundant space/variant calls).
+            foreach (string query in primaryExpanded) {
                 IReadOnlyList<AmaneActorCandidate> hits = ExactMatches(await api.SearchActorsAsync(query, lookupDeadline.Token), primaryNames, safeReverseNames);
+                foreach (AmaneActorCandidate hit in hits) {
+                    if (seenAmaneIds.Add(hit.Id))
+                        collectedMatches.Add(hit);
+                }
+                if (collectedMatches.Count > 0) break;
+            }
+            // Also check distinct safe aliases (e.g. 楓カレン -> 田中レモン) so renamed actresses' full Amane records can compete in SelectBestAmaneMatchAsync.
+            string[] distinctSafeAliases = expandedQueries
+                .Where(q => !primaryNames.Contains(Normalize(q)) && ActorNameSanitizer.IsSafeForAliasReverseMatch(q))
+                .Take(3)
+                .ToArray();
+            foreach (string aliasQuery in distinctSafeAliases) {
+                IReadOnlyList<AmaneActorCandidate> hits = ExactMatches(await api.SearchActorsAsync(aliasQuery, lookupDeadline.Token), primaryNames, safeReverseNames);
                 foreach (AmaneActorCandidate hit in hits) {
                     if (seenAmaneIds.Add(hit.Id))
                         collectedMatches.Add(hit);

@@ -90,7 +90,7 @@ public sealed class PlaybackSettingsServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task RemovedAutoPlayNextIgnoresAStoredEnabledValue()
+    public async Task AutoPlayNextPersistsEnabledValue()
     {
         await using var connection = new SqliteConnection($"Data Source={Database}");
         await connection.OpenAsync();
@@ -100,8 +100,9 @@ public sealed class PlaybackSettingsServiceTests : IAsyncLifetime
         await command.ExecuteNonQueryAsync();
 
         var service = new PlaybackSettingsService(Database, LegacyDatabase);
-        Assert.False((await service.ReadAsync()).AutoPlayNext);
-        Assert.False((await service.SavePreferencesAsync(new("", true, AutoPlayNext: true))).AutoPlayNext);
+        Assert.True((await service.ReadAsync()).AutoPlayNext);
+        Assert.True((await service.SavePreferencesAsync(new("", true, AutoPlayNext: true))).AutoPlayNext);
+        Assert.False((await service.SavePreferencesAsync(new("", true, AutoPlayNext: false))).AutoPlayNext);
     }
 
     [Fact]

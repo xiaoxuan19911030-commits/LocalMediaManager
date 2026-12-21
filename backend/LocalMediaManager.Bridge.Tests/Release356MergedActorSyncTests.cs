@@ -91,12 +91,13 @@ public sealed class Release356MergedActorSyncTests : IAsyncLifetime
         string applied = await ApplyAsync(1, 1, ["しおり", "TINA", "小雪", "素人"], overwrite: false, "SNOS-488");
 
         using JsonDocument document = JsonDocument.Parse(applied);
-        // "素人" is blocked by amateur-persona sanitizer so only 3 non-misbound actors are created.
-        Assert.Equal(3, document.RootElement.GetProperty("ActorsWritten").GetInt32());
+        // "素人" is blocked by amateur-persona sanitizer and "しおり" (3-char pure kana bucket) is blocked by
+        // IsShortKanaNoProfileBucketName, so only 2 non-misbound actors ("TINA", "小雪") are created.
+        Assert.Equal(2, document.RootElement.GetProperty("ActorsWritten").GetInt32());
         await using SqliteConnection verify = await OpenAsync();
-        Assert.Equal(3, await ScalarAsync(verify, "SELECT COUNT(*) FROM MovieActors WHERE MovieId=1"));
+        Assert.Equal(2, await ScalarAsync(verify, "SELECT COUNT(*) FROM MovieActors WHERE MovieId=1"));
         Assert.Equal(0, await ScalarAsync(verify, "SELECT COUNT(*) FROM MovieActors WHERE MovieId=1 AND ActorId IN (100,101,102)"));
-        Assert.Equal(3, await ScalarAsync(verify, "SELECT COUNT(*) FROM Actors WHERE Id NOT IN (100,101,102)"));
+        Assert.Equal(2, await ScalarAsync(verify, "SELECT COUNT(*) FROM Actors WHERE Id NOT IN (100,101,102)"));
     }
 
     [Fact]

@@ -213,7 +213,7 @@ public sealed class QaRemediationAndRuntimeLogTests : IDisposable
         logs.AppendCloudLog("WARN", "OpenList", "https://cdn.example/a?sign=abc999&token=secret123");
 
         RuntimeLogStatusDto status = logs.Status();
-        Assert.Equal("normal", status.Mode);
+        Assert.Equal("verbose", status.Mode);
         Assert.True(status.RecentErrorCount >= 2);
 
         RuntimeLogExportResult exported = await logs.CreateExportAsync(new RuntimeLogExportCommand(
