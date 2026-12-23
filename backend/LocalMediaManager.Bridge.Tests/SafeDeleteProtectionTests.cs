@@ -42,6 +42,49 @@ public sealed partial class SafeDeleteWorkflowTests
         finally { await service.StopAsync(default); }
     }
 
+    [Fact]
+    public async Task StalePreviewReadyOrganizerJournalDoesNotBlockSafeDelete()
+    {
+        await using (var db = await Open()) {
+            await Execute(db,
+                "INSERT INTO Tasks(Id,TaskType,Status,CreatedAt,UpdatedAt) VALUES(12,'Organizer','PreviewReady','at','at');" +
+                "INSERT INTO FileOperationJournal(TaskId,MovieId,MediaFileId,SourcePath,DestinationPath,OperationType,Status,SourceFingerprint,CreatedAt,UpdatedAt) " +
+                "VALUES(12,1,1,$src,$dst,'Rename','Planned','fp','at','at')",
+                ("$src", media), ("$dst", media + ".renamed"));
+        }
+        using var service = PermanentService(new TestPermanentFiles());
+        var preview = await service.PreviewAsync(new([1], "permanent"));
+        var task = await service.ExecuteAsync(new SafeDeletePreviewCommand([1], "permanent"), new(preview.ConfirmationToken, true, 1, true));
+        await service.StartAsync(default);
+        try {
+            Assert.Equal("Completed", await AwaitDelete(task.TaskId));
+            await using var verify = await Open();
+            Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Id=1"));
+        } finally { await service.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task ActivePendingOrganizerPlannedJournalStillBlocksSafeDelete()
+    {
+        await using (var db = await Open()) {
+            await Execute(db,
+                "INSERT INTO Tasks(Id,TaskType,Status,CreatedAt,UpdatedAt) VALUES(13,'Organizer','Pending','at','at');" +
+                "INSERT INTO FileOperationJournal(TaskId,MovieId,MediaFileId,SourcePath,DestinationPath,OperationType,Status,SourceFingerprint,CreatedAt,UpdatedAt) " +
+                "VALUES(13,1,1,$src,$dst,'Rename','Planned','fp','at','at')",
+                ("$src", media), ("$dst", media + ".renamed"));
+        }
+        using var service = PermanentService(new TestPermanentFiles());
+        var preview = await service.PreviewAsync(new([1], "permanent"));
+        var task = await service.ExecuteAsync(new SafeDeletePreviewCommand([1], "permanent"), new(preview.ConfirmationToken, true, 1, true));
+        await service.StartAsync(default);
+        try {
+            Assert.Equal("Failed", await AwaitDelete(task.TaskId));
+            Assert.True(File.Exists(media));
+            await using var verify = await Open();
+            Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Id=1"));
+        } finally { await service.StopAsync(default); }
+    }
+
     [Theory]
     [InlineData(10)]
     [InlineData(50)]

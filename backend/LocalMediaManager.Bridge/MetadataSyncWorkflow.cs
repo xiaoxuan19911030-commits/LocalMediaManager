@@ -1609,7 +1609,7 @@ public sealed partial class MetadataSyncExecutor(
 
     public async Task<SyncBatchLaunchResult> EnqueueBatchAsync(IReadOnlyList<long> movieIds, bool deepRetry = false) {
         long[] ids = movieIds.Distinct().Where(id => id > 0).ToArray();
-        if (ids.Length is 0 or > 10000) throw new ArgumentException("Select 1 to 10000 movies.");
+        if (ids.Length is 0 or > 10000) throw new ArgumentException("请选择 1 到 10000 部影片。");
         (int created, int reused, int skipped, List<long> taskIds, List<SyncBatchItemIssue> issues) =
             await EnqueueManyAsync(ids, deepRetry ? "ProblemDeepRetry" : "Batch", null, CancellationToken.None, deepRetry);
         int failed = issues.Count - skipped;

@@ -171,12 +171,12 @@ public sealed class LocalProxyRelayService : BackgroundService
                     }
                     if (!allowLoopbackTargetsForTests && ProviderHttpClients.IsInternalHost(targetHost))
                     {
-                        await WriteErrorResponseAsync(clientStream, 403, "Forbidden", "Relay blocks internal/private target hosts.", stoppingToken).ConfigureAwait(false);
+                        await WriteErrorResponseAsync(clientStream, 403, "Forbidden", "已拦截对内网或本机地址的代理转发请求。", stoppingToken).ConfigureAwait(false);
                         return;
                     }
                     Uri syntheticUri = new($"https://{FormatHostForUri(targetHost)}:{targetPort}/");
-                    (Uri? upstreamProxy, string? proxyAuth) = await ResolveUpstreamProxyAsync(syntheticUri, targetHost).ConfigureAwait(false);
-                    await HandleConnectAsync(clientStream, targetHost, targetPort, upstreamProxy, proxyAuth, leftover, stoppingToken).ConfigureAwait(false);
+                    (Uri? upstreamProxy, string? proxyAuth, string? socksUser, string? socksPass) = await ResolveUpstreamProxyWithCredentialsAsync(syntheticUri, targetHost).ConfigureAwait(false);
+                    await HandleConnectAsync(clientStream, targetHost, targetPort, upstreamProxy, proxyAuth, socksUser, socksPass, leftover, stoppingToken).ConfigureAwait(false);
                     return;
                 }
 
@@ -188,12 +188,12 @@ public sealed class LocalProxyRelayService : BackgroundService
                 }
                 if (!allowLoopbackTargetsForTests && ProviderHttpClients.IsInternalHost(targetUri.Host))
                 {
-                    await WriteErrorResponseAsync(clientStream, 403, "Forbidden", "Relay blocks internal/private target hosts.", stoppingToken).ConfigureAwait(false);
+                    await WriteErrorResponseAsync(clientStream, 403, "Forbidden", "已拦截对内网或本机地址的代理转发请求。", stoppingToken).ConfigureAwait(false);
                     return;
                 }
 
-                (Uri? httpUpstreamProxy, string? httpProxyAuth) = await ResolveUpstreamProxyAsync(targetUri, targetUri.Host).ConfigureAwait(false);
-                await HandleHttpForwardAsync(clientStream, method, targetUri, httpVersion, lines, leftover, httpUpstreamProxy, httpProxyAuth, stoppingToken).ConfigureAwait(false);
+                (Uri? httpUpstreamProxy, string? httpProxyAuth, string? httpSocksUser, string? httpSocksPass) = await ResolveUpstreamProxyWithCredentialsAsync(targetUri, targetUri.Host).ConfigureAwait(false);
+                await HandleHttpForwardAsync(clientStream, method, targetUri, httpVersion, lines, leftover, httpUpstreamProxy, httpProxyAuth, httpSocksUser, httpSocksPass, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { }
             catch (IOException) { }
@@ -211,16 +211,27 @@ public sealed class LocalProxyRelayService : BackgroundService
         int targetPort,
         Uri? upstreamProxy,
         string? proxyAuth,
+        string? socksUser,
+        string? socksPass,
         byte[] leftover,
         CancellationToken stoppingToken)
     {
-        using var upstream = new TcpClient { NoDelay = true };
         try
         {
             if (upstreamProxy is not null)
             {
-                await ConnectWithTimeoutAsync(upstream, upstreamProxy.Host, upstreamProxy.Port, verifyPublicIp: false, stoppingToken).ConfigureAwait(false);
+                using TcpClient upstream = await ConnectWithTimeoutAsync(upstreamProxy.Host, upstreamProxy.Port, verifyPublicIp: false, stoppingToken).ConfigureAwait(false);
                 using NetworkStream upstreamStream = upstream.GetStream();
+                if (IsSocks5Scheme(upstreamProxy.Scheme))
+                {
+                    await EstablishSocks5ConnectAsync(upstreamStream, targetHost, targetPort, socksUser, socksPass, stoppingToken).ConfigureAwait(false);
+                    byte[] okSocks = Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection Established\r\n\r\n");
+                    await clientStream.WriteAsync(okSocks, stoppingToken).ConfigureAwait(false);
+                    if (leftover.Length > 0)
+                        await upstreamStream.WriteAsync(leftover, stoppingToken).ConfigureAwait(false);
+                    await SpliceBidirectionalAsync(clientStream, upstreamStream, stoppingToken).ConfigureAwait(false);
+                    return;
+                }
                 var sb = new StringBuilder();
                 string authority = $"{FormatHostForUri(targetHost)}:{targetPort}";
                 sb.Append("CONNECT ").Append(authority).Append(" HTTP/1.1\r\n");
@@ -253,8 +264,8 @@ public sealed class LocalProxyRelayService : BackgroundService
                 return;
             }
 
-            await ConnectWithTimeoutAsync(upstream, targetHost, targetPort, verifyPublicIp: !allowLoopbackTargetsForTests, stoppingToken).ConfigureAwait(false);
-            using NetworkStream directStream = upstream.GetStream();
+            using TcpClient directUpstream = await ConnectWithTimeoutAsync(targetHost, targetPort, verifyPublicIp: !allowLoopbackTargetsForTests, stoppingToken).ConfigureAwait(false);
+            using NetworkStream directStream = directUpstream.GetStream();
             byte[] established = Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection Established\r\n\r\n");
             await clientStream.WriteAsync(established, stoppingToken).ConfigureAwait(false);
             if (leftover.Length > 0)
@@ -268,7 +279,7 @@ public sealed class LocalProxyRelayService : BackgroundService
         catch (Exception error) when (error is SocketException or IOException or TimeoutException)
         {
             if (upstreamProxy is not null) resolver.Invalidate();
-            await WriteErrorResponseAsync(clientStream, 502, "Bad Gateway", $"Upstream connect failed: {error.Message}", stoppingToken).ConfigureAwait(false);
+            await WriteErrorResponseAsync(clientStream, 502, "Bad Gateway", $"上游代理连接失败：{BridgeErrorText.Describe(error)}", stoppingToken).ConfigureAwait(false);
         }
     }
 
@@ -281,20 +292,24 @@ public sealed class LocalProxyRelayService : BackgroundService
         byte[] leftover,
         Uri? upstreamProxy,
         string? proxyAuth,
+        string? socksUser,
+        string? socksPass,
         CancellationToken stoppingToken)
     {
-        using var upstream = new TcpClient { NoDelay = true };
         try
         {
-            bool viaProxy = upstreamProxy is not null;
-            if (viaProxy)
-                await ConnectWithTimeoutAsync(upstream, upstreamProxy!.Host, upstreamProxy.Port, verifyPublicIp: false, stoppingToken).ConfigureAwait(false);
-            else
-                await ConnectWithTimeoutAsync(upstream, targetUri.Host, targetUri.Port, verifyPublicIp: !allowLoopbackTargetsForTests, stoppingToken).ConfigureAwait(false);
+            bool viaHttpProxy = upstreamProxy is not null && !IsSocks5Scheme(upstreamProxy.Scheme);
+            bool viaSocks5Proxy = upstreamProxy is not null && IsSocks5Scheme(upstreamProxy.Scheme);
+            using TcpClient upstream = viaHttpProxy || viaSocks5Proxy
+                ? await ConnectWithTimeoutAsync(upstreamProxy!.Host, upstreamProxy.Port, verifyPublicIp: false, stoppingToken).ConfigureAwait(false)
+                : await ConnectWithTimeoutAsync(targetUri.Host, targetUri.Port, verifyPublicIp: !allowLoopbackTargetsForTests, stoppingToken).ConfigureAwait(false);
 
             using NetworkStream upstreamStream = upstream.GetStream();
+            if (viaSocks5Proxy)
+                await EstablishSocks5ConnectAsync(upstreamStream, targetUri.Host, targetUri.Port, socksUser, socksPass, stoppingToken).ConfigureAwait(false);
+
             var sb = new StringBuilder();
-            string requestTarget = viaProxy ? targetUri.AbsoluteUri : targetUri.PathAndQuery;
+            string requestTarget = viaHttpProxy ? targetUri.AbsoluteUri : targetUri.PathAndQuery;
             sb.Append(method).Append(' ').Append(requestTarget).Append(' ').Append(httpVersion).Append("\r\n");
 
             bool hasHostHeader = false;
@@ -320,7 +335,7 @@ public sealed class LocalProxyRelayService : BackgroundService
                     : $"{FormatHostForUri(targetUri.Host)}:{targetUri.Port}";
                 sb.Append("Host: ").Append(hostHeader).Append("\r\n");
             }
-            if (viaProxy && !string.IsNullOrEmpty(proxyAuth))
+            if (viaHttpProxy && !string.IsNullOrEmpty(proxyAuth))
                 sb.Append("Proxy-Authorization: ").Append(proxyAuth).Append("\r\n");
             sb.Append("Connection: close\r\n\r\n");
 
@@ -339,32 +354,41 @@ public sealed class LocalProxyRelayService : BackgroundService
         catch (Exception error) when (error is SocketException or IOException or TimeoutException)
         {
             if (upstreamProxy is not null) resolver.Invalidate();
-            await WriteErrorResponseAsync(clientStream, 502, "Bad Gateway", $"Upstream request failed: {error.Message}", stoppingToken).ConfigureAwait(false);
+            await WriteErrorResponseAsync(clientStream, 502, "Bad Gateway", $"上游请求失败：{BridgeErrorText.Describe(error)}", stoppingToken).ConfigureAwait(false);
         }
     }
 
     internal async Task<(Uri? ProxyUri, string? BasicAuthHeader)> ResolveUpstreamProxyAsync(Uri targetUri, string targetHost)
+    {
+        (Uri? proxy, string? basicAuth, _, _) = await ResolveUpstreamProxyWithCredentialsAsync(targetUri, targetHost).ConfigureAwait(false);
+        return (proxy, basicAuth);
+    }
+
+    internal async Task<(Uri? ProxyUri, string? BasicAuthHeader, string? User, string? Pass)> ResolveUpstreamProxyWithCredentialsAsync(Uri targetUri, string targetHost)
     {
         ProviderNetworkSettingsDto network;
         try { network = MetadataProviderSettingsService.NormalizeNetwork(await readNetworkAsync().ConfigureAwait(false)); }
         catch { network = ProviderNetworkSettingsDto.Default; }
 
         if (network.ProxyMode.Equals("Direct", StringComparison.OrdinalIgnoreCase))
-            return (null, null);
+            return (null, null, null, null);
 
         if (!allowLoopbackTargetsForTests && NetworkChannelPolicy.IsAlwaysDirectHost(targetHost, network.DirectBypassDomains))
-            return (null, null);
+            return (null, null, null, null);
 
         if (network.ProxyMode.Equals("Manual", StringComparison.OrdinalIgnoreCase))
         {
             if (Uri.TryCreate(network.ProxyUrl, UriKind.Absolute, out Uri? manualUri)
-                && manualUri.Scheme is "http" or "https"
+                && ProviderHttpClients.IsSupportedProxyScheme(manualUri.Scheme)
                 && !IsSelfRelayUri(manualUri))
             {
-                string? auth = BuildBasicProxyAuth(network.Username, network.Password, manualUri);
-                return (manualUri, auth);
+                (string? embUser, string? embPass) = ProviderHttpClients.ExtractUriCredentials(manualUri);
+                string? user = !string.IsNullOrEmpty(network.Username) ? network.Username : embUser;
+                string? pass = !string.IsNullOrEmpty(network.Username) ? network.Password : embPass;
+                string? auth = BuildBasicProxyAuth(user, pass, manualUri);
+                return (manualUri, auth, user, pass);
             }
-            return (null, null);
+            return (null, null, null, null);
         }
 
         if (network.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase))
@@ -375,27 +399,101 @@ public sealed class LocalProxyRelayService : BackgroundService
                     network, includeImageEnvFallbacks: false, forceRefresh: false, allowAutoSave: true).ConfigureAwait(false);
                 if (resolved.ProxyUri is { } autoProxy && !IsSelfRelayUri(autoProxy))
                 {
-                    string? auth = resolved.EffectiveChannel.Equals("SavedManual", StringComparison.OrdinalIgnoreCase)
-                        ? BuildBasicProxyAuth(network.Username, network.Password, autoProxy)
-                        : BuildBasicProxyAuth(null, null, autoProxy);
-                    return (autoProxy, auth);
+                    string? credUser = null;
+                    string? credPass = null;
+                    if (resolved.EffectiveChannel.Equals("SavedManual", StringComparison.OrdinalIgnoreCase))
+                    {
+                        credUser = network.Username;
+                        credPass = network.Password;
+                    }
+                    else if (resolved.Credentials?.GetCredential(autoProxy, "Basic") is { } netCred && !string.IsNullOrWhiteSpace(netCred.UserName))
+                    {
+                        credUser = netCred.UserName;
+                        credPass = netCred.Password;
+                    }
+                    else
+                    {
+                        (credUser, credPass) = ProviderHttpClients.ExtractUriCredentials(autoProxy);
+                    }
+                    string? auth = BuildBasicProxyAuth(credUser, credPass, autoProxy);
+                    return (autoProxy, auth, credUser, credPass);
                 }
             }
             catch { }
         }
 
-        return (null, null);
+        return (null, null, null, null);
+    }
+
+    private static bool IsSocks5Scheme(string? scheme) =>
+        scheme is not null && (scheme.Equals("socks5", StringComparison.OrdinalIgnoreCase) || scheme.Equals("socks5h", StringComparison.OrdinalIgnoreCase));
+
+    private static async Task EstablishSocks5ConnectAsync(
+        NetworkStream stream,
+        string targetHost,
+        int targetPort,
+        string? user,
+        string? pass,
+        CancellationToken stoppingToken)
+    {
+        bool hasUserPass = !string.IsNullOrEmpty(user);
+        byte[] greeting = hasUserPass ? [0x05, 0x02, 0x00, 0x02] : [0x05, 0x01, 0x00];
+        await stream.WriteAsync(greeting, stoppingToken).ConfigureAwait(false);
+        byte[] methodReply = new byte[2];
+        await stream.ReadExactlyAsync(methodReply, stoppingToken).ConfigureAwait(false);
+        if (methodReply[0] != 0x05 || methodReply[1] == 0xFF)
+            throw new IOException("SOCKS5 上游代理拒绝了认证方式。");
+        if (methodReply[1] == 0x02)
+        {
+            if (!hasUserPass) throw new IOException("SOCKS5 上游代理需要用户名和密码。");
+            byte[] uBytes = Encoding.UTF8.GetBytes(user!);
+            byte[] pBytes = Encoding.UTF8.GetBytes(pass ?? string.Empty);
+            if (uBytes.Length > 255 || pBytes.Length > 255) throw new IOException("SOCKS5 认证凭据过长。");
+            byte[] authReq = new byte[3 + uBytes.Length + pBytes.Length];
+            authReq[0] = 0x01;
+            authReq[1] = (byte)uBytes.Length;
+            uBytes.CopyTo(authReq, 2);
+            authReq[2 + uBytes.Length] = (byte)pBytes.Length;
+            pBytes.CopyTo(authReq, 3 + uBytes.Length);
+            await stream.WriteAsync(authReq, stoppingToken).ConfigureAwait(false);
+            byte[] authReply = new byte[2];
+            await stream.ReadExactlyAsync(authReply, stoppingToken).ConfigureAwait(false);
+            if (authReply[1] != 0x00) throw new IOException("SOCKS5 上游代理用户名或密码错误。");
+        }
+        else if (methodReply[1] != 0x00)
+        {
+            throw new IOException("SOCKS5 上游代理返回了不支持的认证方式。");
+        }
+
+        byte[] hostBytes = Encoding.ASCII.GetBytes(targetHost);
+        if (hostBytes.Length is 0 or > 255) throw new IOException("目标主机名无效。");
+        byte[] req = new byte[7 + hostBytes.Length];
+        req[0] = 0x05; req[1] = 0x01; req[2] = 0x00; req[3] = 0x03; req[4] = (byte)hostBytes.Length;
+        hostBytes.CopyTo(req, 5);
+        req[5 + hostBytes.Length] = (byte)((targetPort >> 8) & 0xFF);
+        req[6 + hostBytes.Length] = (byte)(targetPort & 0xFF);
+        await stream.WriteAsync(req, stoppingToken).ConfigureAwait(false);
+
+        byte[] replyHead = new byte[4];
+        await stream.ReadExactlyAsync(replyHead, stoppingToken).ConfigureAwait(false);
+        if (replyHead[0] != 0x05 || replyHead[1] != 0x00)
+            throw new IOException($"SOCKS5 上游代理连接目标失败（错误码 0x{replyHead[1]:X2}）。");
+        int addrLen = replyHead[3] switch { 0x01 => 4, 0x04 => 16, 0x03 => -1, _ => throw new IOException("SOCKS5 响应地址类型无效。") };
+        if (addrLen < 0)
+        {
+            byte[] lenBuf = new byte[1];
+            await stream.ReadExactlyAsync(lenBuf, stoppingToken).ConfigureAwait(false);
+            addrLen = lenBuf[0];
+        }
+        byte[] discard = new byte[addrLen + 2];
+        await stream.ReadExactlyAsync(discard, stoppingToken).ConfigureAwait(false);
     }
 
     private bool IsSelfRelayUri(Uri proxyUri)
     {
         int activePort = ListeningPort > 0 ? ListeningPort : DefaultPort;
         if (proxyUri.Port != activePort) return false;
-        string host = proxyUri.Host.Trim().Trim('[', ']');
-        return host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
-            || host.Equals("::1", StringComparison.OrdinalIgnoreCase)
-            || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-            || host.Equals("host.docker.internal", StringComparison.OrdinalIgnoreCase);
+        return AutoProxyResolver.IsSelfRelayHost(proxyUri.Host);
     }
 
     internal static bool IsAllowedClientAddress(IPAddress address)
@@ -404,25 +502,67 @@ public sealed class LocalProxyRelayService : BackgroundService
         return ProviderHttpClients.IsInternalHost(address.ToString());
     }
 
-    private static async Task ConnectWithTimeoutAsync(TcpClient client, string host, int port, bool verifyPublicIp, CancellationToken stoppingToken)
+    private static async Task<TcpClient> ConnectWithTimeoutAsync(string host, int port, bool verifyPublicIp, CancellationToken stoppingToken)
     {
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        cts.CancelAfter(ConnectTimeout);
         if (!verifyPublicIp)
         {
-            await client.ConnectAsync(host, port, cts.Token).ConfigureAwait(false);
-            return;
+            int activeRelayPort = ActiveListeningPort > 0 ? ActiveListeningPort : DefaultPort;
+            if ((port == activeRelayPort || port == DefaultPort) && AutoProxyResolver.IsSelfRelayHost(host))
+                throw new UnauthorizedAccessException("已拦截指向内置代理中继自身的循环连接。");
+            var directClient = new TcpClient { NoDelay = true };
+            try {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                cts.CancelAfter(ConnectTimeout);
+                await directClient.ConnectAsync(host, port, cts.Token).ConfigureAwait(false);
+                return directClient;
+            } catch {
+                directClient.Dispose();
+                throw;
+            }
         }
-        IPAddress[] addresses = await Dns.GetHostAddressesAsync(host, cts.Token).ConfigureAwait(false);
+        IPAddress[] addresses;
+        using (var dnsCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken))
+        {
+            dnsCts.CancelAfter(ConnectTimeout);
+            addresses = await Dns.GetHostAddressesAsync(host, dnsCts.Token).ConfigureAwait(false);
+        }
         if (addresses.Length == 0)
             throw new SocketException((int)SocketError.HostNotFound);
         foreach (IPAddress ip in addresses)
         {
             IPAddress check = ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
             if (ProviderHttpClients.IsInternalHost(check.ToString()))
-                throw new UnauthorizedAccessException("Relay blocked DNS resolution to an internal/private IP address.");
+                throw new UnauthorizedAccessException("已拦截对内网/本机地址的代理转发请求。");
         }
-        await client.ConnectAsync(addresses[0], port, cts.Token).ConfigureAwait(false);
+        // Prefer IPv4 first and fall back across all resolved addresses with a fresh TcpClient
+        // and per-attempt timeout so a dead IPv6/IPv4 record never poisons subsequent attempts.
+        IPAddress[] ordered = addresses
+            .OrderBy(ip => ip.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)
+            .ToArray();
+        TimeSpan perAttemptTimeout = ordered.Length > 1
+            ? TimeSpan.FromMilliseconds(Math.Max(2500, ConnectTimeout.TotalMilliseconds / Math.Min(ordered.Length, 3)))
+            : ConnectTimeout;
+        Exception? lastError = null;
+        foreach (IPAddress candidateIp in ordered)
+        {
+            stoppingToken.ThrowIfCancellationRequested();
+            var attemptClient = new TcpClient { NoDelay = true };
+            try {
+                using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                attemptCts.CancelAfter(perAttemptTimeout);
+                await attemptClient.ConnectAsync(candidateIp, port, attemptCts.Token).ConfigureAwait(false);
+                return attemptClient;
+            } catch (Exception ex) when (ex is SocketException or IOException || (ex is OperationCanceledException && !stoppingToken.IsCancellationRequested)) {
+                attemptClient.Dispose();
+                lastError = ex is OperationCanceledException
+                    ? new TimeoutException($"连接 {candidateIp}:{port} 超时。")
+                    : ex;
+            } catch {
+                attemptClient.Dispose();
+                throw;
+            }
+        }
+        throw lastError ?? new SocketException((int)SocketError.HostUnreachable);
     }
 
     private static async Task SpliceBidirectionalAsync(NetworkStream clientStream, NetworkStream upstreamStream, CancellationToken stoppingToken)

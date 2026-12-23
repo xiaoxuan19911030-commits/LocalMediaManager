@@ -1,19 +1,40 @@
 import InboxRoundedIcon from '@mui/icons-material/InboxRounded'
 import { Box, Card, CardContent, LinearProgress, Paper, Stack, Typography } from '@mui/material'
 import { alpha, type Theme } from '@mui/material/styles'
-import type { ReactNode } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 
-function statBadgeBg(theme: Theme, tone: string): string {
+function statBadgeColor(theme: Theme, tone: string): string {
   const key = tone.split('.')[0]
-  const paletteColor = key === 'primary' || key === 'secondary' || key === 'success' || key === 'error' || key === 'warning' || key === 'info'
+  return key === 'primary' || key === 'secondary' || key === 'success' || key === 'error' || key === 'warning' || key === 'info'
     ? theme.palette[key].main
     : theme.palette.primary.main
-  return alpha(paletteColor, theme.palette.mode === 'dark' ? 0.16 : 0.1)
 }
 
-export function StatCard({ label, value, icon, tone = 'primary.main', dense = false }: { label: string; value: ReactNode; icon: ReactNode; tone?: string; dense?: boolean }) {
+function statBadgeBg(theme: Theme, tone: string): string {
+  return alpha(statBadgeColor(theme, tone), theme.palette.mode === 'dark' ? 0.16 : 0.1)
+}
+
+function statBadgeBorder(theme: Theme, tone: string): string {
+  return alpha(statBadgeColor(theme, tone), theme.palette.mode === 'dark' ? 0.55 : 0.4)
+}
+
+export function StatCard({ label, value, icon, tone = 'primary.main', dense = false, selected = false, onClick }: { label: string; value: ReactNode; icon: ReactNode; tone?: string; dense?: boolean; selected?: boolean; onClick?: () => void }) {
+  const interactiveProps = onClick
+    ? {
+        role: 'button' as const,
+        tabIndex: 0,
+        'aria-pressed': selected,
+        onClick,
+        onKeyDown: (event: KeyboardEvent) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            onClick()
+          }
+        },
+      }
+    : {}
   if (dense) {
-    return <Card sx={{ transition: 'transform .2s cubic-bezier(.2,.8,.2,1), border-color .2s ease, box-shadow .2s ease', '&:hover': { transform: 'translateY(-2px)', borderColor: tone } }}><CardContent sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, alignItems: 'center', justifyContent: { xs: 'center', md: 'flex-start' }, gap: { xs: 0.2, md: 1.5 }, p: { xs: '6px 4px', md: 2 }, '&:last-child': { pb: { xs: '6px', md: 2 } }, textAlign: { xs: 'center', md: 'left' } }}>
+    return <Card {...interactiveProps} sx={{ cursor: onClick ? 'pointer' : undefined, ...(selected ? { borderColor: tone, bgcolor: (theme) => alpha(statBadgeColor(theme, tone), theme.palette.mode === 'dark' ? 0.1 : 0.04), boxShadow: (theme) => `0 0 0 1px ${statBadgeBorder(theme, tone)}` } : {}), transition: 'transform .2s cubic-bezier(.2,.8,.2,1), border-color .2s ease, box-shadow .2s ease, background-color .2s ease', '&:hover': { transform: 'translateY(-2px)', borderColor: tone } }}><CardContent sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, alignItems: 'center', justifyContent: { xs: 'center', md: 'flex-start' }, gap: { xs: 0.2, md: 1.5 }, p: { xs: '6px 4px', md: 2 }, '&:last-child': { pb: { xs: '6px', md: 2 } }, textAlign: { xs: 'center', md: 'left' } }}>
       <Box sx={{ display: { xs: 'none', md: 'grid' }, width: 42, height: 42, flex: '0 0 auto', borderRadius: 2.5, placeItems: 'center', bgcolor: (theme) => statBadgeBg(theme, tone), color: tone }}>{icon}</Box>
       <Box sx={{ minWidth: 0, width: { xs: '100%', md: 'auto' } }}>
         <Typography variant="h5" noWrap sx={{ fontWeight: { xs: 800, md: 850 }, fontVariantNumeric: 'tabular-nums', lineHeight: 1.15, fontSize: { xs: '0.98rem', md: '1.5rem' }, color: { xs: tone, md: 'text.primary' } }}>{value}</Typography>

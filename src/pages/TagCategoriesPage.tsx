@@ -581,6 +581,8 @@ export default function TagCategoriesPage() {
               return <Card key={`${item.categoryKey ?? category}-${item.id}`} variant="outlined" sx={{
                 position: 'relative',
                 minWidth: 0,
+                contentVisibility: 'auto',
+                containIntrinsicSize: 'auto 64px',
                 borderColor: cardFavType && item.isFavorite ? 'warning.main' : undefined,
               }}>
                 <CardActionArea
@@ -717,6 +719,8 @@ export default function TagCategoriesPage() {
           return <Card key={`${itemCategory}-${item.id}`} variant="outlined" sx={{
             position: 'relative',
             minWidth: 0,
+            contentVisibility: 'auto',
+            containIntrinsicSize: 'auto 82px',
             borderColor: selectedForMerge ? 'primary.main' : (cardFavType && item.isFavorite ? 'warning.main' : undefined),
             boxShadow: selectedForMerge ? (theme) => `0 0 0 1px ${theme.palette.primary.main}` : undefined,
             '&:hover .card-fav-btn, &:focus-within .card-fav-btn, &:hover .card-del-btn, &:focus-within .card-del-btn': { opacity: 1, pointerEvents: 'auto' },

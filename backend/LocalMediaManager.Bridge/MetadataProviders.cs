@@ -450,7 +450,7 @@ public sealed class MetaTubeProvider(IHttpClientFactory? clients = null) : IMeta
             return new(success, Name, trace, watch.ElapsedMilliseconds);
         } catch (Exception error) when (error is HttpRequestException or TaskCanceledException) {
             watch.Stop();
-            return new(false, Name, error is TaskCanceledException ? "连接超时。" : error.Message, watch.ElapsedMilliseconds);
+            return new(false, Name, BridgeErrorText.Describe(error, "连接失败，请检查服务地址或网络配置。"), watch.ElapsedMilliseconds);
         }
     }
 
@@ -632,7 +632,7 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
             return [new("Composite", code, code, null)];
         var providers = Ordered(settings).ToArray();
         if (providers.Length == 0)
-            throw new InvalidOperationException("当前网络检测没有可用的元数据来源，本次同步已跳过不可达 Provider。");
+            throw new InvalidOperationException("当前没有可用的元数据来源，请检查来源是否已启用、配置是否正确或网络代理是否畅通。");
         var results = new List<MetadataSearchResult>();
         foreach (IProviderSdk provider in providers) {
             try {
@@ -1701,7 +1701,8 @@ public sealed class JavBusProvider(IHttpClientFactory? clients = null) : IMetada
             return new(success, Name, trace, watch.ElapsedMilliseconds);
         } catch (Exception error) when (error is HttpRequestException or TaskCanceledException) {
             watch.Stop();
-            return new(false, Name, error is TaskCanceledException ? "JavBus 请求超时，请检查网络或代理。" : $"JavBus 网络错误：{error.Message}", watch.ElapsedMilliseconds);
+            bool viaProxy = EffectiveNetwork(network).ProxyMode.Equals("Manual", StringComparison.OrdinalIgnoreCase);
+            return new(false, Name, BridgeErrorText.DescribeProxyOrNetworkError(error, viaProxy, "JavBus 连接失败，请检查网络或代理设置。"), watch.ElapsedMilliseconds);
         }
     }
 
@@ -1846,6 +1847,11 @@ public sealed class JavBusProvider(IHttpClientFactory? clients = null) : IMetada
 
     private static string ClassifyProbeFailureKind(string message)
     {
+        if (message.Contains("代理认证失败", StringComparison.Ordinal)
+            || message.Contains("代理端口拒绝", StringComparison.Ordinal)
+            || message.Contains("代理地址不可达", StringComparison.Ordinal)
+            || message.Contains("代理通道建立失败", StringComparison.Ordinal))
+            return "NetworkError";
         if (message.Contains("429", StringComparison.OrdinalIgnoreCase) || message.Contains("限流", StringComparison.OrdinalIgnoreCase))
             return "RateLimited";
         if (message.Contains("driver-verify", StringComparison.OrdinalIgnoreCase)

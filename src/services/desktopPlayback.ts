@@ -5,6 +5,7 @@ import { isFnosMobileApp, tryOpenInFnosNativePlayer } from '@/services/fnosHostP
 import type { AdvancedSearchFilters, PlaybackSource } from '@/types/media'
 import { resolvePlaybackSource, type PlaybackMode } from '@/services/playbackSource'
 import { pathBaseName } from '@/utils/format'
+import { isNetworkFailure } from '@/utils/bridgeErrorTranslator'
 
 export interface ActivePlaybackState {
   movieId: number
@@ -62,7 +63,7 @@ function isMobileWebViewport(): boolean {
 
 function isConnectivityError(error: unknown) {
   const message = error instanceof Error ? error.message : String(error)
-  return /超时|不可达|failed to fetch|networkerror|load failed|连接失败|连接被拒绝/i.test(message)
+  return isNetworkFailure(message) || /不可达|连接被拒绝/i.test(message)
 }
 
 async function resolveExternalSubtitle(

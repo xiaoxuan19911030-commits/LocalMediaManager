@@ -111,6 +111,10 @@ builder.Services.AddSingleton(new PlaybackSettingsService(databasePath, configDa
 // No named provider or image clients: every production network path resolves
 // the current ProviderNetworkSettings and system proxy through ProviderHttpClients.
 builder.Services.AddHttpClient();
+builder.Services.AddHttpClient("MetadataImages")
+    .ConfigurePrimaryHttpMessageHandler(() => ExternalImageHttpClient.CreateSocketsHandler(ProviderNetworkSettingsDto.Default));
+builder.Services.AddHttpClient("MetadataImagesDirect")
+    .ConfigurePrimaryHttpMessageHandler(() => ExternalImageHttpClient.CreateSocketsHandler(new ProviderNetworkSettingsDto("Direct", "")));
 builder.Services.AddSingleton(new MetadataAutoSyncFailureService(databasePath));
 builder.Services.AddSingleton(serviceProvider => new LibraryWorkflowService(
     databasePath,
@@ -190,12 +194,17 @@ builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequired
 builder.Services.AddSingleton(new FfmpegLocator(databasePath, AppContext.BaseDirectory));
 builder.Services.AddSingleton(serviceProvider => new FfmpegPluginSettingsService(
     databasePath, serviceProvider.GetRequiredService<FfmpegLocator>()));
+builder.Services.AddSingleton(serviceProvider => new HardwareTranscodeService(
+    serviceProvider.GetRequiredService<FfmpegLocator>(),
+    serviceProvider.GetRequiredService<FfmpegPluginSettingsService>(),
+    serviceProvider.GetRequiredService<PlaybackSettingsService>()));
 builder.Services.AddSingleton<CompatVideoStreamService>();
 builder.Services.AddSingleton<Mp4CttsRepairService>();
 builder.Services.AddSingleton(serviceProvider => new AdaptivePlaybackHlsService(
     serviceProvider.GetRequiredService<FfmpegLocator>(),
     serviceProvider.GetRequiredService<FfmpegPluginSettingsService>(),
-    serviceProvider.GetRequiredService<Mp4CttsRepairService>()));
+    serviceProvider.GetRequiredService<Mp4CttsRepairService>(),
+    hardwareTranscode: serviceProvider.GetRequiredService<HardwareTranscodeService>()));
 builder.Services.AddSingleton(serviceProvider => new SeekPreviewService(
     databasePath,
     serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
@@ -246,7 +255,11 @@ builder.Services.AddSingleton(serviceProvider => new ImageWorkflowService(
     imageRoot,
     serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
     serviceProvider.GetRequiredService<ResourceAccessTicketService>()));
-builder.Services.AddSingleton(new DataSafetyService(databasePath, configDatabasePath, imageRoot));
+builder.Services.AddSingleton(serviceProvider => new DataSafetyService(
+    databasePath,
+    configDatabasePath,
+    imageRoot,
+    serviceProvider.GetRequiredService<HardwareTranscodeService>()));
 builder.Services.AddSingleton(new LogMaintenanceService(Path.Combine(nextDataRoot, "logs")));
 builder.Services.AddSingleton(new PerformanceDiagnosticsService(nextDataRoot, databasePath));
 builder.Services.AddSingleton(serviceProvider => new SqliteDiagnosticScanService(
@@ -898,9 +911,7 @@ app.Use(async (context, next) => {
         RuntimeLogHub.WriteApp("ERROR", "ApiException",
             $"{context.Request.Method} {context.Request.Path.Value} -> {error.GetType().Name}: {message}");
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;
-        string clientMessage = error is SqliteException
-            ? $"数据库操作失败：{message}"
-            : $"操作失败：{message}";
+        string clientMessage = BridgeErrorText.Describe(error, "服务内部处理出错，请稍后重试或查看运行日志。");
         await context.Response.WriteAsJsonAsync(new { code = "INTERNAL_ERROR", message = clientMessage });
     }
 });
@@ -1288,6 +1299,8 @@ app.MapPost("/api/settings/import-preview", async (JsonElement payload, DataSafe
     Results.Ok(await safety.PreviewSettingsImportAsync(payload)));
 app.MapGet("/api/settings/diagnostics", async (DataSafetyService safety, CancellationToken token) =>
     Results.Ok(await safety.DiagnosticsAsync(token)));
+app.MapGet("/api/settings/playback/hardware-accel", async (HardwareTranscodeService hw, CancellationToken token) =>
+    Results.Ok(await hw.GetStatusAsync(token)));
 app.MapGet("/api/system/logs/cleanup-preview", (int? retentionDays, bool? includeAllHistory, LogMaintenanceService logs) =>
     Results.Ok(logs.Preview(retentionDays ?? 30, includeAllHistory == true)));
 app.MapPost("/api/system/logs/cleanup", (LogCleanupCommand command, LogMaintenanceService logs) =>
@@ -2082,7 +2095,8 @@ app.MapGet("/api/images/{movieId:long}/primary", async (long movieId, string? va
         && !accessLock.IsUnlocked(context)) return Results.Unauthorized();
     // Remote image callers use a short-lived, read-only ticket instead of a session header.
     ImageAssetContent? content = await images.ResolveMovieAsync(movieId, variant ?? "original", source, token);
-    return content is null ? Results.NotFound() : CachedImageResult(context, content);
+    bool longCache = !accessLock.IsEnabled && !string.IsNullOrWhiteSpace(context.Request.Query["v"]);
+    return content is null ? Results.NotFound() : CachedImageResult(context, content, longCache, accessLock.IsEnabled);
 });
 
 app.MapGet("/api/images/{movieId:long}/frame", async (long movieId, long? fileId, double? t, string? size, HttpContext context, ResourceAccessTicketService tickets, AccessLockService accessLock, VisualDuplicateService visualDuplicates, CancellationToken token) => {
@@ -2092,7 +2106,7 @@ app.MapGet("/api/images/{movieId:long}/frame", async (long movieId, long? fileId
     if (await MovieHasCloudMediaFileAsync(movieId, token, fileId))
         return Results.Conflict(new { code = "CLOUD_MEDIA_READONLY", message = "网盘影片不执行后端抽帧，避免触发网盘风控。" });
     ImageAssetContent? content = await visualDuplicates.ResolveMediaFileFrameAsync(movieId, fileId ?? 0, t, size, token);
-    return content is null ? Results.NotFound() : CachedImageResult(context, content);
+    return content is null ? Results.NotFound() : CachedImageResult(context, content, longCache: false, accessLockEnabled: accessLock.IsEnabled);
 });
 
 app.MapGet("/api/videos/{movieId:long}/images", async (long movieId, ImageAssetService images, CancellationToken token) =>
@@ -2105,7 +2119,7 @@ app.MapGet("/api/image-assets/{imageId:long}/content", async (long imageId, stri
         && !tickets.Validate(context.Items["LMM.ResourceTicket"] as string ?? string.Empty, imageId, "image", "asset")
         && !accessLock.IsUnlocked(context)) return Results.Unauthorized();
     ImageAssetContent? content = await images.ResolveAssetAsync(imageId, variant, token);
-    return content is null ? Results.NotFound() : CachedImageResult(context, content);
+    return content is null ? Results.NotFound() : CachedImageResult(context, content, longCache: false, accessLockEnabled: accessLock.IsEnabled);
 });
 
 app.MapPut("/api/image-assets/{imageId:long}/lock", async (long imageId, ImageLockCommand command, ImageAssetService images, CancellationToken token) =>
@@ -2251,7 +2265,8 @@ app.MapGet("/api/actors/{actorId:long}/image", async (long actorId, string? vari
         && !tickets.Validate(context.Items["LMM.ResourceTicket"] as string ?? string.Empty, actorId, "image", "actor")
         && !accessLock.IsUnlocked(context)) return Results.Unauthorized();
     ImageAssetContent? content = await images.ResolveActorAsync(actorId, variant, token);
-    return content is null ? Results.NotFound() : CachedImageResult(context, content);
+    bool longCache = !accessLock.IsEnabled && !string.IsNullOrWhiteSpace(context.Request.Query["v"]);
+    return content is null ? Results.NotFound() : CachedImageResult(context, content, longCache, accessLock.IsEnabled);
 });
 
 app.MapPost("/api/actors/{actorId:long}/image/replace", async (long actorId, ImageReplaceCommand command, ImageWorkflowService service, CancellationToken token) =>
@@ -2832,12 +2847,12 @@ static string ResolveInstallRoot(string baseDirectory)
 static Task<SqliteConnection> OpenReadOnlyAsync(string databasePath) =>
     SqlitePriority.OpenReadOnlyAsync(databasePath);
 
-static IResult CachedImageResult(HttpContext context, ImageAssetContent content)
+static IResult CachedImageResult(HttpContext context, ImageAssetContent content, bool longCache = false, bool accessLockEnabled = false)
 {
     bool diagEnabled = PerformanceDiagnosticsRuntime.Service?.Enabled == true;
     long started = diagEnabled ? Stopwatch.GetTimestamp() : 0;
-    FileInfo file = new(content.Path);
-    if (!file.Exists) return Results.NotFound();
+    if (!ImageStatMemo.TryGet(content.Path, out long fileLength, out DateTime lastModifiedUtc, out string etag, out string lastModifiedHeader))
+        return Results.NotFound();
     string? requestId = null;
     string? pathKey = null;
     if (diagEnabled)
@@ -2845,17 +2860,17 @@ static IResult CachedImageResult(HttpContext context, ImageAssetContent content)
         requestId = PerformanceDiagnosticsRuntime.OperationId.Value ?? "unknown";
         pathKey = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(content.Path)))).ToLowerInvariant()[..16];
         PerformanceDiagnosticsRuntime.Service!.Record("Image", "Response", "IMAGE_FILE_OPEN", 0, "Success", null,
-            new Dictionary<string, object?> { ["pathKey"] = pathKey, ["sourceBytes"] = file.Length, ["mime"] = content.ContentType, ["requestId"] = requestId, ["responsePreparation"] = "file-metadata" });
+            new Dictionary<string, object?> { ["pathKey"] = pathKey, ["sourceBytes"] = fileLength, ["mime"] = content.ContentType, ["requestId"] = requestId, ["responsePreparation"] = "file-metadata" });
     }
-    DateTime lastModifiedUtc = file.LastWriteTimeUtc.ToUniversalTime();
-    string etag = $"\"lmm-{file.Length:x}-{lastModifiedUtc.Ticks:x}\"";
-    // Image URLs already carry a short-lived access ticket.  Revalidating every
-    // render made the NAS gateway reopen the same thumbnail on every remount,
-    // even when the ticket URL and file were unchanged.  Keep the cache private
-    // to the authenticated browser and bounded by the ticket lifetime.
-    context.Response.Headers.CacheControl = "private, max-age=600";
+    // When access lock is off and the URL carries a version fingerprint (?v=...),
+    // allow the browser/WebView2 to keep the thumbnail across app/PC restarts so
+    // cold startups avoid HDD random-I/O bursts. When access lock is enabled,
+    // use no-store so protected images are never retained in browser disk cache.
+    context.Response.Headers.CacheControl = accessLockEnabled
+        ? "private, no-store"
+        : (longCache ? "private, max-age=2592000" : "private, max-age=600");
     context.Response.Headers.ETag = etag;
-    context.Response.Headers.LastModified = lastModifiedUtc.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+    context.Response.Headers.LastModified = lastModifiedHeader;
     bool notModified = false;
     string ifNoneMatch = context.Request.Headers.IfNoneMatch.ToString();
     if (!string.IsNullOrWhiteSpace(ifNoneMatch)) {
@@ -2885,7 +2900,7 @@ static IResult CachedImageResult(HttpContext context, ImageAssetContent content)
     }
     if (diagEnabled)
         PerformanceDiagnosticsRuntime.Service!.Record("Image", "Response", "IMAGE_RESPONSE_PREPARE", Stopwatch.GetElapsedTime(started).TotalMilliseconds, "Success", null,
-            new Dictionary<string, object?> { ["requestId"] = requestId, ["statusCode"] = 200, ["sourceBytes"] = file.Length, ["pathKey"] = pathKey, ["transportBoundary"] = "framework-file-result", ["responseBytesAvailable"] = false });
+            new Dictionary<string, object?> { ["requestId"] = requestId, ["statusCode"] = 200, ["sourceBytes"] = fileLength, ["pathKey"] = pathKey, ["transportBoundary"] = "framework-file-result", ["responseBytesAvailable"] = false });
     return Results.File(content.Path, content.ContentType, enableRangeProcessing: true);
 }
 

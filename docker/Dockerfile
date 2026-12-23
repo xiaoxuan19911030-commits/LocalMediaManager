@@ -1,6 +1,6 @@
 ARG LMM_RUNTIME_IMAGE=lmm-server-runtime:ffmpeg-current
 FROM ${LMM_RUNTIME_IMAGE} AS runtime
-ARG LMM_RUNTIME_LOCK=debian-bookworm-ffmpeg-20261028
+ARG LMM_RUNTIME_LOCK=debian-bookworm-ffmpeg-vaapi-20261223
 LABEL org.opencontainers.image.title="Local Media Manager Server runtime" \
       org.opencontainers.image.description="Pinned Debian/glibc runtime with curl, FFmpeg and fonts" \
       org.opencontainers.image.version="$LMM_RUNTIME_LOCK"
@@ -22,7 +22,7 @@ FROM runtime AS final
 ARG SOURCE_REVISION=unknown
 ARG RELEASE_VERSION=unknown
 ARG DEV_BUILD_TAG=""
-ARG LMM_RUNTIME_LOCK=debian-bookworm-ffmpeg-20261028
+ARG LMM_RUNTIME_LOCK=debian-bookworm-ffmpeg-vaapi-20261223
 LABEL org.opencontainers.image.source="https://github.com/xiaoxuan19911030-commits/LocalMediaManager" \
       org.opencontainers.image.revision=$SOURCE_REVISION \
       org.opencontainers.image.version=$RELEASE_VERSION \

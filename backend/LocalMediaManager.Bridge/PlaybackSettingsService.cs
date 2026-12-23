@@ -10,7 +10,8 @@ public sealed record PlaybackSettingsDto(
     int SeekForwardSeconds = 30, int SeekBackwardSeconds = 5, bool RememberProgress = true,
     double WindowX = 0, double WindowY = 0, double WindowWidth = 960, double WindowHeight = 600,
     double PlaybackRate = 1, bool AutoPlayNext = false, bool RememberVolume = true, bool DefaultMuted = false,
-    double Volume = 1, int SubtitleFontSize = 40);
+    double Volume = 1, int SubtitleFontSize = 40, string HardwareTranscodeMode = "auto",
+    string SoftwareTranscodeResolution = "original");
 
 public sealed class PlaybackSettingsService(string databasePath, string legacyConfigDatabasePath)
 {
@@ -60,8 +61,13 @@ public sealed class PlaybackSettingsService(string databasePath, string legacyCo
     public async Task<PlaybackSettingsDto> SavePreferencesAsync(PlaybackSettingsDto input, CancellationToken cancellationToken = default)
     {
         PlaybackSettingsDto current = await ReadAsync(cancellationToken);
-        PlaybackSettingsDto clean = Normalize(input with { PlayerPath = current.PlayerPath, UseSystemDefault = current.UseSystemDefault });
-        await SaveEntriesAsync(SettingValues(clean).Where(item => item.Key != "playback.playerPath"), cancellationToken);
+        PlaybackSettingsDto clean = Normalize(input with {
+            PlayerPath = current.PlayerPath,
+            UseSystemDefault = current.UseSystemDefault,
+            HardwareTranscodeMode = current.HardwareTranscodeMode,
+            SoftwareTranscodeResolution = current.SoftwareTranscodeResolution,
+        });
+        await SaveEntriesAsync(SettingValues(clean).Where(item => item.Key is not "playback.playerPath" and not "playback.hardwareTranscodeMode" and not "playback.softwareTranscodeResolution"), cancellationToken);
         return clean;
     }
 
@@ -96,6 +102,8 @@ public sealed class PlaybackSettingsService(string databasePath, string legacyCo
         PlaybackRate = double.IsFinite(value.PlaybackRate) && value.PlaybackRate is >= .5 and <= 2 ? value.PlaybackRate : 1,
         Volume = Math.Clamp(double.IsFinite(value.Volume) ? value.Volume : 1, 0, 1),
         SubtitleFontSize = Math.Clamp(value.SubtitleFontSize <= 0 ? 40 : value.SubtitleFontSize, 16, 56),
+        HardwareTranscodeMode = HardwareTranscodeService.NormalizeMode(value.HardwareTranscodeMode),
+        SoftwareTranscodeResolution = HardwareTranscodeService.NormalizeSoftwareResolution(value.SoftwareTranscodeResolution),
         WindowX = double.IsFinite(value.WindowX) ? value.WindowX : 0,
         WindowY = double.IsFinite(value.WindowY) ? value.WindowY : 0,
         WindowWidth = Math.Clamp(double.IsFinite(value.WindowWidth) ? value.WindowWidth : 960, 480, 2400),
@@ -116,6 +124,8 @@ public sealed class PlaybackSettingsService(string databasePath, string legacyCo
         yield return ("playback.defaultMuted", s.DefaultMuted, "boolean");
         yield return ("playback.volume", s.Volume, "number");
         yield return ("playback.subtitleFontSize", s.SubtitleFontSize, "integer");
+        yield return ("playback.hardwareTranscodeMode", s.HardwareTranscodeMode, "string");
+        yield return ("playback.softwareTranscodeResolution", s.SoftwareTranscodeResolution, "string");
         yield return ("playback.windowX", s.WindowX, "number");
         yield return ("playback.windowY", s.WindowY, "number");
         yield return ("playback.windowWidth", s.WindowWidth, "number");
@@ -135,6 +145,8 @@ public sealed class PlaybackSettingsService(string databasePath, string legacyCo
         yield return ("playback.defaultMuted", (s,v) => s with { DefaultMuted = Read<bool>(v, false) });
         yield return ("playback.volume", (s,v) => s with { Volume = Read<double>(v, 1) });
         yield return ("playback.subtitleFontSize", (s,v) => s with { SubtitleFontSize = Read<int>(v, 40) });
+        yield return ("playback.hardwareTranscodeMode", (s,v) => s with { HardwareTranscodeMode = HardwareTranscodeService.NormalizeMode(Read<string>(v, "auto")) });
+        yield return ("playback.softwareTranscodeResolution", (s,v) => s with { SoftwareTranscodeResolution = HardwareTranscodeService.NormalizeSoftwareResolution(Read<string>(v, "original")) });
         yield return ("playback.windowX", (s,v) => s with { WindowX = Read<double>(v, 0) });
         yield return ("playback.windowY", (s,v) => s with { WindowY = Read<double>(v, 0) });
         yield return ("playback.windowWidth", (s,v) => s with { WindowWidth = Read<double>(v, 960) });

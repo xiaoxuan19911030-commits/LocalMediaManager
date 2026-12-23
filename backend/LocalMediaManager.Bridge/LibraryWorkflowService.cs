@@ -1431,20 +1431,30 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                     ShouldIncludePredicate = (ref FileSystemEntry entry) =>
                         !entry.IsDirectory && entry.Length >= minimumFileSizeBytes,
                 };
+                int skippedEmptyVideoCount = 0;
                 using (scanMetrics.Measure("FILE_DISCOVERY"))
                     foreach ((string file, long length, long lastWriteTicks) in enumerable) {
                         bool accepted;
                         using (scanMetrics.Measure("FILE_FILTER"))
                             accepted = MediaFileExtensions.IsLibraryVideoFile(file)
                                 && !IsExcluded(folder.Path, file, folder.ExcludePatterns);
-                        if (accepted) rawCandidates[Path.GetFullPath(file)] = (length, lastWriteTicks);
+                        if (!accepted) continue;
+                        if (length <= 0) {
+                            skippedEmptyVideoCount++;
+                            if (skippedEmptyVideoCount <= 20)
+                                await LogAsync(connection, null, taskId, "Warning", $"已跳过 0 字节空视频文件：{Path.GetFileName(file)}");
+                            continue;
+                        }
+                        rawCandidates[Path.GetFullPath(file)] = (length, lastWriteTicks);
                     }
+                if (skippedEmptyVideoCount > 20)
+                    await LogAsync(connection, null, taskId, "Warning", $"本次共跳过 {skippedEmptyVideoCount} 个 0 字节空视频文件。");
             } catch (PathTooLongException error) {
-                string message = $"扫描来源失败（检测到路径超长或循环软链接/嵌套挂载，请检查网盘或宿主机目录挂载）：{folder.Path}；{error.Message}";
+                string message = $"扫描来源失败（检测到路径超长或循环软链接/嵌套挂载，请检查网盘或宿主机目录挂载）：{folder.Path}；{BridgeErrorText.Describe(error)}";
                 folderErrors.Add(message);
                 await LogAsync(connection, null, taskId, "Error", message);
             } catch (Exception error) {
-                string message = $"扫描来源失败：{folder.Path}；{error.Message}";
+                string message = $"扫描来源失败：{folder.Path}；{BridgeErrorText.Describe(error)}";
                 folderErrors.Add(message);
                 await LogAsync(connection, null, taskId, "Error", message);
             }
@@ -1554,7 +1564,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                             $"媒体库「{libName}」远程网盘限流/拒绝访问，已暂停本次云扫描：{error.Message}");
                     } catch (Exception error) {
                         await LogAsync(connection, null, taskId, "Warning",
-                            $"媒体库「{libName}」远程云扫描失败：{error.Message}");
+                            $"媒体库「{libName}」远程云扫描失败：{BridgeErrorText.Describe(error)}");
                     }
                     continue;
                 }

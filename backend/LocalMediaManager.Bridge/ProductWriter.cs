@@ -168,7 +168,7 @@ public sealed class ProductWriter(string databasePath)
     public async Task<MutationResult> SetRatingsAsync(BatchRatingCommand input)
     {
         long[] ids = input.MovieIds.Distinct().Where(id => id > 0).ToArray();
-        if (ids.Length is 0 or > 10000 || (!input.ClearRating && (input.Rating is null or < 1 or > 5 || input.Rating.Value % 1 != 0))) throw new ArgumentException("Select 1 to 10000 movies and an integer rating from 1 to 5.");
+        if (ids.Length is 0 or > 10000 || (!input.ClearRating && (input.Rating is null or < 1 or > 5 || input.Rating.Value % 1 != 0))) throw new ArgumentException("请选择 1 到 10000 部影片，并设置 1 到 5 之间的整数评分。");
         await using var connection = await OpenAsync(); await using var transaction = await connection.BeginTransactionAsync();
         string at = Now();
         foreach (long id in ids) {

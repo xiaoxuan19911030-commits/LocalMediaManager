@@ -338,7 +338,7 @@ public sealed partial class FnosScraperDeployService
         if (ForbiddenProxyCharPattern().IsMatch(trimmed))
             throw new ArgumentException("容器代理地址包含非法空白或特殊字符。");
         if (!Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? uri) || uri.Scheme is not ("http" or "https") || string.IsNullOrWhiteSpace(uri.Host))
-            throw new ArgumentException("容器代理地址仅支持 http:// 或 https:// 协议（不支持 socks5://）。");
+            throw new ArgumentException("容器代理地址仅支持 http:// 或 https://（如使用 Clash 混合端口请改为 http://，或留空自动走 LMM 统一中继，中继已原生支持 SOCKS5 上游）。");
         return trimmed;
     }
 

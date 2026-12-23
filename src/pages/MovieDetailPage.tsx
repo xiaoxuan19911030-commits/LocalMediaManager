@@ -902,8 +902,9 @@ function LinkText({ children, title, onClick, onContextMenu, highlighted, startI
     bgcolor: highlighted ? alpha(theme.palette.warning.main, 0.1) : 'action.hover',
     color: highlighted ? 'text.primary' : 'primary.main',
     cursor: 'pointer',
-    font: 'inherit',
-    fontWeight: 750,
+    fontFamily: 'inherit',
+    fontSize: '0.78rem',
+    fontWeight: 600,
     lineHeight: 1.35,
     display: startIcon ? 'inline-flex' : 'inline-block',
     alignItems: 'center',
@@ -913,8 +914,8 @@ function LinkText({ children, title, onClick, onContextMenu, highlighted, startI
     whiteSpace: 'nowrap',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
-    px: 1,
-    py: .35,
+    px: 0.9,
+    py: 0.25,
     textAlign: 'left',
     transition: theme.transitions.create(['background-color', 'border-color', 'color'], { duration: theme.transitions.duration.shortest }),
     '&:hover': {
@@ -1100,7 +1101,7 @@ function InlineEntityList({ items, empty = '暂无', onOpen, trailing, maxVisibl
           variant="outlined"
           label={expanded ? '收起' : `+${readable.length - (maxVisible ?? 0)} 展开`}
           onClick={() => setExpanded(value => !value)}
-          sx={{ fontWeight: 700, height: 26 }}
+          sx={{ fontWeight: 650, fontSize: '0.75rem', height: 24 }}
         />
       </Tooltip>
     )}
@@ -2739,11 +2740,11 @@ export default function MovieDetailPage() {
       )}
       <Box sx={{ position: 'relative' }}>
         {!isMobile && displayedHeroImageUrl && !posterFailed && (
-          <Box aria-hidden="true" sx={{ position: 'absolute', inset: 0, borderRadius: { xs: 2, md: 3 }, pointerEvents: 'none', zIndex: 0, overflow: 'hidden' }}>
-            <Box sx={{ position: 'absolute', inset: -24, filter: 'blur(42px) saturate(145%)', transform: 'scale(1.1)', opacity: (theme) => theme.palette.mode === 'dark' ? 0.28 : 0.14 }}>
+          <Box aria-hidden="true" sx={{ position: 'absolute', inset: -12, borderRadius: { xs: 2, md: 3 }, pointerEvents: 'none', zIndex: 0, overflow: 'hidden' }}>
+            <Box sx={{ position: 'absolute', inset: -28, filter: 'blur(42px) saturate(155%)', transform: 'scale(1.12)', opacity: (theme) => theme.palette.mode === 'dark' ? 0.38 : 0.18 }}>
               <SmartImage src={displayedHeroImageUrl} alt="" eager fit="cover" bgcolor="transparent"/>
             </Box>
-            <Box sx={(theme) => ({ position: 'absolute', inset: 0, background: `linear-gradient(180deg, ${alpha(theme.palette.background.default, 0.25)} 0%, ${theme.palette.background.default} 100%)` })}/>
+            <Box sx={(theme) => ({ position: 'absolute', inset: 0, background: `linear-gradient(180deg, ${alpha(theme.palette.background.default, 0.22)} 0%, ${alpha(theme.palette.background.default, 0.72)} 68%, ${theme.palette.background.default} 100%)` })}/>
           </Box>
         )}
       <Box ref={heroGridRef} sx={{ position: 'relative', zIndex: 1, display: 'grid', gridTemplateColumns: heroColumns, gap: 1.5, minWidth: 0, alignItems: 'start' }}>
@@ -2901,9 +2902,11 @@ export default function MovieDetailPage() {
             overflow: { xl: 'hidden' },
             border: 1,
             borderColor: 'divider',
-            borderRadius: 2.5,
-            bgcolor: (theme) => theme.palette.mode === 'dark' ? 'rgba(19,24,35,.92)' : 'rgba(255,255,255,.94)',
-            boxShadow: (theme) => `0 12px 32px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? .36 : .08)}`,
+            borderRadius: 3,
+            bgcolor: (theme) => alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.8 : 0.86),
+            backdropFilter: 'blur(18px)',
+            WebkitBackdropFilter: 'blur(18px)',
+            boxShadow: (theme) => `0 16px 40px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? .44 : .1)}`,
           }}
         >
           <Stack

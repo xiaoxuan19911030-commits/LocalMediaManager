@@ -20,7 +20,7 @@ public sealed record SettingsImportPreviewDto(bool Valid, string Version, IReadO
 public sealed record SystemDiagnosticDto(string CheckedAt, IReadOnlyList<DiagnosticCheckDto> Checks, IReadOnlyList<string> RecentLogs);
 public sealed record DiagnosticCheckDto(string Key, string Label, string Status, string Detail);
 
-public sealed class DataSafetyService(string databasePath, string configDatabasePath, string imageRoot)
+public sealed class DataSafetyService(string databasePath, string configDatabasePath, string imageRoot, HardwareTranscodeService? hardwareTranscode = null)
 {
     private static readonly SemaphoreSlim BackupGate = new(1, 1);
     public const long MaximumUploadedBackupBytes = 2L * 1024 * 1024 * 1024;
@@ -454,7 +454,15 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
             string result = Convert.ToString(await cmd.ExecuteScalarAsync(token)) ?? "unknown";
             checks.Add(Check("integrity", "SQLite 完整性", result.Equals("ok", StringComparison.OrdinalIgnoreCase), result));
         } catch (Exception ex) {
-            checks.Add(new("integrity", "SQLite 完整性", "error", ex.Message));
+            checks.Add(new("integrity", "SQLite 完整性", "error", BridgeErrorText.Describe(ex)));
+        }
+        if (hardwareTranscode is not null) {
+            try {
+                HardwareTranscodeStatusDto hw = await hardwareTranscode.GetStatusAsync(token);
+                checks.Add(new("hwaccel", "硬件加速转码", hw.Available ? "success" : "warning", hw.Summary));
+            } catch (Exception ex) {
+                checks.Add(new("hwaccel", "硬件加速转码", "warning", $"硬件加速探测跳过，将使用 CPU 软解：{BridgeErrorText.Describe(ex)}"));
+            }
         }
         return new(DateTime.UtcNow.ToString("O"), checks, ReadRecentLogs());
     }

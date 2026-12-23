@@ -14,3 +14,12 @@ export function formatBytes(bytes?: number | null, options?: { empty?: string; d
 export function pathBaseName(path?: string | null, fallback = ''): string {
   return path?.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).at(-1) || fallback
 }
+
+export function formatMovieCodeTitle(code?: string | null, title?: string | null): string {
+  const cleanCode = (code ?? '').trim()
+  const cleanTitle = (title ?? '').trim()
+  if (!cleanCode) return cleanTitle
+  if (!cleanTitle) return cleanCode
+  if (cleanTitle.toLowerCase().startsWith(cleanCode.toLowerCase())) return cleanTitle
+  return `${cleanCode} ${cleanTitle}`
+}

@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { isDesktopClient, setClientServerMode, webServerOrigin } from '@/services/clientPlatform'
 import { selectLocalSaveLocation, writeLocalDownload } from '@/services/desktopFileDialogs'
 import { normalizeBridgeErrorMessage, readSuccessfulJson } from '@/services/bridgeResponse'
+import { httpStatusFallbackMessage, isNetworkFailure, translateBridgeError } from '@/utils/bridgeErrorTranslator'
 import { configurePerformanceEventSink, performanceDiagnosticsEnabled, performanceOperationHeaders, recordPerformanceEvent, type PerformanceEvent } from '@/services/performanceDiagnostics'
 import { createAbortableResponseCache, isSingleMovieUserStatePath, isUserStateOrPlaybackPath } from '@/services/bridgeRequestPolicy'
 import type { ActorAvatarRefreshResult, ActorCategory, ActorDemoteResult, ActorDetail, ActorDuplicateGroup, ActorLinkAllMatchedResult, ActorLinkMatchedResult, ActorMergeResult, ActorMovieRecalibrationLatestState, ActorMovieRecalibrationPreview, ActorMovieRecalibrationStartResult, ActorProfileCandidate, ActorProfileCompleteLaunchResult, ActorProfilePollutionPreview, ActorProfilePollutionRepairCommand, ActorProfilePollutionRepairResult, ActorProfilePreview, ActorRecommendation, ActorRecommendationAdoptItem, ActorRecommendationAdoptResult, ActorRepairPreview, ActorUnlinkMoviesResult, AdvancedSearchFilters, AiActorRecommendationFilterResult, AiActorRecommendationItemInput, AllEntitiesPageResult, ApplyMetadataCandidateCommand, BridgeHealth, ClearSuspectPartIndexResult, CoverCrop, DashboardResponse, DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateResults, EmptyActorCleanCommand, EmptyActorCleanPreview, EmptyActorCleanResult, EntityFavoriteResult, EntityPageResult, FavoriteEntityType, FilteredMovieSyncPreview, FilteredMovieSyncResult, GlobalSearchResult, ImageAsset, ImageCacheCleanupResult, ImageCachePreview, ImageCacheRebuildLaunchResult, ImageDisplaySelectionResult, ImageMutationResult, ImageTaskLaunchResult, ImpactPreview, LibraryDeletePreview, LibraryInput, LibraryMissingCleanupPreview, LibraryMissingCleanupResult, LibraryMutationResult, MaintenanceReport, MediaItem, MediaLibrary, MediaPageResult, MetadataCandidateSearchResult, MetadataOverview, MetadataRepairLaunchResult, MetadataRepairPreview, MetadataRepairScanCommand, MisclassifiedCustomActorPreview, MislinkedActorMoviesPreview, MislinkedActorMoviesUnlinkCommand, MislinkedActorMoviesUnlinkResult, MovieDetail, MovieMetadataEditorSaveCommand, MovieMetadataEditorSaveResult, MovieMetadataEditorState, MovieMetadataFilenameParseResult, MovieMetadataNfoImportDraft, MovieMetadataNfoPreview, MovieNumberUpdateResult, MultiFileDuplicateResults, MultiFileVisualVerifyResult, MutationResult, NeighborResult, NfoMutationResult, NfoPreview, OrganizerAiShortenResponse, OrganizerLaunchResult, OrganizerLearnRule, OrganizerPreview, PlatformOpenResult, PlaybackRecordCommand, PlaybackSource, RandomMovieResult, RenameKeptDuplicateCommand, RenameKeptDuplicateResult, SafeDeleteLaunchResult, SafeDeletePreview, SafeDeletePreviewCommand, ScanLaunchResult, SeekPreviewInfo, ServerInfo, SmartOrganizationCategoryKey, SmartOrganizationReport, TaskCleanupResult, TaskItem, TaskLogItem, TaskMutationResult, VideoSubtitleList, VisualDuplicateStatus } from '@/types/media'
@@ -200,20 +201,21 @@ const sessionToken = (refresh = false) => {
 }
 
 function parseBridgeError(body: string, status: number) {
+  const fallback = httpStatusFallbackMessage(status)
   try {
     const parsed: unknown = JSON.parse(body)
     if (typeof parsed === 'string')
-      return { message: normalizeBridgeErrorMessage(parsed) || `Bridge request failed (${status})` }
+      return { message: translateBridgeError(normalizeBridgeErrorMessage(parsed), status) || fallback }
     if (parsed && typeof parsed === 'object') {
       const value = parsed as { code?: string; message?: unknown }
-      const message = typeof value.message === 'string'
+      const rawMessage = typeof value.message === 'string'
         ? normalizeBridgeErrorMessage(value.message)
         : normalizeBridgeErrorMessage(body)
-      return { code: value.code, message: message || `Bridge request failed (${status})` }
+      return { code: value.code, message: translateBridgeError(rawMessage, status) || fallback }
     }
-    return { message: normalizeBridgeErrorMessage(body) || `Bridge request failed (${status})` }
+    return { message: translateBridgeError(normalizeBridgeErrorMessage(body), status) || fallback }
   } catch {
-    return { message: normalizeBridgeErrorMessage(body) || `Bridge request failed (${status})` }
+    return { message: translateBridgeError(normalizeBridgeErrorMessage(body), status) || fallback }
   }
 }
 
@@ -268,7 +270,9 @@ async function request<T>(path: string, init?: RequestInit, retrySession = true,
       return request<T>(path, init, false, timeoutMs, externalSignal, notifyGlobal)
     }
     if (response.status === 401 && error.code === 'INVALID_SESSION') {
-      throw new Error('本地服务会话已失效。请关闭残留的 Local Media Manager 进程后重新打开。')
+      throw new Error(clientRuntime?.serverMode === 'Remote'
+        ? '远程服务会话已失效，请刷新页面或重新连接服务器。'
+        : '本地服务会话已失效。请关闭残留的 Local Media Manager 进程后重新打开。')
     }
     throw new Error(error.message)
     }
@@ -315,14 +319,19 @@ async function request<T>(path: string, init?: RequestInit, retrySession = true,
           url: cleanPath,
         })
       }
-      throw new Error('服务连接超时，请稍后重试。')
+      throw new Error('服务请求超时，请检查服务状态、磁盘连接或网络后重试。')
     }
-    if (shouldLogTransport && (error instanceof TypeError || (error instanceof Error && /failed to fetch|networkerror|load failed|err_connection|econnrefused/i.test(error.message)))) {
+    const rawMsg = error instanceof Error ? error.message : String(error)
+    const isTransportFailure = error instanceof TypeError || isNetworkFailure(rawMsg)
+    if (shouldLogTransport && isTransportFailure) {
       recordFrontendError({
         type: 'network_error',
-        message: `${method} ${cleanPath} -> ${error instanceof Error ? error.message : String(error)}`,
+        message: `${method} ${cleanPath} -> ${rawMsg}`,
         url: cleanPath,
       })
+    }
+    if (isTransportFailure) {
+      throw new Error(translateBridgeError(rawMsg))
     }
     throw error
   } finally {

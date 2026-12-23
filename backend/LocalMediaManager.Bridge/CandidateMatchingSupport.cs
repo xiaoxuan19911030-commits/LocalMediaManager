@@ -278,9 +278,7 @@ public static class CandidateCoverPreviewEndpoint
                 bool allowReferer = refererAttempt == 0;
                 for (int redirect = 0; redirect <= 3; redirect++) {
                     ProviderNetworkSettingsDto effectiveNetwork = ProviderHttpClients.ForEndpoint(currentUri.AbsoluteUri, context.NetworkSettings);
-                    using HttpClient client = effectiveNetwork.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
-                        ? httpClients.CreateClient(isJavBus ? "JavBus" : isAmane ? "Amane" : "MetaTube")
-                        : ProviderHttpClients.Create(10, effectiveNetwork);
+                    using HttpClient client = await ExternalImageHttpClient.CreateForDownloadAsync(httpClients, null, effectiveNetwork, cancellationToken);
                     client.Timeout = TimeSpan.FromSeconds(10);
 
                     using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);

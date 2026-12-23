@@ -45,7 +45,7 @@ public static class ProviderNetworkDiagnostics
                 lines.Add($"DNS OK: {string.Join(", ", addresses.Select(value => value.ToString()).Take(4))}");
             } catch (Exception error) when (error is SocketException or TimeoutException or OperationCanceledException) {
                 lines.Add($"DNS Failed: {error.Message}");
-                return Format(provider, lines, watch);
+                return Format(provider, lines, watch, BridgeErrorText.DescribeProxyOrNetworkError(error, viaProxy: false));
             }
 
             int port = uri.Port > 0 ? uri.Port : uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ? 443 : 80;
@@ -64,12 +64,12 @@ public static class ProviderNetworkDiagnostics
                 }
             } catch (Exception error) when (error is SocketException or IOException or AuthenticationException or TimeoutException or OperationCanceledException) {
                 lines.Add($"{(uri.Scheme == "https" ? "TLS/TCP" : "TCP")} Failed: {error.Message}");
-                return Format(provider, lines, watch);
+                return Format(provider, lines, watch, BridgeErrorText.DescribeProxyOrNetworkError(error, viaProxy: false));
             }
         }
 
-        await ProbeHttpCoreAsync(uri, timeoutSeconds, allowAutoRedirect: false, includeRedirectDetails: true, configure, cleanNetwork, lines, token);
-        return Format(provider, lines, watch);
+        string? failure = await ProbeHttpCoreAsync(uri, timeoutSeconds, allowAutoRedirect: false, includeRedirectDetails: true, configure, cleanNetwork, skipDirectTcp, lines, token);
+        return Format(provider, lines, watch, failure);
     }
 
     public static async Task<string> ProbeHttpAsync(string provider, Uri uri, int timeoutSeconds,
@@ -80,12 +80,13 @@ public static class ProviderNetworkDiagnostics
         var watch = Stopwatch.StartNew();
         ProviderNetworkSettingsDto cleanNetwork = ProviderHttpClients.ForEndpoint(uri.AbsoluteUri, network);
         lines.Add($"Proxy Mode: {cleanNetwork.ProxyMode}");
-        await ProbeHttpCoreAsync(uri, timeoutSeconds, allowAutoRedirect: true, includeRedirectDetails: false, configure, cleanNetwork, lines, token);
-        return Format(provider, lines, watch);
+        bool viaProxy = cleanNetwork.ProxyMode.Equals("Manual", StringComparison.OrdinalIgnoreCase);
+        string? failure = await ProbeHttpCoreAsync(uri, timeoutSeconds, allowAutoRedirect: true, includeRedirectDetails: false, configure, cleanNetwork, viaProxy, lines, token);
+        return Format(provider, lines, watch, failure);
     }
 
-    private static async Task ProbeHttpCoreAsync(Uri uri, int timeoutSeconds, bool allowAutoRedirect, bool includeRedirectDetails,
-        Action<HttpRequestMessage>? configure, ProviderNetworkSettingsDto cleanNetwork, List<string> lines, CancellationToken token)
+    private static async Task<string?> ProbeHttpCoreAsync(Uri uri, int timeoutSeconds, bool allowAutoRedirect, bool includeRedirectDetails,
+        Action<HttpRequestMessage>? configure, ProviderNetworkSettingsDto cleanNetwork, bool viaProxy, List<string> lines, CancellationToken token)
     {
         try
         {
@@ -98,6 +99,8 @@ public static class ProviderNetworkDiagnostics
             configure?.Invoke(request);
             using HttpResponseMessage response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
             lines.Add($"HTTP {(int)response.StatusCode} {response.ReasonPhrase}");
+            if (response.StatusCode == HttpStatusCode.ProxyAuthenticationRequired)
+                return "代理认证失败（HTTP 407），请检查代理用户名和密码。";
             Uri? location = includeRedirectDetails ? response.Headers.Location : null;
             if (location is not null)
                 lines.Add($"Redirect: {location}");
@@ -114,10 +117,15 @@ public static class ProviderNetworkDiagnostics
             if (Blocked.IsMatch(sample)) lines.Add("Blocked Page: login/age/region/captcha signal detected");
             if (response.IsSuccessStatusCode && !cloudflareChallenge && !Blocked.IsMatch(sample))
                 lines.Add("Parse Input: reachable HTML/API response");
+            return null;
         }
         catch (Exception error) when (error is HttpRequestException or TaskCanceledException or IOException)
         {
-            lines.Add(error is TaskCanceledException ? "HTTP Timeout" : $"HTTP Failed: {error.Message}");
+            string rawDetail = error.InnerException is not null && !string.IsNullOrWhiteSpace(error.InnerException.Message)
+                ? $"{error.Message} ({error.InnerException.Message})"
+                : error.Message;
+            lines.Add(error is TaskCanceledException ? "HTTP Timeout" : $"HTTP Failed: {rawDetail}");
+            return BridgeErrorText.DescribeProxyOrNetworkError(error, viaProxy);
         }
     }
 
@@ -159,6 +167,11 @@ public static class ProviderNetworkDiagnostics
         return read <= 0 ? "" : System.Text.Encoding.UTF8.GetString(buffer, 0, read);
     }
 
-    private static string Format(string provider, IReadOnlyList<string> lines, Stopwatch watch) =>
-        $"{provider} network trace ({watch.ElapsedMilliseconds} ms): {string.Join(" -> ", lines)}";
+    private static string Format(string provider, IReadOnlyList<string> lines, Stopwatch watch, string? friendlyFailure = null)
+    {
+        string trace = $"{provider} network trace ({watch.ElapsedMilliseconds} ms): {string.Join(" -> ", lines)}";
+        return string.IsNullOrWhiteSpace(friendlyFailure)
+            ? trace
+            : $"{friendlyFailure}（诊断详情：{trace}）";
+    }
 }

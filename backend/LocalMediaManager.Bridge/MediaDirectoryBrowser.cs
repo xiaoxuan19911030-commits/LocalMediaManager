@@ -108,7 +108,7 @@ public sealed class MediaDirectoryBrowser
         catch (IOException ex)
         {
             return new(false, path, displayName, Array.Empty<MediaDirectoryItem>(),
-                $"读取目录失败（可能存在循环软链接、失效挂载或网盘断开）：{ex.Message}");
+                $"读取目录失败（可能存在循环软链接、失效挂载或网盘断开）：{BridgeErrorText.Describe(ex)}");
         }
         catch (UnauthorizedAccessException)
         {

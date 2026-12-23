@@ -1064,7 +1064,7 @@ public sealed class LocalSidecarImportService(
         bool hasAvail = await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "AvailabilityStatus", token);
         bool hasDirectors = await TableExistsAsync(connection, "MovieDirectors", token);
 
-        string folderClause = hasFolder ? " AND COALESCE(l.IsFolder,0)=0" : string.Empty;
+        string folderTypeClause = hasFolder ? " OR (l.LibraryType='Local' AND COALESCE(l.IsFolder,0)=1)" : string.Empty;
         string readOnlyClause = hasReadOnly ? "COALESCE(l.IsReadOnlySidecar,0)=1" : "l.LibraryType='Imported'";
         string availClause = hasAvail ? " AND COALESCE(l.AvailabilityStatus,'Online')='Online'" : string.Empty;
         string libraryClause = options.LibraryId.HasValue ? " AND l.Id=$libraryId" : string.Empty;
@@ -1088,7 +1088,7 @@ public sealed class LocalSidecarImportService(
               FROM Movies m
               JOIN MediaFiles mf ON mf.MovieId=m.Id AND mf.IsPrimary=1 AND mf.MediaType='Video' AND COALESCE(mf.ExistsState,'')<>'Missing'
               JOIN Libraries l ON l.Id=mf.LibraryId
-             WHERE l.IsEnabled=1 AND ((l.LibraryType IN ('Standard','General'){folderClause}) OR ({readOnlyClause})){availClause}{libraryClause}{movieIdsClause}
+             WHERE l.IsEnabled=1 AND ((l.LibraryType IN ('Standard','General','Folder'){folderTypeClause}) OR ({readOnlyClause})){availClause}{libraryClause}{movieIdsClause}
              ORDER BY m.Id
             """;
         if (options.LibraryId.HasValue) command.Parameters.AddWithValueSafe("$libraryId", options.LibraryId.Value);

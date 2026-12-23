@@ -7,8 +7,9 @@ import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import ViewListRoundedIcon from '@mui/icons-material/ViewListRounded'
 import ViewModuleRoundedIcon from '@mui/icons-material/ViewModuleRounded'
 import { Alert, Box, Button, CircularProgress, Collapse, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { EmptyState } from '@/components/ProductComponents'
+import { getMainScrollContainer } from '@/utils/mainScroll'
 
 export type WorkspaceViewMode = 'grid' | 'list'
 
@@ -38,6 +39,7 @@ export function WorkspacePage({
   empty,
   layoutMeasurement,
   listToolbar = false,
+  stickyToolbar = false,
   collapsibleToolbar = false,
   toolbarExtra,
   toolbarHighlighted = false,
@@ -61,6 +63,7 @@ export function WorkspacePage({
   empty?: { title: string; description: string }
   layoutMeasurement?: ReactNode
   listToolbar?: boolean
+  stickyToolbar?: boolean
   collapsibleToolbar?: boolean
   toolbarExtra?: ReactNode
   toolbarHighlighted?: boolean
@@ -82,10 +85,36 @@ export function WorkspacePage({
     })
   }
   const effectiveToolbarCollapsed = listToolbar && collapsibleToolbar && toolbarCollapsed && !toolbarHighlighted
+  const stickySentinelRef = useRef<HTMLDivElement | null>(null)
+  const [toolbarStuck, setToolbarStuck] = useState(false)
+  useEffect(() => {
+    if (!listToolbar || !stickyToolbar) {
+      setToolbarStuck(false)
+      return
+    }
+    const sentinel = stickySentinelRef.current
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return
+    const root = getMainScrollContainer()
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        const rootTop = root?.getBoundingClientRect().top ?? 0
+        setToolbarStuck(!entry.isIntersecting && entry.boundingClientRect.top <= rootTop + 1)
+      },
+      { root, threshold: 0 },
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [listToolbar, stickyToolbar])
   return <Box sx={pageBackground === 'paper' ? { bgcolor: 'background.paper', minHeight: '100vh' } : undefined}>
-    {listToolbar ? <Box sx={{ position: 'relative', mb: collapsibleToolbar ? (effectiveToolbarCollapsed ? 1 : 1.75) : 1.25 }}>
+    {listToolbar && stickyToolbar && <div ref={stickySentinelRef} aria-hidden="true" style={{ height: 1, marginBottom: -1, pointerEvents: 'none' }}/>}
+    {listToolbar ? <Box sx={{
+      position: stickyToolbar ? 'sticky' : 'relative',
+      top: stickyToolbar ? 0 : undefined,
+      zIndex: stickyToolbar ? 10 : undefined,
+      mb: collapsibleToolbar ? (effectiveToolbarCollapsed ? 1 : 1.75) : 1.25,
+    }}>
       <Collapse in={!effectiveToolbarCollapsed} unmountOnExit={false}>
-        <Paper variant="outlined" data-list-toolbar sx={{ p: 1.25, minHeight: 70, boxSizing: 'border-box', borderRadius: 2.5, width: '100%', ...(toolbarHighlighted ? { borderColor: 'primary.main' } : {}), bgcolor: (theme) => theme.palette.mode === 'dark' ? 'rgba(19,24,35,.82)' : 'rgba(255,255,255,.88)', backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)' }}>
+        <Paper variant="outlined" data-list-toolbar sx={{ p: 1.25, minHeight: 70, boxSizing: 'border-box', borderRadius: stickyToolbar && toolbarStuck ? '0 0 18px 18px' : 2.5, ...(stickyToolbar && toolbarStuck ? { borderTopColor: 'transparent' } : {}), transition: 'border-radius .15s ease, box-shadow .15s ease, border-color .15s ease', width: '100%', ...(toolbarHighlighted ? { borderColor: 'primary.main' } : {}), ...(stickyToolbar ? { boxShadow: (theme) => theme.palette.mode === 'dark' ? (toolbarStuck ? '0 8px 24px rgba(0,0,0,.45)' : '0 6px 20px rgba(0,0,0,.35)') : (toolbarStuck ? '0 6px 20px rgba(15,23,42,.1)' : '0 4px 16px rgba(15,23,42,.06)') } : {}), bgcolor: (theme) => theme.palette.mode === 'dark' ? (toolbarStuck ? 'rgba(19,24,35,.95)' : 'rgba(19,24,35,.88)') : (toolbarStuck ? 'rgba(255,255,255,.97)' : 'rgba(255,255,255,.92)'), backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)' }}>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: .75, flexWrap: 'wrap' }}>
             <Box sx={{ flex: '0 0 auto', minWidth: 100, maxWidth: '100%' }}>
               <Typography variant="h6" sx={{ fontWeight: 900, lineHeight: 1.3 }}>{title}</Typography>

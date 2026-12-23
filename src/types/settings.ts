@@ -147,6 +147,8 @@ export interface PlaybackSettings {
   seekForwardSeconds: number; seekBackwardSeconds: number; rememberProgress: boolean
   playbackRate: number; autoPlayNext: boolean; rememberVolume: boolean; defaultMuted: boolean; volume: number
   subtitleFontSize?: number
+  hardwareTranscodeMode?: 'auto' | 'off'
+  softwareTranscodeResolution?: 'original' | '720p'
   windowX: number; windowY: number; windowWidth: number; windowHeight: number
   webPlayerKind?: WebDesktopPlayerKind
   webCustomPlayerTemplate?: string

@@ -188,6 +188,26 @@ public static class ProductReader
     // stable production schema stops paying a separate SQLite open per probe.
     private static readonly ConcurrentDictionary<string, bool> KnownTables = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, bool> KnownColumns = new(StringComparer.OrdinalIgnoreCase);
+    private const int MaxReadCacheEntries = 128;
+    private static readonly TimeSpan LibrariesReadCacheTtl = TimeSpan.FromSeconds(5);
+    private sealed record CachedLibrariesEntry(IReadOnlyList<LibraryDto> Items, long ExpiresAtTicks);
+    private static readonly ConcurrentDictionary<string, CachedLibrariesEntry> LibrariesReadCache = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, EntityPageDto> EntitiesReadCache = new(StringComparer.Ordinal);
+
+    public static void InvalidateReadCache()
+    {
+        LibrariesReadCache.Clear();
+        EntitiesReadCache.Clear();
+    }
+
+    private static string BuildReadCacheStamp(string databasePath)
+    {
+        string full = Path.GetFullPath(databasePath);
+        string dbRev = DashboardSnapshotService.DatabaseRevision(full);
+        long metaVer = LibraryCacheVersion.MetadataVersionFor(full);
+        long userVer = LibraryCacheVersion.UserStateVersion;
+        return $"{full}|{dbRev}|{metaVer}|{userVer}";
+    }
     public static async Task<IReadOnlyList<TagSuggestionDto>> ReadTagSuggestionsAsync(string databasePath, long movieId)
     {
         return await new TagCatalogService(databasePath).ReadSuggestionsAsync(movieId);
@@ -809,6 +829,18 @@ public static class ProductReader
 
     public static async Task<IReadOnlyList<LibraryDto>> ReadLibrariesAsync(string databasePath)
     {
+        string cacheKey = BuildReadCacheStamp(databasePath);
+        long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+        if (LibrariesReadCache.TryGetValue(cacheKey, out CachedLibrariesEntry? cached) && cached.ExpiresAtTicks > nowTicks)
+            return cached.Items;
+        IReadOnlyList<LibraryDto> result = await ReadLibrariesCoreAsync(databasePath);
+        if (LibrariesReadCache.Count >= MaxReadCacheEntries) LibrariesReadCache.Clear();
+        LibrariesReadCache[cacheKey] = new(result, nowTicks + LibrariesReadCacheTtl.Ticks);
+        return result;
+    }
+
+    private static async Task<IReadOnlyList<LibraryDto>> ReadLibrariesCoreAsync(string databasePath)
+    {
         var libraries = new List<(long Id,string Name,string? Description,bool Enabled,long Movies,long Missing,long MissingFiles,string Type,
             bool IsFolder,bool IsReadOnlySidecar,string SourceType,string AvailabilityStatus,string? LastAvailabilityCheckAt,
             string StorageType,bool RiskControlEnabled,bool ReadRemoteNfo,string NetworkPolicy,long? RemoteConnectionId,string RemoteRootPath,string ScanSchedule)>();
@@ -1401,6 +1433,7 @@ public static class ProductReader
         "active" => value is "Pending" or "Preparing" or "FetchingMetadata" or "DownloadingImages" or "WritingMetadata" or "WritingNfo" or "Retrying" or "Running" or "Paused",
         "preview" => value == "PreviewReady",
         "completed" => value == "Completed", "warning" => value is "CompletedWithErrors" or "CompletedWithWarnings",
+        "noresult" => value is "NoResult" or "Blocked",
         "attention" => value is "Failed" or "Blocked" or "NoResult", "failed" => value == "Failed", "cancelled" => value == "Cancelled", _ => true,
     };
     private const string VisibleTaskHistory = "NOT EXISTS (SELECT 1 FROM TaskHistoryDismissals h WHERE h.TaskId=Tasks.Id)";
@@ -1419,6 +1452,7 @@ public static class ProductReader
             (CASE $status WHEN 'active' THEN {normalized} IN ('Pending','Preparing','FetchingMetadata','DownloadingImages','WritingMetadata','WritingNfo','Retrying','Running','Paused')
             WHEN 'preview' THEN {normalized}='PreviewReady'
             WHEN 'completed' THEN {normalized}='Completed' WHEN 'warning' THEN {normalized} IN ('CompletedWithErrors','CompletedWithWarnings')
+            WHEN 'noresult' THEN {normalized} IN ('NoResult','Blocked')
             WHEN 'attention' THEN {normalized} IN ('Failed','Blocked','NoResult') WHEN 'failed' THEN {normalized}='Failed' WHEN 'cancelled' THEN {normalized}='Cancelled' ELSE 1 END)
             AND (json_array_length($types)=0 OR TaskType IN (SELECT value FROM json_each($types)))
             """;
@@ -1633,14 +1667,29 @@ public static class ProductReader
     public static async Task<EntityPageDto> ReadEntitiesPageAsync(string databasePath, string bridgeUrl,
         string entityType, string search, string sort, int limit, int offset, long? libraryId = null, long? categoryId = null, bool favoriteOnly = false)
     {
+        string normType = entityType.Trim().ToLowerInvariant();
+        string normSort = sort.Trim().ToLowerInvariant();
+        string cacheKey = $"{BuildReadCacheStamp(databasePath)}|{bridgeUrl}|{normType}|{search.Trim()}|{normSort}|{limit}|{offset}|{libraryId}|{categoryId}|{favoriteOnly}";
+        if (EntitiesReadCache.TryGetValue(cacheKey, out EntityPageDto? cached))
+            return cached;
+        EntityPageDto result = await ReadEntitiesPageCoreAsync(databasePath, bridgeUrl, entityType, search, sort, limit, offset, libraryId, categoryId, favoriteOnly);
+        if (EntitiesReadCache.Count >= MaxReadCacheEntries) EntitiesReadCache.Clear();
+        EntitiesReadCache[cacheKey] = result;
+        return result;
+    }
+
+    private static async Task<EntityPageDto> ReadEntitiesPageCoreAsync(string databasePath, string bridgeUrl,
+        string entityType, string search, string sort, int limit, int offset, long? libraryId = null, long? categoryId = null, bool favoriteOnly = false)
+    {
         EntityConfig? config = EntityConfig.For(entityType, bridgeUrl);
         if (config is null) throw new ArgumentException($"Unsupported entity type: {entityType}", nameof(entityType));
         string? favType = CanonicalFavoriteType(entityType);
         string like = $"%{EscapeLike(search.Trim())}%";
-        string orderBy = sort.ToLowerInvariant() switch {
-            "count-asc" => "MovieCount ASC,e.Name COLLATE NOCASE",
-            "name" or "name-asc" => "e.Name COLLATE NOCASE",
-            "name-desc" => "e.Name COLLATE NOCASE DESC",
+        string normalizedSort = (sort ?? string.Empty).Trim().ToLowerInvariant();
+        string orderBy = normalizedSort switch {
+            "count-asc" or "count:asc" => "MovieCount ASC,e.Name COLLATE NOCASE",
+            "name" or "name-asc" or "name:asc" => "e.Name COLLATE NOCASE",
+            "name-desc" or "name:desc" => "e.Name COLLATE NOCASE DESC",
             "favorite" or "favorite-first" => "IsFavorite DESC, MovieCount DESC, e.Name COLLATE NOCASE",
             _ => "MovieCount DESC,e.Name COLLATE NOCASE",
         };
@@ -1681,6 +1730,14 @@ public static class ProductReader
             ? "($search='' OR e.Name LIKE $like ESCAPE '\\' OR COALESCE(e.Alias,'') LIKE $like ESCAPE '\\')"
             : "($search='' OR e.Name LIKE $like ESCAPE '\\')";
         string activeMoviePredicate = ActivePrimaryVideoExistsSql("r.MovieId");
+
+        if (isActors && TryParseActorProfileSort(normalizedSort, out string profileMetric, out bool profileDesc)) {
+            return await ReadActorsSortedByProfileAsync(
+                connection, databasePath, config, search.Trim(), like, entityCondition, searchClause, activeMoviePredicate,
+                favExpr, bindFavType ? favType : null, libraryId, bindCategoryParam ? categoryId : null,
+                profileMetric, profileDesc, limit, offset);
+        }
+
         long total;
         await using (var count = connection.CreateCommand()) {
             count.CommandText = libraryId.HasValue
@@ -1698,7 +1755,7 @@ public static class ProductReader
             if (favoriteOnly && bindFavType) count.Parameters.AddWithValueSafe("$favType", favType!);
             total = Convert.ToInt64(await count.ExecuteScalarAsync() ?? 0L);
         }
-        bool paginateBeforeCount = !libraryId.HasValue && sort.ToLowerInvariant() is "name" or "name-asc" or "name-desc";
+        bool paginateBeforeCount = !libraryId.HasValue && normalizedSort is "name" or "name-asc" or "name:asc" or "name-desc" or "name:desc";
         string pageFavExpr = bindFavType
             ? "EXISTS(SELECT 1 FROM UserEntityFavorites f WHERE f.EntityType=$favType AND f.EntityId=p.Id)"
             : "0";
@@ -1722,7 +1779,7 @@ public static class ProductReader
               )
               SELECT p.Id, p.Name, (SELECT COUNT(DISTINCT r.MovieId) FROM {config.Relation} r WHERE r.{config.Key}=p.Id AND {activeMoviePredicate}) AS MovieCount, {pageFavExpr} AS IsFavorite
                 FROM page p
-               ORDER BY {(sort.Equals("name-desc", StringComparison.OrdinalIgnoreCase) ? "p.Name COLLATE NOCASE DESC" : "p.Name COLLATE NOCASE")}
+               ORDER BY {(normalizedSort is "name-desc" or "name:desc" ? "p.Name COLLATE NOCASE DESC" : "p.Name COLLATE NOCASE")}
               """
             : $"""
               SELECT e.Id,e.Name,COUNT(DISTINCT CASE WHEN {activeMoviePredicate} THEN r.MovieId END) AS MovieCount,{favExpr} AS IsFavorite
@@ -1742,6 +1799,125 @@ public static class ProductReader
             items.Add(new(id, reader.GetString(1), reader.GetInt64(2), config.ImageUrl(id), reader.GetInt64(3) == 1));
         }
         return new(items, total, limit, offset);
+    }
+
+    private static bool TryParseActorProfileSort(string normalizedSort, out string metric, out bool desc)
+    {
+        metric = string.Empty;
+        desc = false;
+        if (string.IsNullOrEmpty(normalizedSort)) return false;
+        string[] parts = normalizedSort.Split([':', '-'], 2, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return false;
+        string candidate = parts[0];
+        if (candidate is not ("age" or "height" or "bust" or "waist" or "hip" or "cup")) return false;
+        metric = candidate;
+        if (parts.Length == 2 && parts[1] is "asc" or "desc") {
+            desc = parts[1] == "desc";
+        } else {
+            // Default natural order: age/height/waist ascending, bust/hip/cup descending
+            desc = candidate is "bust" or "hip" or "cup";
+        }
+        return true;
+    }
+
+    private static async Task<EntityPageDto> ReadActorsSortedByProfileAsync(
+        SqliteConnection connection, string databasePath, EntityConfig config,
+        string searchTrimmed, string like, string entityCondition, string searchClause, string activeMoviePredicate,
+        string favExpr, string? favType, long? libraryId, long? categoryId,
+        string metric, bool desc, int limit, int offset)
+    {
+        bool hasBirthDate = await HasColumnCachedAsync(connection, databasePath, "Actors", "BirthDate");
+        bool hasHeight = await HasColumnCachedAsync(connection, databasePath, "Actors", "HeightCm");
+        bool hasCup = await HasColumnCachedAsync(connection, databasePath, "Actors", "Cup");
+        bool hasMeasurements = await HasColumnCachedAsync(connection, databasePath, "Actors", "Measurements");
+
+        string profileCols = $"{(hasBirthDate ? "e.BirthDate" : "NULL")},{(hasHeight ? "e.HeightCm" : "NULL")},{(hasCup ? "e.Cup" : "NULL")},{(hasMeasurements ? "e.Measurements" : "NULL")}";
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = libraryId.HasValue
+            ? $"""
+              WITH lib_movies AS (SELECT DISTINCT MovieId FROM MediaFiles WHERE LibraryId=$library AND IsPrimary=1 AND MediaType='Video' AND COALESCE(ExistsState,'')<>'Missing'),
+                   lib_rel AS (SELECT r.{config.Key} AS EntityId, r.MovieId FROM {config.Relation} r JOIN lib_movies lm ON lm.MovieId=r.MovieId)
+              SELECT e.Id,e.Name,COUNT(DISTINCT lr.MovieId) AS MovieCount,{favExpr} AS IsFavorite,{profileCols}
+                FROM {config.Table} e JOIN lib_rel lr ON lr.EntityId=e.Id
+               WHERE {searchClause}{entityCondition}
+               GROUP BY e.Id
+              """
+            : $"""
+              SELECT e.Id,e.Name,COUNT(DISTINCT CASE WHEN {activeMoviePredicate} THEN r.MovieId END) AS MovieCount,{favExpr} AS IsFavorite,{profileCols}
+                FROM {config.Table} e LEFT JOIN {config.Relation} r ON r.{config.Key}=e.Id
+               WHERE {searchClause}{entityCondition}
+               GROUP BY e.Id
+              """;
+        cmd.Parameters.AddWithValueSafe("$search", searchTrimmed);
+        cmd.Parameters.AddWithValueSafe("$like", like);
+        if (libraryId.HasValue) cmd.Parameters.AddWithValueSafe("$library", libraryId.Value);
+        if (categoryId.HasValue) cmd.Parameters.AddWithValueSafe("$category", categoryId.Value);
+        if (favType is not null) cmd.Parameters.AddWithValueSafe("$favType", favType);
+
+        var rows = new List<(long Id, string Name, long MovieCount, bool IsFavorite, int? MetricValue)>();
+        await using var reader = await cmd.ExecuteReaderAsync();
+        while (await reader.ReadAsync()) {
+            long id = reader.GetInt64(0);
+            string name = reader.GetString(1);
+            long movieCount = reader.GetInt64(2);
+            bool isFavorite = reader.GetInt64(3) == 1;
+            int? metricValue = null;
+            switch (metric) {
+                case "age": {
+                    string? birth = reader.IsDBNull(4) ? null : reader.GetString(4);
+                    if (ActorProfileService.TryParseBirthDateSortKey(birth, out int ymd))
+                        metricValue = ymd; // Larger BirthDate = younger
+                    break;
+                }
+                case "height": {
+                    if (!reader.IsDBNull(5)) {
+                        int h = reader.GetInt32(5);
+                        if (h > 0) metricValue = h;
+                    }
+                    break;
+                }
+                case "cup": {
+                    string? cup = reader.IsDBNull(6) ? null : reader.GetString(6);
+                    metricValue = ActorProfileService.GetCupSortRank(cup);
+                    break;
+                }
+                case "bust":
+                case "waist":
+                case "hip": {
+                    string? meas = reader.IsDBNull(7) ? null : reader.GetString(7);
+                    if (ActorProfileService.TryParseMeasurements(meas, out int? b, out int? w, out int? h)) {
+                        metricValue = metric switch { "bust" => b, "waist" => w, _ => h };
+                    }
+                    break;
+                }
+            }
+            rows.Add((id, name, movieCount, isFavorite, metricValue));
+        }
+
+        // For age: ascending age (younger -> older) corresponds to descending BirthDate (larger YYYYMMDD first).
+        bool numericDesc = metric == "age" ? !desc : desc;
+        rows.Sort((a, b) => {
+            bool aHas = a.MetricValue.HasValue;
+            bool bHas = b.MetricValue.HasValue;
+            if (aHas != bHas) return aHas ? -1 : 1; // Missing profile values always sink to bottom
+            if (aHas && bHas) {
+                int cmp = numericDesc
+                    ? b.MetricValue!.Value.CompareTo(a.MetricValue!.Value)
+                    : a.MetricValue!.Value.CompareTo(b.MetricValue!.Value);
+                if (cmp != 0) return cmp;
+            }
+            int countCmp = b.MovieCount.CompareTo(a.MovieCount);
+            if (countCmp != 0) return countCmp;
+            return StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+        });
+
+        long total = rows.Count;
+        var pageItems = rows
+            .Skip(Math.Max(0, offset))
+            .Take(Math.Max(0, limit))
+            .Select(r => new EntityCardDto(r.Id, r.Name, r.MovieCount, config.ImageUrl(r.Id), r.IsFavorite))
+            .ToArray();
+        return new(pageItems, total, limit, offset);
     }
 
     public static async Task<AllEntitiesPageDto> ReadAllEntitiesPageAsync(string databasePath, string bridgeUrl,
@@ -2995,6 +3171,38 @@ public static class ProductReader
                 parsedFiles.Add((row, label, key, tier, hasSubtitle, effectivePart, hasMarker));
             }
 
+            // Recognize sibling trailing sequential slice markers (e.g. "MD-0370-1 ... _v1" .. "_v4")
+            // when all sibling files in an edition share the exact same base stem with distinct trailing indices.
+            // Without this, a head sub-code like "MD-0370-1" makes all 4 slices look like duplicate "Part #1".
+            foreach (var edIndices in parsedFiles
+                .Select((item, idx) => (item, idx))
+                .GroupBy(x => x.item.EditionKey, StringComparer.Ordinal))
+            {
+                var bucketIndices = edIndices.Select(x => x.idx).ToList();
+                if (bucketIndices.Count < 2) continue;
+                var sliced = new List<(int Idx, string BaseStem, int SliceNum)>(bucketIndices.Count);
+                bool allMatched = true;
+                foreach (int idx in bucketIndices) {
+                    if (TryExtractTrailingSliceIndex(parsedFiles[idx].Row.FileName, out string baseStem, out int sliceNum)) {
+                        sliced.Add((idx, baseStem, sliceNum));
+                    } else {
+                        allMatched = false;
+                        break;
+                    }
+                }
+                if (allMatched
+                    && sliced.Select(s => s.BaseStem).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1
+                    && sliced.Select(s => s.SliceNum).Distinct().Count() == sliced.Count)
+                {
+                    foreach (var (idx, _, sliceNum) in sliced) {
+                        parsedFiles[idx] = parsedFiles[idx] with {
+                            ExplicitPartNumber = sliceNum,
+                            HasExplicitPartMarker = true,
+                        };
+                    }
+                }
+            }
+
             // If at least one file is uncensored/cracked, upgrade any "other" sibling to "censored"
             bool anyHigher = parsedFiles.Any(p => p.EditionKey is "uncensored" or "cracked");
             if (anyHigher) {
@@ -3030,7 +3238,14 @@ public static class ProductReader
                             && nonNullParts.Count == groupItems.Count - 1
                             && nonNullParts.All(n => n >= 2)
                             && nonNullParts.Distinct().Count() == nonNullParts.Count;
-                        if (!implicitPartOneSet && (nullParts > 0 || nonNullParts.Distinct().Count() < groupItems.Count)) {
+                        // Common FC2 / creator multi-file pattern: "CODE.mp4" (main) + "CODE_1.mp4" (bonus/part 2).
+                        // Exclude exact-size identical copies (and near-duplicate full-length durations checked below).
+                        bool implicitTwoFileZeroBasedSet = groupItems.Count == 2
+                            && nullParts == 1
+                            && nonNullParts.Count == 1
+                            && nonNullParts[0] == 1
+                            && !(groupItems[0].Row.FileSize > 0 && groupItems[0].Row.FileSize == groupItems[1].Row.FileSize);
+                        if (!implicitPartOneSet && !implicitTwoFileZeroBasedSet && (nullParts > 0 || nonNullParts.Distinct().Count() < groupItems.Count)) {
                             groupSuspectReason = "同版本文件分段号重复或残缺，疑似重复副本误标分段";
                             break;
                         }
@@ -3078,7 +3293,10 @@ public static class ProductReader
                     bool explicitComplete = nullParts == 0 && nonNull.Distinct().Count() == items.Count;
                     bool implicitPartOne = nullParts == 1 && nonNull.Count == items.Count - 1
                         && nonNull.All(n => n >= 2) && nonNull.Distinct().Count() == nonNull.Count;
-                    return explicitComplete || implicitPartOne;
+                    bool implicitTwoFileZeroBased = items.Count == 2 && nullParts == 1 && nonNull.Count == 1
+                        && nonNull[0] == 1
+                        && !(items[0].Row.FileSize > 0 && items[0].Row.FileSize == items[1].Row.FileSize);
+                    return explicitComplete || implicitPartOne || implicitTwoFileZeroBased;
                 });
                 if (validMultiPartSet) {
                     movieBucket = "normal_parts";
@@ -3326,6 +3544,17 @@ public static class ProductReader
         double maxDur = Math.Max(da, db);
         bool veryCloseFullLength = bothPositive && da >= 600 && db >= 600 && (diff <= 15 || diff / maxDur <= 0.02);
 
+        // Never auto-cluster distinct sequential tail slices (e.g. "_v1" vs "_v2") sharing the same base stem
+        // unless they are full-length near-duplicates with identical size.
+        if (TryExtractTrailingSliceIndex(a.Row.FileName, out string baseA, out int sliceA)
+            && TryExtractTrailingSliceIndex(b.Row.FileName, out string baseB, out int sliceB)
+            && string.Equals(baseA, baseB, StringComparison.OrdinalIgnoreCase)
+            && sliceA != sliceB
+            && !(veryCloseFullLength && a.Row.FileSize > 0 && a.Row.FileSize == b.Row.FileSize))
+        {
+            return false;
+        }
+
         if (a.ExplicitPartNumber.HasValue && b.ExplicitPartNumber.HasValue) {
             if (a.ExplicitPartNumber.Value == b.ExplicitPartNumber.Value)
                 return true;
@@ -3344,6 +3573,28 @@ public static class ProductReader
         string stemA = NormalizeCopyStem(Path.GetFileNameWithoutExtension(a.Row.FileName));
         string stemB = NormalizeCopyStem(Path.GetFileNameWithoutExtension(b.Row.FileName));
         return string.Equals(stemA, stemB, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex TrailingSliceRegex = new(
+        @"^(?<base>.+?)[-_.\s]+(?:v|p|part|cd|disc|disk|ep|clip|seg)(?<num>0?[1-9]|[1-9]\d)$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static bool TryExtractTrailingSliceIndex(string? fileName, out string baseStem, out int sliceIndex)
+    {
+        baseStem = string.Empty;
+        sliceIndex = 0;
+        if (string.IsNullOrWhiteSpace(fileName)) return false;
+        string stem = Path.GetFileNameWithoutExtension(fileName).Trim();
+        if (stem.Length < 4) return false;
+        var m = TrailingSliceRegex.Match(stem);
+        if (!m.Success) return false;
+        if (!int.TryParse(m.Groups["num"].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int num)
+            || num is < 1 or > 99)
+            return false;
+        baseStem = m.Groups["base"].Value.Trim();
+        if (baseStem.Length == 0) return false;
+        sliceIndex = num;
+        return true;
     }
 
     private static string NormalizeCopyStem(string stem)

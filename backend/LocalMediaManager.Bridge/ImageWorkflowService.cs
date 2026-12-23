@@ -2701,7 +2701,9 @@ public sealed class ImageGenerationTaskService(
         _ = await stdoutTask;
         string stderr = await stderrTask;
         if (process.ExitCode != 0)
-            throw new InvalidOperationException(string.IsNullOrWhiteSpace(stderr) ? "FFmpeg 生成失败。" : stderr.Trim().Split('\n').Last().Trim());
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(stderr)
+                ? "FFmpeg 生成失败。"
+                : BridgeErrorText.TranslateMessage(stderr.Trim().Split('\n').Last().Trim(), "FFmpeg 处理视频画面失败，请检查视频文件完整性。"));
     }
 
     private static void TryKillProcessTree(Process process)

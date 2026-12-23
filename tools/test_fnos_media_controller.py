@@ -46,6 +46,7 @@ class FakeController(m.Controller):
         self.gateway_images = {m.template_service_image(TEMPLATE, m.GATEWAY), 'nginx:1.27-alpine'}
         self.env = {'PATH': '/usr/bin:/bin', 'TRIM_API_TOKEN': 'test-token-never-persist'}
         self.paths, self.operations, self.states = [], [], []
+        self.host_gpu_devices = []
         self.server = {'Id': 'server-old', 'State': {'Running': True}, 'Mounts': [
             {'Type': 'bind', 'Source': self.var + '/data', 'Destination': '/data', 'RW': True}],
             'Config': {'Image': self.image, 'Env': ['LMM_MEDIA_AUTHORIZED=0', 'LMM_LIBRARY_ROOTS=', 'LMM_FNOS_MEDIA_MOUNTS=', 'LMM_FNOS_STORAGE_MOUNTS=', 'LMM_IMAGE_ROOT=/data/MediaStorage', 'LMM_BACKUP_ROOT=/data/data/backups']}}
@@ -56,6 +57,9 @@ class FakeController(m.Controller):
 
     def filter_existing_paths(self, paths):
         return paths
+
+    def gpu_devices(self):
+        return list(self.host_gpu_devices)
 
     def container(self, service):
         return copy.deepcopy(self.server if service == m.SERVER else self.gateway)
@@ -109,6 +113,11 @@ class FakeController(m.Controller):
                     image_root = image_match.group(1).strip()
                 if backup_match:
                     backup_root = backup_match.group(1).strip()
+                if '      - /dev/dri:/dev/dri\n' in document:
+                    self.server['HostConfig'] = {'Devices': [
+                        {'PathOnHost': '/dev/dri', 'PathInContainer': '/dev/dri', 'CgroupPermissions': 'rwm'}]}
+                elif 'HostConfig' in self.server:
+                    self.server['HostConfig'] = {'Devices': []}
             self.server['Config']['Env'] = ['LMM_MEDIA_AUTHORIZED=' + ('1' if filtered_paths else '0'),
                                             'LMM_LIBRARY_ROOTS=' + ','.join(roots),
                                             'LMM_FNOS_MEDIA_MOUNTS=' + (json.dumps(mapping, separators=(',', ':')) if mapping else ''),
@@ -149,6 +158,38 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse((ROOT / 'fnos/app/docker/docker-compose.media-template.yaml').exists())
         self.assertEqual(TEMPLATE.count('      # LMM_MEDIA_VOLUME\n'), 1)
         self.assertEqual(TEMPLATE.count('      # LMM_STORAGE_VOLUMES\n'), 1)
+        self.assertEqual(TEMPLATE.count('    # LMM_GPU_DEVICES\n'), 1)
+
+    def test_gpu_devices_render_and_reconcile(self):
+        without_gpu = m.render(TEMPLATE, ['/one'], gpu_devices=[])
+        self.assertNotIn('# LMM_GPU_DEVICES', without_gpu)
+        self.assertNotIn('/dev/dri', without_gpu)
+        self.assertNotIn('    devices:\n', without_gpu)
+
+        with_gpu = m.render(TEMPLATE, ['/one'], gpu_devices=['/dev/dri:/dev/dri'])
+        self.assertNotIn('# LMM_GPU_DEVICES', with_gpu)
+        self.assertIn('    devices:\n      - /dev/dri:/dev/dri\n', with_gpu)
+
+        self.c.paths = ['/one']
+        self.c.host_gpu_devices = ['/dev/dri:/dev/dri']
+        self.c.server['HostConfig'] = {'Devices': []}
+        self.c.reconcile()
+        self.assertTrue(self.c.matches(self.c.server, ['/one'], gpu_devices=['/dev/dri:/dev/dri']))
+        self.assertIn('      - /dev/dri:/dev/dri', (self.root / 'app/docker/docker-compose.yaml').read_text())
+        self.c.operations.clear()
+        self.c.reconcile()
+        self.assertEqual(self.c.operations, [])
+
+        # Removing host /dev/dri symmetrically reconciles away stale device mapping.
+        self.c.host_gpu_devices = []
+        self.c.reconcile()
+        self.assertTrue(self.c.matches(self.c.server, ['/one'], gpu_devices=[]))
+        self.assertNotIn('/dev/dri', (self.root / 'app/docker/docker-compose.yaml').read_text())
+
+        with self.assertRaises(m.SyncError):
+            m.render(TEMPLATE, ['/one'], gpu_devices=['/dev/sda:/dev/sda'])
+        with self.assertRaises(m.SyncError):
+            m.render(TEMPLATE, ['/one'], gpu_devices=['/dev/dri:/dev/dri\nprivileged: true'])
 
     def test_all_runtime_images_pull_only_when_missing(self):
         files = [

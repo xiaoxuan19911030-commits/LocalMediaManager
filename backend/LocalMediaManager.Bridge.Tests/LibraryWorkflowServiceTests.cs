@@ -1437,24 +1437,27 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task ZeroByteFilesDoNotCollideByFingerprintIntoCopyOrRelink()
+    public async Task ZeroByteVideoFilesAreSkippedWithWarningWhileValidVideosImportCleanly()
     {
-        string firstFile = Path.Combine(MediaRoot, "DEMO-101.mp4");
-        string secondFile = Path.Combine(MediaRoot, "DEMO-202.mp4");
-        await File.WriteAllBytesAsync(firstFile, []);
-        await File.WriteAllBytesAsync(secondFile, []);
+        string emptyFirst = Path.Combine(MediaRoot, "BROKEN-101.mp4");
+        string emptySecond = Path.Combine(MediaRoot, "BROKEN-202.mp4");
+        string validFile = Path.Combine(MediaRoot, "VALID-303.mp4");
+        await File.WriteAllBytesAsync(emptyFirst, []);
+        await File.WriteAllBytesAsync(emptySecond, []);
+        await File.WriteAllBytesAsync(validFile, [1, 2, 3, 4]);
         var extractor = new MovieNumberExtractor(Path.Combine(AppContext.BaseDirectory, "movie-number-rules.json"));
         var scanService = new LibraryWorkflowService(Database, extractor);
         LibraryMutationResult lib = await scanService.CreateLibraryAsync(new(
-            "ZeroByte", null, true, [new(MediaRoot)], nameof(LibraryType.Standard)));
+            "ZeroByteSkip", null, true, [new(MediaRoot)], nameof(LibraryType.Standard)));
 
         ScanLaunchResult scan = await scanService.StartScanAsync(lib.Id, new(FullScan: true, AutoSync: false));
         Assert.True(await scanService.RunQueuedScanForTestsAsync(scan.TaskId));
         Assert.Equal("Completed", await WaitForTask(scan.TaskId));
 
         await using var verify = await Open();
-        Assert.Equal(2, await Scalar(verify, "SELECT COUNT(*) FROM Movies"));
-        Assert.Equal(2, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE LibraryId=$id", ("$id", lib.Id)));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Movies"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE LibraryId=$id", ("$id", lib.Id)));
+        Assert.True(await Scalar(verify, "SELECT COUNT(*) FROM TaskLogs WHERE TaskId=$id AND Level='Warning' AND Message LIKE '%0 字节空视频文件%'", ("$id", scan.TaskId)) >= 2);
     }
 
     [Fact]

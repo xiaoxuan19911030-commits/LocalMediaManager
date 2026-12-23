@@ -770,7 +770,22 @@ public sealed partial class SafeDeleteWorkflowService(
                         if (await HasTableAsync(db, "FileOperationJournal", retryToken, tx)) {
                             await using var jq = db.CreateCommand();
                             jq.Transaction = tx;
-                            jq.CommandText = "SELECT DISTINCT MovieId FROM FileOperationJournal WHERE MovieId IN (SELECT value FROM json_each($ids)) AND Status IN ('Planned','Moved','RecoveryRequired','Failed')";
+                            jq.CommandText = """
+                                SELECT DISTINCT j.MovieId
+                                  FROM FileOperationJournal j
+                                  LEFT JOIN Tasks t ON t.Id = j.TaskId
+                                 WHERE j.MovieId IN (SELECT value FROM json_each($ids))
+                                   AND (
+                                        j.Status IN ('Moved','RecoveryRequired','Failed')
+                                     OR (
+                                          j.Status = 'Planned'
+                                          AND NOT (
+                                               COALESCE(t.TaskType, '') = 'Organizer'
+                                           AND COALESCE(t.Status, '') IN ('PreviewReady','NoResult','Cancelled')
+                                          )
+                                     )
+                                   )
+                                """;
                             jq.Parameters.AddWithValueSafe("$ids", fenceIdsJson);
                             await using var rows = await jq.ExecuteReaderAsync(retryToken);
                             while (await rows.ReadAsync(retryToken)) journalBlocked.Add(rows.GetInt64(0));
@@ -1830,7 +1845,22 @@ public sealed partial class SafeDeleteWorkflowService(
         }
         read.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='FileOperationJournal'";
         if(Convert.ToInt64(await read.ExecuteScalarAsync(token))>0) {
-            read.CommandText="SELECT COUNT(*) FROM FileOperationJournal WHERE MovieId=$movie AND Status IN ('Planned','Moved','RecoveryRequired','Failed')";
+            read.CommandText="""
+                SELECT COUNT(*)
+                  FROM FileOperationJournal j
+                  LEFT JOIN Tasks t ON t.Id = j.TaskId
+                 WHERE j.MovieId=$movie
+                   AND (
+                        j.Status IN ('Moved','RecoveryRequired','Failed')
+                     OR (
+                          j.Status = 'Planned'
+                          AND NOT (
+                               COALESCE(t.TaskType, '') = 'Organizer'
+                           AND COALESCE(t.Status, '') IN ('PreviewReady','NoResult','Cancelled')
+                          )
+                     )
+                   )
+                """;
             if(Convert.ToInt64(await read.ExecuteScalarAsync(token))>0) throw new IOException("该影片仍有未完成或待恢复的文件整理记录，必须先核实原路径与目标路径，未执行删除。");
         }
         var shared = await SharedPathsAsync(db, item.MovieId, token, tx, item.Files.Where(file => file.WillDelete).Select(file => file.Path));

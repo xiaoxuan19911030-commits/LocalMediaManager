@@ -58,6 +58,42 @@ export async function prefetchSmartImage(src?: string): Promise<void> {
   }
 }
 
+const MAX_CONCURRENT_IMAGE_LOADS = 8
+let activeImageLoads = 0
+const pendingImageLoads: Array<() => void> = []
+
+function acquireImageLoadSlot(priority: boolean, run: () => void): () => void {
+  let released = false
+  let started = false
+  const start = () => {
+    if (released || started) return
+    started = true
+    activeImageLoads += 1
+    run()
+  }
+  if (activeImageLoads < MAX_CONCURRENT_IMAGE_LOADS) {
+    start()
+  } else if (priority) {
+    pendingImageLoads.unshift(start)
+  } else {
+    pendingImageLoads.push(start)
+  }
+  return () => {
+    if (released) return
+    released = true
+    if (started) {
+      activeImageLoads = Math.max(0, activeImageLoads - 1)
+      while (activeImageLoads < MAX_CONCURRENT_IMAGE_LOADS && pendingImageLoads.length > 0) {
+        const next = pendingImageLoads.shift()
+        next?.()
+      }
+    } else {
+      const idx = pendingImageLoads.indexOf(start)
+      if (idx >= 0) pendingImageLoads.splice(idx, 1)
+    }
+  }
+}
+
 export function SmartImage({ src, alt, fit = 'cover', eager = false, fetchPriority, onError, onLoad, onVisible, bgcolor = 'action.hover', position = '50% 50%', animatePosition = false }: { src?: string; alt: string; fit?: 'cover' | 'contain'; eager?: boolean; fetchPriority?: 'high' | 'low' | 'auto'; onError?: () => void; onLoad?: () => void; onVisible?: () => void; bgcolor?: string; position?: string; animatePosition?: boolean }) {
   const normalizedSrc = normalizeWebAssetUrl(src)
   const ref = useRef<HTMLDivElement | null>(null)
@@ -99,16 +135,18 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, fetchPriori
     recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_REQUEST', durationMs: 0, result: 'Started', extra: { source: normalizedSrc.split('?')[0], lazy: !eager } })
     const retry = createOneShotRetry()
     let attempt = 0
+    let releaseSlot: () => void = () => undefined
     const load = async (force = false) => {
       attempt += 1
       const ticketStartedAt = performance.now()
       try {
         const url = resource ? await resolveImageResource(resource, force) : normalizedSrc
-        if (!active) return
+        if (!active) { releaseSlot(); return }
         const cachedResolved = memoryCache.get(url)
         if (cachedResolved) {
           setLoaded(cachedResolved)
           completed = true
+          releaseSlot()
           recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_TOTAL', durationMs: performance.now() - startedAt, result: 'Success', extra: { cache: 'memory-resolved-url', source: normalizedSrc.split('?')[0] } })
           callbacks.current.onLoad?.()
           return
@@ -119,6 +157,7 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, fetchPriori
         // the same response. Diagnostics already carry the operation id.
         image.src = url
       } catch {
+        releaseSlot()
         if (active) {
           completed = true
           recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_TICKET_READY', durationMs: performance.now() - ticketStartedAt, result: 'Error', extra: { attempt, reason: 'TicketResolutionFailed' } })
@@ -127,6 +166,7 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, fetchPriori
       }
     }
     image.onload = () => {
+      releaseSlot()
       if (active) {
         completed = true
         rememberImage(image.src)
@@ -162,20 +202,25 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, fetchPriori
       }
     }
     image.onerror = () => {
-      if (!active) return
+      if (!active) { releaseSlot(); return }
       recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_FAILURE', durationMs: performance.now() - startedAt, result: 'Error', extra: { source: normalizedSrc.split('?')[0], reason: 'BrowserImageError-status-unavailable' } })
       if (resource) {
         void retry.run(async () => { invalidateImageResource(resource); await load(true) })
-          .then(attempted => { if (!attempted) { completed = true; if (active) callbacks.current.onError?.() } })
-          .catch(() => { completed = true; if (active) callbacks.current.onError?.() })
+          .then(attempted => { if (!attempted) { completed = true; releaseSlot(); if (active) callbacks.current.onError?.() } })
+          .catch(() => { completed = true; releaseSlot(); if (active) callbacks.current.onError?.() })
         return
       }
       completed = true
+      releaseSlot()
       callbacks.current.onError?.()
     }
-    void load()
+    releaseSlot = acquireImageLoadSlot(eager || fetchPriority === 'high', () => {
+      if (active) void load()
+      else releaseSlot()
+    })
     return () => {
       active = false
+      releaseSlot()
       image.onload = null
       image.onerror = null
       image.removeAttribute('src')

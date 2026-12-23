@@ -873,13 +873,19 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 return null;
             }
             if (!IsInsideCache(path) || !File.Exists(path)) {
+                ImageStatMemo.Invalidate(path);
                 await RemoveCacheReferenceAsync(id, path, movieId, File.Exists(path) ? "outside-cache-root" : "missing-file", token);
                 return null;
             }
-            string? quickContentType = TryProbeCachedImageHeader(path);
+            string? quickContentType = ImageStatMemo.TryGetValidatedThumbContentType(path);
             if (quickContentType is null) {
-                await RemoveCacheReferenceAsync(id, path, movieId, "invalid-image", token);
-                return null;
+                quickContentType = TryProbeCachedImageHeader(path);
+                if (quickContentType is null) {
+                    ImageStatMemo.Invalidate(path);
+                    await RemoveCacheReferenceAsync(id, path, movieId, "invalid-image", token);
+                    return null;
+                }
+                ImageStatMemo.RememberValidatedThumbContentType(path, quickContentType);
             }
             // Access statistics are intentionally not updated on this hot path.
             // The cache file is already valid, so no write is required to serve it.
@@ -1088,6 +1094,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
 
     private Task RemoveCacheReferenceAsync(long id, string path, long movieId, string reason, CancellationToken token)
     {
+        ImageStatMemo.Invalidate(path);
         token.ThrowIfCancellationRequested();
         string key = $"cache-invalidate:{id}:{ImageFileValidator.DiagnosticPathKey(path)}";
         QueueMetadataWrite(key, async workerToken => {

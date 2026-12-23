@@ -539,6 +539,18 @@ public sealed class FileOrganizerService(
                  WHERE TaskId=$task AND Status='Planned' AND MediaFileId IN (SELECT value FROM json_each($ids))
                 """, ("$at", now), ("$task", taskId), ("$ids", JsonSerializer.Serialize(skipFileIds)));
         }
+        long[] executedFileIds = selectedValid.Select(item => item.MediaFileId).Distinct().ToArray();
+        if (executedFileIds.Length > 0) {
+            // Supersede stale PreviewReady planned journal rows for the same files so abandoned dry-run previews never linger.
+            await ExecuteAsync(connection, transaction, """
+                UPDATE FileOperationJournal
+                   SET Status='Skipped', UpdatedAt=$at, CompletedAt=$at
+                 WHERE TaskId<>$task
+                   AND Status='Planned'
+                   AND MediaFileId IN (SELECT value FROM json_each($ids))
+                   AND TaskId IN (SELECT Id FROM Tasks WHERE TaskType='Organizer' AND Status IN ('PreviewReady','NoResult'))
+                """, ("$at", now), ("$task", taskId), ("$ids", JsonSerializer.Serialize(executedFileIds)));
+        }
         await transaction.CommitAsync(cancellationToken);
 
         int skippedConflictCount = selectedConflicts.Count;

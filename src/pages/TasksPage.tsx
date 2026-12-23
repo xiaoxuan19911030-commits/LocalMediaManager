@@ -106,6 +106,7 @@ const statusOptions = [
   { value: 'preview', label: '待确认预演' },
   { value: 'completed', label: '已完成' },
   { value: 'warning', label: '部分完成' },
+  { value: 'noresult', label: '无结果' },
   { value: 'attention', label: '需要处理（失败/未命中）' },
   { value: 'failed', label: '已失败' },
   { value: 'cancelled', label: '已取消' },
@@ -317,10 +318,14 @@ export default function TasksPage() {
   ), [tasks, statusFilter, typeFilter, typeOptions])
   const countStatus = (states: string[]) => counts.filter(item => states.includes(item.status)).reduce((sum, item) => sum + item.count, 0)
   const matchingCount = (states: string[]) => counts.filter(item => states.includes(item.status) && (!selectedTypes || selectedTypes.split(',').includes(item.type))).filter(item => matchesStatus({ status: item.status } as TaskItem, statusFilter)).reduce((sum, item) => sum + item.count, 0)
+  const totalAll = counts.reduce((sum, item) => sum + item.count, 0)
   const active = countStatus(activeStates)
   const completed = countStatus(['Completed'])
   const warning = countStatus(['CompletedWithErrors', 'CompletedWithWarnings'])
+  const noResult = countStatus(['NoResult', 'Blocked'])
   const failed = countStatus(['Failed'])
+  const cancelled = countStatus(['Cancelled'])
+  const previewAll = countStatus(['PreviewReady'])
   const activeCount = matchingCount(activeStates), terminalCount = countStatus(terminalStates)
   const pendingCount = countStatus(['Pending', 'Retrying', 'Paused', 'PreviewReady'])
   const queuedCount = countStatus(['Pending', 'Retrying'])
@@ -510,12 +515,19 @@ export default function TasksPage() {
     ? <Tooltip title="清除执行中的任务"><span><Button size="small" variant="outlined" color="error" startIcon={<CancelRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => setBulkAction('cancel')} sx={{ minHeight: 36, px: 1.25, whiteSpace: 'nowrap' }}>清除执行中</Button></span></Tooltip>
     : <Tooltip title={statusFilter === 'preview' ? '丢弃预演' : '清除终态任务'}><span><Button size="small" variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => { setCleanupTarget(statusFilter === 'preview' ? 'preview' : 'terminal'); setBulkAction('cleanup') }} sx={{ minHeight: 36, px: 1.25, whiteSpace: 'nowrap' }}>{statusFilter === 'preview' ? '丢弃预演' : '清除终态'}</Button></span></Tooltip>
 
-  const stats = tasks && <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(5, minmax(0, 1fr))', sm: 'repeat(5, minmax(0, 1fr))', md: 'repeat(auto-fit,minmax(180px,1fr))' }, gap: { xs: 0.5, sm: 1.5 } }}>
-    <StatCard dense label="任务总数" value={counts.reduce((sum, item) => sum + item.count, 0)} icon={<HourglassTopRoundedIcon/>}/>
-    <StatCard dense label="活动任务" value={active} icon={<HourglassTopRoundedIcon/>} tone="primary.main"/>
-    <StatCard dense label="已完成" value={completed} icon={<CheckCircleRoundedIcon/>} tone="success.main"/>
-    <StatCard dense label="部分完成" value={warning} icon={<ErrorRoundedIcon/>} tone="warning.main"/>
-    <StatCard dense label="失败" value={failed} icon={<ErrorRoundedIcon/>} tone="error.main"/>
+  const selectStatusCard = (next: StatusFilter) => {
+    setPage(0)
+    setStatusFilter(next)
+  }
+  const stats = tasks && <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(3, minmax(0, 1fr))', sm: 'repeat(3, minmax(0, 1fr))', md: 'repeat(auto-fit,minmax(150px,1fr))' }, gap: { xs: 0.75, sm: 1.25 } }}>
+    <StatCard dense label="任务总数" value={totalAll} icon={<ListAltRoundedIcon/>} tone="info.main" selected={statusFilter === 'all'} onClick={() => selectStatusCard('all')}/>
+    <StatCard dense label="进行中" value={active} icon={<HourglassTopRoundedIcon/>} tone="primary.main" selected={statusFilter === 'active'} onClick={() => selectStatusCard('active')}/>
+    <StatCard dense label="已完成" value={completed} icon={<CheckCircleRoundedIcon/>} tone="success.main" selected={statusFilter === 'completed'} onClick={() => selectStatusCard('completed')}/>
+    <StatCard dense label="部分完成" value={warning} icon={<WarningAmberRoundedIcon/>} tone="warning.main" selected={statusFilter === 'warning'} onClick={() => selectStatusCard('warning')}/>
+    <StatCard dense label="无结果" value={noResult} icon={<InfoOutlinedIcon/>} tone="warning.main" selected={statusFilter === 'noresult'} onClick={() => selectStatusCard('noresult')}/>
+    <StatCard dense label="失败" value={failed} icon={<ErrorRoundedIcon/>} tone="error.main" selected={statusFilter === 'failed'} onClick={() => selectStatusCard('failed')}/>
+    {cancelled > 0 && <StatCard dense label="已取消" value={cancelled} icon={<CancelRoundedIcon/>} tone="secondary.main" selected={statusFilter === 'cancelled'} onClick={() => selectStatusCard('cancelled')}/>}
+    {previewAll > 0 && <StatCard dense label="待确认" value={previewAll} icon={<ScheduleRoundedIcon/>} tone="info.main" selected={statusFilter === 'preview'} onClick={() => selectStatusCard('preview')}/>}
   </Box>
   const activeFilterCount = (statusFilter !== 'all' ? 1 : 0) + (typeFilter !== 'all' ? 1 : 0)
   const resetFilters = () => { setPage(0); setStatusFilter('all'); setTypeFilter('all') }
@@ -767,6 +779,7 @@ function matchesStatus(task: TaskItem, filter: StatusFilter) {
   if (filter === 'preview') return task.status === 'PreviewReady'
   if (filter === 'completed') return task.status === 'Completed'
   if (filter === 'warning') return ['CompletedWithErrors', 'CompletedWithWarnings'].includes(task.status)
+  if (filter === 'noresult') return ['NoResult', 'Blocked'].includes(task.status)
   if (filter === 'attention') return ['Failed', 'Blocked', 'NoResult'].includes(task.status)
   if (filter === 'failed') return task.status === 'Failed'
   return task.status === 'Cancelled'

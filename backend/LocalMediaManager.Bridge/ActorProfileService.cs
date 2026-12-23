@@ -334,9 +334,12 @@ public sealed class ActorProfileService(string databasePath)
         return clean is not null && Regex.IsMatch(clean, "^[A-N]$") ? clean : null;
     }
 
-    public static string? NormalizeMeasurements(string? value)
+    public static bool TryParseMeasurements(string? value, out int? bust, out int? waist, out int? hip)
     {
-        if (string.IsNullOrWhiteSpace(value)) return null;
+        bust = null;
+        waist = null;
+        hip = null;
+        if (string.IsNullOrWhiteSpace(value)) return false;
         string normalized = ToAsciiWidth(value).Trim();
         normalized = Regex.Replace(normalized, @"[\(（]\s*[A-N]\s*(?:カップ|罩杯)?\s*[\)）]", " ", RegexOptions.IgnoreCase);
         normalized = Regex.Replace(normalized, @"\bcm\b", "", RegexOptions.IgnoreCase).Trim();
@@ -356,8 +359,11 @@ public sealed class ActorProfileService(string databasePath)
             int? b = ParsePart(bMatch, out bool bBad);
             int? w = ParsePart(wMatch, out bool wBad);
             int? h = ParsePart(hMatch, out bool hBad);
-            if (bBad || wBad || hBad) return null;
-            return FormatMeasurements(b, w, h);
+            if (bBad || wBad || hBad) return false;
+            bust = b;
+            waist = w;
+            hip = h;
+            return b.HasValue || w.HasValue || h.HasValue;
         }
 
         Match triple = Regex.Match(normalized, @"^(\d{2,3})\s*[-/・･,\s]+\s*(\d{2,3})\s*[-/・･,\s]+\s*(\d{2,3})$");
@@ -365,9 +371,56 @@ public sealed class ActorProfileService(string databasePath)
             && int.TryParse(triple.Groups[1].Value, out int pb) && pb is >= 40 and <= 200
             && int.TryParse(triple.Groups[2].Value, out int pw) && pw is >= 40 and <= 200
             && int.TryParse(triple.Groups[3].Value, out int ph) && ph is >= 40 and <= 200) {
-            return FormatMeasurements(pb, pw, ph);
+            bust = pb;
+            waist = pw;
+            hip = ph;
+            return true;
         }
+        return false;
+    }
+
+    public static int? GetCupSortRank(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        string clean = ToAsciiWidth(value).Trim().ToUpperInvariant()
+            .Replace("カップ", "", StringComparison.Ordinal)
+            .Replace("罩杯", "", StringComparison.Ordinal)
+            .Replace("CUP", "", StringComparison.Ordinal)
+            .Trim();
+        if (clean == "AAA") return 1;
+        if (clean == "AA") return 2;
+        if (clean.Length == 1 && clean[0] is >= 'A' and <= 'Z')
+            return 3 + (clean[0] - 'A');
         return null;
+    }
+
+    public static bool TryParseBirthDateSortKey(string? value, out int yyyymmdd)
+    {
+        yyyymmdd = 0;
+        if (!IsValidStoredDate(value)) return false;
+        string? normalized = NormalizeDate(value) ?? value?.Trim();
+        if (string.IsNullOrWhiteSpace(normalized)) return false;
+        if (DateOnly.TryParseExact(normalized, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateOnly d)) {
+            yyyymmdd = d.Year * 10000 + d.Month * 100 + d.Day;
+            return true;
+        }
+        Match ym = Regex.Match(normalized, @"^(?<y>19\d{2}|20\d{2})-(?<m>\d{2})$");
+        if (ym.Success && int.TryParse(ym.Groups["y"].Value, out int y2) && int.TryParse(ym.Groups["m"].Value, out int m2) && m2 is >= 1 and <= 12) {
+            yyyymmdd = y2 * 10000 + m2 * 100 + 1;
+            return true;
+        }
+        if (normalized.Length == 4 && int.TryParse(normalized, out int yOnly) && yOnly is >= 1900 and <= 2100) {
+            yyyymmdd = yOnly * 10000 + 101;
+            return true;
+        }
+        return false;
+    }
+
+    public static string? NormalizeMeasurements(string? value)
+    {
+        return TryParseMeasurements(value, out int? b, out int? w, out int? h)
+            ? FormatMeasurements(b, w, h)
+            : null;
     }
 
     public static string? FormatMeasurements(int? bust, int? waist, int? hip)

@@ -10,7 +10,10 @@ internal static class ExternalImageHttpClient
     public static HttpClient CreateClient(ProviderNetworkSettingsDto network)
     {
         ProviderNetworkSettingsDto clean = MetadataProviderSettingsService.NormalizeNetwork(network);
-        string key = $"{clean.ProxyMode}|{clean.ProxyUrl}|{clean.Username}|{clean.Password}";
+        string pwdHash = string.IsNullOrEmpty(clean.Password)
+            ? string.Empty
+            : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(clean.Password)));
+        string key = $"{clean.ProxyMode}|{clean.ProxyUrl}|{clean.Username}|{pwdHash}";
         SocketsHttpHandler handler = PooledHandlers.GetOrAdd(key, _ => new Lazy<SocketsHttpHandler>(() => CreateSocketsHandler(clean), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
         return new HttpClient(handler, disposeHandler: false);
     }
@@ -22,12 +25,6 @@ internal static class ExternalImageHttpClient
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        string? explicitEnv = Environment.GetEnvironmentVariable("LMM_EXTERNAL_IMAGE_PROXY")?.Trim();
-        if (Uri.TryCreate(explicitEnv, UriKind.Absolute, out Uri? envUri) && envUri.Scheme is "http" or "https")
-            return clients is not null
-                ? clients.CreateClient("MetadataImages")
-                : CreateClient(new ProviderNetworkSettingsDto("Manual", envUri.ToString()));
-
         ProviderNetworkSettingsDto? resolved = network;
         if (resolved is null && !string.IsNullOrWhiteSpace(databasePath) && File.Exists(databasePath)) {
             try {
@@ -37,9 +34,17 @@ internal static class ExternalImageHttpClient
             }
         }
         ProviderNetworkSettingsDto clean = MetadataProviderSettingsService.NormalizeNetwork(resolved ?? ProviderNetworkSettingsDto.Default);
+        if (clean.ProxyMode.Equals("Direct", StringComparison.OrdinalIgnoreCase))
+            return clients is not null ? clients.CreateClient("MetadataImagesDirect") : CreateClient(clean);
+
+        string? explicitEnv = Environment.GetEnvironmentVariable("LMM_EXTERNAL_IMAGE_PROXY")?.Trim();
+        if (Uri.TryCreate(explicitEnv, UriKind.Absolute, out Uri? envUri) && ProviderHttpClients.IsSupportedProxyScheme(envUri.Scheme))
+            return clients is not null
+                ? clients.CreateClient("MetadataImages")
+                : CreateClient(new ProviderNetworkSettingsDto("Manual", envUri.ToString()));
         // Keep the factory seam for tests and for the System-proxy handler, which
-        // itself resolves the system proxy dynamically. Manual/Direct always use
-        // the current settings snapshot and never a startup-time client.
+        // itself resolves the system proxy dynamically. Manual always uses the
+        // current settings snapshot and never a startup-time client.
         if (clients is not null && clean.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase))
             return clients.CreateClient("MetadataImages");
         return CreateClient(clean);

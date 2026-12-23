@@ -216,6 +216,7 @@ public sealed class AccessLockService
                 if (rememberedSessions.Remove(HashToken(token))) SaveRememberedSessions();
             }
             tickets?.InvalidateAll();
+            LibraryCacheVersion.BumpMetadata();
             ClearCookie(context);
             return new(true, configCorrupted || config?.Enabled == true, "已锁定。");
         }
@@ -297,6 +298,7 @@ public sealed class AccessLockService
         sessions.Clear();
         rememberedSessions.Clear();
         tickets?.InvalidateAll();
+        LibraryCacheVersion.BumpMetadata();
         SaveRememberedSessions();
     }
 

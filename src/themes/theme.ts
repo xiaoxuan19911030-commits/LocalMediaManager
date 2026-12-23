@@ -1,22 +1,60 @@
 import { alpha, createTheme, type PaletteMode } from '@mui/material/styles'
 
-export function createLmmTheme(mode: PaletteMode) {
+export type UiSurfacePreset = 'light-classic' | 'light-ivory' | 'dark-cinema' | 'dark-navy'
+export type UiAccentPreset = 'blue' | 'cyan' | 'indigo' | 'violet' | 'pink' | 'rose' | 'orange' | 'amber' | 'emerald' | 'teal'
+
+export const UI_SURFACE_OPTIONS: readonly { value: UiSurfacePreset; label: string; mode: PaletteMode; bg: string; paper: string }[] = [
+  { value: 'light-classic', label: '经典浅色', mode: 'light', bg: '#eff2f8', paper: '#ffffff' },
+  { value: 'light-ivory', label: '温润暖白', mode: 'light', bg: '#f4f3ef', paper: '#ffffff' },
+  { value: 'dark-cinema', label: '深邃影院', mode: 'dark', bg: '#0b0d12', paper: '#141824' },
+  { value: 'dark-navy', label: '深海蓝调', mode: 'dark', bg: '#0a101d', paper: '#131d33' },
+]
+
+export const UI_ACCENT_OPTIONS: readonly { value: UiAccentPreset; label: string; light: string; dark: string; darkContrastText?: string }[] = [
+  { value: 'blue', label: '科技蓝', light: '#007AFF', dark: '#2E86FF' },
+  { value: 'cyan', label: '天青蓝', light: '#0891B2', dark: '#06B6D4', darkContrastText: '#06151a' },
+  { value: 'indigo', label: '靛蓝紫', light: '#4F46E5', dark: '#6366F1' },
+  { value: 'violet', label: '魅影紫', light: '#7C3AED', dark: '#8B5CF6' },
+  { value: 'pink', label: '樱花粉', light: '#DB2777', dark: '#EC4899' },
+  { value: 'rose', label: '玫瑰红', light: '#E11D48', dark: '#F43F5E' },
+  { value: 'orange', label: '活力橙', light: '#EA580C', dark: '#F97316' },
+  { value: 'amber', label: '琥珀金', light: '#D97706', dark: '#F59E0B', darkContrastText: '#111318' },
+  { value: 'emerald', label: '翡翠绿', light: '#059669', dark: '#10B981', darkContrastText: '#071510' },
+  { value: 'teal', label: '青柠绿', light: '#0D9488', dark: '#14B8A6', darkContrastText: '#061614' },
+]
+
+export function createLmmTheme(mode: PaletteMode, surfacePreset?: UiSurfacePreset, accentPreset: UiAccentPreset = 'blue') {
+  const surface: UiSurfacePreset = surfacePreset ?? (mode === 'dark' ? 'dark-navy' : 'light-classic')
   const dark = mode === 'dark'
   const mobileMq = '@media (max-width: 899.95px), (orientation: landscape) and (max-height: 540px) and (max-width: 1024px)'
-  const primaryMain = dark ? '#2E86FF' : '#007AFF'
-  const surfaceBorder = dark ? 'rgba(255,255,255,.085)' : 'rgba(15,23,42,.085)'
+  const isCinema = surface === 'dark-cinema' && dark
+  const isIvory = surface === 'light-ivory' && !dark
+  const accentDef = UI_ACCENT_OPTIONS.find(item => item.value === accentPreset) ?? UI_ACCENT_OPTIONS[0]
+  const primaryMain = dark ? accentDef.dark : accentDef.light
+  const primaryContrastText = dark ? (accentDef.darkContrastText ?? '#ffffff') : '#ffffff'
+  const secondaryMain = accentPreset === 'amber' || accentPreset === 'orange'
+    ? (dark ? '#3B82F6' : '#2563EB')
+    : (dark ? '#FF9F0A' : '#F59E0B')
+  const surfaceBorder = isCinema
+    ? 'rgba(255,255,255,.085)'
+    : isIvory
+      ? 'rgba(28,25,23,.09)'
+      : (dark ? 'rgba(148,163,184,.14)' : 'rgba(15,23,42,.085)')
+  const bgDefault = isCinema ? '#0b0d12' : isIvory ? '#f4f3ef' : (dark ? '#0a101d' : '#eff2f8')
+  const bgPaper = isCinema ? '#141824' : isIvory ? '#ffffff' : (dark ? '#131d33' : '#ffffff')
   return createTheme({
     palette: {
       mode,
-      primary: { main: primaryMain },
-      secondary: { main: dark ? '#FF9F0A' : '#F59E0B' },
+      primary: { main: primaryMain, contrastText: primaryContrastText },
+      secondary: { main: secondaryMain },
       success: { main: dark ? '#30D158' : '#06943D' },
       error: { main: dark ? '#FF453A' : '#FF3B30' },
-      divider: dark ? 'rgba(255,255,255,.08)' : 'rgba(15,23,42,.08)',
+      divider: isIvory ? 'rgba(28,25,23,.085)' : (dark ? 'rgba(255,255,255,.08)' : 'rgba(15,23,42,.08)'),
       background: {
-        default: dark ? '#090c12' : '#eff2f8',
-        paper: dark ? '#131823' : '#ffffff',
+        default: bgDefault,
+        paper: bgPaper,
       },
+      ...(isIvory ? { text: { primary: '#1c1917', secondary: '#6b655e' } } : {}),
     },
     shape: { borderRadius: 12 },
     typography: {

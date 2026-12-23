@@ -4,7 +4,6 @@ import ChevronRightRoundedIcon from '@mui/icons-material/ChevronRightRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import CloudDownloadRoundedIcon from '@mui/icons-material/CloudDownloadRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
-import DarkModeRoundedIcon from '@mui/icons-material/DarkModeRounded'
 import DnsRoundedIcon from '@mui/icons-material/DnsRounded'
 import DriveFileRenameOutlineRoundedIcon from '@mui/icons-material/DriveFileRenameOutlineRounded'
 import ExtensionRoundedIcon from '@mui/icons-material/ExtensionRounded'
@@ -13,7 +12,6 @@ import FeedbackOutlinedIcon from '@mui/icons-material/FeedbackOutlined'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
 import KeyboardRoundedIcon from '@mui/icons-material/KeyboardRounded'
-import LightModeRoundedIcon from '@mui/icons-material/LightModeRounded'
 import MonitorHeartRoundedIcon from '@mui/icons-material/MonitorHeartRounded'
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
 import PermMediaRoundedIcon from '@mui/icons-material/PermMediaRounded'
@@ -44,6 +42,7 @@ import { normalizeMetadataHealthFields } from '@/components/workspace/MetadataHe
 import { DangerConfirmDialog } from '@/components/workspace/DangerConfirmDialog'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage } from '@/components/workspace/Workspace'
+import { httpStatusFallbackMessage, isNetworkFailure, translateBridgeError } from '@/utils/bridgeErrorTranslator'
 
 const UNIFIED_CONTAINER_PROXY_RELAY_URL = 'http://host.docker.internal:47839'
 
@@ -80,6 +79,7 @@ import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePat
 import { cancelDesktopExitWatchdog, closeDesktopApp, destroyDesktopWindow, hideDesktopWindow, onDesktopCloseRequested, pauseDesktopExitWatchdog } from '@/services/desktopWindow'
 import { confirmExitIfTasksRunning, runAutoBackupIfDue } from '@/services/desktopShutdown'
 import { useColorMode } from '@/themes/ThemeContext'
+import { UI_ACCENT_OPTIONS, UI_SURFACE_OPTIONS } from '@/themes/theme'
 import { formatBytes, pathBaseName } from '@/utils/format'
 import {
   CODED_RENAME_TOKENS as codedRenameTokens,
@@ -108,6 +108,20 @@ const categories = [
 ] as const
 
 type Category = (typeof categories)[number][0]
+
+const SETTING_SEARCH_KEYWORDS: Record<Category, string> = {
+  general: '常规 外观 主题 背景色 强调色 影院 浅色 暖白 蓝调 深色 语言 托盘 密码锁 门禁 独立网页 封面方向 瀑布流 分页 卡片大小 图片来源 展示墙',
+  dataServer: '数据服务器 远程连接 NAS 局域网 端口 地址',
+  playback: '播放器 核显 VAAPI 硬件加速 软解 清晰度 720p 原画 转码 字幕 字号 音量 倍速 快进 PotPlayer VLC 外置',
+  plugins: '插件 代理 proxy socks5 http Amane MetaTube JavBus FFmpeg 刮削 同步',
+  rename: '重命名 模板 番号 干扰词 简称 整理',
+  mediaStorage: '媒体资源 存储目录 封面 截图 扫描 缓存 孤立',
+  shortcuts: '快捷键 键盘 翻页 空格',
+  data: '数据 备份 还原 导出 导入',
+  automation: '自动化 定时 计划 扫描 体检 清理',
+  diagnostics: '诊断 日志 完整性 硬件加速 排错',
+  about: '关于 版本 更新 检查更新',
+}
 
 const getMobileCategoryMeta = (isDesktop: boolean): Record<Category, { subtitle: string; icon: ReactNode; color: string }> => ({
   general: { subtitle: isDesktop ? '浅色深色、影片墙、语言与托盘' : '浅色深色、影片墙与语言', icon: <TuneRoundedIcon fontSize="small"/>, color: '#5856D6' },
@@ -697,7 +711,7 @@ export default function SettingsPage() {
         }
       })
       .catch((reason: Error) => {
-        if (clientCapabilities().canConfigureRuntime && coldRetryCountRef.current < 3 && /failed to fetch|networkerror|load failed|connection|econnrefused/i.test(reason.message)) {
+        if (clientCapabilities().canConfigureRuntime && coldRetryCountRef.current < 3 && isNetworkFailure(reason.message)) {
           coldRetryCountRef.current += 1
           coldRetryTimerRef.current = setTimeout(() => { void load() }, 1200)
           return
@@ -778,6 +792,14 @@ export default function SettingsPage() {
     () => canConfigureRuntime ? categories : categories.filter(([key]) => key !== 'dataServer'),
     [canConfigureRuntime],
   )
+  const [settingsSearch, setSettingsSearch] = useState('')
+  const filteredDesktopCategories = useMemo(() => {
+    const q = settingsSearch.trim().toLowerCase()
+    if (!q) return visibleCategories
+    return visibleCategories.filter(([key, label]) =>
+      label.toLowerCase().includes(q) || (SETTING_SEARCH_KEYWORDS[key] ?? '').toLowerCase().includes(q),
+    )
+  }, [settingsSearch, visibleCategories])
   const visibleMobileCategoryGroups = useMemo(
     () => canConfigureRuntime
       ? mobileCategoryGroups
@@ -1135,9 +1157,39 @@ export default function SettingsPage() {
     return <WorkspacePage pageBackground="paper" headerMaxWidth={1146} headerAlign="left" title="设置" description="管理应用偏好、同步服务与数据安全。" error={error}>
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: '230px minmax(0,1fr)' }, gap: 2, width: '100%', minWidth: 0, alignItems: 'stretch' }}>
       <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: .75, lg: 1 }, minWidth: 0, maxWidth: '100%', overflow: 'hidden', alignSelf: 'stretch', height: '100%', boxSizing: 'border-box', position: { lg: 'sticky' }, top: 16 }}>
-        <List sx={{ display: 'flex', flexDirection: { xs: 'row', lg: 'column' }, overflowX: { xs: 'auto', lg: 'visible' }, gap: { xs: .5, lg: 0 }, px: { xs: .5, lg: 1 }, py: { xs: .5, lg: 1 }, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>{visibleCategories.map(([key, label]) => <ListItemButton key={key} selected={category === key} onClick={() => setCategory(key)} sx={{ flexShrink: 0, width: { xs: 'auto', lg: '100%' }, borderRadius: 1.75, mb: { xs: 0, lg: .4 }, px: { xs: 1.5, lg: 2 }, justifyContent: 'center', whiteSpace: 'nowrap' }}>
-          <ListItemText primary={label} sx={{ textAlign: 'center', '& .MuiListItemText-primary': { fontSize: { xs: '.9rem', lg: '1rem' }, whiteSpace: 'nowrap' } }}/>
-        </ListItemButton>)}</List>
+        <Box sx={{ px: { xs: .5, lg: 1 }, pt: { xs: .25, lg: .75 }, pb: .5, display: { xs: 'none', lg: 'block' } }}>
+          <TextField
+            size="small"
+            fullWidth
+            value={settingsSearch}
+            onChange={(event) => setSettingsSearch(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && filteredDesktopCategories.length > 0) {
+                setCategory(filteredDesktopCategories[0][0])
+              } else if (event.key === 'Escape' && settingsSearch) {
+                setSettingsSearch('')
+              }
+            }}
+            placeholder="搜索设置（如：代理 / 核显）"
+            slotProps={{
+              input: {
+                sx: { borderRadius: 99, fontSize: '0.8rem' },
+                endAdornment: settingsSearch ? (
+                  <IconButton size="small" aria-label="清空设置搜索" onClick={() => setSettingsSearch('')} sx={{ p: 0.25 }}>
+                    <CloseRoundedIcon sx={{ fontSize: 15 }}/>
+                  </IconButton>
+                ) : undefined,
+              },
+            }}
+          />
+        </Box>
+        <List sx={{ display: 'flex', flexDirection: { xs: 'row', lg: 'column' }, overflowX: { xs: 'auto', lg: 'visible' }, gap: { xs: .5, lg: 0 }, px: { xs: .5, lg: 1 }, py: { xs: .5, lg: 1 }, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>
+          {filteredDesktopCategories.length > 0 ? filteredDesktopCategories.map(([key, label]) => <ListItemButton key={key} selected={category === key} onClick={() => setCategory(key)} sx={{ flexShrink: 0, width: { xs: 'auto', lg: '100%' }, borderRadius: 1.75, mb: { xs: 0, lg: .4 }, px: { xs: 1.5, lg: 2 }, justifyContent: 'center', whiteSpace: 'nowrap' }}>
+            <ListItemText primary={label} sx={{ textAlign: 'center', '& .MuiListItemText-primary': { fontSize: { xs: '.9rem', lg: '1rem' }, whiteSpace: 'nowrap' } }}/>
+          </ListItemButton>) : (
+            <Typography variant="caption" color="text.secondary" sx={{ px: 1.5, py: 2, textAlign: 'center' }}>未找到匹配分组</Typography>
+          )}
+        </List>
       </Paper>
       <Box sx={{ minWidth: 0, width: '100%', bgcolor: 'background.paper', borderRadius: 3, alignSelf: 'stretch' }}>
       <Stack spacing={2} sx={{ minWidth: 0, width: '100%', maxWidth: 900, ml: 0 }}>
@@ -1195,15 +1247,16 @@ function DataServerSection({ onRuntimeReady }: { onRuntimeReady?: () => void } =
       return
     }
     try {
-      const health = await fetch(`${normalized}/health`).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<BridgeHealth> })
+      const health = await fetch(`${normalized}/health`).then(r => { if (!r.ok) throw new Error(httpStatusFallbackMessage(r.status, '服务健康检查失败')); return r.json() as Promise<BridgeHealth> })
       if (health.product !== 'Local Media Manager') throw new Error('Server 类型不兼容。')
       const saved = await bridge.saveClientRuntime({ serverMode: 'Remote', serverUrl: normalized })
       setRuntime(saved)
       const server = await bridge.serverInfo()
       setInfo({ ...health, ...server }); setMessage('地址可达。局域网 API 已连接，无需设备配对。'); onRuntimeReady?.()
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error)
-      const certHint = normalized.toLowerCase().startsWith('https://') && /failed to fetch|load failed|networkerror|cert|tls|ssl/i.test(detail)
+      const rawDetail = error instanceof Error ? error.message : String(error)
+      const detail = translateBridgeError(rawDetail)
+      const certHint = normalized.toLowerCase().startsWith('https://') && (isNetworkFailure(rawDetail) || /cert|tls|ssl/i.test(rawDetail))
         ? '（如果是首次通过 HTTPS 连接 NAS，请先点击「下载 NAS 证书」，在浏览器放行并下载安装到「受信任的根证书颁发机构」后再重试）'
         : ''
       setMessage(`连接失败：${detail}${certHint}`)
@@ -1238,6 +1291,11 @@ function DataServerSection({ onRuntimeReady }: { onRuntimeReady?: () => void } =
 
 function GeneralSection({ system, setSystem, mode, setMode }: { system: SystemSettings; setSystem: (value: SystemSettings) => void; mode: 'light' | 'dark'; setMode: (value: 'light' | 'dark') => void }) {
   const isDesktop = clientCapabilities().isDesktop
+  const navigate = useNavigate()
+  const { surfacePreset, setSurfacePreset, accentPreset, setAccentPreset } = useColorMode()
+  const effectiveSurface = mode === 'light'
+    ? (surfacePreset.startsWith('light-') ? surfacePreset : 'light-classic')
+    : (surfacePreset.startsWith('dark-') ? surfacePreset : 'dark-navy')
   return <Stack spacing={2}>
     <SurfaceSection
       title="系统"
@@ -1254,9 +1312,129 @@ function GeneralSection({ system, setSystem, mode, setMode }: { system: SystemSe
     </SurfaceSection>
     <SurfaceSection
       title="外观"
-      description="浅色或深色主题"
-      action={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 140, sm: 220 } }}><SegmentedControl label="" value={mode} options={[{ value: 'light', label: <><LightModeRoundedIcon sx={{ fontSize: 16, verticalAlign: 'middle', mr: .5 }}/>浅色</> }, { value: 'dark', label: <><DarkModeRoundedIcon sx={{ fontSize: 16, verticalAlign: 'middle', mr: .5 }}/>深色</> }]} onChange={setMode}/></Box>}
-    />
+      description="背景底色与强调色独立自由搭配，点击即时预览生效。"
+    >
+      <Stack spacing={1.75}>
+        <SettingRow
+          label="页面背景"
+          description="自由选择浅色或深色页面与卡片底色质感。"
+          control={
+            <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: { xs: 'flex-start', sm: 'flex-end' } }}>
+              {UI_SURFACE_OPTIONS.map((opt) => {
+                const active = effectiveSurface === opt.value
+                return (
+                  <Button
+                    key={opt.value}
+                    size="small"
+                    variant={active ? 'contained' : 'outlined'}
+                    onClick={() => {
+                      setSurfacePreset(opt.value)
+                      setMode(opt.mode)
+                    }}
+                    startIcon={
+                      <Box
+                        component="span"
+                        sx={{
+                          width: 14,
+                          height: 14,
+                          borderRadius: '50%',
+                          bgcolor: opt.bg,
+                          border: '1.5px solid',
+                          borderColor: opt.mode === 'light' ? 'rgba(15,23,42,.35)' : 'rgba(255,255,255,.45)',
+                          display: 'inline-block',
+                          boxShadow: `inset 5px 0 0 ${opt.paper}`,
+                        }}
+                      />
+                    }
+                    sx={{ borderRadius: 99, px: 1.35, py: 0.45, fontWeight: active ? 800 : 600 }}
+                  >
+                    {opt.label}
+                  </Button>
+                )
+              })}
+            </Stack>
+          }
+        />
+        <SettingRow
+          label="主题强调色"
+          description="控制主按钮、导航选中态与聚焦高亮颜色，可与任意背景自由组合。"
+          control={
+            <Box
+              sx={{
+                display: 'grid',
+                gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(5, minmax(0, 1fr))' },
+                gap: 0.75,
+                width: { xs: '100%', sm: 460 },
+                maxWidth: '100%',
+              }}
+            >
+              {UI_ACCENT_OPTIONS.map((opt) => {
+                const active = accentPreset === opt.value
+                const swatch = mode === 'dark' ? opt.dark : opt.light
+                return (
+                  <Button
+                    key={opt.value}
+                    size="small"
+                    variant="outlined"
+                    onClick={() => setAccentPreset(opt.value)}
+                    startIcon={
+                      <Box
+                        component="span"
+                        sx={{
+                          width: 11,
+                          height: 11,
+                          borderRadius: '50%',
+                          bgcolor: swatch,
+                          display: 'inline-block',
+                          flexShrink: 0,
+                          boxShadow: active ? `0 0 0 2px ${alpha(swatch, 0.35)}` : 'none',
+                        }}
+                      />
+                    }
+                    sx={{
+                      borderRadius: 99,
+                      px: 1,
+                      py: 0.35,
+                      minWidth: 0,
+                      width: '100%',
+                      justifyContent: 'center',
+                      whiteSpace: 'nowrap',
+                      fontSize: '0.78rem',
+                      fontWeight: active ? 750 : 600,
+                      borderColor: active ? swatch : 'divider',
+                      bgcolor: active ? alpha(swatch, mode === 'dark' ? 0.18 : 0.1) : 'transparent',
+                      color: active ? swatch : 'text.primary',
+                      '&:hover': {
+                        borderColor: swatch,
+                        bgcolor: alpha(swatch, mode === 'dark' ? 0.22 : 0.14),
+                      },
+                    }}
+                  >
+                    {opt.label}
+                  </Button>
+                )
+              })}
+            </Box>
+          }
+        />
+        <SettingRow
+          label="展示墙布局与预览"
+          description="封面方向（竖版/横屏）、浏览模式（分页/瀑布流）、卡片大小与图片来源均在影片墙顶部橙色按钮内实时预览调整。"
+          control={
+            <Button
+              size="small"
+              variant="outlined"
+              color="warning"
+              startIcon={<TuneRoundedIcon fontSize="small"/>}
+              onClick={() => navigate('/media?openDisplay=1')}
+              sx={{ borderRadius: 99, px: 1.6, fontWeight: 700, whiteSpace: 'nowrap' }}
+            >
+              前往影片墙调整
+            </Button>
+          }
+        />
+      </Stack>
+    </SurfaceSection>
   </Stack>
 }
 
@@ -2890,7 +3068,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     </Dialog>
     <SurfaceSection
       title="外网刮削与更新代理"
-      titleExtra={<HelpTip heading="自动网络与统一代理说明" title={'• 默认「自动（推荐）」模式无需手填，按顺序自动选择：1) 直连能通就直连（兼容 TUN / 旁路由 / 海外）→ 2) 系统代理 / 环境变量 → 3) 已填备用代理 → 4) 自动扫描本机常用代理端口并填入。\n• 这是全软件唯一的代理配置入口，同时作用于本机刮削、图片下载、软件更新，以及通过 LMM 内置中继（47839 端口）联网的 Amane / MetaTube 容器，实时热生效，无需开启「允许局域网」。\n• 只有代理跑在局域网另一台独立设备（或自定义冷门端口/需账密）时才需填写地址；仅支持 http:// 或 https://（不支持 socks5://）。\n• 本机、局域网及国内主流网盘默认直连；「直连排除域名」用于补充必须直连的外网域名。'} />}
+      titleExtra={<HelpTip heading="自动网络与统一代理说明" title={'• 默认「自动（推荐）」模式无需手填，按顺序自动选择：1) 直连能通就直连（兼容 TUN / 旁路由 / 海外）→ 2) 系统代理 / 环境变量 → 3) 已填备用代理 → 4) 自动扫描本机常用代理端口并填入。\n• 这是全软件唯一的代理配置入口，同时作用于本机刮削、图片下载、软件更新，以及通过 LMM 内置中继（47839 端口）联网的 Amane / MetaTube 容器，实时热生效，无需开启「允许局域网」。\n• 只有代理跑在局域网另一台独立设备（或自定义冷门端口/需账密）时才需填写地址；支持 http://、https://、socks5:// 与 socks5h://（纯 SOCKS5 端口可直接填 socks5://127.0.0.1:10808）。\n• 本机、局域网及国内主流网盘默认直连；「直连排除域名」用于补充必须直连的外网域名。'} />}
       description="默认全自动探测（直连 → 系统代理 → 备用地址 → 自动查找本机端口），统一作用于本机与同步容器。"
     >
       <Stack spacing={1.5}>
@@ -2903,10 +3081,10 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
           <TextField
             size="small"
             label={network.proxyMode === 'Manual' ? '手动代理地址' : '备用 / 自动发现代理地址（可选）'}
-            placeholder={network.proxyMode === 'Manual' ? 'http://127.0.0.1:7897' : '留空将自动查找本机代理端口（如 7897 / 7890 / 10809）'}
+            placeholder={network.proxyMode === 'Manual' ? 'http://127.0.0.1:7897 或 socks5://127.0.0.1:10808' : '留空将自动查找本机代理端口（支持 HTTP / SOCKS5，如 7897 / 7890 / 10808）'}
             value={network.proxyUrl}
             disabled={network.proxyMode === 'Direct'}
-            onChange={event => setProviderNetwork({ ...network, proxyUrl: event.target.value })}
+            onChange={event => setProviderNetwork({ ...network, proxyUrl: event.target.value, username: '', password: '' })}
           />
         </Box>
         <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
@@ -2918,7 +3096,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
                   label={autoNetworkBusy
                     ? '检测中…'
                     : autoNetworkStatus?.allProbesFailed
-                      ? '未检测到代理'
+                      ? (autoNetworkStatus.proxyMode === 'Manual' ? '手动代理不可用' : '未检测到代理')
                       : autoNetworkStatus?.effectiveChannel === 'DetectedLocalPort'
                         ? '自动发现端口'
                         : autoNetworkStatus?.effectiveChannel === 'SystemProxy'
@@ -3638,15 +3816,43 @@ function PlaybackSection({ playback, setPlayback, isMobile }: { playback: Playba
         </Stack>
       }
     />
+    <SettingRow
+      label="硬件加速转码（VAAPI）"
+      description="Linux / NAS 容器自动探测 Intel / AMD 核显（/dev/dri）加速 .wmv / .avi / .iso 等转码播放；无核显或驱动异常时自动无感回退 CPU 软解。"
+      control={
+        <Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 156, sm: 220 } }}>
+          <SegmentedControl
+            label=""
+            value={playback.hardwareTranscodeMode === 'off' ? 'off' : 'auto'}
+            options={[{ value: 'auto', label: '自动（推荐）' }, { value: 'off', label: '关闭（仅 CPU）' }]}
+            onChange={hardwareTranscodeMode => setPlayback({ ...playback, hardwareTranscodeMode })}
+          />
+        </Box>
+      }
+    />
+    <SettingRow
+      label="软解转码清晰度"
+      description="仅在无核显使用 CPU 软解 .wmv / .mkv / .iso 等老格式时生效；选「720p 流畅」可大幅提速并降低 CPU 占用，直连 MP4 与核显硬编始终保持原画。"
+      control={
+        <Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 156, sm: 220 } }}>
+          <SegmentedControl
+            label=""
+            value={playback.softwareTranscodeResolution === '720p' ? '720p' : 'original'}
+            options={[{ value: 'original', label: '原画（默认）' }, { value: '720p', label: '720p 流畅' }]}
+            onChange={softwareTranscodeResolution => setPlayback({ ...playback, softwareTranscodeResolution })}
+          />
+        </Box>
+      }
+    />
   </Stack></SurfaceSection>
 }
 function SegmentedControl<T extends string>({ label, value, options, onChange, disabled = false }: { label: string; value: T; options: { value: T; label: ReactNode }[]; onChange: (value: T) => void; disabled?: boolean }) {
   const selectedIndex = options.findIndex(option => option.value === value)
   return <Box sx={{ minWidth: 0 }}>
     {label && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: .35 }}>{label}</Typography>}
-    <Box sx={{ position: 'relative', display: 'grid', gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))`, gap: .4, p: .35, minHeight: { xs: 28, md: 36 }, borderRadius: 999, bgcolor: theme => disabled ? theme.palette.action.disabledBackground : theme.palette.mode === 'dark' ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,.06)', opacity: disabled ? .6 : 1 }}>
+    <Box sx={{ position: 'relative', display: 'grid', gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))`, gap: .4, p: .35, minHeight: { xs: 28, md: 32 }, borderRadius: 999, bgcolor: theme => disabled ? theme.palette.action.disabledBackground : theme.palette.mode === 'dark' ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,.06)', opacity: disabled ? .6 : 1 }}>
       {selectedIndex >= 0 && <Box aria-hidden sx={{ position: 'absolute', zIndex: 0, top: 3, bottom: 3, left: 3, width: `calc((100% - 6px - ${(options.length - 1) * 4}px) / ${options.length})`, borderRadius: 999, bgcolor: 'primary.main', transform: `translateX(calc(${selectedIndex} * (100% + 4px)))`, transition: 'transform 180ms ease, background-color 180ms ease' }}/>}
-      {options.map(option => <ButtonBase key={option.value} disabled={disabled} onClick={() => onChange(option.value)} sx={{ position: 'relative', zIndex: 1, minWidth: 0, minHeight: { xs: 24, md: 30 }, px: { xs: .65, md: .75 }, fontSize: { xs: '0.74rem', md: '0.875rem' }, borderRadius: 999, color: value === option.value ? 'primary.contrastText' : 'text.secondary', fontWeight: value === option.value ? 800 : 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{option.label}</ButtonBase>)}
+      {options.map(option => <ButtonBase key={option.value} disabled={disabled} onClick={() => onChange(option.value)} sx={{ position: 'relative', zIndex: 1, minWidth: 0, minHeight: { xs: 22, md: 26 }, px: { xs: .65, md: .75 }, fontSize: { xs: '0.72rem', md: '0.78rem' }, borderRadius: 999, color: value === option.value ? 'primary.contrastText' : 'text.secondary', fontWeight: value === option.value ? 650 : 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{option.label}</ButtonBase>)}
     </Box>
   </Box>
 }
@@ -4079,17 +4285,17 @@ function FfmpegSettingsDialog({ open, value, detection, onChange, onClose, onSav
 function renderRenamePreview(template: string, separator: string, sampleOverrides: Record<string, string>) {
   const hasRating = template.includes('{Rating}')
   const tokens: Record<string, string> = {
-    '{VID}': 'IPZZ-354',
+    '{VID}': 'CONAN-001',
     '{Rating}': '五星',
     '{Label}': hasRating
-      ? `高颜值${separator}制服${separator}有码`
-      : `五星${separator}高颜值${separator}制服`,
-    '{ActorNames}': `RARA${separator}演员乙`,
-    '{Title}': '示例标题',
+      ? `动画${separator}经典${separator}高清`
+      : `五星${separator}动画${separator}经典`,
+    '{ActorNames}': `柯南${separator}毛利兰`,
+    '{Title}': '名侦探柯南-剧场版',
     '{Year}': '2026',
     '{Director}': '导演甲',
-    '{Series}': '系列甲',
-    '{Category}': '类别甲',
+    '{Series}': '名侦探柯南系列',
+    '{Category}': '动画',
     '{Publisher}': '发行商甲',
     '{ReleaseDate}': '2026-07-23',
     ...sampleOverrides,
@@ -4361,15 +4567,15 @@ function RenameSettingsSection({ value, setValue }: { value: RenameSettings; set
 
   const sep = value.informationSeparator || '+'
   const preserveCodeSuffix = value.preserveCodeSuffix ?? true
-  const sampleCodedVid = preserveCodeSuffix ? 'IPZZ-354-C' : 'IPZZ-354'
+  const sampleCodedVid = preserveCodeSuffix ? 'CONAN-001-C' : 'CONAN-001'
   const codedPreview = renderRenamePreview(value.template, sep, { '{VID}': sampleCodedVid })
   const uncodedHasRating = uncodedTemplate.includes('{Rating}')
   const uncodedPreview = renderRenamePreview(uncodedTemplate, sep, {
     '{VID}': '',
-    '{Title}': '热带鱼-徐州极品鲍鱼小妹',
+    '{Title}': '猫和老鼠-经典合集',
     '{Rating}': '四星',
-    '{Label}': uncodedHasRating ? `丝袜${sep}制服` : `四星${sep}丝袜`,
-    '{ActorNames}': '玩偶姐姐',
+    '{Label}': uncodedHasRating ? `动画${sep}经典` : `四星${sep}动画`,
+    '{ActorNames}': '汤姆与杰瑞',
   })
 
   return <Stack spacing={2}>
@@ -4428,7 +4634,7 @@ function RenameSettingsSection({ value, setValue }: { value: RenameSettings; set
           inputRef={uncodedInputRef}
           onChange={(next) => setValue({ ...value, uncodedTemplate: next })}
           previewLabel="无番号改名预览"
-          previewValue={`${uncodedPreview || '热带鱼-徐州极品鲍鱼小妹'}.mp4`}
+          previewValue={`${uncodedPreview || '猫和老鼠-经典合集'}.mp4`}
         />
         <Divider />
         <SettingRow label="自动清理片名杂质" description="剥离域名前缀、站点水印与无用符号" helpHeading="清理细节说明" helpTip="自动剥离域名前缀、好色 / XVIDEOS / Pornhub / Beeg 等站点水印与画质尾巴，并清除【】「」『』！，和 Emoji 等无用符号（保留欧美点号日期命名）。" control={<SettingSwitch checked={(value.cleanNoiseWords ?? true) || (value.stripMeaninglessSymbols ?? true)} onChange={event => setValue({ ...value, cleanNoiseWords: event.target.checked, stripMeaninglessSymbols: event.target.checked })}/>}/>
@@ -4489,7 +4695,7 @@ function RenameSettingsSection({ value, setValue }: { value: RenameSettings; set
             <TextField
               size="small"
               fullWidth
-              placeholder="输入想自动去掉的词或括号，例如：最新流出"
+              placeholder="输入想自动去掉的词或括号，例如：高清重制版"
               value={newNoiseWord}
               onChange={event => setNewNoiseWord(event.target.value)}
               onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addNoiseWord() } }}
@@ -4512,8 +4718,8 @@ function RenameSettingsSection({ value, setValue }: { value: RenameSettings; set
         <Box>
           <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: 0.75 }}>系列 / 主播简称替换表</Typography>
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ mb: 1 }}>
-            <TextField size="small" label="原名称（例如：太子极品探花）" value={newAliasFrom} onChange={event => setNewAliasFrom(event.target.value)} sx={{ flex: 1 }}/>
-            <TextField size="small" label="替换为简称（例如：太子探花）" value={newAliasTo} onChange={event => setNewAliasTo(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addAliasRule() } }} sx={{ flex: 1 }}/>
+            <TextField size="small" label="原名称（例如：名侦探柯南剧场版）" value={newAliasFrom} onChange={event => setNewAliasFrom(event.target.value)} sx={{ flex: 1 }}/>
+            <TextField size="small" label="替换为简称（例如：柯南剧场版）" value={newAliasTo} onChange={event => setNewAliasTo(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addAliasRule() } }} sx={{ flex: 1 }}/>
             <Button variant="outlined" onClick={addAliasRule} disabled={!newAliasFrom.trim()} sx={{ flexShrink: 0 }}>添加替换</Button>
           </Stack>
           <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>

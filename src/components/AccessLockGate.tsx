@@ -3,10 +3,10 @@ import { Alert, Box, Button, Checkbox, CircularProgress, FormControlLabel, Paper
 import { useEffect, useState } from 'react'
 import { accessLock, type AccessLockStatus } from '@/services/accessLock'
 import { clientCapabilities } from '@/services/clientPlatform'
+import { isNetworkFailure, translateBridgeError } from '@/utils/bridgeErrorTranslator'
 
 function formatStartupConnectionError(rawMessage: string, isRemoteDesktop: boolean, isDesktop: boolean): string {
-  const isNetworkFailure = /failed to fetch|networkerror|load failed|connection|econnrefused|超时|timeout/i.test(rawMessage)
-  if (!isNetworkFailure) return rawMessage || '无法读取访问密码锁状态。'
+  if (!isNetworkFailure(rawMessage)) return translateBridgeError(rawMessage) || '无法读取访问密码锁状态。'
   if (isRemoteDesktop) {
     const serverUrl = accessLock.currentRuntime()?.serverUrl || '已配置的远程服务器'
     return `无法连接到远程服务器（${serverUrl}）。请检查 NAS 是否开机、网络是否连通、HTTPS 自签证书是否已信任，或先切回本机模式修改地址。`

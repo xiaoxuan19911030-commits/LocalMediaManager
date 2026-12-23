@@ -224,7 +224,7 @@ public sealed class VideoSubtitleService(
 
         IReadOnlyList<DiscoveredSubtitleFile> managed = await DiscoverManagedSubtitlesAsync(movieId, videoStem, token);
         IReadOnlyList<DiscoveredSubtitleFile> sidecar = !string.IsNullOrWhiteSpace(context.FilePath) && File.Exists(context.FilePath)
-            ? DiscoverSidecarSubtitles(context.FilePath, context.MovieCode)
+            ? DiscoverSidecarSubtitles(context.FilePath, context.MovieCode, context.IsInLibraryRoot)
             : [];
 
         if (managed.Count == 0 && sidecar.Count == 0) return [];
@@ -348,6 +348,8 @@ public sealed class VideoSubtitleService(
                 list.Add((movieId, filePath, movieCode));
 
                 string normalizedCode = NormalizeSubtitleCodeKey(movieCode);
+                if (string.IsNullOrWhiteSpace(normalizedCode))
+                    normalizedCode = ExtractLooseSubtitleCodeKey(Path.GetFileNameWithoutExtension(filePath));
                 if (!string.IsNullOrWhiteSpace(normalizedCode))
                 {
                     if (!moviesByCode.TryGetValue(normalizedCode, out var codeList))
@@ -364,45 +366,6 @@ public sealed class VideoSubtitleService(
         if (rowsByDirectory.Count == 0 && libraryRoots.Count == 0)
             return new(0, 0, 0, 0, []);
 
-        // Discover loose subtitles placed directly in library roots / subdirectories (not already matched in movie folders)
-        var loosePairs = new List<(long MovieId, string SubPath, string RefVideoPath)>();
-        var looseSeen = new HashSet<string>(pathComparer);
-        foreach (string libRoot in libraryRoots.Distinct(pathComparer))
-        {
-            token.ThrowIfCancellationRequested();
-            if (!Directory.Exists(libRoot) || moviesByCode.Count == 0) continue;
-            try
-            {
-                var enumOptions = new EnumerationOptions {
-                    RecurseSubdirectories = true,
-                    IgnoreInaccessible = true,
-                    AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.System,
-                };
-                foreach (string filePath in Directory.EnumerateFiles(libRoot, "*", enumOptions))
-                {
-                    token.ThrowIfCancellationRequested();
-                    string ext = Path.GetExtension(filePath);
-                    if (!SupportedSubtitleExtensions.Contains(ext)) continue;
-                    string? parentDir = Path.GetDirectoryName(filePath);
-                    if (string.IsNullOrWhiteSpace(parentDir)) continue;
-                    string normParent = NormalizeDirectoryPath(parentDir);
-                    if (IsSameOrSubdirectory(normParent, normalizedStorageRoot, pathComparison)) continue;
-                    if (rowsByDirectory.ContainsKey(normParent)) continue; // Handled by movie-folder pass below
-
-                    string fullSubPath = Path.GetFullPath(filePath);
-                    if (!looseSeen.Add(fullSubPath)) continue;
-
-                    string stem = Path.GetFileNameWithoutExtension(filePath);
-                    string key = ExtractLooseSubtitleCodeKey(stem);
-                    if (string.IsNullOrWhiteSpace(key)) continue;
-                    if (!moviesByCode.TryGetValue(key, out var owners) || owners.Count != 1) continue;
-                    loosePairs.Add((owners[0].MovieId, fullSubPath, owners[0].FilePath));
-                }
-            }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        }
-
         int copied = 0, moved = 0, skipped = 0, failed = 0;
         var warnings = new List<string>();
         void AddWarning(string msg)
@@ -411,6 +374,8 @@ public sealed class VideoSubtitleService(
         }
 
         var managedCache = new Dictionary<long, List<(string Path, long Length, byte[] Hash)>>();
+        var handledSubPaths = new HashSet<string>(pathComparer);
+        var libraryRootSet = new HashSet<string>(libraryRoots, pathComparer);
 
         foreach ((string directory, List<(long MovieId, string FilePath, string MovieCode)> videoRows) in rowsByDirectory)
         {
@@ -459,8 +424,30 @@ public sealed class VideoSubtitleService(
                     })
                     .ToList();
 
-                if (matched.Count == 0 && playableVideoCount <= 1)
-                    matched = subtitleFiles;
+                bool isLibraryRoot = libraryRootSet.Contains(directory);
+                bool isDedicatedSingleMovieDir = !isLibraryRoot
+                    && (playableVideoCount <= 1
+                        || (videoRows.Select(r => r.MovieId).Distinct().Count() == 1 && playableVideoCount == videoRows.Count));
+                if (matched.Count == 0 && isDedicatedSingleMovieDir)
+                {
+                    string selfCodeKey = NormalizeSubtitleCodeKey(movieCode);
+                    if (string.IsNullOrWhiteSpace(selfCodeKey))
+                        selfCodeKey = ExtractLooseSubtitleCodeKey(videoStem);
+                    matched = subtitleFiles
+                        .Where(sub =>
+                        {
+                            string subStem = Path.GetFileNameWithoutExtension(sub.Name);
+                            string key = ExtractLooseSubtitleCodeKey(subStem);
+                            if (string.IsNullOrWhiteSpace(key)) return true;
+                            // Never blindly attach a subtitle carrying a different movie's code (even if that code isn't in this library yet).
+                            if (!string.IsNullOrWhiteSpace(selfCodeKey)
+                                && !string.Equals(key, selfCodeKey, StringComparison.OrdinalIgnoreCase))
+                                return false;
+                            if (!moviesByCode.TryGetValue(key, out var owners)) return true;
+                            return owners.All(o => o.MovieId == movieId);
+                        })
+                        .ToList();
+                }
 
                 foreach (FileInfo sub in matched)
                 {
@@ -480,6 +467,7 @@ public sealed class VideoSubtitleService(
             foreach ((long movieId, string subPath, string refVideoPath) in pairs)
             {
                 token.ThrowIfCancellationRequested();
+                handledSubPaths.Add(Path.GetFullPath(subPath));
                 try
                 {
                     if (!File.Exists(subPath))
@@ -613,6 +601,45 @@ public sealed class VideoSubtitleService(
                     AddWarning($"托管字幕失败：{Path.GetFileName(subPath)}（{ex.Message}）");
                 }
             }
+        }
+
+        // Discover loose subtitles placed anywhere under library roots (including roots/subdirs that also contain unrelated loose videos)
+        var loosePairs = new List<(long MovieId, string SubPath, string RefVideoPath)>();
+        var looseSeen = new HashSet<string>(pathComparer);
+        foreach (string libRoot in libraryRoots.Distinct(pathComparer))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!Directory.Exists(libRoot) || moviesByCode.Count == 0) continue;
+            try
+            {
+                var enumOptions = new EnumerationOptions {
+                    RecurseSubdirectories = true,
+                    IgnoreInaccessible = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.System,
+                };
+                foreach (string filePath in Directory.EnumerateFiles(libRoot, "*", enumOptions))
+                {
+                    token.ThrowIfCancellationRequested();
+                    string ext = Path.GetExtension(filePath);
+                    if (!SupportedSubtitleExtensions.Contains(ext)) continue;
+                    string? parentDir = Path.GetDirectoryName(filePath);
+                    if (string.IsNullOrWhiteSpace(parentDir)) continue;
+                    string normParent = NormalizeDirectoryPath(parentDir);
+                    if (IsSameOrSubdirectory(normParent, normalizedStorageRoot, pathComparison)) continue;
+
+                    string fullSubPath = Path.GetFullPath(filePath);
+                    if (handledSubPaths.Contains(fullSubPath)) continue;
+                    if (!looseSeen.Add(fullSubPath)) continue;
+
+                    string stem = Path.GetFileNameWithoutExtension(filePath);
+                    string key = ExtractLooseSubtitleCodeKey(stem);
+                    if (string.IsNullOrWhiteSpace(key)) continue;
+                    if (!moviesByCode.TryGetValue(key, out var owners) || owners.Count != 1) continue;
+                    loosePairs.Add((owners[0].MovieId, fullSubPath, owners[0].FilePath));
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
 
         foreach ((long movieId, string subPath, string refVideoPath) in loosePairs)
@@ -864,8 +891,12 @@ public sealed class VideoSubtitleService(
             foreach (FileInfo file in files)
             {
                 token.ThrowIfCancellationRequested();
-                if (file.LinkTarget is not null) continue;
+                if ((file.Attributes & FileAttributes.ReparsePoint) != 0 || file.LinkTarget is not null) continue;
                 if (!SupportedSubtitleExtensions.Contains(file.Extension)) continue;
+                long len;
+                try { len = file.Length; }
+                catch { continue; }
+                if (len <= 0 || len > MaxSubtitleFileBytes) continue;
                 string full = Path.GetFullPath(file.FullName);
                 if (!seen.Add(full)) continue;
                 (string label, string lang, int priority) = DetectLanguageAndLabel(file.Name, videoStem, file.Extension, source: "managed");
@@ -878,56 +909,114 @@ public sealed class VideoSubtitleService(
             .ToArray();
     }
 
-    internal static IReadOnlyList<DiscoveredSubtitleFile> DiscoverSidecarSubtitles(string videoPath, string? movieCode = null)
+    internal static IReadOnlyList<DiscoveredSubtitleFile> DiscoverSidecarSubtitles(
+        string videoPath,
+        string? movieCode = null,
+        bool isLibraryRoot = false)
     {
         if (string.IsNullOrWhiteSpace(videoPath)) return [];
         string? directory = Path.GetDirectoryName(videoPath);
         if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory)) return [];
 
         string videoStem = Path.GetFileNameWithoutExtension(videoPath);
-        string[] allFiles;
+        FileInfo[] allFiles;
         try
         {
-            allFiles = Directory.GetFiles(directory);
+            allFiles = new DirectoryInfo(directory).GetFiles();
         }
         catch
         {
             return [];
         }
 
-        var subtitleCandidates = new List<string>();
+        string selfCodeKey = NormalizeSubtitleCodeKey(movieCode);
+        if (string.IsNullOrWhiteSpace(selfCodeKey))
+            selfCodeKey = ExtractLooseSubtitleCodeKey(videoStem);
+
+        var subtitleCandidates = new List<FileInfo>();
         int siblingVideoCount = 0;
-        foreach (string candidate in allFiles)
+        int foreignSiblingVideoCount = 0;
+        foreach (FileInfo candidate in allFiles)
         {
-            string ext = Path.GetExtension(candidate);
-            if (SupportedSubtitleExtensions.Contains(ext))
+            bool isReparse = (candidate.Attributes & FileAttributes.ReparsePoint) != 0 || candidate.LinkTarget is not null;
+            if (isReparse)
+            {
+                if (MediaFileExtensions.IsPlayableVideoFile(candidate.FullName))
+                {
+                    siblingVideoCount++;
+                    string sibCode = ExtractLooseSubtitleCodeKey(Path.GetFileNameWithoutExtension(candidate.Name));
+                    if (string.IsNullOrWhiteSpace(selfCodeKey)
+                        || string.IsNullOrWhiteSpace(sibCode)
+                        || !string.Equals(sibCode, selfCodeKey, StringComparison.OrdinalIgnoreCase))
+                        foreignSiblingVideoCount++;
+                }
+                continue;
+            }
+            if (SupportedSubtitleExtensions.Contains(candidate.Extension))
+            {
+                long len;
+                try { len = candidate.Length; }
+                catch { continue; }
+                if (len <= 0 || len > MaxSubtitleFileBytes) continue;
                 subtitleCandidates.Add(candidate);
-            else if (MediaFileExtensions.IsPlayableVideoFile(candidate))
+            }
+            else if (MediaFileExtensions.IsPlayableVideoFile(candidate.FullName))
+            {
                 siblingVideoCount++;
+                string sibCode = ExtractLooseSubtitleCodeKey(Path.GetFileNameWithoutExtension(candidate.Name));
+                if (string.IsNullOrWhiteSpace(selfCodeKey)
+                    || string.IsNullOrWhiteSpace(sibCode)
+                    || !string.Equals(sibCode, selfCodeKey, StringComparison.OrdinalIgnoreCase))
+                    foreignSiblingVideoCount++;
+            }
         }
 
         if (subtitleCandidates.Count == 0) return [];
 
-        List<string> matched = subtitleCandidates
+        List<FileInfo> matched = subtitleCandidates
             .Where(sub =>
             {
-                string subStem = Path.GetFileNameWithoutExtension(sub);
-                return MatchesVideoStem(subStem, videoStem) || MatchesMovieCode(subStem, movieCode);
+                string subStem = Path.GetFileNameWithoutExtension(sub.Name);
+                if (MatchesVideoStem(subStem, videoStem) || MatchesMovieCode(subStem, movieCode))
+                    return true;
+                if (string.IsNullOrWhiteSpace(movieCode) && !string.IsNullOrWhiteSpace(selfCodeKey))
+                {
+                    string subKey = ExtractLooseSubtitleCodeKey(subStem);
+                    return !string.IsNullOrWhiteSpace(subKey)
+                        && string.Equals(subKey, selfCodeKey, StringComparison.OrdinalIgnoreCase);
+                }
+                return false;
             })
             .ToList();
 
-        if (matched.Count == 0 && siblingVideoCount <= 1)
-            matched = subtitleCandidates;
+        // Only allow generic uncoded subtitles (e.g. chinese.srt) in a dedicated single-movie folder
+        // (including multi-part CD1/CD2 folders where every sibling video shares this movie's code),
+        // never in a library root and never for a subtitle explicitly tagged with another movie's code.
+        bool isDedicatedSingleMovieDir = !isLibraryRoot
+            && (siblingVideoCount <= 1 || (!string.IsNullOrWhiteSpace(selfCodeKey) && foreignSiblingVideoCount == 0));
+        if (matched.Count == 0 && isDedicatedSingleMovieDir)
+        {
+            matched = subtitleCandidates
+                .Where(sub =>
+                {
+                    string subStem = Path.GetFileNameWithoutExtension(sub.Name);
+                    string subCodeKey = ExtractLooseSubtitleCodeKey(subStem);
+                    if (string.IsNullOrWhiteSpace(subCodeKey)) return true;
+                    return !string.IsNullOrWhiteSpace(selfCodeKey)
+                        && string.Equals(subCodeKey, selfCodeKey, StringComparison.OrdinalIgnoreCase);
+                })
+                .ToList();
+        }
 
         return matched
-            .Select(path =>
+            .Select(info =>
             {
-                string fileName = Path.GetFileName(path);
-                string ext = Path.GetExtension(path);
+                string fileName = info.Name;
+                string ext = info.Extension;
                 long ticks = 0;
-                try { ticks = File.GetLastWriteTimeUtc(path).Ticks; } catch { }
+                try { ticks = info.LastWriteTimeUtc.Ticks; } catch { }
                 (string label, string lang, int priority) = DetectLanguageAndLabel(fileName, videoStem, ext);
-                return new DiscoveredSubtitleFile(path, fileName, ext, label, lang, priority, "sidecar", ticks);
+                return new DiscoveredSubtitleFile(info.FullName, fileName, ext, label, lang, priority, "sidecar", ticks);
             })
             .OrderBy(item => item.LanguagePriority)
             .ThenBy(item => item.FileName, StringComparer.OrdinalIgnoreCase)
@@ -1433,12 +1522,39 @@ public sealed class VideoSubtitleService(
             }
             await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
             if (!await reader.ReadAsync(token))
-                return new(mediaFileId ?? 0, string.Empty, movieCode);
+                return new(mediaFileId ?? 0, string.Empty, movieCode, false);
+            long resolvedMediaFileId = reader.GetInt64(0);
             string path = reader.GetString(1);
-            return new(reader.GetInt64(0), path, movieCode);
+            await reader.DisposeAsync();
+
+            bool isInLibraryRoot = false;
+            string? videoDir = string.IsNullOrWhiteSpace(path) ? null : Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(videoDir))
+            {
+                string normalizedVideoDir = NormalizeDirectoryPath(videoDir);
+                StringComparison pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                try
+                {
+                    await using SqliteCommand rootCmd = connection.CreateCommand();
+                    rootCmd.CommandText = "SELECT FolderPath FROM LibraryFolders WHERE COALESCE(IsEnabled,1)=1 AND trim(COALESCE(FolderPath,''))<>''";
+                    await using SqliteDataReader rootReader = await rootCmd.ExecuteReaderAsync(token);
+                    while (await rootReader.ReadAsync(token))
+                    {
+                        string rootPath = rootReader.GetString(0);
+                        if (!string.IsNullOrWhiteSpace(rootPath)
+                            && string.Equals(normalizedVideoDir, NormalizeDirectoryPath(rootPath), pathComparison))
+                        {
+                            isInLibraryRoot = true;
+                            break;
+                        }
+                    }
+                }
+                catch { /* Older test fixtures without LibraryFolders table fall back safely */ }
+            }
+            return new(resolvedMediaFileId, path, movieCode, isInLibraryRoot);
         }
     }
 
-    private sealed record MovieVideoContext(long MediaFileId, string FilePath, string? MovieCode);
+    private sealed record MovieVideoContext(long MediaFileId, string FilePath, string? MovieCode, bool IsInLibraryRoot = false);
     private sealed record SubtitleCue(double Start, double End, string Text);
 }

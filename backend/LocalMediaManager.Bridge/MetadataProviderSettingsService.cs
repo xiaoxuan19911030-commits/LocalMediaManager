@@ -387,19 +387,40 @@ public sealed class MetadataProviderSettingsService(string databasePath)
             proxyUrl = $"http://{proxyUrl}";
         }
         bool hasValidProxy = Uri.TryCreate(proxyUrl, UriKind.Absolute, out Uri? parsedProxy)
-            && parsedProxy.Scheme is "http" or "https";
+            && ProviderHttpClients.IsSupportedProxyScheme(parsedProxy.Scheme);
         if (mode == "Manual" && !hasValidProxy)
-            throw new ArgumentException("手动代理地址必须是有效的 http 或 https URL。");
+            throw new ArgumentException("手动代理地址必须是有效的 http、https 或 socks5 URL。");
         if (mode == "System" && !string.IsNullOrWhiteSpace(proxyUrl) && !hasValidProxy)
-            throw new ArgumentException("备用代理地址必须是有效的 http 或 https URL（或留空以自动检测）。");
-        string normalizedProxyUrl = hasValidProxy ? proxyUrl : "";
+            throw new ArgumentException("备用代理地址必须是有效的 http、https 或 socks5 URL（或留空以自动检测）。");
+        if ((mode == "Manual" || mode == "System") && hasValidProxy && parsedProxy is not null && AutoProxyResolver.IsSelfRelayUri(parsedProxy))
+            throw new ArgumentException("不能将软件内置代理中继端口（47839）设为上游代理，请填写宿主机代理工具地址（如 http://127.0.0.1:7897）。");
+        string username = input.Username ?? "";
+        string password = input.Password ?? "";
+        string normalizedProxyUrl = "";
+        if (hasValidProxy && parsedProxy is not null)
+        {
+            (string? embeddedUser, string? embeddedPass) = ProviderHttpClients.ExtractUriCredentials(parsedProxy);
+            if (!string.IsNullOrEmpty(embeddedUser))
+            {
+                // Explicit credentials embedded in the submitted URL always override previously stored credentials.
+                username = embeddedUser;
+                password = embeddedPass ?? "";
+            }
+            normalizedProxyUrl = AutoProxyResolver.FormatProxyDisplay(parsedProxy);
+        }
+        else
+        {
+            // Clearing the proxy URL also clears stale credentials so they never linger or leak to a future proxy.
+            username = "";
+            password = "";
+        }
         string bypass = string.Join(',', (input.DirectBypassDomains ?? "")
             .Split([',', ';', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(value => value.Trim().TrimStart('.').ToLowerInvariant())
             .Where(value => value.Length is > 0 and <= 253 && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '-'))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Take(100));
-        return new(mode, normalizedProxyUrl, input.Username?.Trim() ?? "", input.Password?.Trim() ?? "", bypass);
+        return new(mode, normalizedProxyUrl, username, password, bypass);
     }
 
     public static async Task StoreWebAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction,

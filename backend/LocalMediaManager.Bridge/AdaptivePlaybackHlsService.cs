@@ -24,7 +24,7 @@ internal sealed record ProbeStreamDetails(
 
 internal sealed partial class AdaptivePlaybackHlsService : IDisposable
 {
-    public const double SegmentDurationSeconds = 4.0;
+    public const double SegmentDurationSeconds = 2.0;
     private const long MaxFullRemuxFileBytes = 256L * 1024 * 1024;
     private const int MaxPlanCacheEntries = 512;
     private const long MaxHlsCacheBytes = 512L * 1024 * 1024;
@@ -33,6 +33,7 @@ internal sealed partial class AdaptivePlaybackHlsService : IDisposable
     private readonly FfmpegLocator locator;
     private readonly FfmpegPluginSettingsService pluginSettings;
     private readonly Mp4CttsRepairService mp4Repair;
+    private readonly HardwareTranscodeService? hardwareTranscode;
     private readonly string cacheRoot;
     private readonly ConcurrentDictionary<string, CachedPlan> planCache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, HlsTranscodeSession> sessions = new(StringComparer.Ordinal);
@@ -44,11 +45,13 @@ internal sealed partial class AdaptivePlaybackHlsService : IDisposable
         FfmpegLocator locator,
         FfmpegPluginSettingsService pluginSettings,
         Mp4CttsRepairService mp4Repair,
-        string? hlsCacheRoot = null)
+        string? hlsCacheRoot = null,
+        HardwareTranscodeService? hardwareTranscode = null)
     {
         this.locator = locator;
         this.pluginSettings = pluginSettings;
         this.mp4Repair = mp4Repair;
+        this.hardwareTranscode = hardwareTranscode;
         string baseTemp = !string.IsNullOrWhiteSpace(hlsCacheRoot)
             ? hlsCacheRoot
             : Path.GetTempPath();
@@ -394,7 +397,7 @@ internal sealed partial class AdaptivePlaybackHlsService : IDisposable
         }
 
         bool deinterlace = plan.IsInterlaced || forceDeinterlace;
-        string? segmentFilePath = await EnsureTsSegmentReadyAsync(
+        (string? segmentFilePath, bool usedVaapi) = await EnsureTsSegmentReadyAsync(
             ffmpegPath,
             sessionKey,
             effectiveVideoInput,
@@ -414,6 +417,7 @@ internal sealed partial class AdaptivePlaybackHlsService : IDisposable
             return;
         }
 
+        context.Response.Headers["X-LMM-Hardware-Accel"] = usedVaapi ? "vaapi" : "software";
         await ServeTsFileAsync(context, segmentFilePath, "hls-transcode", token);
     }
 
@@ -490,7 +494,9 @@ internal sealed partial class AdaptivePlaybackHlsService : IDisposable
         bool deinterlace,
         bool copyAudio,
         bool useMp4ToAnnexB,
-        int threadCount)
+        int threadCount,
+        string? vaapiDevice = null,
+        bool capSoftwareTo720p = false)
     {
         if (string.IsNullOrWhiteSpace(videoPath))
             throw new ArgumentException("视频文件路径不能为空。", nameof(videoPath));
@@ -551,6 +557,14 @@ internal sealed partial class AdaptivePlaybackHlsService : IDisposable
             }
         }
 
+        bool useVaapi = !string.IsNullOrWhiteSpace(vaapiDevice);
+        if (useVaapi) {
+            args.Add("-init_hw_device");
+            args.Add($"vaapi=va:{vaapiDevice!}");
+            args.Add("-filter_hw_device");
+            args.Add("va");
+        }
+
         if (preInputSeek > 0.01) {
             args.Add("-ss");
             args.Add(preInputSeek.ToString("0.###", CultureInfo.InvariantCulture));
@@ -573,19 +587,41 @@ internal sealed partial class AdaptivePlaybackHlsService : IDisposable
             "-avoid_negative_ts", "make_zero",
         ]);
 
-        string vf = deinterlace
-            ? "yadif=0:-1:1,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p"
-            : "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p";
+        if (useVaapi) {
+            string vf = deinterlace
+                ? "yadif=0:-1:1,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=nv12,hwupload"
+                : "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=nv12,hwupload";
+            args.AddRange([
+                "-vf", vf,
+                "-fps_mode", "vfr",
+                "-c:v", "h264_vaapi",
+                "-profile:v", "main",
+                "-qp", "23",
+                "-bf", "0",
+                "-force_key_frames", $"expr:gte(t,n_forced*{SegmentDurationSeconds.ToString("0", CultureInfo.InvariantCulture)})",
+            ]);
+        } else {
+            string scaleExpr = capSoftwareTo720p
+                ? "scale=w='max(2,trunc(iw*min(1,720/ih)/2)*2)':h='max(2,trunc(ih*min(1,720/ih)/2)*2)':flags=fast_bilinear"
+                : "scale=trunc(iw/2)*2:trunc(ih/2)*2";
+            string vf = deinterlace
+                ? $"yadif=0:-1:1,{scaleExpr},format=yuv420p"
+                : $"{scaleExpr},format=yuv420p";
+            args.AddRange([
+                "-vf", vf,
+                "-fps_mode", "vfr",
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-bf", "0",
+                "-crf", "24",
+                "-maxrate", capSoftwareTo720p ? "2800k" : "4500k",
+                "-bufsize", capSoftwareTo720p ? "5600k" : "9000k",
+                "-sc_threshold", "0",
+                "-force_key_frames", $"expr:gte(t,n_forced*{SegmentDurationSeconds.ToString("0", CultureInfo.InvariantCulture)})",
+                "-threads", safeThreads.ToString(CultureInfo.InvariantCulture),
+            ]);
+        }
         args.AddRange([
-            "-vf", vf,
-            "-fps_mode", "vfr",
-            "-c:v", "libx264",
-            "-preset", "ultrafast",
-            "-tune", "zerolatency",
-            "-crf", "22",
-            "-sc_threshold", "0",
-            "-force_key_frames", $"expr:gte(t,n_forced*{SegmentDurationSeconds.ToString("0", CultureInfo.InvariantCulture)})",
-            "-threads", safeThreads.ToString(CultureInfo.InvariantCulture),
             "-c:a", "aac", "-ac", "2", "-b:a", "192k",
             "-f", "segment",
             "-segment_format", "mpegts",
@@ -609,6 +645,8 @@ internal sealed partial class AdaptivePlaybackHlsService : IDisposable
         public SemaphoreSlim Gate { get; } = new(1, 1);
         public Process? Process { get; set; }
         public int StartSegment { get; set; } = -1;
+        public bool UsingVaapi { get; set; }
+        public bool VaapiFailed { get; set; }
         public DateTimeOffset LastAccessUtc { get; set; } = DateTimeOffset.UtcNow;
 
         public void KillProcess()
@@ -728,7 +766,7 @@ internal sealed partial class AdaptivePlaybackHlsService : IDisposable
         }
     }
 
-    private async Task<string?> EnsureTsSegmentReadyAsync(
+    private async Task<(string? SegmentPath, bool UsedVaapi)> EnsureTsSegmentReadyAsync(
         string ffmpegPath,
         string sessionKey,
         string videoPath,
@@ -737,7 +775,9 @@ internal sealed partial class AdaptivePlaybackHlsService : IDisposable
         bool copyAudio,
         CancellationToken token)
     {
-        string rawId = $"{sessionKey}|{videoPath}|transcode|{(deinterlace ? "d" : "p")}";
+        bool cap720p = hardwareTranscode is not null
+            && await hardwareTranscode.ShouldCapSoftwareTo720pAsync(token);
+        string rawId = $"{sessionKey}|{videoPath}|transcode|{(deinterlace ? "d" : "p")}|{(cap720p ? "720p" : "orig")}";
         string sessionHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawId))).ToLowerInvariant()[..24];
         string sessionDir = Path.Combine(cacheRoot, sessionHash);
         HlsTranscodeSession session = sessions.GetOrAdd(sessionHash, _ => {
@@ -747,69 +787,102 @@ internal sealed partial class AdaptivePlaybackHlsService : IDisposable
         session.LastAccessUtc = DateTimeOffset.UtcNow;
 
         string targetPath = Path.Combine(sessionDir, $"seg-{segIndex}.ts");
-        if (IsSegmentCompleted(sessionDir, segIndex, session.Process))
-            return targetPath;
-
-        Process? watchedProcess;
+        bool initialVaapiFailed;
         await session.Gate.WaitAsync(token);
         try {
-            session.LastAccessUtc = DateTimeOffset.UtcNow;
             if (IsSegmentCompleted(sessionDir, segIndex, session.Process))
-                return targetPath;
-
-            int highestReady = GetHighestReadySegment(sessionDir);
-            bool processAlive = session.Process is { HasExited: false };
-            bool withinSequentialWindow = processAlive
-                && session.StartSegment >= 0
-                && segIndex >= session.StartSegment
-                && segIndex <= Math.Max(session.StartSegment + 4, highestReady + 5);
-
-            if (!withinSequentialWindow) {
-                session.KillProcess();
-                CleanupSessionSegments(sessionDir);
-                EnforceTotalCacheBudget();
-
-                int threads = Math.Clamp(Math.Max(2, Environment.ProcessorCount / 2), 1, 8);
-                string[] args = BuildHlsFfmpegArguments(
-                    videoPath, segIndex, isRemux: false, deinterlace: deinterlace,
-                    copyAudio: copyAudio, useMp4ToAnnexB: false, threadCount: threads);
-                var psi = new ProcessStartInfo {
-                    FileName = ffmpegPath,
-                    WorkingDirectory = sessionDir,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardInput = true,
-                    RedirectStandardOutput = false,
-                    RedirectStandardError = true,
-                };
-                foreach (string a in args) psi.ArgumentList.Add(a);
-
-                Process? started = Process.Start(psi);
-                if (started is null) return null;
-                try { started.StandardInput.Close(); } catch { }
-                _ = started.StandardError.ReadToEndAsync(CancellationToken.None);
-                session.Process = started;
-                session.StartSegment = segIndex;
-            }
-            watchedProcess = session.Process;
+                return (targetPath, session.UsingVaapi);
+            initialVaapiFailed = session.VaapiFailed;
         } finally {
             session.Gate.Release();
         }
 
-        long deadline = Environment.TickCount64 + 25_000;
-        while (Environment.TickCount64 < deadline) {
-            token.ThrowIfCancellationRequested();
-            if (IsSegmentCompleted(sessionDir, segIndex, watchedProcess)) {
+        string? resolvedVaapi = initialVaapiFailed || hardwareTranscode is null
+            ? null
+            : await hardwareTranscode.ResolveActiveVaapiDeviceAsync(ffmpegPath, token);
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            bool forceRestart = attempt > 0;
+            Process? watchedProcess;
+            bool attemptUsedVaapi;
+            await session.Gate.WaitAsync(token);
+            try {
                 session.LastAccessUtc = DateTimeOffset.UtcNow;
-                return targetPath;
+                if (forceRestart) {
+                    session.VaapiFailed = true;
+                    session.UsingVaapi = false;
+                }
+                if (!forceRestart && IsSegmentCompleted(sessionDir, segIndex, session.Process))
+                    return (targetPath, session.UsingVaapi);
+
+                string? activeVaapi = attempt == 0 && !session.VaapiFailed ? resolvedVaapi : null;
+                int highestReady = GetHighestReadySegment(sessionDir);
+                bool processAlive = session.Process is { HasExited: false };
+                bool withinSequentialWindow = !forceRestart
+                    && processAlive
+                    && session.StartSegment >= 0
+                    && segIndex >= session.StartSegment
+                    && segIndex <= Math.Max(session.StartSegment + 8, highestReady + 10);
+
+                if (!withinSequentialWindow) {
+                    session.KillProcess();
+                    CleanupSessionSegments(sessionDir);
+                    EnforceTotalCacheBudget();
+
+                    int threads = Math.Clamp(Math.Max(2, Environment.ProcessorCount - 1), 2, 12);
+                    string[] args = BuildHlsFfmpegArguments(
+                        videoPath, segIndex, isRemux: false, deinterlace: deinterlace,
+                        copyAudio: copyAudio, useMp4ToAnnexB: false, threadCount: threads,
+                        vaapiDevice: activeVaapi, capSoftwareTo720p: cap720p);
+                    var psi = new ProcessStartInfo {
+                        FileName = ffmpegPath,
+                        WorkingDirectory = sessionDir,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardInput = true,
+                        RedirectStandardOutput = false,
+                        RedirectStandardError = true,
+                    };
+                    foreach (string a in args) psi.ArgumentList.Add(a);
+
+                    Process? started = Process.Start(psi);
+                    if (started is null) return (null, false);
+                    try { started.StandardInput.Close(); } catch { }
+                    _ = started.StandardError.ReadToEndAsync(CancellationToken.None);
+                    session.Process = started;
+                    session.StartSegment = segIndex;
+                    session.UsingVaapi = !string.IsNullOrWhiteSpace(activeVaapi);
+                }
+                watchedProcess = session.Process;
+                attemptUsedVaapi = session.UsingVaapi;
+            } finally {
+                session.Gate.Release();
             }
-            if (watchedProcess is null || watchedProcess.HasExited) {
-                if (IsSegmentCompleted(sessionDir, segIndex, watchedProcess)) return targetPath;
-                break;
+
+            long deadline = Environment.TickCount64 + 25_000;
+            while (Environment.TickCount64 < deadline) {
+                token.ThrowIfCancellationRequested();
+                if (IsSegmentCompleted(sessionDir, segIndex, watchedProcess)) {
+                    session.LastAccessUtc = DateTimeOffset.UtcNow;
+                    return (targetPath, attemptUsedVaapi);
+                }
+                if (watchedProcess is null || watchedProcess.HasExited) {
+                    if (IsSegmentCompleted(sessionDir, segIndex, watchedProcess))
+                        return (targetPath, attemptUsedVaapi);
+                    break;
+                }
+                await Task.Delay(40, token);
             }
-            await Task.Delay(40, token);
+
+            if (IsSegmentCompleted(sessionDir, segIndex, watchedProcess))
+                return (targetPath, attemptUsedVaapi);
+
+            // Automatic transparent fallback to CPU software transcoding if VAAPI failed on this media stream.
+            if (attemptUsedVaapi && !token.IsCancellationRequested)
+                continue;
+            break;
         }
-        return IsSegmentCompleted(sessionDir, segIndex, watchedProcess) ? targetPath : null;
+        return (null, false);
     }
 
     private static bool IsSegmentCompleted(string sessionDir, int segIndex, Process? proc)

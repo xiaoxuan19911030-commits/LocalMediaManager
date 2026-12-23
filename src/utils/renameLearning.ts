@@ -77,7 +77,7 @@ export function suggestLearnRules(
     const [draft, edited] = stripMatchingTagSuffix(rawDraft, rawEdited)
     if (!edited || draft === edited) continue
 
-    // 1. Check bracketed tags removed cleanly (e.g. 【精品推荐】 or [最新流出])
+    // 1. Check bracketed tags removed cleanly (e.g. 【高清重制】 or [蓝光收藏版])
     const brackets = draft.match(/[【\[「『〖][^】\]」』〗]{2,20}[】\]」』〗]/g) ?? []
     for (const bracket of brackets) {
       if (!edited.includes(bracket) && (rawSource.includes(bracket) || draft.includes(bracket))) {
@@ -86,7 +86,7 @@ export function suggestLearnRules(
     }
 
     // 2. Check alias rewrite when suffix after '-' or ' ' matches identically:
-    //    e.g. "太子极品探花-短发返场" -> "太子探花-短发返场"
+    //    e.g. "名侦探柯南剧场版-世纪末的魔术师" -> "柯南剧场版-世纪末的魔术师"
     for (const delim of ['-', ' - ', ' ']) {
       const dIdx = draft.indexOf(delim)
       const eIdx = edited.indexOf(delim)

@@ -32,6 +32,7 @@ import { playMovie } from '@/services/desktopPlayback'
 import { prefetchMovieImageTickets } from '@/services/imageResources'
 import { FNOS_AUTH_FALLBACK_HINT, openFnosAppSettings } from '@/services/pathPicker'
 import { showToast } from '@/services/toast'
+import { formatMovieCodeTitle } from '@/utils/format'
 import type { OrphanResourceSummary, DashboardPending, DashboardSummary, MediaItem, MissingSubtitlesReport, SmartOrganizationReport } from '@/types/media'
 import type { LocalDockerScrapersStatus, RuntimeStorageInfo } from '@/types/settings'
 
@@ -728,7 +729,7 @@ export default function HomePage() {
           <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 2 · 网络与同步</Typography>
           <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>配置代理与同步服务</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
-            标准番号在线同步与外部图片下载需要可用网络代理，或直接一键部署 Amane / MetaTube 同步服务（仅整理本地视频可跳过）。
+            标准番号库首次扫描后默认自动联网同步资料与图片（需要可用网络代理，或一键部署 Amane / MetaTube）；如仅需纯本地管理、不希望联网请求，可先在「插件与网络」关闭在线来源后再建库。
           </Typography>
           <Button size="small" variant="outlined" startIcon={<SettingsRoundedIcon/>} onClick={() => navigate('/settings?section=plugins')} sx={{ alignSelf: 'flex-start' }}>
             前往插件与网络
@@ -1056,7 +1057,7 @@ export default function HomePage() {
                   sx={{ px: 1.5, py: 1, borderRadius: 1.5, cursor: 'pointer', '&:hover': { borderColor: 'primary.main' } }}>
                   <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
                     <Box sx={{ minWidth: 0, flex: 1 }}>
-                      <Typography variant="body2" sx={{ fontWeight: 700 }} noWrap>{item.code} {item.title}</Typography>
+                      <Typography variant="body2" sx={{ fontWeight: 700 }} noWrap>{formatMovieCodeTitle(item.code, item.title)}</Typography>
                       <Typography variant="caption" color="text.secondary">{item.libraryName}</Typography>
                     </Box>
                     <Chip size="small" label="查看详情" variant="outlined"/>

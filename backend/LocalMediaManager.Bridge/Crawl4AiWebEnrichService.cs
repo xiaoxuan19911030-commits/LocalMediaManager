@@ -1301,6 +1301,7 @@ public sealed class Crawl4AiWebEnrichService(
             // Tier 2: Free multi-engine public search + static HTML / JSON-LD scraping (0 Token)
             if (freeClient is not null && remainingRequired.Count > 0)
             {
+                await UpdateStageAsync(taskId, "FetchingMetadata", 35, ct).ConfigureAwait(false);
                 Crawl4AiSearchResult publicSearch = await freeClient.SearchPublicWebAsync(
                     searchQuery,
                     normalizedCode,
@@ -1410,6 +1411,7 @@ public sealed class Crawl4AiWebEnrichService(
             // Tier 3 & 4: Configured AI Provider (Round 1 with web evidence + Round 2 targeted deep dive)
             if (hasAi && remainingRequired.Count > 0)
             {
+                await UpdateStageAsync(taskId, "FetchingMetadata", 50, ct).ConfigureAwait(false);
                 string? webEvidence = BuildWebEvidenceBlock(publicRowsForEvidence, pageHintsForEvidence);
                 await logs.WriteAsync(
                     taskId,

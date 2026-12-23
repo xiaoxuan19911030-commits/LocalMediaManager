@@ -12,7 +12,10 @@ internal static class ProviderHttpClients
         ProviderNetworkSettingsDto clean = MetadataProviderSettingsService.NormalizeNetwork(network ?? ProviderNetworkSettingsDto.Default);
         int timeout = Math.Clamp(timeoutSeconds, 5, 180);
         bool automaticRedirects = string.IsNullOrWhiteSpace(cookie);
-        string key = $"{clean.ProxyMode}|{clean.ProxyUrl}|{clean.Username}|{clean.Password}|{automaticRedirects}";
+        string pwdHash = string.IsNullOrEmpty(clean.Password)
+            ? string.Empty
+            : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(clean.Password)));
+        string key = $"{clean.ProxyMode}|{clean.ProxyUrl}|{clean.Username}|{pwdHash}|{automaticRedirects}";
         HttpMessageHandler handler = Pool.GetOrAdd(key, _ => new Lazy<HttpMessageHandler>(() => CreatePooled(clean, automaticRedirects), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
         // Callers configure headers and timeouts per request source. Only the handler
         // can be shared: a sent HttpClient rejects later Timeout changes, and shared
@@ -27,36 +30,65 @@ internal static class ProviderHttpClients
     {
         string trimmed = (host ?? string.Empty).Trim().TrimEnd('.').Trim('[', ']');
         if (string.IsNullOrWhiteSpace(trimmed)) return true;
-        if (trimmed.Equals("localhost", StringComparison.OrdinalIgnoreCase) || !trimmed.Contains('.')) return true;
-        if (!IPAddress.TryParse(trimmed, out IPAddress? address))
-            return trimmed.EndsWith(".local", StringComparison.OrdinalIgnoreCase);
-        if (IPAddress.IsLoopback(address)) return true;
-        byte[] bytes = address.GetAddressBytes();
-        return address.AddressFamily switch {
-            System.Net.Sockets.AddressFamily.InterNetwork =>
-                bytes[0] == 10
-                || bytes[0] == 127
-                || (bytes[0] == 169 && bytes[1] == 254)
-                || (bytes[0] == 172 && bytes[1] is >= 16 and <= 31)
-                || (bytes[0] == 192 && bytes[1] == 168),
-            System.Net.Sockets.AddressFamily.InterNetworkV6 =>
-                address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || (bytes.Length > 0 && (bytes[0] & 0xfe) == 0xfc),
-            _ => true,
-        };
+        if (trimmed.Equals("localhost", StringComparison.OrdinalIgnoreCase)) return true;
+
+        // Parse IP literals BEFORE checking dot-less hostnames so public IPv6 literals
+        // (e.g. 2001:db8::1) are not misclassified as internal, and IPv4-mapped IPv6
+        // addresses (e.g. ::ffff:192.168.1.1) are unwrapped to IPv4 before private checks.
+        if (IPAddress.TryParse(trimmed, out IPAddress? address)) {
+            if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+            if (IPAddress.IsLoopback(address)) return true;
+            byte[] bytes = address.GetAddressBytes();
+            return address.AddressFamily switch {
+                System.Net.Sockets.AddressFamily.InterNetwork =>
+                    bytes[0] == 0
+                    || bytes[0] == 10
+                    || bytes[0] == 127
+                    || (bytes[0] == 100 && bytes[1] is >= 64 and <= 127)
+                    || (bytes[0] == 169 && bytes[1] == 254)
+                    || (bytes[0] == 172 && bytes[1] is >= 16 and <= 31)
+                    || (bytes[0] == 192 && bytes[1] == 168),
+                System.Net.Sockets.AddressFamily.InterNetworkV6 =>
+                    address.Equals(IPAddress.IPv6None)
+                    || address.Equals(IPAddress.IPv6Any)
+                    || address.IsIPv6LinkLocal
+                    || address.IsIPv6SiteLocal
+                    || (bytes.Length > 0 && (bytes[0] & 0xfe) == 0xfc),
+                _ => true,
+            };
+        }
+
+        if (!trimmed.Contains('.')) return true;
+        return trimmed.EndsWith(".local", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsSupportedProxyScheme(string? scheme) =>
+        scheme is not null && (
+            scheme.Equals("http", StringComparison.OrdinalIgnoreCase)
+            || scheme.Equals("https", StringComparison.OrdinalIgnoreCase)
+            || scheme.Equals("socks5", StringComparison.OrdinalIgnoreCase)
+            || scheme.Equals("socks5h", StringComparison.OrdinalIgnoreCase));
+
+    internal static Uri NormalizeDotNetProxyUri(Uri uri)
+    {
+        if (!uri.Scheme.Equals("socks5h", StringComparison.OrdinalIgnoreCase))
+            return uri;
+        var builder = new UriBuilder(uri) { Scheme = "socks5" };
+        return builder.Uri;
     }
 
     internal static Uri? ResolveProxyUri(string? explicitProxyUrl = null, bool includeImageEnvFallbacks = false)
     {
         if (Uri.TryCreate(explicitProxyUrl?.Trim(), UriKind.Absolute, out Uri? explicitUri)
-            && explicitUri.Scheme is "http" or "https")
-            return explicitUri;
+            && IsSupportedProxyScheme(explicitUri.Scheme))
+            return NormalizeDotNetProxyUri(explicitUri);
         string[] keys = includeImageEnvFallbacks
-            ? ["LMM_EXTERNAL_IMAGE_PROXY", "LMM_JAVBUS_PROXY_URL", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
-            : ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
+            ? ["LMM_EXTERNAL_IMAGE_PROXY", "LMM_JAVBUS_PROXY_URL", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+            : ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
         foreach (string key in keys) {
             string? value = Environment.GetEnvironmentVariable(key)?.Trim();
-            if (Uri.TryCreate(value, UriKind.Absolute, out Uri? uri) && uri.Scheme is "http" or "https")
-                return uri;
+            if (Uri.TryCreate(value, UriKind.Absolute, out Uri? uri) && IsSupportedProxyScheme(uri.Scheme))
+                return NormalizeDotNetProxyUri(uri);
         }
         return null;
     }
@@ -102,20 +134,45 @@ internal static class ProviderHttpClients
         handler.UseProxy = true;
         if (clean.ProxyMode.Equals("Manual", StringComparison.OrdinalIgnoreCase)
             && Uri.TryCreate(clean.ProxyUrl, UriKind.Absolute, out Uri? manualUri)
-            && manualUri.Scheme is "http" or "https") {
-            var proxy = new PublicResourceProxy(manualUri);
-            if (!string.IsNullOrWhiteSpace(clean.Username))
-                proxy.Credentials = new NetworkCredential(clean.Username, clean.Password);
+            && IsSupportedProxyScheme(manualUri.Scheme)) {
+            (string? embeddedUser, string? embeddedPass) = ExtractUriCredentials(manualUri);
+            Uri sanitizedUri = StripUriCredentials(manualUri);
+            var proxy = new PublicResourceProxy(NormalizeDotNetProxyUri(sanitizedUri));
+            string effectiveUser = !string.IsNullOrWhiteSpace(clean.Username) ? clean.Username : (embeddedUser ?? string.Empty);
+            string effectivePass = !string.IsNullOrWhiteSpace(clean.Username) ? clean.Password : (embeddedPass ?? string.Empty);
+            if (!string.IsNullOrEmpty(effectiveUser))
+                proxy.Credentials = new NetworkCredential(effectiveUser, effectivePass);
             handler.Proxy = proxy;
             return;
         }
         if (clean.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)) {
             if (Uri.TryCreate(explicitProxyUrl?.Trim(), UriKind.Absolute, out Uri? explicitUri)
-                && explicitUri.Scheme is "http" or "https")
-                handler.Proxy = new PublicResourceProxy(explicitUri);
+                && IsSupportedProxyScheme(explicitUri.Scheme)) {
+                (string? explicitUser, string? explicitPass) = ExtractUriCredentials(explicitUri);
+                var proxy = new PublicResourceProxy(NormalizeDotNetProxyUri(StripUriCredentials(explicitUri)));
+                if (!string.IsNullOrEmpty(explicitUser))
+                    proxy.Credentials = new NetworkCredential(explicitUser, explicitPass ?? string.Empty);
+                handler.Proxy = proxy;
+            }
             else
                 handler.Proxy = new SystemResourceProxy(clean, includeImageEnvFallbacks: includeImageEnvFallbacks);
         }
+    }
+
+    internal static (string? Username, string? Password) ExtractUriCredentials(Uri uri)
+    {
+        if (string.IsNullOrEmpty(uri.UserInfo)) return (null, null);
+        int sep = uri.UserInfo.IndexOf(':');
+        if (sep < 0)
+            return (Uri.UnescapeDataString(uri.UserInfo), string.Empty);
+        return (Uri.UnescapeDataString(uri.UserInfo[..sep]), Uri.UnescapeDataString(uri.UserInfo[(sep + 1)..]));
+    }
+
+    internal static Uri StripUriCredentials(Uri uri)
+    {
+        if (string.IsNullOrEmpty(uri.UserInfo)) return uri;
+        var builder = new UriBuilder(uri) { UserName = string.Empty, Password = string.Empty };
+        return builder.Uri;
     }
 }
 
@@ -154,7 +211,8 @@ internal sealed class SystemResourceProxy : IWebProxy
         try {
             AutoProxyResolution resolved = resolver.ResolveSync(network, destination, includeImageEnvFallbacks);
             Uri? candidate = resolved.ProxyUri;
-            if (candidate is null || candidate.Scheme is not ("http" or "https")) return null;
+            if (candidate is null || !ProviderHttpClients.IsSupportedProxyScheme(candidate.Scheme)) return null;
+            candidate = ProviderHttpClients.NormalizeDotNetProxyUri(candidate);
             if (Uri.Compare(candidate, destination, UriComponents.AbsoluteUri,
                 UriFormat.SafeUnescaped, StringComparison.OrdinalIgnoreCase) == 0)
                 return null;

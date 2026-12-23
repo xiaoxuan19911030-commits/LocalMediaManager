@@ -136,12 +136,14 @@ public sealed class ActorEnrichmentAndCleanupTests
                       (2,'大島丈','大島丈',1,'System','Test','{now}','{now}'),
                       (3,'▼すべて表示する','▼すべて表示する',NULL,'System','Test','{now}','{now}'),
                       (4,'正常女优','正常女优',2,'System','Test','{now}','{now}'),
-                      (5,'收藏男优','收藏男优',1,'System','Test','{now}','{now}');
+                      (5,'收藏男优','收藏男优',1,'System','Test','{now}','{now}'),
+                      (6,'自定义男优','自定义男优',1,'User','User','{now}','{now}');
                     INSERT INTO MovieActors(MovieId,ActorId,SortOrder) VALUES
                       (10,2,0),
                       (10,3,1),
                       (10,4,2),
-                      (10,5,3);
+                      (10,5,3),
+                      (10,6,4);
                     INSERT INTO UserEntityFavorites(EntityType,EntityId,CreatedAt) VALUES
                       ('actor',5,'{now}');
                     """);

@@ -30,6 +30,8 @@ public static class LibraryCacheVersion
     public static void BumpMetadata(string? databasePath = null)
     {
         Interlocked.Increment(ref metadataVersion);
+        ImageStatMemo.InvalidateAll();
+        ProductReader.InvalidateReadCache();
         if (!string.IsNullOrWhiteSpace(databasePath)) {
             string key = Path.GetFullPath(databasePath);
             MetadataVersionsByDatabase.AddOrUpdate(key, 1, static (_, current) => current + 1);

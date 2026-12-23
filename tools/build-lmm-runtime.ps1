@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
   [string]$Image = 'lmm-server-runtime:ffmpeg-current',
-  [string]$RuntimeLock = 'debian-bookworm-ffmpeg-20261028',
+  [string]$RuntimeLock = 'debian-bookworm-ffmpeg-vaapi-20261223',
   [string]$Builder = 'desktop-linux',
   # Rebuilding re-downloads ~200 Debian/FFmpeg packages and yields a new image
   # ID (new layers for every later Server image). Only rebuild on purpose.

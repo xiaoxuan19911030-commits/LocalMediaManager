@@ -447,8 +447,45 @@ def template_service_image(template, service):
     return ''
 
 
-def render(template, paths, storage=None):
+def detect_host_dri_devices(dri_root='/dev/dri'):
+    """Return ['/dev/dri:/dev/dri'] iff host exposes a VAAPI render node."""
+    try:
+        if not os.path.isdir(dri_root):
+            return []
+        for name in sorted(os.listdir(dri_root)):
+            if not name.startswith('renderD'):
+                continue
+            node = os.path.join(dri_root, name)
+            try:
+                info = os.lstat(node)
+                if stat.S_ISCHR(info.st_mode):
+                    return ['/dev/dri:/dev/dri']
+            except OSError:
+                continue
+    except OSError:
+        return []
+    return []
+
+
+def _container_has_dri(container):
+    if not container:
+        return False
+    devices = (container.get('HostConfig') or {}).get('Devices') or ()
+    for item in devices:
+        if not isinstance(item, dict):
+            continue
+        host_path = str(item.get('PathOnHost') or '')
+        container_path = str(item.get('PathInContainer') or '')
+        if (host_path == '/dev/dri' or host_path.startswith('/dev/dri/')) and (
+                container_path == '/dev/dri' or container_path.startswith('/dev/dri/')):
+            return True
+    return False
+
+
+def render(template, paths, storage=None, gpu_devices=None):
     if template.count('      # LMM_MEDIA_VOLUME') != 1 or template.count('      # LMM_STORAGE_VOLUMES') != 1:
+        raise SyncError('invalid-trusted-template')
+    if template.count('    # LMM_GPU_DEVICES\n') != 1:
         raise SyncError('invalid-trusted-template')
     volumes = []
     roots = []
@@ -471,7 +508,14 @@ def render(template, paths, storage=None):
     storage_mounts = json.dumps(storage_mount_map, separators=(',', ':')).replace('$', '$$').replace("'", "''") if storage_mount_map else ''
     image_root = storage.get('image_root', '/data/MediaStorage')
     backup_root = storage.get('backup_root', '/data/data/backups')
-    rendered = (template.replace('      # LMM_MEDIA_VOLUME', '\n'.join(volumes))
+    gpu_block = ''
+    if gpu_devices:
+        for item in gpu_devices:
+            if not isinstance(item, str) or not re.fullmatch(r'/dev/dri(?:/renderD\d+)?:/dev/dri(?:/renderD\d+)?', item):
+                raise SyncError('invalid-gpu-device')
+        gpu_block = '    devices:\n' + ''.join('      - ' + item + '\n' for item in gpu_devices)
+    rendered = (template.replace('    # LMM_GPU_DEVICES\n', gpu_block)
+            .replace('      # LMM_MEDIA_VOLUME', '\n'.join(volumes))
             .replace('      # LMM_STORAGE_VOLUMES', '\n'.join(storage_volumes))
             .replace('      LMM_LIBRARY_ROOTS: ""', "      LMM_LIBRARY_ROOTS: '" + ','.join(roots) + "'")
             .replace('      LMM_FNOS_MEDIA_MOUNTS: ""', "      LMM_FNOS_MEDIA_MOUNTS: '" + mounts + "'")
@@ -725,7 +769,10 @@ class Controller:
             'backup_root': BACKUP_STORAGE_CONTAINER_ROOT if backup_source else '/data/data/backups',
         }
 
-    def matches(self, container, paths, storage=None):
+    def gpu_devices(self):
+        return detect_host_dri_devices()
+
+    def matches(self, container, paths, storage=None, gpu_devices=None):
         storage = storage or {'media_source': None, 'backup_source': None,
                               'image_root': '/data/MediaStorage',
                               'backup_root': '/data/data/backups'}
@@ -740,6 +787,8 @@ class Controller:
                          if m['Destination'] in (MEDIA_STORAGE_CONTAINER_ROOT, BACKUP_STORAGE_CONTAINER_ROOT)
                          and m['Type'] == 'bind' and m['RW']}
         correct = actual == expected and actual_custom == custom_mounts
+        if gpu_devices is not None and 'HostConfig' in container:
+            correct = correct and (_container_has_dri(container) == bool(gpu_devices))
         roots = ','.join(expected)
         mapping = json.dumps({path: target for target, path in expected.items()}, separators=(',', ':')) if paths else ''
         storage_mapping = json.dumps({source: target for target, source in custom_mounts.items()}, separators=(',', ':')) if custom_mounts else ''
@@ -874,6 +923,7 @@ class Controller:
             return
         stage('RESOLVE_PATHS')
         paths = self.filter_existing_paths(paths)
+        gpu_devices = self.gpu_devices()
         pending_storage_change = os.path.exists(os.path.join(self.var, 'run', STORAGE_SETTINGS_CHANGE_MARKER))
         pending_auth_change = os.path.exists(os.path.join(self.var, 'run', MEDIA_AUTH_CHANGE_MARKER))
         if (steady_poll and own_running and allowed()
@@ -884,17 +934,17 @@ class Controller:
                 candidate_storage = self.storage_mounts(paths, verify_host=False)
             except SyncError:
                 candidate_storage = None
-            if candidate_storage is not None and self.matches(server, paths, candidate_storage):
-                document = render(self.template, paths, candidate_storage)
+            if candidate_storage is not None and self.matches(server, paths, candidate_storage, gpu_devices=gpu_devices):
+                document = render(self.template, paths, candidate_storage, gpu_devices=gpu_devices)
                 stage('PREPARE_COMPOSE')
                 stage('COMPOSE_CONFIG')
                 atomic_if_changed(self.app + '/docker/docker-compose.yaml', document)
                 self.status('synchronized')
                 return
         storage = self.storage_mounts(paths, verify_host=True)
-        document = render(self.template, paths, storage)
+        document = render(self.template, paths, storage, gpu_devices=gpu_devices)
         stage('PREPARE_COMPOSE')
-        if server and own_running and not self.matches(server, paths, storage):
+        if server and own_running and not self.matches(server, paths, storage, gpu_devices=gpu_devices):
             self.protect_existing_mounts(server, document)
         stage('COMPOSE_CONFIG')
         # Publish the rendered document where App Center reads the project
@@ -910,7 +960,7 @@ class Controller:
             # handoff for the running worker / privileged status poll.
             self.status('staged-docker-unavailable' if docker_unavailable else 'staged-awaiting-platform-start')
             return
-        if self.matches(server, paths, storage):
+        if self.matches(server, paths, storage, gpu_devices=gpu_devices):
             if pending_storage_change:
                 self._clear_pending_storage_marker()
             if pending_auth_change:
@@ -933,7 +983,7 @@ class Controller:
             return
         stage('HEALTH_CHECK')
         updated = self.container(SERVER)
-        if not updated or not self.matches(updated, paths, storage):
+        if not updated or not self.matches(updated, paths, storage, gpu_devices=gpu_devices):
             raise SyncError('actual-media-mount-mismatch')
         ready = False
         for _ in range(90):

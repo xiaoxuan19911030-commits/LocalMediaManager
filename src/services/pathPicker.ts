@@ -4,6 +4,7 @@ import { clientCapabilities } from '@/services/clientPlatform'
 import { selectLocalFile, selectLocalFolder, type DesktopFileKind } from '@/services/desktopFileDialogs'
 import { ensureVisiblePathMappings, formatVisiblePath } from '@/services/visiblePath'
 import { pathBaseName } from '@/utils/format'
+import { isNetworkFailure } from '@/utils/bridgeErrorTranslator'
 
 export type FolderPurpose = 'media-library' | 'local-directory' | 'storage-directory'
 
@@ -112,7 +113,7 @@ async function waitForFnosMountReady(
       }
     } catch (reason) {
       // Container Server + Gateway may briefly restart while applying the new mount; keep polling until deadline.
-      if (reason instanceof Error && !/timeout|超时|502|503|504|Failed to fetch|NetworkError|ECONN|socket|服务|连接/i.test(reason.message)) {
+      if (reason instanceof Error && !isNetworkFailure(reason.message) && !/502|503|504|ECONN|socket|服务|连接/i.test(reason.message)) {
         throw reason
       }
     }

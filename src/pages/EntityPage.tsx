@@ -5,6 +5,7 @@ import DragIndicatorRoundedIcon from '@mui/icons-material/DragIndicatorRounded'
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
 import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
 import HandymanRoundedIcon from '@mui/icons-material/HandymanRounded'
+import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded'
 import LinkRoundedIcon from '@mui/icons-material/LinkRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import MergeTypeRoundedIcon from '@mui/icons-material/MergeTypeRounded'
@@ -874,6 +875,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const [healthAuditCount, setHealthAuditCount] = useState(0)
   const { isMobile } = useMobileLayout()
   const [mobileMoreAnchor, setMobileMoreAnchor] = useState<HTMLElement | null>(null)
+  const [actorSortAnchor, setActorSortAnchor] = useState<HTMLElement | null>(null)
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
   const customTagsRef = useRef<CustomTagsBoardHandle>(null)
   const [customTagState, setCustomTagState] = useState({ suffixBackfilling: false, mergeMode: false, selectedCount: 0 })
@@ -1103,16 +1105,99 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       .finally(() => setProfileCompleting(false))
   }
 
+  const actorSortOptions: Array<{ value: string; label: string; defaultDir?: 'asc' | 'desc' }> = [
+    ...(favoriteEntityType ? [{ value: 'favorite', label: '收藏优先' }] : []),
+    { value: 'count', label: '作品数量', defaultDir: 'desc' },
+    { value: 'name', label: '名称排序', defaultDir: 'asc' },
+    { value: 'age', label: '年龄', defaultDir: 'asc' },
+    { value: 'height', label: '身高', defaultDir: 'asc' },
+    { value: 'bust', label: '胸围', defaultDir: 'desc' },
+    { value: 'hip', label: '臀围', defaultDir: 'desc' },
+    { value: 'waist', label: '腰围', defaultDir: 'asc' },
+    { value: 'cup', label: '罩杯', defaultDir: 'desc' },
+  ]
+  const actorSortBase = (value: string) => value.split(/[:\-]/)[0] || 'count'
+  const actorSortDirection = (value: string): 'asc' | 'desc' | undefined => {
+    const base = actorSortBase(value)
+    const opt = actorSortOptions.find(o => o.value === base)
+    if (!opt?.defaultDir) return undefined
+    if (value.endsWith(':asc') || value.endsWith('-asc')) return 'asc'
+    if (value.endsWith(':desc') || value.endsWith('-desc')) return 'desc'
+    return opt.defaultDir
+  }
+  const actorSortLabel = (value: string) => {
+    const base = actorSortBase(value)
+    const opt = actorSortOptions.find(o => o.value === base)
+    if (!opt) return '作品数量'
+    const dir = actorSortDirection(value)
+    if (!dir) return opt.label
+    return `${opt.label} ${dir === 'asc' ? '正序' : '倒序'}`
+  }
+  const selectActorSort = (targetBase: string) => {
+    setPage(1)
+    const opt = actorSortOptions.find(o => o.value === targetBase)
+    if (!opt?.defaultDir) {
+      setSort(targetBase)
+    } else if (actorSortBase(sort) === targetBase) {
+      const nextDir = actorSortDirection(sort) === 'asc' ? 'desc' : 'asc'
+      setSort(`${targetBase}:${nextDir}`)
+    } else {
+      setSort(`${targetBase}:${opt.defaultDir}`)
+    }
+    setActorSortAnchor(null)
+  }
+
   const headerSearch = <UnifiedSearchField value={input} onChange={setInput} onSubmit={() => { setPage(1); setQuery(input.trim()) }} onClear={clearSearch} placeholder={meta.searchPlaceholder} sx={customTagMode ? { width: 'min(600px, 100%)', maxWidth: '100%' } : { width: '100%', minWidth: 0, maxWidth: '100%' }}/>
   const filters = <Box sx={{ display: 'flex', alignItems: 'center', gap: customTagMode ? 1.25 : 0.65, flexWrap: customTagMode ? 'wrap' : { xs: 'wrap', md: 'nowrap' }, minWidth: 0, width: '100%', overflowX: 'visible' }}>
     {actorMode && <TextField select size="small" label="媒体库" value={libraryId} onChange={(event) => { setPage(1); setLibraryId(Number(event.target.value)) }} sx={{ width: { xs: 'auto', md: 156 }, flex: { xs: '1 1 calc(50% - 4px)', md: '0 0 auto' }, minWidth: 0, '& .MuiInputBase-root': { height: { xs: 32, md: 40 } } }}><MenuItem value={0}>全部媒体库</MenuItem>{libraries.map((library) => <MenuItem key={library.id} value={library.id}>{library.name}</MenuItem>)}</TextField>}
-    <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value) }} sx={customTagMode ? { width: 150 } : { width: { xs: 'auto', md: 132 }, flex: { xs: '1 1 calc(50% - 4px)', md: '0 0 auto' }, minWidth: 0, '& .MuiInputBase-root': { height: { xs: 32, md: 40 } } }}>
-      {favoriteEntityType && <MenuItem value="favorite">收藏优先</MenuItem>}
-      <MenuItem value="count">{customTagMode ? '影片数倒序' : '作品数量'}</MenuItem>
-      {customTagMode && <MenuItem value="count-asc">影片数正序</MenuItem>}
-      <MenuItem value="name">{customTagMode ? '名称升序' : '名称排序'}</MenuItem>
-      {customTagMode && <MenuItem value="name-desc">名称降序</MenuItem>}
-    </TextField>
+    {actorMode ? (
+      <>
+        <Button
+          size="small"
+          variant="outlined"
+          color="inherit"
+          endIcon={<KeyboardArrowDownRoundedIcon fontSize="small"/>}
+          onClick={(event) => setActorSortAnchor(event.currentTarget)}
+          sx={{
+            height: { xs: 32, md: 40 },
+            minWidth: { xs: 'auto', md: 136 },
+            flex: { xs: '1 1 calc(50% - 4px)', md: '0 0 auto' },
+            px: 1.15,
+            borderRadius: 1.5,
+            borderColor: 'divider',
+            justifyContent: 'space-between',
+            fontWeight: 600,
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {actorSortLabel(sort)}
+        </Button>
+        <Menu anchorEl={actorSortAnchor} open={Boolean(actorSortAnchor)} onClose={() => setActorSortAnchor(null)}>
+          {actorSortOptions.map((option) => {
+            const active = actorSortBase(sort) === option.value
+            const activeDir = active ? actorSortDirection(sort) : undefined
+            return (
+              <MenuItem key={option.value} selected={active} onClick={() => selectActorSort(option.value)} sx={{ minWidth: 168, justifyContent: 'space-between', gap: 2 }}>
+                <span>{option.label}</span>
+                {activeDir && (
+                  <Typography variant="caption" color="primary" sx={{ fontWeight: 700 }}>
+                    {activeDir === 'asc' ? '正序' : '倒序'}
+                  </Typography>
+                )}
+              </MenuItem>
+            )
+          })}
+        </Menu>
+      </>
+    ) : (
+      <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value) }} sx={customTagMode ? { width: 150 } : { width: { xs: 'auto', md: 132 }, flex: { xs: '1 1 calc(50% - 4px)', md: '0 0 auto' }, minWidth: 0, '& .MuiInputBase-root': { height: { xs: 32, md: 40 } } }}>
+        {favoriteEntityType && <MenuItem value="favorite">收藏优先</MenuItem>}
+        <MenuItem value="count">{customTagMode ? '影片数倒序' : '作品数量'}</MenuItem>
+        {customTagMode && <MenuItem value="count-asc">影片数正序</MenuItem>}
+        <MenuItem value="name">{customTagMode ? '名称升序' : '名称排序'}</MenuItem>
+        {customTagMode && <MenuItem value="name-desc">名称降序</MenuItem>}
+      </TextField>
+    )}
     {favoriteEntityType && !actorMode && (
       <ToggleButton
         value="favorite-only"
@@ -1219,7 +1304,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
     : undefined
 
   const allActions: WorkspaceAction[] = [...(primaryActions ?? []), ...(moreActions ?? []), refreshAction(load)]
-  const activeFilterCount = (query ? 1 : 0) + (sort !== 'count' ? 1 : 0) + (libraryId ? 1 : 0) + (actorCategoryId ? 1 : 0) + (favoriteOnly ? 1 : 0)
+  const activeFilterCount = (query ? 1 : 0) + (sort !== 'count' && sort !== 'count:desc' ? 1 : 0) + (libraryId ? 1 : 0) + (actorCategoryId ? 1 : 0) + (favoriteOnly ? 1 : 0)
   const entityGridAndDialogs = <>
     {customTagMode && (
       <CustomTagsBoard
@@ -1245,6 +1330,8 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
         display: 'flex',
         flexDirection: 'column',
         minWidth: 0,
+        contentVisibility: 'auto',
+        containIntrinsicSize: actorMode ? 'auto 210px' : 'auto 78px',
         ...(actorMode ? {
           aspectRatio: '156 / 196',
           overflow: 'hidden',

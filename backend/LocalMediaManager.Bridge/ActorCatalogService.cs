@@ -1334,10 +1334,10 @@ public sealed class ActorCatalogService(
                 int? heightCm = r.IsDBNull(12) ? null : r.GetInt32(12);
                 string? cup = r.IsDBNull(13) ? null : r.GetString(13);
 
-                bool isMale = ActorNameSanitizer.IsMaleActor(genderVal, alias);
-                bool isDirty = ActorNameSanitizer.IsDirtyUiActorName(name);
-                bool isAmateur = !isDirty && !isMale && ActorNameSanitizer.IsAmateurPersonaName(name);
                 bool isCustom = string.Equals(source, "User", StringComparison.OrdinalIgnoreCase);
+                bool isMale = !isCustom && ActorNameSanitizer.IsMaleActor(genderVal, alias);
+                bool isDirty = !isCustom && ActorNameSanitizer.IsDirtyUiActorName(name);
+                bool isAmateur = !isCustom && !isDirty && !isMale && ActorNameSanitizer.IsAmateurPersonaName(name);
                 bool isShortKanaBucket = !isDirty && !isMale && !isAmateur && !isCustom
                     && IsShortKanaNoProfileBucket(name, hasAvatar, birthDate, description, heightCm, cup);
                 bool hasUserEdited = !isCustom && HasUserEditedProfileFields(sourcesJson);
@@ -1551,10 +1551,10 @@ public sealed class ActorCatalogService(
         var eligible = new List<(long Id, string Name)>();
         int skipped = 0;
         foreach (var row in candidateRows) {
-            bool isMale = ActorNameSanitizer.IsMaleActor(row.Gender, row.Alias);
-            bool isDirty = ActorNameSanitizer.IsDirtyUiActorName(row.Name);
-            bool isAmateur = !isDirty && !isMale && ActorNameSanitizer.IsAmateurPersonaName(row.Name);
             bool isCustom = string.Equals(row.Source, "User", StringComparison.OrdinalIgnoreCase);
+            bool isMale = !isCustom && ActorNameSanitizer.IsMaleActor(row.Gender, row.Alias);
+            bool isDirty = !isCustom && ActorNameSanitizer.IsDirtyUiActorName(row.Name);
+            bool isAmateur = !isCustom && !isDirty && !isMale && ActorNameSanitizer.IsAmateurPersonaName(row.Name);
             bool isShortKanaBucket = !isDirty && !isMale && !isAmateur && !isCustom
                 && IsShortKanaNoProfileBucket(row.Name, row.HasAvatar, row.BirthDate, row.Description, row.HeightCm, row.Cup);
             bool allowWithMovies = (command.IncludeMaleActors && isMale)

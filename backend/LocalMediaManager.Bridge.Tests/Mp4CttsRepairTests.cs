@@ -67,7 +67,7 @@ public sealed class Mp4CttsRepairTests : IDisposable
 
         string[] progArgs = AdaptivePlaybackHlsService.BuildHlsFfmpegArguments("/media/demo.mkv", 3, isRemux: false, deinterlace: false, copyAudio: true, useMp4ToAnnexB: false, threadCount: 4);
         Assert.DoesNotContain(progArgs, a => a.Contains("yadif", StringComparison.Ordinal));
-        Assert.Contains("12", progArgs); // 3 * 4.0s start offset
+        Assert.Contains("6", progArgs); // 3 * 2.0s start offset
         Assert.Contains("-avoid_negative_ts", progArgs);
         Assert.Contains("make_zero", progArgs);
         Assert.Contains("-f", progArgs);
@@ -76,8 +76,8 @@ public sealed class Mp4CttsRepairTests : IDisposable
         Assert.DoesNotContain("-output_ts_offset", progArgs);
         Assert.Contains("ultrafast", progArgs);
 
-        // Hybrid seek for unindexed .ts > 10s: -ss 2 before -i and -ss 10 after -i
-        string[] tsHybridArgs = AdaptivePlaybackHlsService.BuildHlsFfmpegArguments("/media/clip.ts", 3, isRemux: false, deinterlace: false, copyAudio: true, useMp4ToAnnexB: false, threadCount: 2);
+        // Hybrid seek for unindexed .ts > 10s: segment 6 = 12.0s => -ss 2 before -i and -ss 10 after -i
+        string[] tsHybridArgs = AdaptivePlaybackHlsService.BuildHlsFfmpegArguments("/media/clip.ts", 6, isRemux: false, deinterlace: false, copyAudio: true, useMp4ToAnnexB: false, threadCount: 2);
         int tsInputIdx = Array.IndexOf(tsHybridArgs, "-i");
         Assert.True(tsInputIdx > 1);
         Assert.Equal("-ss", tsHybridArgs[tsInputIdx - 2]);
@@ -96,7 +96,7 @@ public sealed class Mp4CttsRepairTests : IDisposable
     }
 
     [Fact]
-    public void AdaptivePlaybackHlsService_TranscodeSeekProducesExact4sAlignedSegments()
+    public void AdaptivePlaybackHlsService_TranscodeSeekProducesExact2sAlignedSegments()
     {
         var locator = new FfmpegLocator(Path.Combine(tempDir, "dummy.db"), tempDir, searchEnvironmentPath: true);
         FfmpegLookupResult ffmpeg = locator.Locate();
@@ -126,31 +126,31 @@ public sealed class Mp4CttsRepairTests : IDisposable
             "-f", "mpegts",
             sampleTs);
 
-        // 1. Indexed container (.mp4) seek to segment 2 (8.0s)
+        // 1. Indexed container (.mp4) seek to segment 4 (8.0s)
         string mp4OutDir = Path.Combine(tempDir, "out_mp4");
         Directory.CreateDirectory(mp4OutDir);
         string[] mp4Args = AdaptivePlaybackHlsService.BuildHlsFfmpegArguments(
-            sampleMp4, startSegment: 2, isRemux: false, deinterlace: false, copyAudio: true, useMp4ToAnnexB: false, threadCount: 2);
+            sampleMp4, startSegment: 4, isRemux: false, deinterlace: false, copyAudio: true, useMp4ToAnnexB: false, threadCount: 2);
         RunToolInDir(ffmpeg.Path, mp4OutDir, mp4Args);
 
         string mp4Playlist = File.ReadAllText(Path.Combine(mp4OutDir, "live.m3u8"));
-        Assert.Contains("seg-2.ts", mp4Playlist);
-        Assert.Contains("seg-3.ts", mp4Playlist);
-        AssertSegmentTiming(ffprobe, Path.Combine(mp4OutDir, "seg-2.ts"), expectedStartMin: 9.0, expectedStartMax: 9.8);
-        AssertSegmentTiming(ffprobe, Path.Combine(mp4OutDir, "seg-3.ts"), expectedStartMin: 13.0, expectedStartMax: 13.8);
+        Assert.Contains("seg-4.ts", mp4Playlist);
+        Assert.Contains("seg-5.ts", mp4Playlist);
+        AssertSegmentTiming(ffprobe, Path.Combine(mp4OutDir, "seg-4.ts"), expectedStartMin: 9.0, expectedStartMax: 9.8);
+        AssertSegmentTiming(ffprobe, Path.Combine(mp4OutDir, "seg-5.ts"), expectedStartMin: 11.0, expectedStartMax: 11.8);
 
-        // 2. Unindexed non-zero-start transport stream (.ts) hybrid seek to segment 3 (12.0s)
+        // 2. Unindexed non-zero-start transport stream (.ts) hybrid seek to segment 6 (12.0s)
         string tsOutDir = Path.Combine(tempDir, "out_ts");
         Directory.CreateDirectory(tsOutDir);
         string[] tsArgs = AdaptivePlaybackHlsService.BuildHlsFfmpegArguments(
-            sampleTs, startSegment: 3, isRemux: false, deinterlace: false, copyAudio: true, useMp4ToAnnexB: false, threadCount: 2);
+            sampleTs, startSegment: 6, isRemux: false, deinterlace: false, copyAudio: true, useMp4ToAnnexB: false, threadCount: 2);
         RunToolInDir(ffmpeg.Path, tsOutDir, tsArgs);
 
         string tsPlaylist = File.ReadAllText(Path.Combine(tsOutDir, "live.m3u8"));
-        Assert.Contains("seg-3.ts", tsPlaylist);
-        Assert.Contains("seg-4.ts", tsPlaylist);
-        AssertSegmentTiming(ffprobe, Path.Combine(tsOutDir, "seg-3.ts"), expectedStartMin: 13.0, expectedStartMax: 13.8);
-        AssertSegmentTiming(ffprobe, Path.Combine(tsOutDir, "seg-4.ts"), expectedStartMin: 17.0, expectedStartMax: 17.8);
+        Assert.Contains("seg-6.ts", tsPlaylist);
+        Assert.Contains("seg-7.ts", tsPlaylist);
+        AssertSegmentTiming(ffprobe, Path.Combine(tsOutDir, "seg-6.ts"), expectedStartMin: 13.0, expectedStartMax: 13.8);
+        AssertSegmentTiming(ffprobe, Path.Combine(tsOutDir, "seg-7.ts"), expectedStartMin: 15.0, expectedStartMax: 15.8);
     }
 
     private static void AssertSegmentTiming(string ffprobe, string segmentPath, double expectedStartMin, double expectedStartMax)
@@ -165,7 +165,7 @@ public sealed class Mp4CttsRepairTests : IDisposable
         double startTime = double.Parse(fmt.GetProperty("start_time").GetString()!, NumberStyles.Float, CultureInfo.InvariantCulture);
         double duration = double.Parse(fmt.GetProperty("duration").GetString()!, NumberStyles.Float, CultureInfo.InvariantCulture);
         Assert.InRange(startTime, expectedStartMin, expectedStartMax);
-        Assert.InRange(duration, 3.7, 4.3);
+        Assert.InRange(duration, 1.7, 2.3);
     }
 
     [Fact]

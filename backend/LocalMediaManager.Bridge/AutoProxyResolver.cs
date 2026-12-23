@@ -57,6 +57,11 @@ internal sealed class AutoProxyResolver
         1080, 1081, 1082, 10800, 10801, 3128, 8118, 6152, 6153, 8888, 8889, 8081, 8080, 9910, 10080,
     ];
 
+    internal static readonly int[] WellKnownSocks5Ports =
+    [
+        10808, 1080, 1081, 7891, 20170, 10800,
+    ];
+
     private static readonly HashSet<int> NonProxyExcludedPorts =
     [
         135, 139, 445, 1433, 3306, 3389, 5432, 5666, 5667, 5985, 6379, 8765, 9090, 18086, 27017, 47831, 47839, 47931,
@@ -66,7 +71,7 @@ internal sealed class AutoProxyResolver
     private static readonly TimeSpan FallbackCacheTtl = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan DirectProbeTimeout = TimeSpan.FromMilliseconds(2500);
     private static readonly TimeSpan ProxyProbeTimeout = TimeSpan.FromMilliseconds(4500);
-    private static readonly TimeSpan SecondaryProbeTimeout = TimeSpan.FromMilliseconds(2200);
+    private static readonly TimeSpan SecondaryProbeTimeout = TimeSpan.FromMilliseconds(3500);
     private static readonly TimeSpan TcpScanTimeout = TimeSpan.FromMilliseconds(250);
 
     private readonly Func<CancellationToken, Task<AutoProxyProbeOutcome>> probeDirectAsync;
@@ -77,6 +82,7 @@ internal sealed class AutoProxyResolver
 
     private readonly ConcurrentDictionary<string, CacheEntry> cache = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim singleFlight = new(1, 1);
+    private readonly ConcurrentDictionary<string, byte> observedRequestLanIps = new(StringComparer.OrdinalIgnoreCase);
     private volatile string? lastRequestLanIp;
     private volatile bool lastAllProbesFailed;
     private volatile string? lastEffectiveProxyUrl;
@@ -121,8 +127,11 @@ internal sealed class AutoProxyResolver
     public void RecordRequestHost(string? host)
     {
         string trimmed = (host ?? "").Trim().Trim('[', ']');
-        if (IsUsablePrivateLanIpv4(trimmed))
+        if (IsUsablePrivateLanIpv4(trimmed)) {
             lastRequestLanIp = trimmed;
+            if (observedRequestLanIps.Count < 32)
+                observedRequestLanIps[trimmed] = 1;
+        }
     }
 
     public AutoProxyResolution ResolveSync(
@@ -139,14 +148,17 @@ internal sealed class AutoProxyResolver
             return hit.Resolution;
 
         try {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(14));
             return Task.Run(() => ResolveAsync(clean, includeImageEnvFallbacks, forceRefresh: false, allowAutoSave: true, cts.Token), cts.Token)
                 .GetAwaiter()
                 .GetResult();
         } catch {
+            string hint = IsContainerEnvironment()
+                ? "当前无法直连外网，也未检测到可用代理。NAS/Docker 环境下请在代理工具中开启「允许局域网连接（Allow LAN）」，或在上方手动填写局域网代理地址后重试。"
+                : "当前无法直连外网，也未检测到本机代理软件（Clash / v2rayN 等）。请先开启代理软件后点击「自动检测网络」，或在上方填写局域网代理地址。";
             return BuildFallbackDirect(clean, [
                 new("Direct", "直连", "failed", "自动检测超时，已安全回退直连"),
-            ], "当前无法直连外网，也未检测到本机代理软件（Clash / v2rayN 等）。请先开启代理软件后点击「自动检测网络」，或在上方填写局域网代理地址。");
+            ], hint);
         }
     }
 
@@ -158,11 +170,11 @@ internal sealed class AutoProxyResolver
         CancellationToken token = default)
     {
         ProviderNetworkSettingsDto clean = NormalizeSafe(network);
-        if (TryResolveNonAuto(clean, out AutoProxyResolution? nonAuto))
+        if (TryResolveDirect(clean, out AutoProxyResolution? directOnly))
         {
             lastAllProbesFailed = false;
-            lastEffectiveProxyUrl = nonAuto!.ProxyUri is null ? null : FormatProxyDisplay(nonAuto.ProxyUri);
-            return nonAuto;
+            lastEffectiveProxyUrl = null;
+            return directOnly!;
         }
 
         string key = CacheKey(clean, includeImageEnvFallbacks);
@@ -174,7 +186,9 @@ internal sealed class AutoProxyResolver
             if (!forceRefresh && cache.TryGetValue(key, out CacheEntry? secondCheck) && secondCheck.ExpiresAtUtc > DateTimeOffset.UtcNow)
                 return secondCheck.Resolution;
 
-            AutoProxyResolution result = await RunAutoCascadeAsync(clean, includeImageEnvFallbacks, allowAutoSave, token).ConfigureAwait(false);
+            AutoProxyResolution result = TryParseManualProxy(clean, out Uri? manualUri, out ICredentials? manualCreds)
+                ? await ProbeManualProxyAsync(clean, manualUri!, manualCreds, token).ConfigureAwait(false)
+                : await RunAutoCascadeAsync(clean, includeImageEnvFallbacks, allowAutoSave, token).ConfigureAwait(false);
             lastAllProbesFailed = result.AllProbesFailed;
             lastEffectiveProxyUrl = result.ProxyUri is null ? null : FormatProxyDisplay(result.ProxyUri);
             TimeSpan ttl = result.AllProbesFailed ? FallbackCacheTtl : SuccessCacheTtl;
@@ -210,10 +224,10 @@ internal sealed class AutoProxyResolver
         Uri? savedManualUri = null;
         ICredentials? savedManualCreds = null;
         if (Uri.TryCreate(clean.ProxyUrl, UriKind.Absolute, out Uri? parsedManual)
-            && parsedManual.Scheme is "http" or "https"
+            && ProviderHttpClients.IsSupportedProxyScheme(parsedManual.Scheme)
             && !IsSelfRelayUri(parsedManual))
         {
-            savedManualUri = parsedManual;
+            savedManualUri = ProviderHttpClients.NormalizeDotNetProxyUri(parsedManual);
             if (!string.IsNullOrWhiteSpace(clean.Username))
                 savedManualCreds = new NetworkCredential(clean.Username, clean.Password);
         }
@@ -226,9 +240,12 @@ internal sealed class AutoProxyResolver
 
         using var fallbackCts = CancellationTokenSource.CreateLinkedTokenSource(token);
 
+        ICredentials systemCreds = manualDuplicatesSystem && savedManualCreds is not null
+            ? savedManualCreds
+            : CredentialCache.DefaultCredentials;
         Task<AutoProxyProbeOutcome> directTask = SafeProbeAsync(ct => probeDirectAsync(ct), token);
         Task<AutoProxyProbeOutcome>? systemTask = systemProxyUri is not null
-            ? SafeProbeAsync(ct => probeViaProxyAsync(systemProxyUri, CredentialCache.DefaultCredentials, ct), fallbackCts.Token)
+            ? SafeProbeAsync(ct => probeViaProxyAsync(systemProxyUri, systemCreds, ct), fallbackCts.Token)
             : null;
         Task<AutoProxyProbeOutcome>? manualTask = savedManualUri is not null && !manualDuplicatesSystem
             ? SafeProbeAsync(ct => probeViaProxyAsync(savedManualUri, savedManualCreds, ct), fallbackCts.Token)
@@ -255,7 +272,7 @@ internal sealed class AutoProxyResolver
                 CancelQuietly(fallbackCts);
                 string formatted = FormatProxyDisplay(systemProxyUri);
                 steps.Add(new("SystemProxy", "系统代理", "selected", $"系统代理可用：{formatted}（{systemOutcome.ElapsedMs} ms）", formatted));
-                return BuildResolution(clean, "SystemProxy", systemProxyUri, CredentialCache.DefaultCredentials, null, false, false, steps,
+                return BuildResolution(clean, "SystemProxy", systemProxyUri, systemCreds, null, false, false, steps,
                     $"当前自动使用：系统代理 {formatted}（{systemOutcome.ElapsedMs} ms）");
             }
             steps.Add(new("SystemProxy", "系统代理", "failed", $"{FormatProxyDisplay(systemProxyUri)} 不可用：{systemOutcome.Detail}", FormatProxyDisplay(systemProxyUri)));
@@ -313,8 +330,10 @@ internal sealed class AutoProxyResolver
             steps.Add(new("LocalPortScan", "自动查找端口", "failed", "未发现运行中的本机/宿主机 HTTP 代理端口"));
         }
 
-        return BuildFallbackDirect(clean, steps,
-            "当前无法直连外网，也未检测到本机代理软件（Clash / v2rayN 等）。请先开启代理软件后点击「自动检测网络」，或在上方填写局域网代理地址。");
+        string noProxySummary = IsContainerEnvironment()
+            ? "当前无法直连外网，也未检测到可用代理。NAS/Docker 环境下请先在代理工具（Clash / v2rayN 等）中开启「允许局域网连接（Allow LAN）」，再点击「自动检测网络」或在上方手动填写局域网代理地址。"
+            : "当前无法直连外网，也未检测到本机代理软件（Clash / v2rayN 等）。请先开启代理软件后点击「自动检测网络」，或在上方填写局域网代理地址。";
+        return BuildFallbackDirect(clean, steps, noProxySummary);
     }
 
     private async Task<AutoProxyResolution?> ProbeCandidateBatchAsync(
@@ -368,7 +387,7 @@ internal sealed class AutoProxyResolver
             $"当前自动使用：代理 {detectedUrl}（自动发现{saveHint}，{winner.Outcome.ElapsedMs} ms）");
     }
 
-    private static bool TryResolveNonAuto(ProviderNetworkSettingsDto clean, out AutoProxyResolution? result)
+    private static bool TryResolveDirect(ProviderNetworkSettingsDto clean, out AutoProxyResolution? result)
     {
         if (clean.ProxyMode.Equals("Direct", StringComparison.OrdinalIgnoreCase))
         {
@@ -378,16 +397,61 @@ internal sealed class AutoProxyResolver
             result = BuildResolution(clean, "Direct", null, null, null, false, false, steps, "当前模式：仅直连（不使用代理）");
             return true;
         }
+        result = null;
+        return false;
+    }
 
+    private static bool TryParseManualProxy(ProviderNetworkSettingsDto clean, out Uri? manualUri, out ICredentials? creds)
+    {
         if (clean.ProxyMode.Equals("Manual", StringComparison.OrdinalIgnoreCase)
-            && Uri.TryCreate(clean.ProxyUrl, UriKind.Absolute, out Uri? manualUri)
-            && manualUri.Scheme is "http" or "https"
-            && !IsSelfRelayUri(manualUri))
+            && Uri.TryCreate(clean.ProxyUrl, UriKind.Absolute, out Uri? parsed)
+            && ProviderHttpClients.IsSupportedProxyScheme(parsed.Scheme)
+            && !IsSelfRelayUri(parsed))
         {
-            ICredentials? creds = string.IsNullOrWhiteSpace(clean.Username)
+            manualUri = ProviderHttpClients.NormalizeDotNetProxyUri(parsed);
+            creds = string.IsNullOrWhiteSpace(clean.Username)
                 ? null
                 : new NetworkCredential(clean.Username, clean.Password);
-            string formatted = FormatProxyDisplay(manualUri);
+            return true;
+        }
+        manualUri = null;
+        creds = null;
+        return false;
+    }
+
+    private async Task<AutoProxyResolution> ProbeManualProxyAsync(
+        ProviderNetworkSettingsDto clean,
+        Uri manualUri,
+        ICredentials? creds,
+        CancellationToken token)
+    {
+        string formatted = FormatProxyDisplay(manualUri);
+        AutoProxyProbeOutcome outcome = await SafeProbeAsync(ct => probeViaProxyAsync(manualUri, creds, ct), token).ConfigureAwait(false);
+        if (outcome.Success)
+        {
+            var steps = new AutoProxyProbeStepDto[] {
+                new("SavedManual", "手动代理", "selected", $"手动代理 {formatted} 探测可用（{outcome.ElapsedMs} ms）", formatted),
+            };
+            return BuildResolution(clean, "ManualProxy", manualUri, creds, null, false, allProbesFailed: false, steps,
+                $"当前模式：仅手动代理 {formatted}（探测可用，{outcome.ElapsedMs} ms）");
+        }
+
+        string reason = string.IsNullOrWhiteSpace(outcome.Detail) ? "连接失败，请检查地址、端口或认证凭据" : outcome.Detail;
+        var failedSteps = new AutoProxyProbeStepDto[] {
+            new("SavedManual", "手动代理", "failed", $"{formatted} 不可用：{reason}", formatted),
+        };
+        return BuildResolution(clean, "ManualProxy", manualUri, creds, null, false, allProbesFailed: true, failedSteps,
+            $"手动代理 {formatted} 不可用：{reason}");
+    }
+
+    private static bool TryResolveNonAuto(ProviderNetworkSettingsDto clean, out AutoProxyResolution? result)
+    {
+        if (TryResolveDirect(clean, out result))
+            return true;
+
+        if (TryParseManualProxy(clean, out Uri? manualUri, out ICredentials? creds))
+        {
+            string formatted = FormatProxyDisplay(manualUri!);
             var steps = new AutoProxyProbeStepDto[] {
                 new("SavedManual", "手动代理", "selected", $"已手动指定代理 {formatted}", formatted),
             };
@@ -461,23 +525,32 @@ internal sealed class AutoProxyResolver
             primaryCts.CancelAfter(primaryTimeout);
             using var req = new HttpRequestMessage(HttpMethod.Get, PrimaryProbeUri);
             using HttpResponseMessage resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, primaryCts.Token).ConfigureAwait(false);
-            if (resp.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.OK)
-                return new(true, watch.ElapsedMilliseconds, $"HTTP {(int)resp.StatusCode}");
+            // PrimaryProbeUri is Google's /generate_204 endpoint: require exact 204 NoContent
+            // (and verify empty content length when present) so ordinary LAN web servers returning
+            // HTTP 200 HTML for any path are never misclassified as working proxies.
+            if (resp.StatusCode == HttpStatusCode.NoContent
+                && (resp.Content.Headers.ContentLength is null or 0))
+                return new(true, watch.ElapsedMilliseconds, "HTTP 204");
+            if (resp.StatusCode == HttpStatusCode.ProxyAuthenticationRequired)
+                return new(false, watch.ElapsedMilliseconds, "代理认证失败（HTTP 407），请检查代理用户名和密码。");
             primaryFailure = $"返回非预期状态 HTTP {(int)resp.StatusCode}";
             shouldTrySecondary = true;
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            primaryFailure = "连接超时";
+            primaryFailure = proxyUri is not null ? "代理连接超时，请检查代理节点状态" : "连接超时";
             shouldTrySecondary = proxyUri is not null;
         }
         catch (Exception error) when (error is HttpRequestException or SocketException or IOException)
         {
-            string shortMsg = error.InnerException?.Message ?? error.Message;
-            if (shortMsg.Length > 80) shortMsg = shortMsg[..80] + "…";
-            primaryFailure = shortMsg;
-            // Only retry secondary over a configured proxy (e.g. node blocks Google specifically), not on local refused connections
-            shouldTrySecondary = proxyUri is not null && error is not SocketException { SocketErrorCode: SocketError.ConnectionRefused };
+            primaryFailure = BridgeErrorText.DescribeProxyOrNetworkError(error, viaProxy: proxyUri is not null);
+            bool fatalProxyError = error is SocketException { SocketErrorCode: SocketError.ConnectionRefused or SocketError.NetworkUnreachable or SocketError.HostUnreachable }
+                || error.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionRefused or SocketError.NetworkUnreachable or SocketError.HostUnreachable }
+                || primaryFailure.Contains("认证失败", StringComparison.Ordinal)
+                || primaryFailure.Contains("拒绝连接", StringComparison.Ordinal)
+                || primaryFailure.Contains("不可达", StringComparison.Ordinal);
+            // Only retry secondary over a configured proxy (e.g. node blocks Google specifically), not on local refused/unreachable/auth failures
+            shouldTrySecondary = proxyUri is not null && !fatalProxyError;
         }
 
         if (!shouldTrySecondary || token.IsCancellationRequested)
@@ -511,7 +584,8 @@ internal sealed class AutoProxyResolver
             IWebProxy system = WebRequest.GetSystemWebProxy();
             if (system.IsBypassed(PrimaryProbeUri)) return null;
             Uri? candidate = system.GetProxy(PrimaryProbeUri);
-            if (candidate is null || candidate.Scheme is not ("http" or "https")) return null;
+            if (candidate is null || !ProviderHttpClients.IsSupportedProxyScheme(candidate.Scheme)) return null;
+            candidate = ProviderHttpClients.NormalizeDotNetProxyUri(candidate);
             if (Uri.Compare(candidate, PrimaryProbeUri, UriComponents.AbsoluteUri, UriFormat.SafeUnescaped, StringComparison.OrdinalIgnoreCase) == 0)
                 return null;
             return IsSelfRelayUri(candidate) ? null : candidate;
@@ -565,7 +639,19 @@ internal sealed class AutoProxyResolver
             .Select(async uri => (uri, await IsTcpPortOpenAsync(uri.Host, uri.Port, token).ConfigureAwait(false)))
             .ToArray();
         (Uri Uri, bool Open)[] results = await Task.WhenAll(checks).ConfigureAwait(false);
-        return results.Where(item => item.Open).Select(item => item.Uri).ToArray();
+        var openUris = new List<Uri>();
+        foreach ((Uri uri, bool open) in results)
+        {
+            if (!open) continue;
+            openUris.Add(uri);
+            if (Array.IndexOf(WellKnownSocks5Ports, uri.Port) >= 0)
+            {
+                var socksUri = new Uri($"socks5://{uri.Host}:{uri.Port}", UriKind.Absolute);
+                if (!excludedAuthorities.Contains(AuthorityKey(socksUri)))
+                    openUris.Add(socksUri);
+            }
+        }
+        return openUris;
     }
 
     private static Task<IReadOnlyList<Uri>> DefaultScanExtraNativePortsAsync(
@@ -579,18 +665,29 @@ internal sealed class AutoProxyResolver
         try
         {
             IPEndPoint[] listeners = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
-            foreach (int port in listeners
+            var seenTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (IPEndPoint ep in listeners
                 .Where(ep => ep.AddressFamily == AddressFamily.InterNetwork
-                    && (IPAddress.IsLoopback(ep.Address) || ep.Address.Equals(IPAddress.Any))
-                    && ep.Port is >= 1024 and < 49152)
-                .Select(ep => ep.Port)
-                .Distinct()
-                .OrderBy(p => p))
+                    && ep.Port is >= 1024 and < 49152
+                    && (IPAddress.IsLoopback(ep.Address) || ep.Address.Equals(IPAddress.Any) || IsUsablePrivateLanIpv4(ep.Address.ToString())))
+                .OrderBy(ep => IPAddress.IsLoopback(ep.Address) || ep.Address.Equals(IPAddress.Any) ? 0 : 1)
+                .ThenBy(ep => ep.Port))
             {
-                if (NonProxyExcludedPorts.Contains(port) || (relayPort > 0 && port == relayPort))
+                int port = ep.Port;
+                if (NonProxyExcludedPorts.Contains(port) || (relayPort > 0 && port == relayPort) || port == 47831)
                     continue;
-                var uri = new Uri($"http://127.0.0.1:{port}", UriKind.Absolute);
-                if (excludedAuthorities.Contains(AuthorityKey(uri)))
+                bool isLoopbackOrAny = IPAddress.IsLoopback(ep.Address) || ep.Address.Equals(IPAddress.Any);
+                // On private LAN-bound listeners, only probe well-known proxy ports so generic
+                // web UIs (e.g. 8080/8443/9000) are not probed or mistaken for proxies.
+                if (!isLoopbackOrAny && Array.IndexOf(WellKnownProxyPorts, port) < 0 && Array.IndexOf(WellKnownSocks5Ports, port) < 0)
+                    continue;
+                if (!isLoopbackOrAny && port == 8080)
+                    continue;
+                string host = isLoopbackOrAny
+                    ? "127.0.0.1"
+                    : ep.Address.ToString();
+                var uri = new Uri($"http://{host}:{port}", UriKind.Absolute);
+                if (!seenTargets.Add(AuthorityKey(uri)) || excludedAuthorities.Contains(AuthorityKey(uri)))
                     continue;
                 extra.Add(uri);
                 if (extra.Count >= 12) break;
@@ -670,17 +767,75 @@ internal sealed class AutoProxyResolver
         || string.Equals(Environment.GetEnvironmentVariable("LMM_IN_DOCKER"), "true", StringComparison.OrdinalIgnoreCase)
         || File.Exists("/.dockerenv");
 
+    private static readonly Lazy<HashSet<string>> LocalInterfaceAddresses = new(() =>
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "127.0.0.1", "::1", "localhost", "host.docker.internal", "0.0.0.0",
+        };
+        try {
+            foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces()) {
+                foreach (UnicastIPAddressInformation uni in nic.GetIPProperties().UnicastAddresses) {
+                    IPAddress ip = uni.Address.IsIPv4MappedToIPv6 ? uni.Address.MapToIPv4() : uni.Address;
+                    set.Add(ip.ToString());
+                }
+            }
+        } catch { }
+        return set;
+    });
+
+    private static readonly ConcurrentDictionary<string, (bool IsSelf, long ExpiresAtTicks)> DnsSelfRelayCache = new(StringComparer.OrdinalIgnoreCase);
+
+    internal static bool IsSelfRelayHost(string? host)
+    {
+        string trimmed = (host ?? "").Trim().Trim('[', ']');
+        if (string.IsNullOrEmpty(trimmed)) return false;
+        if (LocalInterfaceAddresses.Value.Contains(trimmed)) return true;
+        if (Shared.observedRequestLanIps.ContainsKey(trimmed)) return true;
+        string? observedLan = Shared.lastRequestLanIp;
+        if (!string.IsNullOrWhiteSpace(observedLan) && trimmed.Equals(observedLan, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        // If host is a hostname (e.g. nas.local or machine name), resolve DNS once (cached 60s)
+        // and check if any resolved IP belongs to this host's local NICs or loopback.
+        if (IPAddress.TryParse(trimmed, out IPAddress? parsedIp)) {
+            if (parsedIp.IsIPv4MappedToIPv6) parsedIp = parsedIp.MapToIPv4();
+            return IPAddress.IsLoopback(parsedIp)
+                || LocalInterfaceAddresses.Value.Contains(parsedIp.ToString())
+                || Shared.observedRequestLanIps.ContainsKey(parsedIp.ToString());
+        }
+        long now = DateTimeOffset.UtcNow.UtcTicks;
+        if (DnsSelfRelayCache.TryGetValue(trimmed, out var cached) && cached.ExpiresAtTicks > now)
+            return cached.IsSelf;
+        bool resolvedSelf = false;
+        try {
+            if (trimmed.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase)
+                || trimmed.Equals($"{Environment.MachineName}.local", StringComparison.OrdinalIgnoreCase)) {
+                resolvedSelf = true;
+            } else {
+                foreach (IPAddress ip in Dns.GetHostAddresses(trimmed)) {
+                    IPAddress norm = ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
+                    if (IPAddress.IsLoopback(norm)
+                        || LocalInterfaceAddresses.Value.Contains(norm.ToString())
+                        || Shared.observedRequestLanIps.ContainsKey(norm.ToString())) {
+                        resolvedSelf = true;
+                        break;
+                    }
+                }
+            }
+        } catch { }
+        if (DnsSelfRelayCache.Count >= 128) DnsSelfRelayCache.Clear();
+        DnsSelfRelayCache[trimmed] = (resolvedSelf, now + TimeSpan.FromSeconds(60).Ticks);
+        return resolvedSelf;
+    }
+
     internal static bool IsSelfRelayUri(Uri proxyUri)
     {
         int activePort = LocalProxyRelayService.ActiveListeningPort;
         bool portMatches = proxyUri.Port == LocalProxyRelayService.DefaultPort
             || (activePort > 0 && proxyUri.Port == activePort);
         if (!portMatches) return false;
-        string host = proxyUri.Host.Trim().Trim('[', ']');
-        return host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
-            || host.Equals("::1", StringComparison.OrdinalIgnoreCase)
-            || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-            || host.Equals("host.docker.internal", StringComparison.OrdinalIgnoreCase);
+        return IsSelfRelayHost(proxyUri.Host);
     }
 
     private static async Task<AutoProxyProbeOutcome> SafeProbeAsync(
@@ -709,12 +864,25 @@ internal sealed class AutoProxyResolver
         }
     }
 
-    private static string CacheKey(ProviderNetworkSettingsDto clean, bool includeImageEnvFallbacks) =>
-        $"{clean.ProxyMode}|{clean.ProxyUrl}|{clean.Username}|{clean.Password}|{includeImageEnvFallbacks}";
+    private string CacheKey(ProviderNetworkSettingsDto clean, bool includeImageEnvFallbacks)
+    {
+        string sysProxy = string.Empty;
+        try {
+            Uri? sys = readSystemProxy(includeImageEnvFallbacks);
+            if (sys is not null && !IsSelfRelayUri(sys)) sysProxy = AuthorityKey(sys);
+        } catch { }
+        string pwdHash = string.IsNullOrEmpty(clean.Password)
+            ? string.Empty
+            : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(clean.Password)));
+        return $"{clean.ProxyMode}|{clean.ProxyUrl}|{clean.Username}|{pwdHash}|{includeImageEnvFallbacks}|{sysProxy}";
+    }
 
     private static string AuthorityKey(Uri uri) =>
         $"{uri.Scheme.ToLowerInvariant()}://{uri.Host.Trim('[', ']').ToLowerInvariant()}:{uri.Port}";
 
-    internal static string FormatProxyDisplay(Uri uri) =>
-        uri.GetLeftPart(UriPartial.Authority);
+    internal static string FormatProxyDisplay(Uri uri)
+    {
+        Uri sanitized = ProviderHttpClients.StripUriCredentials(uri);
+        return sanitized.GetLeftPart(UriPartial.Authority);
+    }
 }

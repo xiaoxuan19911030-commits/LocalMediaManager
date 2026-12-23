@@ -46,6 +46,9 @@ services:
       TZ: "${TZ:-Asia/Shanghai}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # Intel / AMD 核显硬件加速转码（VAAPI）：如宿主机存在 /dev/dri/renderD*，取消下面两行注释即可显著提速 WMV/MKV/TS 等老格式网页转码；无核显机器保持注释即可自动使用 CPU 软解。
+    # devices:
+    #   - /dev/dri:/dev/dri
     volumes:
       - "${LMM_DATA_DIR:-./data}:/data"
       - "${LMM_MEDIA_DIR:-./media}:/media-roots/media"
