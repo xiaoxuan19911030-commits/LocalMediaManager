@@ -157,11 +157,13 @@ jobs:
               if (issue.pull_request || issue.state !== 'open' || isProtected(issue)) return;
               if (!hasLabel(issue, added)) return;
 
-              // 1) 已列入长期计划：自动去 待排查，并发送纳入长期计划提示（不自动关闭）
+              // 1) 已列入长期计划：清理其他过程状态标签，并发送纳入长期计划提示（不自动关闭）
               if (added === LABEL_LONG_TERM) {
-                if (hasLabel(issue, LABEL_PENDING)) {
-                  await removeLabelSafe(issueNumber, LABEL_PENDING);
-                  core.info(`#${issueNumber}: removed "${LABEL_PENDING}" after adding "${LABEL_LONG_TERM}"`);
+                for (const name of PROCESS_LABELS.filter((l) => l !== LABEL_LONG_TERM)) {
+                  if (hasLabel(issue, name)) {
+                    await removeLabelSafe(issueNumber, name);
+                    core.info(`#${issueNumber}: removed "${name}" after adding "${LABEL_LONG_TERM}"`);
+                  }
                 }
                 const comments = await listAllComments(issueNumber);
                 const lastReopenIdx = getLastReopenIndex(comments);
@@ -184,26 +186,25 @@ jobs:
                 return;
               }
 
-              // 2) 待排查 <-> 已排期正在处理中 互斥；开工时顺手去掉 已列入长期计划
-              if (added === LABEL_WIP) {
-                if (hasLabel(issue, LABEL_PENDING)) {
-                  await removeLabelSafe(issueNumber, LABEL_PENDING);
-                  core.info(`#${issueNumber}: removed "${LABEL_PENDING}" after adding "${LABEL_WIP}"`);
+              // 2) 待排查 / 已排期正在处理中：与其他过程状态标签互斥，保持单阶段清晰状态
+              if (added === LABEL_WIP || added === LABEL_PENDING) {
+                for (const name of PROCESS_LABELS.filter((l) => l !== added)) {
+                  if (hasLabel(issue, name)) {
+                    await removeLabelSafe(issueNumber, name);
+                    core.info(`#${issueNumber}: removed "${name}" after adding "${added}"`);
+                  }
                 }
-                if (hasLabel(issue, LABEL_LONG_TERM)) {
-                  await removeLabelSafe(issueNumber, LABEL_LONG_TERM);
-                  core.info(`#${issueNumber}: removed "${LABEL_LONG_TERM}" after adding "${LABEL_WIP}"`);
-                }
-                return;
-              }
-              if (added === LABEL_PENDING && hasLabel(issue, LABEL_WIP)) {
-                await removeLabelSafe(issueNumber, LABEL_WIP);
-                core.info(`#${issueNumber}: removed "${LABEL_WIP}" after adding "${LABEL_PENDING}"`);
                 return;
               }
 
-              // 3) 已完成·下版上线：不与 已排期正在处理中 互斥，发一条进度通知（防重复）
+              // 3) 已完成·下版上线：自动清理前置过程标签（待排查 / 已列入长期计划 / 已排期正在处理中），并发送进度通知（防重复）
               if (added === LABEL_NEXT) {
+                for (const name of PROCESS_LABELS.filter((l) => l !== LABEL_NEXT)) {
+                  if (hasLabel(issue, name)) {
+                    await removeLabelSafe(issueNumber, name);
+                    core.info(`#${issueNumber}: removed "${name}" after adding "${LABEL_NEXT}"`);
+                  }
+                }
                 const comments = await listAllComments(issueNumber);
                 const lastReopenIdx = getLastReopenIndex(comments);
                 const alreadyNotified = comments
