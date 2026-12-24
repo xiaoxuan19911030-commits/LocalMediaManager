@@ -1,0 +1,566 @@
+name: Issue Automation
+
+on:
+  issues:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+  release:
+    types: [published]
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'summary = 汇总待发版 Issue 清单；auto_close = 立即巡检一次 48 小时自动关闭'
+        required: true
+        default: 'summary'
+        type: choice
+        options:
+          - summary
+          - auto_close
+
+permissions:
+  issues: write
+  contents: read
+
+concurrency:
+  group: issue-automation-${{ github.event_name }}-${{ github.event.issue.number || github.event.release.tag_name || github.event.inputs.mode || 'schedule' }}
+  cancel-in-progress: false
+
+jobs:
+  automate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Issue lifecycle automation
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+
+            const LABEL_PENDING = '待排查';
+            const LABEL_LONG_TERM = '已列入长期计划';
+            const LABEL_WIP = '已排期正在处理中';
+            const LABEL_NEXT = '已完成·下版上线';
+            const LABEL_RESOLVED = '已在正式版上线';
+            const LABEL_WONTFIX = '暂不计划';
+            const LABEL_DUPLICATE = '重复问题';
+
+            const PROTECTED_LABELS = new Set(['📌 置顶必读', '📖 使用说明']);
+            const PROCESS_LABELS = [LABEL_PENDING, LABEL_LONG_TERM, LABEL_WIP, LABEL_NEXT];
+            const TERMINAL_LABELS = [LABEL_RESOLVED, LABEL_DUPLICATE, LABEL_WONTFIX];
+            const TERMINAL_SET = new Set(TERMINAL_LABELS);
+
+            const AUTO_CLOSE_HOURS = 48;
+            const AUTO_CLOSE_MS = AUTO_CLOSE_HOURS * 60 * 60 * 1000;
+
+            const getLabelNames = (issue) =>
+              (issue.labels || [])
+                .map((l) => (typeof l === 'string' ? l : l.name))
+                .filter(Boolean);
+
+            const hasLabel = (issue, name) => getLabelNames(issue).includes(name);
+
+            const isProtected = (issue) =>
+              getLabelNames(issue).some((name) => PROTECTED_LABELS.has(name));
+
+            const isBotComment = (comment) =>
+              comment?.user?.type === 'Bot' ||
+              (typeof comment?.body === 'string' && comment.body.includes('<!-- lmm-auto:'));
+
+            const removeLabelSafe = async (issueNumber, name) => {
+              try {
+                await github.rest.issues.removeLabel({
+                  owner,
+                  repo,
+                  issue_number: issueNumber,
+                  name,
+                });
+              } catch (err) {
+                if (err.status !== 404) throw err;
+              }
+            };
+
+            const addLabelsSafe = async (issueNumber, labels) => {
+              if (!labels.length) return;
+              await github.rest.issues.addLabels({
+                owner,
+                repo,
+                issue_number: issueNumber,
+                labels,
+              });
+            };
+
+            const listAllComments = async (issueNumber, since) => {
+              const params = { owner, repo, issue_number: issueNumber, per_page: 100 };
+              if (since) params.since = since;
+              return github.paginate(github.rest.issues.listComments, params);
+            };
+
+            const listAllEvents = async (issueNumber) =>
+              github.paginate(github.rest.issues.listEvents, {
+                owner,
+                repo,
+                issue_number: issueNumber,
+                per_page: 100,
+              });
+
+            const getLastReopenIndex = (comments) => {
+              let idx = -1;
+              comments.forEach((c, i) => {
+                if (c.body?.includes('<!-- lmm-auto:auto-reopened -->')) {
+                  idx = i;
+                }
+              });
+              return idx;
+            };
+
+            const buildTerminalNotice = (label) => {
+              if (label === LABEL_RESOLVED) {
+                return [
+                  `✅ 该问题已标记为「**${LABEL_RESOLVED}**」。`,
+                  '',
+                  `如在 **${AUTO_CLOSE_HOURS} 小时**内没有新的反馈，系统将自动关闭本 Issue；如更新后仍有异常或未完全解决，直接在本帖下方回复即可。`,
+                  '',
+                  `<!-- lmm-auto:terminal-notice:${LABEL_RESOLVED} -->`,
+                ].join('\n');
+              }
+              if (label === LABEL_WONTFIX) {
+                return [
+                  `📌 该问题已标记为「**${LABEL_WONTFIX}**」（短期不做或不适用）。`,
+                  '',
+                  `如在 **${AUTO_CLOSE_HOURS} 小时**内没有新的补充说明，系统将自动关闭本 Issue；如有更多使用场景或补充信息，直接回复即可。`,
+                  '',
+                  `<!-- lmm-auto:terminal-notice:${LABEL_WONTFIX} -->`,
+                ].join('\n');
+              }
+              return [
+                `🔁 该问题已标记为「**${LABEL_DUPLICATE}**」。`,
+                '',
+                `如在 **${AUTO_CLOSE_HOURS} 小时**内没有新的补充说明，系统将自动关闭本 Issue；如认为并非重复问题，直接在本帖下方说明即可。`,
+                '',
+                `<!-- lmm-auto:terminal-notice:${LABEL_DUPLICATE} -->`,
+              ].join('\n');
+            };
+
+            async function handleLabeled() {
+              const issueNumber = context.payload.issue?.number;
+              const added = context.payload.label?.name;
+              if (!issueNumber || !added || context.payload.issue?.pull_request) return;
+
+              const { data: issue } = await github.rest.issues.get({
+                owner,
+                repo,
+                issue_number: issueNumber,
+              });
+
+              if (issue.pull_request || issue.state !== 'open' || isProtected(issue)) return;
+              if (!hasLabel(issue, added)) return;
+
+              // 1) 已列入长期计划：自动去 待排查，并发送纳入长期计划提示（不自动关闭）
+              if (added === LABEL_LONG_TERM) {
+                if (hasLabel(issue, LABEL_PENDING)) {
+                  await removeLabelSafe(issueNumber, LABEL_PENDING);
+                  core.info(`#${issueNumber}: removed "${LABEL_PENDING}" after adding "${LABEL_LONG_TERM}"`);
+                }
+                const comments = await listAllComments(issueNumber);
+                const lastReopenIdx = getLastReopenIndex(comments);
+                const alreadyNotified = comments
+                  .slice(lastReopenIdx + 1)
+                  .some((c) => c.body?.includes('<!-- lmm-auto:long-term -->'));
+                if (!alreadyNotified) {
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number: issueNumber,
+                    body: [
+                      `📋 该建议已评估并标记为「**${LABEL_LONG_TERM}**」，将在后续版本中择机排期开发，感谢你的反馈！`,
+                      '',
+                      '<!-- lmm-auto:long-term -->',
+                    ].join('\n'),
+                  });
+                  core.info(`#${issueNumber}: posted long-term notice`);
+                }
+                return;
+              }
+
+              // 2) 待排查 <-> 已排期正在处理中 互斥；开工时顺手去掉 已列入长期计划
+              if (added === LABEL_WIP) {
+                if (hasLabel(issue, LABEL_PENDING)) {
+                  await removeLabelSafe(issueNumber, LABEL_PENDING);
+                  core.info(`#${issueNumber}: removed "${LABEL_PENDING}" after adding "${LABEL_WIP}"`);
+                }
+                if (hasLabel(issue, LABEL_LONG_TERM)) {
+                  await removeLabelSafe(issueNumber, LABEL_LONG_TERM);
+                  core.info(`#${issueNumber}: removed "${LABEL_LONG_TERM}" after adding "${LABEL_WIP}"`);
+                }
+                return;
+              }
+              if (added === LABEL_PENDING && hasLabel(issue, LABEL_WIP)) {
+                await removeLabelSafe(issueNumber, LABEL_WIP);
+                core.info(`#${issueNumber}: removed "${LABEL_WIP}" after adding "${LABEL_PENDING}"`);
+                return;
+              }
+
+              // 3) 已完成·下版上线：不与 已排期正在处理中 互斥，发一条进度通知（防重复）
+              if (added === LABEL_NEXT) {
+                const comments = await listAllComments(issueNumber);
+                const lastReopenIdx = getLastReopenIndex(comments);
+                const alreadyNotified = comments
+                  .slice(lastReopenIdx + 1)
+                  .some((c) => c.body?.includes('<!-- lmm-auto:next-release -->'));
+                if (!alreadyNotified) {
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number: issueNumber,
+                    body: [
+                      '✨ 该功能/修复已完成开发，预计随下个正式版发布；正式版上线时会在此自动通知你。',
+                      '',
+                      '<!-- lmm-auto:next-release -->',
+                    ].join('\n'),
+                  });
+                  core.info(`#${issueNumber}: posted next-release notice`);
+                }
+                return;
+              }
+
+              // 4) 终态标签（已在正式版上线 / 暂不计划 / 重复问题）：清理过程标签与互斥终态标签，并发送 48h 倒计时说明
+              if (TERMINAL_SET.has(added)) {
+                const labelsToRemove = [
+                  ...PROCESS_LABELS,
+                  ...TERMINAL_LABELS.filter((l) => l !== added),
+                ];
+                for (const name of labelsToRemove) {
+                  if (hasLabel(issue, name)) {
+                    await removeLabelSafe(issueNumber, name);
+                    core.info(`#${issueNumber}: removed "${name}" after adding "${added}"`);
+                  }
+                }
+
+                const comments = await listAllComments(issueNumber);
+                const latestComment = comments[comments.length - 1];
+                const marker = `<!-- lmm-auto:terminal-notice:${added} -->`;
+                if (!latestComment?.body?.includes(marker)) {
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number: issueNumber,
+                    body: buildTerminalNotice(added),
+                  });
+                  core.info(`#${issueNumber}: posted terminal notice for "${added}"`);
+                }
+              }
+            }
+
+            async function handleComment() {
+              const issuePayload = context.payload.issue;
+              const comment = context.payload.comment;
+              if (!issuePayload || !comment || issuePayload.pull_request) return;
+              if (issuePayload.state !== 'closed') return;
+              if (isBotComment(comment)) return;
+              if (comment.user?.login === owner) return;
+
+              const issueNumber = issuePayload.number;
+              const { data: issue } = await github.rest.issues.get({
+                owner,
+                repo,
+                issue_number: issueNumber,
+              });
+
+              if (issue.pull_request || issue.state !== 'closed' || isProtected(issue)) return;
+              if (!hasLabel(issue, LABEL_RESOLVED)) return;
+
+              const comments = await listAllComments(issueNumber);
+              let lastAutoCloseIdx = -1;
+              comments.forEach((c, idx) => {
+                if (c.body?.includes(`<!-- lmm-auto:auto-closed:${LABEL_RESOLVED} -->`)) {
+                  lastAutoCloseIdx = idx;
+                }
+              });
+              const lastReopenIdx = getLastReopenIndex(comments);
+
+              if (lastAutoCloseIdx <= lastReopenIdx) return;
+
+              const events = await listAllEvents(issueNumber);
+              const closedEvents = events.filter((ev) => ev.event === 'closed');
+              const latestClosed = closedEvents[closedEvents.length - 1];
+              if (latestClosed && latestClosed.actor?.type !== 'Bot') {
+                core.info(`#${issueNumber}: manually closed by non-bot, skip auto-reopen`);
+                return;
+              }
+
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: issueNumber,
+                state: 'open',
+                state_reason: 'reopened',
+              });
+
+              await removeLabelSafe(issueNumber, LABEL_RESOLVED);
+              if (hasLabel(issue, LABEL_WIP)) {
+                await removeLabelSafe(issueNumber, LABEL_WIP);
+              }
+              if (!hasLabel(issue, LABEL_PENDING)) {
+                await addLabelsSafe(issueNumber, [LABEL_PENDING]);
+              }
+
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: issueNumber,
+                body: [
+                  `🔄 收到你的新反馈，系统已自动重新打开本 Issue 并切换为「**${LABEL_PENDING}**」，请等待作者排查处理。`,
+                  '',
+                  '<!-- lmm-auto:auto-reopened -->',
+                ].join('\n'),
+              });
+              core.info(`#${issueNumber}: auto-reopened after user follow-up`);
+            }
+
+            async function handleRelease() {
+              const release = context.payload.release;
+              if (!release || release.draft || release.prerelease) {
+                core.info('Release is draft or prerelease, skipping.');
+                return;
+              }
+
+              const body = release.body || '';
+              const matched = new Set();
+              const regex = /(?:^|[^\w&])#(\d+)\b/g;
+              let match;
+              while ((match = regex.exec(body)) !== null) {
+                const num = Number(match[1]);
+                if (Number.isInteger(num) && num > 0 && num < 100000) {
+                  matched.add(num);
+                }
+              }
+
+              const issueNumbers = [...matched].sort((a, b) => a - b);
+              if (!issueNumbers.length) {
+                core.info(`Release ${release.tag_name}: no #issue references found in release notes.`);
+                return;
+              }
+
+              const releaseName = release.name || release.tag_name;
+              const releaseUrl = release.html_url;
+              const releaseMarker = `<!-- lmm-auto:release-resolved:${release.tag_name} -->`;
+
+              for (const issueNumber of issueNumbers) {
+                let issue;
+                try {
+                  const res = await github.rest.issues.get({
+                    owner,
+                    repo,
+                    issue_number: issueNumber,
+                  });
+                  issue = res.data;
+                } catch (err) {
+                  if (err.status === 404) continue;
+                  throw err;
+                }
+
+                if (issue.pull_request || issue.state !== 'open' || isProtected(issue)) continue;
+
+                const comments = await listAllComments(issueNumber);
+                if (comments.some((c) => c.body?.includes(releaseMarker))) continue;
+
+                for (const name of [...PROCESS_LABELS, LABEL_WONTFIX, LABEL_DUPLICATE]) {
+                  if (hasLabel(issue, name)) {
+                    await removeLabelSafe(issueNumber, name);
+                  }
+                }
+                if (!hasLabel(issue, LABEL_RESOLVED)) {
+                  await addLabelsSafe(issueNumber, [LABEL_RESOLVED]);
+                }
+
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: issueNumber,
+                  body: [
+                    `🎉 该需求/修复已随正式版 **[${releaseName}](${releaseUrl})** 发布，欢迎更新体验！`,
+                    '',
+                    `本 Issue 已自动标记为「**${LABEL_RESOLVED}**」。如在 **${AUTO_CLOSE_HOURS} 小时**内没有新的反馈，系统将自动关闭本 Issue；如更新后仍有异常，直接在本帖下方回复即可。`,
+                    '',
+                    releaseMarker,
+                    `<!-- lmm-auto:terminal-notice:${LABEL_RESOLVED} -->`,
+                  ].join('\n'),
+                });
+                core.info(`#${issueNumber}: resolved and notified for release ${release.tag_name}`);
+              }
+            }
+
+            async function handleAutoClose() {
+              const openIssues = await github.paginate(github.rest.issues.listForRepo, {
+                owner,
+                repo,
+                state: 'open',
+                per_page: 100,
+              });
+
+              const now = Date.now();
+              let closedCount = 0;
+
+              for (const issue of openIssues) {
+                if (issue.pull_request || isProtected(issue)) continue;
+
+                const terminalLabel = TERMINAL_LABELS.find((l) => hasLabel(issue, l));
+                if (!terminalLabel) continue;
+
+                const events = await listAllEvents(issue.number);
+                let labeledAt = 0;
+                for (const ev of events) {
+                  if (ev.event === 'labeled' && ev.label?.name === terminalLabel) {
+                    const ts = Date.parse(ev.created_at);
+                    if (ts > labeledAt) labeledAt = ts;
+                  }
+                }
+
+                if (!labeledAt) {
+                  core.warning(`#${issue.number}: could not find labeled timestamp for "${terminalLabel}", skipping.`);
+                  continue;
+                }
+
+                const elapsedMs = now - labeledAt;
+                if (elapsedMs < AUTO_CLOSE_MS) {
+                  const remainH = ((AUTO_CLOSE_MS - elapsedMs) / 3600000).toFixed(1);
+                  core.info(`#${issue.number} (${terminalLabel}): ${remainH}h remaining before auto-close.`);
+                  continue;
+                }
+
+                const recentComments = await listAllComments(
+                  issue.number,
+                  new Date(labeledAt).toISOString()
+                );
+                const hasUserReplyAfterLabel = recentComments.some(
+                  (c) =>
+                    Date.parse(c.created_at) > labeledAt &&
+                    !isBotComment(c) &&
+                    c.user?.login !== owner
+                );
+
+                if (hasUserReplyAfterLabel) {
+                  core.info(`#${issue.number} (${terminalLabel}): skipped auto-close due to user reply after labeling.`);
+                  continue;
+                }
+
+                const isResolved = terminalLabel === LABEL_RESOLVED;
+                const closingBody = isResolved
+                  ? [
+                      `🔒 该问题已标记为「**${LABEL_RESOLVED}**」超过 **${AUTO_CLOSE_HOURS} 小时**且无新反馈，系统已自动关闭。`,
+                      '',
+                      '如后续更新体验仍有异常，**直接在本帖下方回复即可自动重新打开**，无需重新开贴。',
+                      '',
+                      `<!-- lmm-auto:auto-closed:${LABEL_RESOLVED} -->`,
+                    ].join('\n')
+                  : [
+                      `🔒 该问题已标记为「**${terminalLabel}**」超过 **${AUTO_CLOSE_HOURS} 小时**且无新补充，系统已自动关闭。`,
+                      '',
+                      '如有新的情况或补充说明，欢迎直接在本帖下方回复。',
+                      '',
+                      `<!-- lmm-auto:auto-closed:${terminalLabel} -->`,
+                    ].join('\n');
+
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  body: closingBody,
+                });
+
+                await github.rest.issues.update({
+                  owner,
+                  repo,
+                  issue_number: issue.number,
+                  state: 'closed',
+                  state_reason: isResolved ? 'completed' : 'not_planned',
+                });
+
+                closedCount += 1;
+                core.info(`#${issue.number}: auto-closed (${terminalLabel}).`);
+              }
+
+              core.info(`Auto-close sweep complete. Closed ${closedCount} issue(s).`);
+            }
+
+            async function handleSummary() {
+              const openIssues = await github.paginate(github.rest.issues.listForRepo, {
+                owner,
+                repo,
+                state: 'open',
+                per_page: 100,
+              });
+
+              const activeIssues = openIssues
+                .filter((i) => !i.pull_request && !isProtected(i))
+                .sort((a, b) => a.number - b.number);
+
+              const nextIssues = activeIssues.filter((i) => hasLabel(i, LABEL_NEXT));
+              const wipOnlyIssues = activeIssues.filter(
+                (i) => hasLabel(i, LABEL_WIP) && !hasLabel(i, LABEL_NEXT)
+              );
+
+              const closesLine = nextIssues.length
+                ? nextIssues.map((i) => `Closes #${i.number}`).join(', ')
+                : `（当前没有标记为「${LABEL_NEXT}」的 Open Issue）`;
+
+              const lines = [
+                '## 📋 待发版 Issue 汇总清单',
+                '',
+                '### 可直接复制到 Release Notes（发正式版将自动精准关联这些编号）',
+                '```text',
+                closesLine,
+                '```',
+                '',
+                `### 已标记「${LABEL_NEXT}」（共 ${nextIssues.length} 条）`,
+              ];
+
+              if (nextIssues.length) {
+                lines.push('| 编号 | 标题 | 标签 | 提问者 |');
+                lines.push('|---|---|---|---|');
+                for (const i of nextIssues) {
+                  const title = i.title.replace(/\|/g, '\\|');
+                  const labels = getLabelNames(i).join('、');
+                  const author = i.user?.login ? `@${i.user.login}` : '-';
+                  lines.push(`| [#${i.number}](${i.html_url}) | ${title} | ${labels} | ${author} |`);
+                }
+              } else {
+                lines.push('暂无。');
+              }
+
+              if (wipOnlyIssues.length) {
+                lines.push('');
+                lines.push(`### 仍在「${LABEL_WIP}」（未挂「${LABEL_NEXT}」，共 ${wipOnlyIssues.length} 条）`);
+                lines.push('| 编号 | 标题 | 提问者 |');
+                lines.push('|---|---|---|');
+                for (const i of wipOnlyIssues) {
+                  const title = i.title.replace(/\|/g, '\\|');
+                  const author = i.user?.login ? `@${i.user.login}` : '-';
+                  lines.push(`| [#${i.number}](${i.html_url}) | ${title} | ${author} |`);
+                }
+              }
+
+              const markdown = lines.join('\n');
+              core.info(markdown);
+              await core.summary.addRaw(markdown).write();
+            }
+
+            const eventName = context.eventName;
+            if (eventName === 'issues') {
+              await handleLabeled();
+            } else if (eventName === 'issue_comment') {
+              await handleComment();
+            } else if (eventName === 'release') {
+              await handleRelease();
+            } else if (eventName === 'schedule') {
+              await handleAutoClose();
+            } else if (eventName === 'workflow_dispatch') {
+              const mode = context.payload.inputs?.mode || 'summary';
+              if (mode === 'auto_close') {
+                await handleAutoClose();
+              } else {
+                await handleSummary();
+              }
+            }
