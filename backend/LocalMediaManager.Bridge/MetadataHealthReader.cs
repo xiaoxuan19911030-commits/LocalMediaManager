@@ -39,7 +39,9 @@ public sealed record MetadataHealthSummary(
     MetadataHealthScope Scope,
     MetadataHealthCoverage Coverage,
     IReadOnlyList<string> CompleteRule,
-    IReadOnlyList<string>? EnabledFields = null);
+    IReadOnlyList<string>? EnabledFields = null,
+    bool HideRepeatedNoResult = false,
+    long AutoSuppressedCount = 0);
 
 public static class MetadataHealthDefinition
 {
@@ -305,6 +307,8 @@ public static class MetadataHealthReader
         Dictionary<string, HashSet<string>> registered;
         IReadOnlyList<string> enabledFields;
         HashSet<long> ignoredMovieIds;
+        bool hideRepeatedNoResult;
+        long autoSuppressedCount;
         await using (var db = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource = databasePath,
             Mode = SqliteOpenMode.ReadOnly,
@@ -317,7 +321,12 @@ public static class MetadataHealthReader
             await SqlitePriority.ConfigureConnectionAsync(db, SqliteOpenMode.ReadOnly, cancellationToken);
             bool hasFolderColumn = await ColumnExistsAsync(db, "Libraries", "IsFolder", cancellationToken);
             enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(db, cancellationToken);
-            ignoredMovieIds = await MetadataHealthRules.ReadIgnoredMovieIdsAsync(db, cancellationToken);
+            hideRepeatedNoResult = await MetadataHealthRules.ReadHideRepeatedNoResultAsync(db, cancellationToken);
+            HashSet<long> manualIgnored = await MetadataHealthRules.ReadManualIgnoredMovieIdsAsync(db, cancellationToken);
+            HashSet<long> autoSuppressed = await MetadataHealthRules.ReadAutoSuppressedMovieIdsAsync(db, cancellationToken);
+            autoSuppressedCount = autoSuppressed.Count;
+            ignoredMovieIds = new HashSet<long>(manualIgnored);
+            if (hideRepeatedNoResult) ignoredMovieIds.UnionWith(autoSuppressed);
 
             all = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.ActiveMovie("m", hasFolderColumn)}", cancellationToken);
             standard = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.StandardMovie("m", hasFolderColumn)}", cancellationToken);
@@ -464,7 +473,7 @@ public static class MetadataHealthReader
         timer.Stop();
         return new(standard, complete, Math.Max(0, standard - complete), standard == 0 ? 100 : complete * 100d / standard,
             fields, timer.ElapsedMilliseconds, DateTimeOffset.UtcNow.ToString("O"), new(all, standard, local, unassigned), coverage,
-            MetadataHealthRules.LabelsFor(enabledFields), enabledFields);
+            MetadataHealthRules.LabelsFor(enabledFields), enabledFields, hideRepeatedNoResult, autoSuppressedCount);
     }
 
     private static async Task<List<MovieHealthState>> ReadMovieStatesAsync(

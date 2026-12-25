@@ -11,7 +11,9 @@ public sealed record MetaTubeSettingsDto(
     bool WriteNfo,
     bool AutoExecute,
     bool NonDestructive,
-    bool SkipRepeatedResourceFailures = true);
+    bool SkipRepeatedResourceFailures = true,
+    string ApiToken = "",
+    bool ApiTokenUpdateRequested = false);
 
 public sealed record AmaneSiteCookiesDto(
     string JavDb = "",
@@ -165,7 +167,9 @@ public sealed class MetadataProviderSettingsService(string databasePath)
             true,
             Bool(values, "metadata.metatube.autoExecute", defaults.AutoExecute),
             Bool(values, "metadata.metatube.nonDestructive", defaults.NonDestructive),
-            Bool(values, "metadata.metatube.skipRepeatedResourceFailures", defaults.SkipRepeatedResourceFailures));
+            Bool(values, "metadata.metatube.skipRepeatedResourceFailures", defaults.SkipRepeatedResourceFailures),
+            Text(values, "metadata.metatube.apiToken", defaults.ApiToken),
+            ApiTokenUpdateRequested: false);
     }
 
     private static JavBusSettingsDto BuildJavBus(IReadOnlyDictionary<string, string> values)
@@ -249,11 +253,20 @@ public sealed class MetadataProviderSettingsService(string databasePath)
     {
         if (!Uri.TryCreate(input.BaseUrl, UriKind.Absolute, out Uri? uri) || uri.Scheme is not ("http" or "https"))
             throw new ArgumentException("MetaTube 地址必须是有效的 HTTP 或 HTTPS URL。");
+        string incomingToken = input.ApiToken?.Trim() ?? "";
+        if (!input.ApiTokenUpdateRequested && string.IsNullOrWhiteSpace(incomingToken))
+        {
+            MetaTubeSettingsDto existing = await ReadMetaTubeAsync();
+            if (!string.IsNullOrWhiteSpace(existing.ApiToken))
+                incomingToken = existing.ApiToken;
+        }
         var clean = input with {
             BaseUrl = NormalizeBaseUrl(uri.ToString()),
             TimeoutSeconds = Math.Clamp(input.TimeoutSeconds, 15, 180),
             WriteNfo = true,
             NonDestructive = true,
+            ApiToken = incomingToken,
+            ApiTokenUpdateRequested = false,
         };
         await using var connection = await OpenAsync(SqliteOpenMode.ReadWrite);
         await using var transaction = await connection.BeginTransactionAsync();
@@ -265,6 +278,7 @@ public sealed class MetadataProviderSettingsService(string databasePath)
         await StoreAsync(connection, transaction, "metadata.metatube.autoExecute", clean.AutoExecute, "boolean");
         await StoreAsync(connection, transaction, "metadata.metatube.nonDestructive", true, "boolean");
         await StoreAsync(connection, transaction, "metadata.metatube.skipRepeatedResourceFailures", clean.SkipRepeatedResourceFailures, "boolean");
+        await StoreAsync(connection, transaction, "metadata.metatube.apiToken", clean.ApiToken, "secret");
         await transaction.CommitAsync();
         InvalidateCache();
         return clean;

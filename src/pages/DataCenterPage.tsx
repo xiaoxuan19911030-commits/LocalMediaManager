@@ -128,12 +128,12 @@ export default function DataCenterPage() {
 
   return <WorkspacePage title="数据问题处理" description="统一查看完整性、诊断资源问题、处理重复影片和维护数据任务。"
     primaryActions={[
-      { key: 'sidecar-import', label: '导入 MDCX/Emby 资料', icon: <FolderCopyRoundedIcon/>, variant: 'outlined', onClick: () => setSidecarImportOpen(true) },
+      { key: 'sidecar-import', label: '导入 MDCX/Emby 资料', icon: <FolderCopyRoundedIcon/>, variant: 'outlined', guideTarget: 'dc-sidecar-import', onClick: () => setSidecarImportOpen(true) },
     ]}>
     <SidecarImportDialog open={sidecarImportOpen} onClose={() => setSidecarImportOpen(false)}/>
     <Paper variant="outlined" sx={{ borderRadius: 2.5, mb: 1.5, overflow: 'hidden' }}>
       <Box sx={{ p: 1.25, display: 'flex', gap: 1.25, alignItems: 'center', flexWrap: 'wrap' }}>
-        <Tabs value={tab} onChange={(_, value) => setTab(value)} variant="scrollable" scrollButtons="auto" sx={{ minHeight: 40, flex: '0 1 auto', maxWidth: '100%' }}>
+        <Tabs data-guide-target="dc-tabs" value={tab} onChange={(_, value) => setTab(value)} variant="scrollable" scrollButtons="auto" sx={{ minHeight: 40, flex: '0 1 auto', maxWidth: '100%' }}>
           <Tab value="overview" label="概览"/>
           <Tab value="problems" label="问题"/>
           <Tab value="duplicates" label="重复影片"/>

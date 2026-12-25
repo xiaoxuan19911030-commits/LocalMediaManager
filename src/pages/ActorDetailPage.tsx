@@ -1850,6 +1850,7 @@ export default function ActorDetailPage() {
         {!isMobile && (
           <Button
             variant="outlined"
+            data-guide-target="actor-detail-edit"
             startIcon={<EditRoundedIcon/>}
             disabled={!actor}
             onClick={() => setEditOpen(true)}
@@ -2062,8 +2063,20 @@ export default function ActorDetailPage() {
                     来源页
                   </Button>
                 )}
-                {actor.avatarFetchStatus === 'NoSource' && <StatusBadge tone="neutral" label="无可用头像源（批量已跳过）"/>}
-                {actor.avatarFetchStatus === 'InvalidPlaceholder' && <StatusBadge tone="warning" label="已拦截占位图（批量已跳过）"/>}
+                {actor.avatarFetchStatus === 'NoSource' && (
+                  <Tooltip title={actor.avatarFetchReason || '已查来源暂未提供头像（可稍后重试或手动上传）'}>
+                    <Box component="span" sx={{ display: 'inline-flex' }}>
+                      <StatusBadge tone="neutral" label="无可用头像源（批量已跳过）"/>
+                    </Box>
+                  </Tooltip>
+                )}
+                {actor.avatarFetchStatus === 'InvalidPlaceholder' && (
+                  <Tooltip title={actor.avatarFetchReason || '来源仅返回占位图，已拦截保存（可稍后重试或手动上传）'}>
+                    <Box component="span" sx={{ display: 'inline-flex' }}>
+                      <StatusBadge tone="warning" label="已拦截占位图（批量已跳过）"/>
+                    </Box>
+                  </Tooltip>
+                )}
               </Stack>
 
               {/* Capped + Expandable Alias Chips */}
@@ -2107,12 +2120,6 @@ export default function ActorDetailPage() {
                     )}
                   </Stack>
                 </Box>
-              )}
-
-              {actor.avatarFetchReason && (actor.avatarFetchStatus === 'NoSource' || actor.avatarFetchStatus === 'InvalidPlaceholder') && (
-                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
-                  {actor.avatarFetchReason}
-                </Typography>
               )}
 
               {/* Structured Attribute Pills */}

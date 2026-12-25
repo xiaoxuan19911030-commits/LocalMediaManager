@@ -80,6 +80,14 @@ export default function MediaPage() {
   })
   const { selected, setSelected, setEditMode } = controls
   useEffect(() => {
+    if (params.get('openBatch') !== '1') return
+    setEditMode(true)
+    const next = new URLSearchParams(params)
+    next.delete('openBatch')
+    const qs = next.toString()
+    navigate(qs ? `/media?${qs}` : '/media', { replace: true })
+  }, [navigate, params, setEditMode])
+  useEffect(() => {
     if (!syncTaskIds.length) {
       return
     }

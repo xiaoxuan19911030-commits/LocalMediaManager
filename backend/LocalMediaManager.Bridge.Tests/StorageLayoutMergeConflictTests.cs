@@ -273,6 +273,37 @@ public sealed class StorageLayoutMergeConflictTests : IDisposable
         Assert.True(File.Exists(Path.Combine(libraryRoot, "IPX-659.mp4")));
     }
 
+    [Fact]
+    public async Task GappedPreviewsInExtrafanartAreAlreadyNormalized_AndNeverLoopOrDelete()
+    {
+        (long movieId, long libraryId, _) = await SeedMovieAsync("EBOD-355", "gapped-previews");
+        string extraDir = Path.Combine(MediaStorageRoot, "EBOD-355", "extrafanart");
+        Directory.CreateDirectory(extraDir);
+        string p11 = Path.Combine(extraDir, "EBOD-355-preview-11.jpg");
+        string p13 = Path.Combine(extraDir, "EBOD-355-preview-13.jpg");
+        string p14 = Path.Combine(extraDir, "EBOD-355-preview-14.jpg");
+        string p17 = Path.Combine(extraDir, "EBOD-355-preview-17.jpg");
+        await File.WriteAllBytesAsync(p11, CreatePng(20, 20, SKColors.Red));
+        await File.WriteAllBytesAsync(p13, CreatePng(20, 20, SKColors.Green));
+        await File.WriteAllBytesAsync(p14, CreatePng(20, 20, SKColors.Blue));
+        await File.WriteAllBytesAsync(p17, CreatePng(20, 20, SKColors.Yellow));
+        await AddImageAsync(Database, movieId, "Preview", p11);
+        await AddImageAsync(Database, movieId, "Preview", p13);
+        await AddImageAsync(Database, movieId, "Preview", p14);
+        await AddImageAsync(Database, movieId, "Preview", p17);
+
+        var migration = new StorageLayoutMigrationService(Database, Resolver(), new TaskLogService(Database));
+        StorageLayoutMigrationPreviewDto preview = await migration.PreviewAsync(new(libraryId, "centralized", IncludeVideos: false));
+
+        Assert.Equal(0, preview.ActionableMovies);
+        Assert.Equal(1, preview.AlreadyCompliantMovies);
+        Assert.Equal(0, preview.AutoMergedAssets);
+        Assert.True(File.Exists(p11));
+        Assert.True(File.Exists(p13));
+        Assert.True(File.Exists(p14));
+        Assert.True(File.Exists(p17));
+    }
+
     private static byte[] CreatePng(int width, int height, SKColor color)
     {
         using var bitmap = new SKBitmap(width, height);

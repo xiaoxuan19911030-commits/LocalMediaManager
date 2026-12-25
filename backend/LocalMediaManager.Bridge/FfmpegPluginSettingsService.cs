@@ -22,7 +22,8 @@ public sealed record FfmpegPluginSettingsDto(
     bool FilterBlurredFrames,
     bool FilterDuplicateFrames,
     bool Enabled = true,
-    int SettingsVersion = 0)
+    int SettingsVersion = 0,
+    string AnimatedImageFormat = "gif")
 {
     [JsonIgnore]
     public int ThreadCount => Math.Max(1, Environment.ProcessorCount / 2);
@@ -31,7 +32,7 @@ public sealed record FfmpegPluginSettingsDto(
     public int EffectiveThreadsPerProcess => Math.Max(1, ThreadCount / Math.Max(1, ParallelCount));
 
     public static FfmpegPluginSettingsDto Default => new("", 1, false, true,
-        30, 12, 30, 5, "Percent", 10, "Percent", true, true, true, true, true, true, 3);
+        30, 12, 30, 5, "Percent", 10, "Percent", true, true, true, true, true, true, 3, "gif");
 }
 
 public sealed class FfmpegPluginSettingsService(string databasePath, FfmpegLocator? ffmpegLocator = null)
@@ -91,8 +92,12 @@ public sealed class FfmpegPluginSettingsService(string databasePath, FfmpegLocat
             SkipStartUnit = startUnit,
             SkipEndValue = end,
             SkipEndUnit = endUnit,
+            AnimatedImageFormat = NormalizeAnimatedFormat(input.AnimatedImageFormat),
         };
     }
+
+    public static string NormalizeAnimatedFormat(string? value) =>
+        string.Equals(value?.Trim(), "webp", StringComparison.OrdinalIgnoreCase) ? "webp" : "gif";
 
     private static string NormalizeUnit(string? value) => value?.Equals("Minutes", StringComparison.OrdinalIgnoreCase) == true ? "Minutes" : "Percent";
     private static double ClampSkip(double value, string unit) => double.IsFinite(value) ? Math.Clamp(value, 0, unit == "Minutes" ? 240 : 95) : 0;

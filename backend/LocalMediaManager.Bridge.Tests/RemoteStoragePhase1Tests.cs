@@ -87,7 +87,8 @@ public sealed class RemoteStoragePhase1Tests : IDisposable
         Assert.False(CloudLibraryScanService.ShouldReadNextPage(1, 200, 190, 0, 0));
         Assert.True(CloudLibraryScanService.ShouldReadNextPage(2, 200, 148, 900, 348));
         Assert.True(CloudLibraryScanService.ShouldReadNextPage(1, 200, 200, 0, 0));
-        Assert.False(CloudLibraryScanService.ShouldReadNextPage(1, 200, 200, 0, 5000));
+        Assert.True(CloudLibraryScanService.ShouldReadNextPage(1, 200, 200, 0, 5000));
+        Assert.False(CloudLibraryScanService.ShouldReadNextPage(1, 200, 200, 0, CloudLibraryScanService.MaxScanFiles));
     }
 
     [Fact]

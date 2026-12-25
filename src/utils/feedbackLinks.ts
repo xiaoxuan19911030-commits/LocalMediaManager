@@ -1,11 +1,12 @@
 export const GITHUB_REPO_ISSUES_BASE = 'https://github.com/xiaoxuan19911030-commits/LocalMediaManager/issues/new'
 export const GITHUB_ISSUES_CHOOSE_URL = `${GITHUB_REPO_ISSUES_BASE}/choose`
 
-export type FeedbackTemplateKind = 'choose' | 'bug_report.yml' | 'install_deploy.yml' | 'feature_request.yml'
+export type FeedbackTemplateKind = 'choose' | 'bug_report.yml' | 'install_deploy.yml' | 'feature_request.yml' | 'guide_feedback.yml'
 
 export interface FeedbackUrlOptions {
   template?: FeedbackTemplateKind
   version?: string
+  guideLocation?: string
   isDesktop?: boolean
   isRemoteServer?: boolean
   fnosManaged?: boolean
@@ -27,6 +28,10 @@ export function buildFeedbackUrl(options?: FeedbackUrlOptions): string {
   const params: Array<[string, string]> = [['template', template]]
   const version = options?.version?.trim()
   if (version) params.push(['version', version])
+  const guideLocation = options?.guideLocation?.trim()
+  if (template === 'guide_feedback.yml' && guideLocation) {
+    params.push(['guide_location', guideLocation])
+  }
   if (template === 'bug_report.yml') {
     params.push(['platform', detectFeedbackPlatformLabel(options)])
   }

@@ -34,33 +34,56 @@ internal sealed class OpenListStorageProvider(
     public async Task<RemoteDirectoryPage> ListAsync(RemoteStorageContext context, string path, int page, int pageSize, bool refresh, CancellationToken token)
     {
         string normalized = NormalizePath(path);
-        using IDisposable lease = await RemoteRequestGate.EnterAsync(context.ConnectionId, token, context.DirectoryThrottleMs);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(15));
-        using HttpClient client = RemoteHttpClientFactory.Create(context, network);
-        JsonElement data;
-        try {
-            data = await PostAsync(client, context, "/api/fs/list", new {
-                path = normalized,
-                password = "",
-                page = Math.Max(1, page),
-                per_page = Math.Clamp(pageSize, 1, 200),
-                refresh,
-            }, timeout.Token);
-        } catch (HttpRequestException error) when (refresh && error is not RemoteRateLimitException && IsRefreshPermissionRefusal(error)) {
-            // Non-admin OpenList accounts may forbid a forced refresh entirely.
-            // Retry once from the cached listing so a scheduled/full scan still
-            // completes instead of failing the whole library.
-            data = await PostAsync(client, context, "/api/fs/list", new {
-                path = normalized,
-                password = "",
-                page = Math.Max(1, page),
-                per_page = Math.Clamp(pageSize, 1, 200),
-                refresh = false,
-            }, timeout.Token);
+        const int maxAttempts = 2;
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
+            using IDisposable lease = await RemoteRequestGate.EnterAsync(context.ConnectionId, token, context.DirectoryThrottleMs);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            using HttpClient client = RemoteHttpClientFactory.Create(context, network);
+            try {
+                JsonElement data;
+                try {
+                    data = await PostAsync(client, context, "/api/fs/list", new {
+                        path = normalized,
+                        password = "",
+                        page = Math.Max(1, page),
+                        per_page = Math.Clamp(pageSize, 1, 200),
+                        refresh,
+                    }, timeout.Token);
+                } catch (HttpRequestException error) when (refresh && error is not RemoteRateLimitException && IsRefreshPermissionRefusal(error)) {
+                    // Non-admin OpenList accounts may forbid a forced refresh entirely.
+                    // Retry once from the cached listing so a scheduled/full scan still
+                    // completes instead of failing the whole library.
+                    data = await PostAsync(client, context, "/api/fs/list", new {
+                        path = normalized,
+                        password = "",
+                        page = Math.Max(1, page),
+                        per_page = Math.Clamp(pageSize, 1, 200),
+                        refresh = false,
+                    }, timeout.Token);
+                }
+                return ParseList(data, normalized, page, pageSize, refresh);
+            } catch (OperationCanceledException) when (!token.IsCancellationRequested && attempt + 1 < maxAttempts) {
+                // Single-directory cold listing on 115/OpenList occasionally stalls past timeout;
+                // back off briefly and retry once before failing this directory.
+                await Task.Delay(1200, token);
+            } catch (HttpRequestException error) when (attempt + 1 < maxAttempts
+                && error is not RemoteRateLimitException
+                && !IsRefreshPermissionRefusal(error)
+                && !IsUpstreamCloudAuthExpired(error.Message)
+                && !IsOpenListAuthFailure(error.Message)) {
+                await Task.Delay(1200, token);
+            }
         }
-        return ParseList(data, normalized, page, pageSize, refresh);
+        throw new HttpRequestException("OpenList 列举目录超时。");
     }
+
+    internal static bool IsOpenListAuthFailure(string? message) =>
+        !string.IsNullOrWhiteSpace(message)
+        && (message.Contains("OpenList 登录失败", StringComparison.Ordinal)
+            || message.Contains("OpenList 认证失败", StringComparison.Ordinal)
+            || message.Contains("OpenList 登录响应", StringComparison.Ordinal)
+            || message.Contains("OpenList 登录返回了非 JSON", StringComparison.Ordinal));
 
     internal static bool IsRefreshPermissionRefusal(Exception error)
     {

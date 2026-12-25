@@ -1,6 +1,6 @@
 import CheckBoxOutlineBlankRoundedIcon from '@mui/icons-material/CheckBoxOutlineBlankRounded'
 import CheckBoxRoundedIcon from '@mui/icons-material/CheckBoxRounded'
-import { Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, Stack, Typography } from '@mui/material'
+import { Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Stack, Switch, Typography } from '@mui/material'
 import { alpha, useTheme } from '@mui/material/styles'
 import { useEffect, useMemo, useState } from 'react'
 import type { MetadataHealthField } from '@/types/media'
@@ -61,16 +61,20 @@ export function resolveMetadataHealthFields(
 export interface MetadataHealthRulesDialogProps {
   open: boolean
   enabledFields: string[]
+  hideRepeatedNoResult?: boolean
+  autoSuppressedCount?: number
   fields?: MetadataHealthField[]
   mode?: 'immediate' | 'draft'
   busy?: boolean
   onClose: () => void
-  onApply: (nextFields: string[]) => void | Promise<void>
+  onApply: (nextFields: string[], nextHideRepeatedNoResult: boolean) => void | Promise<void>
 }
 
 export function MetadataHealthRulesDialog({
   open,
   enabledFields,
+  hideRepeatedNoResult = false,
+  autoSuppressedCount = 0,
   fields,
   mode = 'immediate',
   busy = false,
@@ -79,10 +83,14 @@ export function MetadataHealthRulesDialog({
 }: MetadataHealthRulesDialogProps) {
   const theme = useTheme()
   const [draft, setDraft] = useState<string[]>(() => normalizeMetadataHealthFields(enabledFields))
+  const [draftHideNoResult, setDraftHideNoResult] = useState<boolean>(hideRepeatedNoResult)
 
   useEffect(() => {
-    if (open) setDraft(normalizeMetadataHealthFields(enabledFields))
-  }, [enabledFields, open])
+    if (open) {
+      setDraft(normalizeMetadataHealthFields(enabledFields))
+      setDraftHideNoResult(hideRepeatedNoResult)
+    }
+  }, [enabledFields, hideRepeatedNoResult, open])
 
   const missingByKey = useMemo(() => {
     const map = new Map<string, number>()
@@ -193,6 +201,47 @@ export function MetadataHealthRulesDialog({
               {renderGrid(excludedOptions)}
             </Stack>
           )}
+          <Divider/>
+          <Box
+            sx={{
+              p: 1.4,
+              borderRadius: 1.75,
+              border: 1,
+              borderColor: draftHideNoResult ? 'primary.main' : 'divider',
+              bgcolor: draftHideNoResult
+                ? alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.12 : 0.05)
+                : 'transparent',
+              transition: 'border-color 140ms ease, background-color 140ms ease',
+            }}
+          >
+            <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+              <Box sx={{ minWidth: 0 }}>
+                <Stack direction="row" spacing={0.85} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                  <Typography variant="body2" sx={{ fontWeight: 750, fontSize: '0.85rem' }}>
+                    多次同步无结果不展示问题
+                  </Typography>
+                  {autoSuppressedCount > 0 && (
+                    <Chip
+                      size="small"
+                      label={`当前符合条件 ${autoSuppressedCount} 部`}
+                      color={draftHideNoResult ? 'primary' : 'default'}
+                      variant="outlined"
+                      sx={{ height: 20, fontSize: '0.7rem', fontWeight: 700 }}
+                    />
+                  )}
+                </Stack>
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.4, lineHeight: 1.5 }}>
+                  普通同步无结果 ≥ 3 次、深度同步无结果 ≥ 1 次或 AI 补全无结果 ≥ 1 次，任一满足即不再计入「缺少信息 / 资料不完整」（排除网络/代理故障，不改动影片已有资料）。
+                </Typography>
+              </Box>
+              <Switch
+                size="small"
+                disabled={busy}
+                checked={draftHideNoResult}
+                onChange={(_, checked) => setDraftHideNoResult(checked)}
+              />
+            </Stack>
+          </Box>
         </Stack>
       </DialogContent>
       <DialogActions sx={{ px: 2.5, py: 1.5, justifyContent: 'space-between' }}>
@@ -201,7 +250,7 @@ export function MetadataHealthRulesDialog({
         </Button>
         <Stack direction="row" spacing={1}>
           <Button size="small" disabled={busy} onClick={onClose}>取消</Button>
-          <Button size="small" variant="contained" disabled={busy} onClick={() => void onApply(draft)}>
+          <Button size="small" variant="contained" disabled={busy} onClick={() => void onApply(draft, draftHideNoResult)}>
             {busy ? '应用中…' : mode === 'draft' ? '确定' : '应用规则'}
           </Button>
         </Stack>

@@ -183,7 +183,7 @@ public sealed class Dev367V1FixesTests
 
             var subService = new VideoSubtitleService(dbPath, locator, ffmpegSettings, tickets, mediaStorage);
             var libService = new LibraryWorkflowService(dbPath, new MovieNumberExtractor(rulesPath!), subtitleService: subService);
-            var lib = await libService.CreateLibraryAsync(new("Issue21Lib", null, true, [new(libRoot)], nameof(LibraryType.Standard)));
+            var lib = await libService.CreateLibraryAsync(new("Issue21Lib", null, true, [new(libRoot)], nameof(LibraryType.Standard), MoveExternalSubtitlesToStorage: true));
             var scan = await libService.StartScanAsync(lib.Id, new(FullScan: true, AutoSync: false));
             Assert.True(await libService.RunQueuedScanForTestsAsync(scan.TaskId));
 

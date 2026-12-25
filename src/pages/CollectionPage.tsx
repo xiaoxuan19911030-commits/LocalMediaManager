@@ -166,6 +166,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
   const tabSwitcher = favorite ? (
     <Box sx={{ mb: 1.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
       <ToggleButtonGroup
+        data-guide-target="favorites-tabs"
         exclusive
         size="small"
         value={favoriteTab}
@@ -221,7 +222,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
     {(!favorite || favoriteTab === 'movies') ? (
       <>
         <MovieWall key={kind} collapsibleToolbar title={favorite ? '我的收藏' : '最近播放'}
-          description={(total) => favorite ? `共 ${total} 部已收藏影片（给影片评 1–5 星即自动收藏，清除评分将移出收藏）。` : `共 ${total} 部最近 30 天播放过的影片（超出 30 天自动隐藏）。`}
+          description={(total) => favorite ? `共 ${total} 部已收藏影片（评分即收藏）。` : `共 ${total} 部最近 30 天播放过的影片（超出 30 天自动隐藏）。`}
           stateKey={`lmm.movieWall.${kind}`}
           defaults={favorite ? FAVORITES_DEFAULTS : HISTORY_DEFAULTS}
           pageSize={48}

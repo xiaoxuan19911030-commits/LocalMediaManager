@@ -446,7 +446,7 @@ export const bridge = {
   },
   defaultSettings: () => request<UnifiedSettings>('/api/settings/defaults'),
   saveAllSettings: (value: UnifiedSettings, createMissingMediaStorageRoot = false) => request<UnifiedSettingsSaveResult>(`/api/settings/all?${new URLSearchParams({ createMissingMediaStorageRoot: String(createMissingMediaStorageRoot) })}`, { method: 'PUT', body: JSON.stringify(value) }),
-  saveMetadataHealthRules: (enabledFields: string[]) => request<import('@/types/settings').MetadataHealthSettings>('/api/settings/metadata-health/rules', { method: 'PUT', body: JSON.stringify({ enabledFields }) }),
+  saveMetadataHealthRules: (enabledFields: string[], hideRepeatedNoResult?: boolean) => request<import('@/types/settings').MetadataHealthSettings>('/api/settings/metadata-health/rules', { method: 'PUT', body: JSON.stringify({ enabledFields, hideRepeatedNoResult }) }),
   dataSafetyOverview: (signal?: AbortSignal, timeoutMs = bridgeRequestTimeoutMs, transientRetries = 2) => request<DataSafetyOverview>('/api/settings/data-safety/overview', undefined, true, timeoutMs, signal, true, transientRetries),
   automationPlans: () => request<AutomationPlan[]>('/api/automation/plans'),
   automationCleanupItems: () => request<AutomationCleanupItem[]>('/api/automation/cleanup/items'),
@@ -576,8 +576,20 @@ export const bridge = {
   actorImageTickets: (ids: number[]) => request<Record<string, { token?: string; expiresAt?: string; hasImage?: boolean }>>('/api/resources/actor/image-tickets', { method: 'POST', body: JSON.stringify({ ids }) }, true, bridgeRequestTimeoutMs, undefined, false),
   assetImageTickets: (ids: number[]) => request<Record<string, { token?: string; expiresAt?: string }>>('/api/resources/asset/image-tickets', { method: 'POST', body: JSON.stringify({ ids }) }, true, bridgeRequestTimeoutMs, undefined, false),
   replaceMovieImage: (movieId: number, type: string, path: string) => request<ImageMutationResult>(`/api/videos/${movieId}/images/${encodeURIComponent(type)}/replace`, { method: 'POST', body: JSON.stringify({ path }) }),
-  uploadMovieImage: (movieId: number, type: string, file: Blob, fileName: string, force = false) => { const form = new FormData(); form.append('file', file, fileName); return request<ImageMutationResult>(`/api/videos/${movieId}/images/${encodeURIComponent(type)}/upload${force ? '?force=true' : ''}`, { method: 'POST', body: form }, true, 120_000) },
-  captureMovieGif: (movieId: number, startSeconds: number, durationSeconds = 5) => request<ImageMutationResult>(`/api/videos/${movieId}/images/gif/capture`, { method: 'POST', body: JSON.stringify({ startSeconds, durationSeconds }) }, true, 130_000),
+  uploadMovieImage: (movieId: number, type: string, file: Blob, fileName: string, force = false, captureSeconds?: number) => {
+    const form = new FormData()
+    form.append('file', file, fileName)
+    const params = new URLSearchParams()
+    if (force) params.set('force', 'true')
+    if (typeof captureSeconds === 'number' && Number.isFinite(captureSeconds) && captureSeconds >= 0) params.set('captureSeconds', String(Math.round(captureSeconds * 1000) / 1000))
+    const qs = params.toString()
+    return request<ImageMutationResult>(`/api/videos/${movieId}/images/${encodeURIComponent(type)}/upload${qs ? `?${qs}` : ''}`, { method: 'POST', body: form }, true, 120_000)
+  },
+  captureMovieGif: (movieId: number, startSeconds: number, durationSeconds = 5, format?: 'gif' | 'webp') => request<ImageMutationResult>(`/api/videos/${movieId}/images/gif/capture`, { method: 'POST', body: JSON.stringify({ startSeconds, durationSeconds, format }) }, true, 130_000),
+  timelineMarkers: (movieId: number, signal?: AbortSignal) => request<import('@/types/media').MovieTimelineMarker[]>(`/api/movies/${movieId}/timeline-markers`, undefined, true, bridgeRequestTimeoutMs, signal),
+  createTimelineMarker: (movieId: number, payload: { positionSeconds: number; label: string; mediaFileId?: number; color?: string }) => request<import('@/types/media').MovieTimelineMarker>(`/api/movies/${movieId}/timeline-markers`, { method: 'POST', body: JSON.stringify(payload) }),
+  updateTimelineMarker: (movieId: number, markerId: number, payload: { positionSeconds?: number; label?: string; color?: string }) => request<import('@/types/media').MovieTimelineMarker>(`/api/movies/${movieId}/timeline-markers/${markerId}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteTimelineMarker: (movieId: number, markerId: number) => request<{ deleted: boolean }>(`/api/movies/${movieId}/timeline-markers/${markerId}`, { method: 'DELETE' }),
   previewDeleteImage: (imageId: number) => request<{ imageId: number; type: string; fileName: string; path?: string; fileWillBeDeleted: boolean; confirmationToken: string; warnings: string[] }>(`/api/image-assets/${imageId}/delete-preview`),
   deleteImage: (imageId: number, confirmationToken: string) => request<ImageMutationResult>(`/api/image-assets/${imageId}/delete`, { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
   movieMetadataEditor: (movieId: number, signal?: AbortSignal) => request<MovieMetadataEditorState>(`/api/videos/${movieId}/metadata-editor`, undefined, true, bridgeRequestTimeoutMs, signal),
@@ -755,6 +767,8 @@ export const bridge = {
   updateLibrary: (libraryId: number, value: LibraryInput) => request<LibraryMutationResult>(`/api/libraries/${libraryId}`, { method: 'PUT', body: JSON.stringify(value) }),
   previewDeleteLibrary: (libraryId: number) => request<LibraryDeletePreview>(`/api/libraries/${libraryId}/delete-preview`),
   deleteLibrary: (libraryId: number, confirmationToken: string, removeExclusiveMovies = false) => request<LibraryMutationResult>(`/api/libraries/${libraryId}/delete`, { method: 'POST', body: JSON.stringify({ confirmationToken, removeExclusiveMovies }) }),
+  libraryIgnoredPaths: (libraryId: number) => request<import('@/types/media').LibraryIgnoredPaths>(`/api/libraries/${libraryId}/ignored-paths`),
+  restoreLibraryIgnoredPaths: (libraryId: number, payload: { clearAll?: boolean; paths?: string[] }) => request<import('@/types/media').RestoreLibraryIgnoredPathsResult>(`/api/libraries/${libraryId}/ignored-paths/restore`, { method: 'POST', body: JSON.stringify({ clearAll: Boolean(payload.clearAll), paths: payload.paths ?? [] }) }),
   previewLibraryMissingCleanup: (libraryId: number) => request<LibraryMissingCleanupPreview>(`/api/libraries/${libraryId}/missing-cleanup-preview`),
   cleanupLibraryMissing: (libraryId: number, confirmationToken: string) => request<LibraryMissingCleanupResult>(`/api/libraries/${libraryId}/missing-cleanup`, { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
   scanLibrary: (libraryId: number, fullScan = false, autoSync = true, forceRefresh = false) => request<ScanLaunchResult>(`/api/libraries/${libraryId}/scan`, { method: 'POST', body: JSON.stringify({ fullScan, autoSync, forceRefresh }) }),
@@ -1047,10 +1061,43 @@ export const bridge = {
   deleteWallCount: (filters: AdvancedSearchFilters, excludedMovieIds: number[], signal?: AbortSignal) => request<{total: number}>('/api/delete/wall-count', {method: 'POST', body: JSON.stringify({filters, excludedMovieIds})}, true, bridgeRequestTimeoutMs, signal),
   activeDeleteStates: (signal?: AbortSignal) => request<import('@/types/media').DeleteTaskState[]>('/api/delete/tasks/active', undefined, true, bridgeRequestTimeoutMs, signal),
   deleteTaskState: (id: number, signal?: AbortSignal) => request<import('@/types/media').DeleteTaskState>(`/api/delete/tasks/${id}/state`, undefined, true, bridgeRequestTimeoutMs, signal),
+  classifySafeDelete: (movieIds: number[]) =>
+    request<import('@/types/media').SafeDeleteClassifyResult>('/api/delete/classify', { method: 'POST', body: JSON.stringify({ movieIds }) }),
   previewSafeDelete: (value: SafeDeletePreviewCommand) => request<SafeDeletePreview>('/api/delete/preview', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   probeMovieMediaFiles: (movieId: number) => request<{ updated: number; files: Array<{ id: number; durationSeconds: number }> }>(`/api/videos/${movieId}/probe-media-files`, { method: 'POST' }, true, 60_000),
-  executeSafeDelete: (preview: SafeDeletePreviewCommand, confirmationToken: string, confirmOriginalMedia = false) =>
-    request<SafeDeleteLaunchResult>('/api/delete/execute', { method: 'POST', body: JSON.stringify({ ...preview, confirmationToken, confirmOriginalMedia, allowPermanentDelete: preview.mode === 'permanent', confirmCount: new Set(preview.movieIds).size }) }),
+  executeSafeDelete: (
+    preview: SafeDeletePreviewCommand,
+    confirmationToken: string,
+    confirmOriginalMedia = false,
+    options?: import('@/types/media').SafeDeleteExecuteOptions,
+  ) =>
+    request<SafeDeleteLaunchResult>('/api/delete/execute', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...preview,
+        confirmationToken,
+        confirmOriginalMedia,
+        allowPermanentDelete: preview.mode === 'permanent',
+        confirmCount: new Set(preview.movieIds).size,
+        ignoreFutureScans: options?.ignoreFutureScans ?? false,
+        moveToPendingCleanupFolder: options?.moveToPendingCleanupFolder ?? false,
+        recordDeletedHistory: options?.recordDeletedHistory ?? false,
+      }),
+    }),
+  deletedHistoryList: (q = '', limit = 100, offset = 0) =>
+    request<import('@/types/media').DeletedMovieHistoryPage>(`/api/deleted-history?q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`),
+  matchDeletedHistory: (q: string, signal?: AbortSignal) =>
+    request<import('@/types/media').DeletedMovieHistoryItem[]>(`/api/deleted-history/match?q=${encodeURIComponent(q)}`, undefined, true, bridgeRequestTimeoutMs, signal),
+  addDeletedHistory: (payload: import('@/types/media').AddDeletedMovieHistoryCommand) =>
+    request<import('@/types/media').DeletedMovieHistoryItem>('/api/deleted-history', { method: 'POST', body: JSON.stringify(payload) }),
+  removeDeletedHistory: (id: number) =>
+    request<{ removed: boolean }>(`/api/deleted-history/${id}`, { method: 'DELETE' }),
+  clearDeletedHistory: () =>
+    request<{ removedCount: number }>('/api/deleted-history', { method: 'DELETE' }),
+  importHistoricalDeletedHistory: (payload: { previewOnly?: boolean; includeAuditLogs?: boolean; includeLegacyRatingMemory?: boolean }) =>
+    request<import('@/types/media').ImportHistoricalDeletedResult>('/api/deleted-history/import-historical', { method: 'POST', body: JSON.stringify(payload) }),
+  checkCodes: (codes: string[]) =>
+    request<import('@/types/media').CodeCheckResponse>('/api/codes/check', { method: 'POST', body: JSON.stringify({ codes }) }),
   previewMissingMoviesPurge: (value: import('@/types/media').MissingMoviesPurgePreviewCommand) =>
     request<import('@/types/media').MissingMoviesPurgePreview>('/api/delete/missing-movies/preview', { method: 'POST', body: JSON.stringify(value) }, true, 120_000),
   executeMissingMoviesPurge: async (value: import('@/types/media').MissingMoviesPurgeExecuteCommand) => {
@@ -1069,6 +1116,9 @@ export const bridge = {
   mergeTags: (sourceTagIds: number[], targetName: string, categoryId: number) => request<MutationResult & { targetId: number; movieCount: number }>('/api/tags/merge', { method: 'POST', body: JSON.stringify({ sourceTagIds, targetName, categoryId }) }),
   crossMergeTags: (payload: { sources: { kind: 'genre' | 'tag'; id: number }[]; targetKind: 'genre' | 'tag'; targetName: string; targetCategoryId?: number | null }) =>
     request<{ changed: boolean; message: string; targetKind: 'genre' | 'tag'; targetId: number; movieCount: number; mergedSources: number }>('/api/tags/cross-merge', { method: 'POST', body: JSON.stringify(payload) }),
+  tagDuplicatesPreview: (includeCustomTags = false) => request<import('@/types/media').TagDuplicatePreview>(`/api/tags/duplicates/preview${includeCustomTags ? '?includeCustomTags=true' : ''}`),
+  applyTagDuplicates: (groups: import('@/types/media').TagDuplicateApplyGroupCommand[]) =>
+    request<import('@/types/media').TagDuplicateApplyResult>('/api/tags/duplicates/apply', { method: 'POST', body: JSON.stringify({ groups }) }),
   deleteGenre: (genreId: number) => request<MutationResult>(`/api/entities/genres/${genreId}`, { method: 'DELETE' }),
   forceDeleteTag: (tagId: number) => request<MutationResult>(`/api/tags/${tagId}/force`, { method: 'DELETE' }),
   createTag: (value: { name: string; description?: string; color?: string; categoryId?: number }) => request<MutationResult & { id: number }>('/api/tags', { method: 'POST', body: JSON.stringify(value) }),

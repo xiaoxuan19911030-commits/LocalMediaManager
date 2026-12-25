@@ -103,6 +103,8 @@ builder.Services.AddSingleton(serviceProvider => new MovieNumberManagementServic
 builder.Services.AddSingleton(new ProductWriter(databasePath));
 builder.Services.AddSingleton(new MovieGroupingWorkflowService(databasePath));
 builder.Services.AddSingleton(new TagCatalogService(databasePath));
+builder.Services.AddSingleton(serviceProvider => new DeletedMovieHistoryService(
+    databasePath, serviceProvider.GetRequiredService<IMovieNumberExtractor>()));
 builder.Services.AddSingleton(serviceProvider => new ActorCatalogService(
     databasePath,
     orphanImageRoot: imageRoot,
@@ -217,6 +219,7 @@ builder.Services.AddSingleton(serviceProvider => new VideoSubtitleService(
     serviceProvider.GetRequiredService<FfmpegPluginSettingsService>(),
     serviceProvider.GetRequiredService<ResourceAccessTicketService>(),
     serviceProvider.GetRequiredService<MediaStoragePathResolver>()));
+builder.Services.AddSingleton(new MovieTimelineMarkerService(databasePath));
 builder.Services.AddSingleton(serviceProvider => new VisualDuplicateService(
     databasePath,
     serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
@@ -1088,7 +1091,7 @@ app.MapPut("/api/settings/all", async (UnifiedSettingsDto input, bool? createMis
 });
 app.MapPut("/api/settings/metadata-health/rules", async (MetadataHealthSettingsDto input,
     SettingsSaveCoordinator coordinator, MetadataHealthAnalysisService healthService, DashboardSnapshotService dashboards, CancellationToken token) => {
-    MetadataHealthSettingsDto saved = await coordinator.SaveMetadataHealthRulesAsync(input.EnabledFields, token);
+    MetadataHealthSettingsDto saved = await coordinator.SaveMetadataHealthRulesAsync(input.EnabledFields, input.HideRepeatedNoResult, token);
     healthService.Invalidate();
     dashboards.Invalidate();
     return Results.Ok(saved);
@@ -1166,8 +1169,14 @@ app.MapPost("/api/settings/providers/metatube/test", async (MetaTubeSettingsDto 
         || (parsedUri.Scheme != Uri.UriSchemeHttp && parsedUri.Scheme != Uri.UriSchemeHttps)) {
         return Results.BadRequest(new { code = "InvalidInput", message = "请先填写有效的 MetaTube 服务地址（例如 http://127.0.0.1:8080）。" });
     }
+    string effectiveToken = input.ApiToken?.Trim() ?? "";
+    if (!input.ApiTokenUpdateRequested && string.IsNullOrWhiteSpace(effectiveToken)) {
+        MetaTubeSettingsDto savedMetaTube = await settingsService.ReadMetaTubeAsync();
+        effectiveToken = savedMetaTube.ApiToken;
+    }
     ProviderConnectionResult result = await provider.TestConnectionAsync(new(input with {
         BaseUrl = trimmedBaseUrl.TrimEnd('/') + "/",
+        ApiToken = effectiveToken,
     }, await settingsService.ReadJavBusAsync(), Network: await settingsService.ReadNetworkAsync()) {
         DiagnosticDryRun = true,
     }, token);
@@ -1363,6 +1372,10 @@ app.MapPost("/api/libraries/{libraryId:long}/missing-cleanup", async (long libra
     Results.Ok(await service.CleanupMissingAsync(libraryId, command)));
 app.MapPost("/api/libraries/{libraryId:long}/scan", async (long libraryId, ScanLibraryCommand command, LibraryWorkflowService service) =>
     Results.Ok(await service.StartScanAsync(libraryId, command)));
+app.MapGet("/api/libraries/{libraryId:long}/ignored-paths", async (long libraryId, LibraryWorkflowService service, CancellationToken token) =>
+    Results.Ok(await service.GetIgnoredScanPathsAsync(libraryId, token)));
+app.MapPost("/api/libraries/{libraryId:long}/ignored-paths/restore", async (long libraryId, RestoreLibraryIgnoredPathsCommand command, LibraryWorkflowService service, CancellationToken token) =>
+    Results.Ok(await service.RestoreIgnoredScanPathsAsync(libraryId, command, token)));
 app.MapPost("/api/libraries/scan-all", async (ScanLibraryCommand command, LibraryWorkflowService service) =>
     Results.Ok(await service.StartScanAllAsync(command)));
 app.MapGet("/api/remote-connections", async (HttpContext context, RemoteConnectionService service, CancellationToken token) =>
@@ -1634,6 +1647,8 @@ app.MapGet("/api/delete/tasks/active", async (SafeDeleteWorkflowService service,
 app.MapGet("/api/delete/tasks/{id:long}/state", async (long id, SafeDeleteWorkflowService service, CancellationToken token) =>
     Results.Ok(await service.ReadDeleteStateAsync(id, token)));
 
+app.MapPost("/api/delete/classify", async (SafeDeleteClassifyCommand command, SafeDeleteWorkflowService service, CancellationToken token) =>
+    Results.Ok(await service.ClassifyMoviesAsync(command, token)));
 app.MapPost("/api/delete/preview", async (SafeDeletePreviewCommand command, SafeDeleteWorkflowService service, CancellationToken token) =>
 {
     try { return Results.Ok(await service.PreviewAsync(command, token)); }
@@ -1644,21 +1659,45 @@ app.MapPost("/api/delete/execute", async (SafeDeleteExecuteRequest command, Safe
     try { return Results.Ok(await service.ExecuteAsync(command, token)); }
     catch (PlatformNotSupportedException error) { return Results.Json(new { message = error.Message }, statusCode: StatusCodes.Status422UnprocessableEntity); }
 });
+app.MapGet("/api/deleted-history", async (string? q, int? limit, int? offset, DeletedMovieHistoryService service, CancellationToken token) =>
+    Results.Ok(await service.ListAsync(q, limit ?? 100, offset ?? 0, token)));
+app.MapGet("/api/deleted-history/match", async (string? q, DeletedMovieHistoryService service, CancellationToken token) =>
+    Results.Ok(await service.MatchQueryAsync(q, token)));
+app.MapPost("/api/deleted-history", async (AddDeletedMovieHistoryCommand command, DeletedMovieHistoryService service, CancellationToken token) => {
+    try { return Results.Ok(await service.AddManualAsync(command, token)); }
+    catch (ArgumentException error) { return Results.BadRequest(new { message = error.Message }); }
+});
+app.MapDelete("/api/deleted-history/{id:long}", async (long id, DeletedMovieHistoryService service, CancellationToken token) =>
+    Results.Ok(new { removed = await service.DeleteByIdAsync(id, token) }));
+app.MapDelete("/api/deleted-history", async (DeletedMovieHistoryService service, CancellationToken token) =>
+    Results.Ok(new { removedCount = await service.ClearAllAsync(token) }));
+app.MapPost("/api/deleted-history/import-historical", async (ImportHistoricalDeletedCommand command, DeletedMovieHistoryService service, CancellationToken token) =>
+    Results.Ok(await service.ImportHistoricalAsync(command, token)));
+app.MapPost("/api/codes/check", async (CodeCheckRequest command, DeletedMovieHistoryService service, CancellationToken token) =>
+    Results.Ok(await service.CheckCodesAsync(command?.Codes, token)));
 app.MapPost("/api/videos/{movieId:long}/images/{imageType}/replace", async (long movieId, string imageType, ImageReplaceCommand command, ImageWorkflowService service, CancellationToken token) =>
     Results.Ok(await service.ReplaceAsync(movieId, imageType, command.Path, token)));
-app.MapPost("/api/videos/{movieId:long}/images/{imageType}/upload", async (long movieId, string imageType, bool? force, HttpRequest request, ImageWorkflowService service, CancellationToken token) => {
+app.MapPost("/api/videos/{movieId:long}/images/{imageType}/upload", async (long movieId, string imageType, bool? force, double? captureSeconds, HttpRequest request, ImageWorkflowService service, CancellationToken token) => {
     IHttpMaxRequestBodySizeFeature? requestSize = request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
     if (requestSize is { IsReadOnly: false }) requestSize.MaxRequestBodySize = 65L * 1024 * 1024;
     if (!request.HasFormContentType) return Results.BadRequest("必须使用 multipart/form-data。");
     IFormFile? file = (await request.ReadFormAsync(token)).Files.GetFile("file");
     if (file is null) return Results.BadRequest("图片文件缺失。");
     await using StagedImageUpload staged = await ImageUploadStaging.StageAsync(file, token);
-    return Results.Ok(await service.ReplaceAsync(movieId, imageType, staged.Path, token, allowOverwriteLocked: force ?? false));
+    return Results.Ok(await service.ReplaceAsync(movieId, imageType, staged.Path, token, allowOverwriteLocked: force ?? false, captureSeconds: captureSeconds));
 }).DisableAntiforgery();
+app.MapGet("/api/movies/{movieId:long}/timeline-markers", async (long movieId, MovieTimelineMarkerService service, CancellationToken token) =>
+    Results.Ok(await service.ListAsync(movieId, token)));
+app.MapPost("/api/movies/{movieId:long}/timeline-markers", async (long movieId, CreateMovieTimelineMarkerCommand command, MovieTimelineMarkerService service, CancellationToken token) =>
+    Results.Ok(await service.CreateAsync(movieId, command, token)));
+app.MapPut("/api/movies/{movieId:long}/timeline-markers/{markerId:long}", async (long movieId, long markerId, UpdateMovieTimelineMarkerCommand command, MovieTimelineMarkerService service, CancellationToken token) =>
+    Results.Ok(await service.UpdateAsync(movieId, markerId, command, token)));
+app.MapDelete("/api/movies/{movieId:long}/timeline-markers/{markerId:long}", async (long movieId, long markerId, MovieTimelineMarkerService service, CancellationToken token) =>
+    Results.Ok(new { deleted = await service.DeleteAsync(movieId, markerId, token) }));
 app.MapPost("/api/videos/{movieId:long}/images/{imageType}/generate", async (long movieId, string imageType, bool? force, ImageGenerationTaskService service, CancellationToken token) =>
     Results.Ok(await service.EnqueueAsync(movieId, imageType, token, force ?? false)));
 app.MapPost("/api/videos/{movieId:long}/images/gif/capture", async (long movieId, VideoGifCaptureCommand command, ImageGenerationTaskService service, CancellationToken token) => {
-    return Results.Ok(await service.CaptureGifClipAsync(movieId, command.StartSeconds, command.DurationSeconds, token));
+    return Results.Ok(await service.CaptureGifClipAsync(movieId, command.StartSeconds, command.DurationSeconds, token, command.Format));
 });
 app.MapGet("/api/image-assets/{imageId:long}/delete-preview", async (long imageId, ImageWorkflowService service, CancellationToken token) =>
     Results.Ok(await service.PreviewDeleteAsync(imageId, token)));
@@ -1968,6 +2007,8 @@ app.MapDelete("/api/tag-categories/{categoryId:long}", async (long categoryId, T
 app.MapPut("/api/tags/{tagId:long}/category", async (long tagId, TagCategoryAssignmentCommand command, TagCatalogService catalog) => Results.Ok(await catalog.AssignTagAsync(tagId, command)));
 app.MapPost("/api/tags/merge", async (TagMergeCommand command, TagCatalogService catalog) => Results.Ok(await catalog.MergeAsync(command)));
 app.MapPost("/api/tags/cross-merge", async (TagCrossMergeCommand command, TagCatalogService catalog, CancellationToken token) => Results.Ok(await catalog.CrossMergeAsync(command, token)));
+app.MapGet("/api/tags/duplicates/preview", async (bool? includeCustomTags, TagCatalogService catalog, CancellationToken token) => Results.Ok(await catalog.PreviewDuplicateTagsAsync(token, includeCustomTags ?? false)));
+app.MapPost("/api/tags/duplicates/apply", async (TagDuplicateApplyCommand command, TagCatalogService catalog, CancellationToken token) => Results.Ok(await catalog.ApplyDuplicateTagsAsync(command, token)));
 app.MapDelete("/api/entities/genres/{genreId:long}", async (long genreId, TagCatalogService catalog, CancellationToken token) => Results.Ok(await catalog.DeleteGenreAsync(genreId, token)));
 app.MapDelete("/api/tags/{tagId:long}/force", async (long tagId, TagCatalogService catalog, CancellationToken token) => Results.Ok(await catalog.DeleteManagedTagAsync(tagId, token)));
 

@@ -669,6 +669,19 @@ public sealed class AiMetadataService(
                 defaultSelected));
         }
 
+        bool hasAnyAiSuggestion =
+            fields.Any(f => !string.IsNullOrWhiteSpace(f.SuggestedValue)
+                && !string.Equals(f.CurrentValue?.Trim(), f.SuggestedValue.Trim(), StringComparison.OrdinalIgnoreCase))
+            || missingActors.Length > 0
+            || matchedTags.Any(t => !t.AlreadyAssigned)
+            || imageCandidates.Count > 0;
+        if (!hasAnyAiSuggestion)
+        {
+            await MetadataHealthRules.RecordNoResultAttemptAsync(databasePath, movieId, "ai", CancellationToken.None).ConfigureAwait(false);
+            LibraryCacheVersion.BumpMetadata(databasePath);
+            SmartOrganizationReader.Invalidate(databasePath);
+        }
+
         return new(
             movieId,
             snapshot.Code,
@@ -812,6 +825,9 @@ public sealed class AiMetadataService(
             failedImages = dlFail;
             if (downloadedImages > 0) changed = true;
         }
+
+        if (changed)
+            await MetadataHealthRules.ClearNoResultAttemptsAsync(databasePath, movieId, CancellationToken.None).ConfigureAwait(false);
 
         var parts = new List<string>();
         if (appliedFields.Count > 0) parts.Add($"已更新 {appliedFields.Count} 项元数据");

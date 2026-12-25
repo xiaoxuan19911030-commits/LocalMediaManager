@@ -1,5 +1,8 @@
+import BookmarkAddRoundedIcon from '@mui/icons-material/BookmarkAddRounded'
 import CameraAltRoundedIcon from '@mui/icons-material/CameraAltRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
+import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
+import EditRoundedIcon from '@mui/icons-material/EditRounded'
 import FullscreenExitRoundedIcon from '@mui/icons-material/FullscreenExitRounded'
 import FullscreenRoundedIcon from '@mui/icons-material/FullscreenRounded'
 import GifBoxRoundedIcon from '@mui/icons-material/GifBoxRounded'
@@ -16,7 +19,8 @@ import VolumeOffRoundedIcon from '@mui/icons-material/VolumeOffRounded'
 import VolumeUpRoundedIcon from '@mui/icons-material/VolumeUpRounded'
 import { Alert, Box, Button, ButtonBase, CircularProgress, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { clearImageMemoryCacheForMovie } from '@/components/SmartImage'
+import { AnimatedFormatHintDialog, hasSeenAnimatedFormatHint } from '@/components/AnimatedFormatHintDialog'
+import { SmartImage, clearImageMemoryCacheForMovie } from '@/components/SmartImage'
 import { bridge } from '@/services/bridge'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { resolvePlaybackUrl, type WebPlaybackLaunchDetail } from '@/services/desktopPlayback'
@@ -24,12 +28,23 @@ import { downloadM3uPlaylist, isMacOsClient, launchExternalWebPlayer, type Exter
 import { isFnosIframeHost, isFnosMobileApp, tryOpenInFnosNativePlayer } from '@/services/fnosHostPlayback'
 import { attachMediaSource } from '@/services/hlsPlayer'
 import { invalidateMovieImages } from '@/services/imageResources'
-import type { SeekPreviewInfo, VideoSubtitleTrack } from '@/types/media'
+import type { ImageAsset, MovieTimelineMarker, SeekPreviewInfo, VideoSubtitleTrack } from '@/types/media'
 import type { PlaybackSettings } from '@/types/settings'
 import { copyTextToClipboard } from '@/utils/clipboard'
 
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
 const GIF_DURATIONS = [3, 5, 8, 10] as const
+const TIMELINE_MARKER_COLORS = [
+  { key: 'primary', hex: '#38bdf8', label: '蓝' },
+  { key: 'amber', hex: '#f59e0b', label: '金' },
+  { key: 'rose', hex: '#fb7185', label: '红' },
+  { key: 'emerald', hex: '#34d399', label: '绿' },
+  { key: 'violet', hex: '#a78bfa', label: '紫' },
+] as const
+const TIMELINE_MARKER_PRESETS = ['精彩', '片头', '转场', '收藏点'] as const
+function markerHex(color?: string): string {
+  return TIMELINE_MARKER_COLORS.find(item => item.key === color)?.hex ?? '#f59e0b'
+}
 const SUBTITLE_ENABLED_KEY = 'lmm.subtitleEnabled.v1'
 const SUBTITLE_FONT_SIZE_DEFAULT = 40
 const SUBTITLE_FONT_SIZE_MIN = 16
@@ -178,6 +193,8 @@ export function FloatingCinemaPlayer({
   const pausedRef = useRef(paused)
   pausedRef.current = paused
   const [duration, setDuration] = useState(0)
+  const reactDurationRef = useRef(0)
+  reactDurationRef.current = duration
   const currentTimeRef = useRef(0)
   const durationRef = useRef(0)
   const knownDurationRef = useRef(0)
@@ -193,6 +210,8 @@ export function FloatingCinemaPlayer({
   const [trackedUrl, setTrackedUrl] = useState(playback.url)
   const [streamMode, setStreamMode] = useState<PlayerStreamMode>(() => (hasAutoHls ? 'auto-hls' : 'direct'))
   const [compatLoading, setCompatLoading] = useState(false)
+  const compatLoadingRef = useRef(compatLoading)
+  compatLoadingRef.current = compatLoading
   const [compatSeek, setCompatSeek] = useState<{ start: number; nonce: number }>({ start: 0, nonce: 0 })
   if (trackedUrl !== playback.url) {
     setTrackedUrl(playback.url)
@@ -226,6 +245,18 @@ export function FloatingCinemaPlayer({
   const [capturingGif, setCapturingGif] = useState(false)
   const [gifDuration, setGifDuration] = useState<3 | 5 | 8 | 10>(5)
   const [gifMenuOpen, setGifMenuOpen] = useState(false)
+  const [timelineMarkers, setTimelineMarkers] = useState<MovieTimelineMarker[]>([])
+  const [markerMenuOpen, setMarkerMenuOpen] = useState(false)
+  const [markerDraftLabel, setMarkerDraftLabel] = useState('')
+  const [markerDraftColor, setMarkerDraftColor] = useState<string>('amber')
+  const [markerSaving, setMarkerSaving] = useState(false)
+  const [editingMarkerId, setEditingMarkerId] = useState<number | null>(null)
+  const [editingMarkerLabel, setEditingMarkerLabel] = useState('')
+  const [hoveredMarker, setHoveredMarker] = useState<MovieTimelineMarker | null>(null)
+  const [mediaMarkers, setMediaMarkers] = useState<ImageAsset[]>([])
+  const [hoveredMediaMarker, setHoveredMediaMarker] = useState<ImageAsset | null>(null)
+  const [gifHintPendingDuration, setGifHintPendingDuration] = useState<3 | 5 | 8 | 10 | null>(null)
+  const [gifHintBusy, setGifHintBusy] = useState(false)
   const [shotToast, setShotToast] = useState<{ previewUrl: string; visible: boolean }>({ previewUrl: '', visible: false })
 
   const idleTimerRef = useRef<number | undefined>(undefined)
@@ -293,6 +324,10 @@ export function FloatingCinemaPlayer({
     durationRef.current = nextDuration
     bufferedPercentRef.current = nextBuffered
     const safeDur = Number.isFinite(nextDuration) && nextDuration > 0 ? nextDuration : 0
+    if (safeDur > 0 && Math.abs(safeDur - reactDurationRef.current) >= 1) {
+      reactDurationRef.current = safeDur
+      setDuration(safeDur)
+    }
     const safeTime = Number.isFinite(nextTime) && nextTime > 0 ? nextTime : 0
     const playedPct = safeDur > 0 ? Math.min(100, Math.max(0, (safeTime / safeDur) * 100)) : 0
     if (playedBarRef.current) playedBarRef.current.style.width = `${playedPct}%`
@@ -348,6 +383,9 @@ export function FloatingCinemaPlayer({
     setDuration(presetDuration)
     setPaused(false)
     setSpeedMenuOpen(false)
+    setMarkerMenuOpen(false)
+    setHoveredMarker(null)
+    setHoveredMediaMarker(null)
     lastPositionSaveRef.current = 0
     syncTimelineDom(0, presetDuration, 0)
     if (playbackSettingsRef.current.defaultMode === 'fullscreen') {
@@ -386,7 +424,11 @@ export function FloatingCinemaPlayer({
         pendingRestoreTimeRef.current = null
       } else if (!initialStartAssignedRef.current) {
         initialStartAssignedRef.current = true
-        if (!playback.isMultiFile && playbackSettingsRef.current.rememberProgress && resumePosition > 0) {
+        const explicitStart = typeof playback.startSeconds === 'number' && Number.isFinite(playback.startSeconds) && playback.startSeconds >= 0
+          ? playback.startSeconds : null
+        if (explicitStart !== null) {
+          startPos = explicitStart
+        } else if (!playback.isMultiFile && playbackSettingsRef.current.rememberProgress && resumePosition > 0) {
           startPos = resumePosition
         }
       }
@@ -547,6 +589,57 @@ export function FloatingCinemaPlayer({
   }
 
   useEffect(() => {
+    let active = true
+    const controller = new AbortController()
+    const loadMarkers = () => {
+      void bridge.timelineMarkers(playback.movieId, controller.signal)
+        .then(list => { if (active) setTimelineMarkers(list ?? []) })
+        .catch(() => { if (active) setTimelineMarkers([]) })
+    }
+    loadMarkers()
+    const onUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ movieId?: number }>).detail
+      if (!detail?.movieId || detail.movieId === playback.movieId) loadMarkers()
+    }
+    window.addEventListener('lmm:timeline-markers-updated', onUpdated)
+    return () => {
+      active = false
+      controller.abort()
+      window.removeEventListener('lmm:timeline-markers-updated', onUpdated)
+    }
+  }, [playback.movieId])
+
+  useEffect(() => {
+    let active = true
+    const controller = new AbortController()
+    const loadMediaMarkers = () => {
+      void bridge.movieImages(playback.movieId, controller.signal)
+        .then((assets) => {
+          if (!active) return
+          const stamped = (assets ?? [])
+            .filter(a => (a.type === 'Screenshot' || a.type === 'GIF')
+              && typeof a.captureSeconds === 'number'
+              && Number.isFinite(a.captureSeconds)
+              && a.captureSeconds >= 0)
+            .sort((a, b) => (a.captureSeconds ?? 0) - (b.captureSeconds ?? 0) || a.id - b.id)
+          setMediaMarkers(stamped)
+        })
+        .catch(() => { if (active) setMediaMarkers([]) })
+    }
+    loadMediaMarkers()
+    const onImagesUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ movieId?: number }>).detail
+      if (!detail?.movieId || detail.movieId === playback.movieId) loadMediaMarkers()
+    }
+    window.addEventListener('lmm:movie-images-updated', onImagesUpdated)
+    return () => {
+      active = false
+      controller.abort()
+      window.removeEventListener('lmm:movie-images-updated', onImagesUpdated)
+    }
+  }, [playback.movieId])
+
+  useEffect(() => {
     applyVideoTextTrackModes()
   }, [applyVideoTextTrackModes, subtitleTracks, streamMode, compatSeek.start, compatSeek.nonce])
 
@@ -589,10 +682,10 @@ export function FloatingCinemaPlayer({
     setControlsIdle(false)
     if (idleTimerRef.current !== undefined) window.clearTimeout(idleTimerRef.current)
     const videoPaused = videoRef.current?.paused ?? false
-    if (!paused && !videoPaused && !scrubbing && !speedMenuOpen && !subtitleMenuOpen && !externalMenuOpen && !playerError && !controlsEngagedRef.current) {
+    if (!paused && !videoPaused && !scrubbing && !speedMenuOpen && !subtitleMenuOpen && !externalMenuOpen && !markerMenuOpen && !gifMenuOpen && !playerError && !controlsEngagedRef.current) {
       idleTimerRef.current = window.setTimeout(() => setControlsIdle(true), 2300)
     }
-  }, [paused, scrubbing, speedMenuOpen, subtitleMenuOpen, externalMenuOpen, playerError])
+  }, [paused, scrubbing, speedMenuOpen, subtitleMenuOpen, externalMenuOpen, markerMenuOpen, gifMenuOpen, playerError])
 
   useEffect(() => {
     bumpIdle()
@@ -731,6 +824,90 @@ export function FloatingCinemaPlayer({
     bumpIdle()
   }, [bumpIdle, onSavePreference, showHud])
 
+  const seekToAbsoluteSeconds = useCallback((targetSeconds: number) => {
+    const video = videoRef.current
+    if (!video || !Number.isFinite(targetSeconds) || targetSeconds < 0) return
+    const effectiveDur = isLegacyCompat
+      ? (knownDurationRef.current > 0 ? knownDurationRef.current : (Number.isFinite(video.duration) ? compatSeek.start + video.duration : durationRef.current))
+      : (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : (knownDurationRef.current > 0 ? knownDurationRef.current : durationRef.current))
+    const clamped = effectiveDur > 0 ? Math.min(targetSeconds, Math.max(0, effectiveDur - 0.5)) : targetSeconds
+    if (isLegacyCompat) {
+      const startSec = Math.max(0, Math.floor(clamped))
+      syncTimelineDom(startSec, effectiveDur, bufferedPercentRef.current)
+      scheduleLoadingIndicator(250)
+      setCompatSeek(prev => ({ start: startSec, nonce: prev.nonce + 1 }))
+    } else {
+      video.currentTime = clamped
+      syncTimelineDom(clamped, effectiveDur, bufferedPercentRef.current)
+    }
+    showHud(`跳转到 ${formatMediaTime(clamped)}`)
+    bumpIdle()
+  }, [bumpIdle, compatSeek.start, isLegacyCompat, scheduleLoadingIndicator, showHud, syncTimelineDom])
+
+  const lastHandledSeekNonceRef = useRef<number | undefined>(playback.seekNonce)
+  useEffect(() => {
+    if (playback.seekNonce === undefined || playback.seekNonce === lastHandledSeekNonceRef.current) return
+    lastHandledSeekNonceRef.current = playback.seekNonce
+    if (typeof playback.startSeconds === 'number' && Number.isFinite(playback.startSeconds) && playback.startSeconds >= 0) {
+      seekToAbsoluteSeconds(playback.startSeconds)
+    }
+  }, [playback.seekNonce, playback.startSeconds, seekToAbsoluteSeconds])
+
+  const addTimelineMarker = useCallback(async (overrideLabel?: string) => {
+    const video = videoRef.current
+    if (!video || markerSaving) return
+    const label = (overrideLabel ?? markerDraftLabel).trim()
+    if (!label) {
+      showHud('请输入标注名称')
+      return
+    }
+    const pos = Math.max(0, (isLegacyCompat ? compatSeek.start : 0) + (Number.isFinite(video.currentTime) ? video.currentTime : currentTimeRef.current))
+    setMarkerSaving(true)
+    try {
+      const created = await bridge.createTimelineMarker(playback.movieId, {
+        positionSeconds: Math.round(pos * 1000) / 1000,
+        label,
+        mediaFileId: playback.mediaFileId || undefined,
+        color: markerDraftColor,
+      })
+      setTimelineMarkers(prev => [...prev, created].sort((a, b) => a.positionSeconds - b.positionSeconds || a.id - b.id))
+      setMarkerDraftLabel('')
+      window.dispatchEvent(new CustomEvent('lmm:timeline-markers-updated', { detail: { movieId: playback.movieId } }))
+      showHud(`已在 ${formatMediaTime(pos)} 添加标注：${created.label}`)
+      bumpIdle()
+    } catch (reason) {
+      showHud(`添加标注失败：${reason instanceof Error ? reason.message : String(reason)}`)
+    } finally {
+      setMarkerSaving(false)
+    }
+  }, [bumpIdle, compatSeek.start, isLegacyCompat, markerDraftColor, markerDraftLabel, markerSaving, playback.mediaFileId, playback.movieId, showHud])
+
+  const saveEditedMarker = useCallback(async (marker: MovieTimelineMarker) => {
+    const label = editingMarkerLabel.trim()
+    if (!label) return
+    try {
+      const updated = await bridge.updateTimelineMarker(playback.movieId, marker.id, { label })
+      setTimelineMarkers(prev => prev.map(item => item.id === marker.id ? updated : item))
+      setEditingMarkerId(null)
+      setEditingMarkerLabel('')
+      window.dispatchEvent(new CustomEvent('lmm:timeline-markers-updated', { detail: { movieId: playback.movieId } }))
+      showHud(`已更新标注：${updated.label}`)
+    } catch (reason) {
+      showHud(`更新标注失败：${reason instanceof Error ? reason.message : String(reason)}`)
+    }
+  }, [editingMarkerLabel, playback.movieId, showHud])
+
+  const removeTimelineMarker = useCallback(async (marker: MovieTimelineMarker) => {
+    try {
+      await bridge.deleteTimelineMarker(playback.movieId, marker.id)
+      setTimelineMarkers(prev => prev.filter(item => item.id !== marker.id))
+      window.dispatchEvent(new CustomEvent('lmm:timeline-markers-updated', { detail: { movieId: playback.movieId } }))
+      showHud(`已删除标注：${marker.label}`)
+    } catch (reason) {
+      showHud(`删除标注失败：${reason instanceof Error ? reason.message : String(reason)}`)
+    }
+  }, [playback.movieId, showHud])
+
   const captureScreenshot = useCallback(async () => {
     const video = videoRef.current
     if (!video || capturingShot) return
@@ -753,7 +930,7 @@ export function FloatingCinemaPlayer({
       })
       const stamp = Math.max(0, Math.floor((isLegacyCompat ? compatSeek.start : 0) + (video.currentTime || 0)))
       const fileName = `player-shot-${playback.movieId}-${stamp}s.jpg`
-      await bridge.uploadMovieImage(playback.movieId, 'Screenshot', blob, fileName, true)
+      await bridge.uploadMovieImage(playback.movieId, 'Screenshot', blob, fileName, true, stamp)
       invalidateMovieImages(playback.movieId)
       clearImageMemoryCacheForMovie(playback.movieId)
       window.dispatchEvent(new CustomEvent('lmm:cover-display-updated', { detail: playback.movieId }))
@@ -772,27 +949,63 @@ export function FloatingCinemaPlayer({
     }
   }, [bumpIdle, capturingShot, compatSeek.start, isLegacyCompat, playback.movieId, showHud])
 
-  const captureGif = useCallback(async (requestedDuration = gifDuration) => {
+  const executeGifCapture = useCallback(async (requestedDuration: 3 | 5 | 8 | 10, formatOverride?: 'gif' | 'webp') => {
     const video = videoRef.current
     if (!video || capturingGif) return
     const startSeconds = Math.max(0, (isLegacyCompat ? compatSeek.start : 0) + (video.currentTime || 0))
     setGifMenuOpen(false)
     setCapturingGif(true)
-    showHud(`正在从当前位置制作 ${requestedDuration}s GIF…`)
+    const fmtLabel = formatOverride === 'webp' ? '动态 WebP' : '动图'
+    showHud(`正在从当前位置制作 ${requestedDuration}s ${fmtLabel}…`)
     try {
-      await bridge.captureMovieGif(playback.movieId, startSeconds, requestedDuration)
+      const result = await bridge.captureMovieGif(playback.movieId, startSeconds, requestedDuration, formatOverride)
       invalidateMovieImages(playback.movieId)
       clearImageMemoryCacheForMovie(playback.movieId)
       window.dispatchEvent(new CustomEvent('lmm:movie-images-updated', { detail: { movieId: playback.movieId, type: 'GIF' } }))
-      showHud(`已制作 ${requestedDuration}s GIF 并加入详情页`)
+      showHud(result.message || `已制作 ${requestedDuration}s 动图并加入详情页`)
       bumpIdle()
     } catch (reason) {
       const msg = reason instanceof Error ? reason.message : String(reason)
-      showHud(`制作 GIF 失败：${msg}`)
+      showHud(`制作动图失败：${msg}`)
     } finally {
       setCapturingGif(false)
     }
-  }, [bumpIdle, capturingGif, compatSeek.start, gifDuration, isLegacyCompat, playback.movieId, showHud])
+  }, [bumpIdle, capturingGif, compatSeek.start, isLegacyCompat, playback.movieId, showHud])
+
+  const captureGif = useCallback(async (requestedDuration: 3 | 5 | 8 | 10 = gifDuration) => {
+    if (capturingGif) return
+    setGifMenuOpen(false)
+    if (!hasSeenAnimatedFormatHint()) {
+      try {
+        const cfg = await bridge.ffmpegSettings()
+        if (cfg.animatedImageFormat !== 'webp') {
+          setGifHintPendingDuration(requestedDuration)
+          return
+        }
+      } catch {
+        // continue with default format
+      }
+    }
+    await executeGifCapture(requestedDuration)
+  }, [capturingGif, executeGifCapture, gifDuration])
+
+  const handleGifHintChoice = useCallback(async (format: 'gif' | 'webp') => {
+    const dur = gifHintPendingDuration
+    if (!dur) return
+    setGifHintBusy(true)
+    try {
+      if (format === 'webp') {
+        const current = await bridge.ffmpegSettings()
+        await bridge.saveFfmpegSettings({ ...current, animatedImageFormat: 'webp' })
+      }
+    } catch {
+      // proceed with chosen format override
+    } finally {
+      setGifHintBusy(false)
+      setGifHintPendingDuration(null)
+    }
+    await executeGifCapture(dur, format)
+  }, [executeGifCapture, gifHintPendingDuration])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -838,6 +1051,14 @@ export function FloatingCinemaPlayer({
         case 's':
         case 'S':
           void captureScreenshot()
+          break
+        case 'b':
+        case 'B':
+          setSpeedMenuOpen(false)
+          setSubtitleMenuOpen(false)
+          setGifMenuOpen(false)
+          setExternalMenuOpen(false)
+          setMarkerMenuOpen(open => !open)
           break
         default:
           handled = false
@@ -1068,7 +1289,7 @@ export function FloatingCinemaPlayer({
     return '视频播放中断，请点击重试或「改用本地播放器打开」。'
   }
 
-  const showOverlay = !controlsIdle || paused || scrubbing || speedMenuOpen || subtitleMenuOpen || externalMenuOpen || Boolean(playerError)
+  const showOverlay = !controlsIdle || paused || scrubbing || speedMenuOpen || subtitleMenuOpen || externalMenuOpen || markerMenuOpen || gifMenuOpen || Boolean(playerError)
 
   return (
     <Box
@@ -1189,9 +1410,13 @@ export function FloatingCinemaPlayer({
           }
           applyVideoTextTrackModes()
           if (!isLegacyCompat && !isHlsMode) {
+            const explicitStart = typeof playback.startSeconds === 'number' && Number.isFinite(playback.startSeconds) && playback.startSeconds >= 0
+              ? playback.startSeconds : null
             const restoreTarget = pendingRestoreTimeRef.current !== null
               ? pendingRestoreTimeRef.current
-              : (!playback.isMultiFile && playbackSettingsRef.current.rememberProgress && resumePosition > 0 ? resumePosition : null)
+              : (explicitStart !== null
+                ? explicitStart
+                : (!playback.isMultiFile && playbackSettingsRef.current.rememberProgress && resumePosition > 0 ? resumePosition : null))
             pendingRestoreTimeRef.current = null
             if (restoreTarget !== null && restoreTarget > 0 && video.duration > 0) {
               const restored = Math.min(restoreTarget, Math.max(0, video.duration - 1))
@@ -1205,6 +1430,9 @@ export function FloatingCinemaPlayer({
         }}
         onTimeUpdate={(event) => {
           const video = event.currentTarget
+          if (compatLoadingRef.current && !video.paused && video.readyState >= 3) {
+            clearLoadingDebounce()
+          }
           const effectiveTime = scrubbingPreviewTimeRef.current !== null
             ? scrubbingPreviewTimeRef.current
             : (isLegacyCompat ? compatSeek.start : 0) + (Number.isFinite(video.currentTime) ? video.currentTime : 0)
@@ -1758,12 +1986,12 @@ export function FloatingCinemaPlayer({
           sx={{
             position: 'relative',
             width: '100%',
-            height: 15,
+            height: 22,
             display: 'flex',
             alignItems: 'center',
             cursor: 'pointer',
-            '&:hover .lmm-progress-track': { height: 5.5 },
-            '&:hover .lmm-progress-thumb': { transform: 'translateY(-50%) scale(1.15)' },
+            '&:hover .lmm-progress-track': { height: 8.5 },
+            '&:hover .lmm-progress-thumb': { transform: 'translateY(-50%) scale(1.18)' },
           }}
         >
           {hoverSeek && (() => {
@@ -1847,7 +2075,7 @@ export function FloatingCinemaPlayer({
             sx={{
               position: 'relative',
               width: '100%',
-              height: 3,
+              height: 6,
               borderRadius: 999,
               bgcolor: 'rgba(255,255,255,0.28)',
               transition: 'height .14s ease',
@@ -1878,18 +2106,154 @@ export function FloatingCinemaPlayer({
                 className="lmm-progress-thumb"
                 sx={{
                   position: 'absolute',
-                  right: -5.5,
+                  right: -7,
                   top: '50%',
-                  transform: 'translateY(-50%) scale(0.9)',
-                  width: 11,
-                  height: 11,
+                  transform: 'translateY(-50%) scale(0.95)',
+                  width: 14,
+                  height: 14,
                   borderRadius: '50%',
                   bgcolor: '#fff',
-                  boxShadow: '0 0 8px rgba(46,134,255,0.9)',
+                  boxShadow: '0 0 10px rgba(46,134,255,0.92)',
                   transition: 'transform .14s ease',
                 }}
               />
             </Box>
+            {duration > 0 && mediaMarkers.map((asset) => {
+              const sec = asset.captureSeconds ?? 0
+              const pct = Math.min(100, Math.max(0, (sec / duration) * 100))
+              const isGifAsset = asset.type === 'GIF'
+              const dotHex = isGifAsset ? '#f472b6' : '#38bdf8'
+              return (
+                <Box
+                  key={`media-marker-${asset.id}`}
+                  component="button"
+                  type="button"
+                  aria-label={`跳转到${isGifAsset ? '动图' : '截图'}时间点 ${formatMediaTime(sec)}`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    seekToAbsoluteSeconds(sec)
+                  }}
+                  onMouseEnter={() => { setHoveredMarker(null); setHoveredMediaMarker(asset) }}
+                  onMouseLeave={() => setHoveredMediaMarker(cur => cur?.id === asset.id ? null : cur)}
+                  sx={{
+                    position: 'absolute',
+                    left: `${pct}%`,
+                    top: '50%',
+                    transform: isGifAsset ? 'translate(-50%, -50%) rotate(45deg)' : 'translate(-50%, -50%)',
+                    zIndex: 4,
+                    width: isGifAsset ? 9 : 8,
+                    height: isGifAsset ? 9 : 8,
+                    p: 0,
+                    border: '1.5px solid rgba(255,255,255,0.95)',
+                    borderRadius: isGifAsset ? '2px' : '50%',
+                    bgcolor: dotHex,
+                    cursor: 'pointer',
+                    boxShadow: `0 0 6px ${dotHex}`,
+                    transition: 'transform .12s ease',
+                    '&:hover': {
+                      transform: isGifAsset ? 'translate(-50%, -50%) rotate(45deg) scale(1.38)' : 'translate(-50%, -50%) scale(1.4)',
+                    },
+                  }}
+                />
+              )
+            })}
+            {duration > 0 && timelineMarkers.map((marker) => {
+              const pct = Math.min(100, Math.max(0, (marker.positionSeconds / duration) * 100))
+              const hex = markerHex(marker.color)
+              return (
+                <Box
+                  key={marker.id}
+                  component="button"
+                  type="button"
+                  aria-label={`跳转到标注 ${marker.label}`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    seekToAbsoluteSeconds(marker.positionSeconds)
+                  }}
+                  onMouseEnter={() => { setHoveredMediaMarker(null); setHoveredMarker(marker) }}
+                  onMouseLeave={() => setHoveredMarker(cur => cur?.id === marker.id ? null : cur)}
+                  sx={{
+                    position: 'absolute',
+                    left: `${pct}%`,
+                    top: '50%',
+                    transform: 'translate(-50%, -50%)',
+                    zIndex: 5,
+                    width: 9,
+                    height: 15,
+                    p: 0,
+                    border: '1.5px solid rgba(255,255,255,0.95)',
+                    borderRadius: 99,
+                    bgcolor: hex,
+                    cursor: 'pointer',
+                    boxShadow: `0 0 8px ${hex}`,
+                    transition: 'transform .12s ease',
+                    '&:hover': { transform: 'translate(-50%, -50%) scale(1.32)' },
+                  }}
+                />
+              )
+            })}
+            {hoveredMediaMarker && typeof hoveredMediaMarker.captureSeconds === 'number' && duration > 0 && (
+              <Box
+                sx={{
+                  position: 'absolute',
+                  left: `${Math.min(88, Math.max(12, (hoveredMediaMarker.captureSeconds / duration) * 100))}%`,
+                  bottom: 18,
+                  transform: 'translateX(-50%)',
+                  zIndex: 7,
+                  p: 0.5,
+                  borderRadius: 1.5,
+                  bgcolor: 'rgba(12,16,24,0.95)',
+                  border: `1px solid ${hoveredMediaMarker.type === 'GIF' ? '#f472b6' : '#38bdf8'}`,
+                  color: '#fff',
+                  pointerEvents: 'none',
+                  boxShadow: '0 10px 24px rgba(0,0,0,0.58)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 0.35,
+                  width: 136,
+                }}
+              >
+                {(hoveredMediaMarker.thumbnailUrl || hoveredMediaMarker.url) && (
+                  <Box sx={{ width: 126, height: 72, borderRadius: 1, overflow: 'hidden', bgcolor: '#000', position: 'relative' }}>
+                    <SmartImage
+                      src={hoveredMediaMarker.thumbnailUrl || hoveredMediaMarker.url}
+                      alt={hoveredMediaMarker.type}
+                      fit="cover"
+                    />
+                  </Box>
+                )}
+                <Box component="span" sx={{ fontSize: 11, fontWeight: 750, fontFamily: 'ui-monospace, monospace', whiteSpace: 'nowrap' }}>
+                  {`${formatMediaTime(hoveredMediaMarker.captureSeconds)} · ${hoveredMediaMarker.type === 'GIF' ? '动图' : '截图'}`}
+                </Box>
+              </Box>
+            )}
+            {hoveredMarker && duration > 0 && (
+              <Box
+                sx={{
+                  position: 'absolute',
+                  left: `${Math.min(92, Math.max(8, (hoveredMarker.positionSeconds / duration) * 100))}%`,
+                  bottom: 18,
+                  transform: 'translateX(-50%)',
+                  zIndex: 7,
+                  px: 1.1,
+                  py: 0.4,
+                  borderRadius: 1,
+                  bgcolor: 'rgba(12,16,24,0.94)',
+                  border: `1px solid ${markerHex(hoveredMarker.color)}`,
+                  color: '#fff',
+                  fontSize: 11.5,
+                  fontWeight: 750,
+                  whiteSpace: 'nowrap',
+                  pointerEvents: 'none',
+                  boxShadow: '0 6px 18px rgba(0,0,0,0.48)',
+                }}
+              >
+                {`${formatMediaTime(hoveredMarker.positionSeconds)} · ${hoveredMarker.label}`}
+              </Box>
+            )}
           </Box>
         </Box>
 
@@ -1965,8 +2329,227 @@ export function FloatingCinemaPlayer({
             </Typography>
           </Box>
 
-          {/* Bottom-right: Screenshot · GIF · Subtitles · Speed · Volume · Fullscreen */}
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: compactBar ? 0.25 : 0.45, flexShrink: 0 }}>
+          {/* Bottom-right: Marker · Screenshot · GIF · Subtitles · Speed · Volume · Fullscreen */}
+          <Box data-guide-target="player-bottom-controls" sx={{ display: 'flex', alignItems: 'center', gap: compactBar ? 0.25 : 0.45, flexShrink: 0 }}>
+            <Box sx={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+              <ButtonBase
+                title="时间轴打点标注 (B)"
+                aria-label="时间轴标注"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setSpeedMenuOpen(false)
+                  setSubtitleMenuOpen(false)
+                  setGifMenuOpen(false)
+                  setExternalMenuOpen(false)
+                  setMarkerMenuOpen(open => !open)
+                }}
+                sx={{
+                  height: 28,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  px: compactBar ? 0.55 : 0.75,
+                  gap: 0.4,
+                  borderRadius: '7px',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  fontFamily: 'inherit',
+                  lineHeight: 1,
+                  color: markerMenuOpen || timelineMarkers.length > 0 ? '#fbbf24' : 'rgba(255,255,255,0.95)',
+                  textShadow: '0 1px 3px rgba(0,0,0,0.65)',
+                  '&:hover': { bgcolor: 'rgba(245, 158, 11, 0.28)', color: '#fff' },
+                }}
+              >
+                <BookmarkAddRoundedIcon sx={{ fontSize: 17, display: 'block' }} />
+                {!compactBar && <Box component="span" sx={{ lineHeight: 1 }}>{timelineMarkers.length > 0 ? `标注(${timelineMarkers.length})` : '标注'}</Box>}
+              </ButtonBase>
+              {markerMenuOpen && (
+                <Box
+                  data-player-ui="true"
+                  onClick={(e) => e.stopPropagation()}
+                  sx={{
+                    position: 'absolute',
+                    right: 0,
+                    bottom: 36,
+                    width: 286,
+                    maxHeight: 320,
+                    overflowY: 'auto',
+                    p: 1.25,
+                    borderRadius: 2,
+                    bgcolor: 'rgba(14, 18, 28, 0.96)',
+                    backdropFilter: 'blur(16px)',
+                    border: '1px solid rgba(255,255,255,0.16)',
+                    boxShadow: '0 14px 36px rgba(0,0,0,0.6)',
+                    color: '#fff',
+                    zIndex: 20,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 1,
+                  }}
+                >
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <Typography sx={{ fontSize: 12, fontWeight: 800, color: '#fff' }}>
+                      {`时间轴标注 · ${formatMediaTime(currentTimeRef.current)}`}
+                    </Typography>
+                    <Box sx={{ display: 'flex', gap: 0.5 }}>
+                      {TIMELINE_MARKER_COLORS.map(c => (
+                        <Box
+                          key={c.key}
+                          component="button"
+                          type="button"
+                          aria-label={`标注颜色 ${c.label}`}
+                          onClick={() => setMarkerDraftColor(c.key)}
+                          sx={{
+                            width: 14,
+                            height: 14,
+                            borderRadius: '50%',
+                            p: 0,
+                            border: markerDraftColor === c.key ? '2px solid #fff' : '1px solid rgba(255,255,255,0.35)',
+                            bgcolor: c.hex,
+                            cursor: 'pointer',
+                          }}
+                        />
+                      ))}
+                    </Box>
+                  </Box>
+                  <Box sx={{ display: 'flex', gap: 0.5 }}>
+                    <input
+                      type="text"
+                      value={markerDraftLabel}
+                      maxLength={80}
+                      placeholder="输入标注名称（回车保存）"
+                      onChange={(e) => setMarkerDraftLabel(e.target.value)}
+                      onKeyDown={(e) => {
+                        e.stopPropagation()
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          void addTimelineMarker()
+                        } else if (e.key === 'Escape') {
+                          setMarkerMenuOpen(false)
+                        }
+                      }}
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        height: 28,
+                        padding: '0 8px',
+                        borderRadius: 6,
+                        border: '1px solid rgba(255,255,255,0.22)',
+                        background: 'rgba(255,255,255,0.08)',
+                        color: '#fff',
+                        fontSize: 12,
+                        outline: 'none',
+                      }}
+                    />
+                    <ButtonBase
+                      disabled={markerSaving || !markerDraftLabel.trim()}
+                      onClick={() => void addTimelineMarker()}
+                      sx={{
+                        px: 1.1,
+                        height: 28,
+                        borderRadius: '6px',
+                        bgcolor: '#2563eb',
+                        color: '#fff',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        opacity: markerSaving || !markerDraftLabel.trim() ? 0.5 : 1,
+                      }}
+                    >
+                      添加
+                    </ButtonBase>
+                  </Box>
+                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
+                    {TIMELINE_MARKER_PRESETS.map(preset => (
+                      <ButtonBase
+                        key={preset}
+                        disabled={markerSaving}
+                        onClick={() => void addTimelineMarker(preset)}
+                        sx={{
+                          px: 0.75,
+                          py: 0.2,
+                          borderRadius: 99,
+                          fontSize: 11,
+                          bgcolor: 'rgba(255,255,255,0.1)',
+                          color: 'rgba(255,255,255,0.88)',
+                          '&:hover': { bgcolor: 'rgba(255,255,255,0.2)' },
+                        }}
+                      >
+                        {`+ ${preset}`}
+                      </ButtonBase>
+                    ))}
+                  </Box>
+                  {timelineMarkers.length > 0 && (
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.45, pt: 0.5, borderTop: '1px solid rgba(255,255,255,0.12)' }}>
+                      {timelineMarkers.map(m => (
+                        <Box
+                          key={m.id}
+                          sx={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 0.6,
+                            px: 0.65,
+                            py: 0.4,
+                            borderRadius: 1,
+                            bgcolor: 'rgba(255,255,255,0.05)',
+                            '&:hover': { bgcolor: 'rgba(255,255,255,0.11)' },
+                          }}
+                        >
+                          <Box sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: markerHex(m.color), flexShrink: 0 }} />
+                          {editingMarkerId === m.id ? (
+                            <input
+                              type="text"
+                              value={editingMarkerLabel}
+                              maxLength={80}
+                              autoFocus
+                              onChange={(e) => setEditingMarkerLabel(e.target.value)}
+                              onKeyDown={(e) => {
+                                e.stopPropagation()
+                                if (e.key === 'Enter') { e.preventDefault(); void saveEditedMarker(m) }
+                                else if (e.key === 'Escape') { setEditingMarkerId(null) }
+                              }}
+                              onBlur={() => void saveEditedMarker(m)}
+                              style={{
+                                flex: 1, minWidth: 0, height: 22, padding: '0 6px', borderRadius: 4,
+                                border: '1px solid rgba(255,255,255,0.35)', background: 'rgba(0,0,0,0.45)',
+                                color: '#fff', fontSize: 11, outline: 'none',
+                              }}
+                            />
+                          ) : (
+                            <ButtonBase
+                              onClick={() => seekToAbsoluteSeconds(m.positionSeconds)}
+                              sx={{ flex: 1, minWidth: 0, justifyContent: 'flex-start', gap: 0.6, fontSize: 12, color: '#fff', textAlign: 'left' }}
+                            >
+                              <Box component="span" sx={{ fontFamily: 'ui-monospace, monospace', fontSize: 11, color: 'rgba(255,255,255,0.72)', flexShrink: 0 }}>
+                                {formatMediaTime(m.positionSeconds)}
+                              </Box>
+                              <Box component="span" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {m.label}
+                              </Box>
+                            </ButtonBase>
+                          )}
+                          <ButtonBase
+                            title="重命名标注"
+                            aria-label="重命名标注"
+                            onClick={() => { setEditingMarkerId(m.id); setEditingMarkerLabel(m.label) }}
+                            sx={{ p: 0.25, borderRadius: 0.75, color: 'rgba(255,255,255,0.7)', '&:hover': { color: '#fff' } }}
+                          >
+                            <EditRoundedIcon sx={{ fontSize: 14 }} />
+                          </ButtonBase>
+                          <ButtonBase
+                            title="删除标注"
+                            aria-label="删除标注"
+                            onClick={() => void removeTimelineMarker(m)}
+                            sx={{ p: 0.25, borderRadius: 0.75, color: 'rgba(255,255,255,0.7)', '&:hover': { color: '#fb7185' } }}
+                          >
+                            <DeleteOutlineRoundedIcon sx={{ fontSize: 14 }} />
+                          </ButtonBase>
+                        </Box>
+                      ))}
+                    </Box>
+                  )}
+                </Box>
+              )}
+            </Box>
             <ButtonBase
               disabled={capturingShot}
               title="一键截图并置顶锁定 (S)"
@@ -2471,6 +3054,12 @@ export function FloatingCinemaPlayer({
           />
         </>
       )}
+      <AnimatedFormatHintDialog
+        open={Boolean(gifHintPendingDuration)}
+        busy={gifHintBusy}
+        onChoose={(format) => void handleGifHintChoice(format)}
+        onCancel={() => setGifHintPendingDuration(null)}
+      />
     </Box>
   )
 }

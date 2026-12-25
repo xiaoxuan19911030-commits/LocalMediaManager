@@ -16,6 +16,41 @@ public sealed record TagMergeMutationResult(bool Changed, long AuditId, string M
 public sealed record TagMergeSourceRef(string Kind, long Id);
 public sealed record TagCrossMergeCommand(IReadOnlyList<TagMergeSourceRef> Sources, string TargetKind, string TargetName, long? TargetCategoryId = null);
 public sealed record TagCrossMergeResult(bool Changed, string Message, string TargetKind, long TargetId, long MovieCount, int MergedSources);
+public sealed record TagDuplicateItemDto(
+    string Kind,
+    long Id,
+    string Name,
+    long MovieCount,
+    long? CategoryId,
+    string? CategoryName,
+    string SourceKind = "genre");
+public sealed record TagDuplicateGroupDto(
+    string GroupKey,
+    string Reason,
+    string ReasonLabel,
+    string SuggestedTargetKind,
+    long SuggestedTargetId,
+    string SuggestedTargetName,
+    long? SuggestedTargetCategoryId,
+    bool DefaultSelected,
+    IReadOnlyList<TagDuplicateItemDto> Items,
+    string Scope = "synced");
+public sealed record TagDuplicatePreviewDto(
+    IReadOnlyList<TagDuplicateGroupDto> Groups,
+    int TotalGroups,
+    int TotalRedundantItems);
+public sealed record TagDuplicateApplyGroupCommand(
+    IReadOnlyList<TagMergeSourceRef> Sources,
+    string TargetKind,
+    string TargetName,
+    long? TargetCategoryId = null);
+public sealed record TagDuplicateApplyCommand(IReadOnlyList<TagDuplicateApplyGroupCommand> Groups);
+public sealed record TagDuplicateApplyResult(
+    int MergedGroups,
+    int MergedSources,
+    int FailedGroups,
+    IReadOnlyList<string> Errors,
+    string Message);
 public sealed record TagMergeRedirectRule(string TargetKind, string TargetName, long? TargetCategoryId = null);
 public sealed record TagGovernanceRules(
     HashSet<string> DeletedGenres,
@@ -908,7 +943,7 @@ public sealed class TagCatalogService(string databasePath)
                     ("$id", targetId));
                 if (validTarget == 0) throw new InvalidOperationException("不能将合并结果覆盖到受保护的系统标签。");
                 await ExecuteAsync(connection, tx,
-                    "UPDATE Tags SET CategoryId=$cat,Source='User',UpdatedAt=$at WHERE Id=$id",
+                    "UPDATE Tags SET CategoryId=$cat,Source=CASE WHEN $cat IS NULL AND Source='NFO' THEN 'NFO' ELSE 'User' END,UpdatedAt=$at WHERE Id=$id",
                     ("$cat", catParam), ("$at", Now()), ("$id", targetId));
             }
             bool hasExclusions = await SqlitePriority.TableExistsAsync(connection, "MovieTagExclusions", token, (SqliteTransaction)tx);
@@ -963,6 +998,389 @@ public sealed class TagCatalogService(string databasePath)
         LibraryCacheVersion.BumpMetadata(databasePath);
         SmartOrganizationReader.Invalidate(databasePath);
         return new(true, $"已将 {loadedSources.Count} 个标签合并到「{targetName}」（共关联 {finalCount} 部影片），后续同步与 NFO 导入将自动归并防复活。", targetKind, targetId, finalCount, loadedSources.Count);
+    }
+
+    public async Task<TagDuplicatePreviewDto> PreviewDuplicateTagsAsync(CancellationToken token = default, bool includeCustomTagsInCrossSource = false)
+    {
+        var genreItems = new List<TagDuplicateItemDto>();
+        var nfoItems = new List<TagDuplicateItemDto>();
+        var customItems = new List<TagDuplicateItemDto>();
+
+        await using (var connection = await OpenAsync(SqliteOpenMode.ReadOnly))
+        {
+            await using (var gCmd = connection.CreateCommand())
+            {
+                gCmd.CommandText = """
+                    SELECT g.Id, g.Name, COUNT(DISTINCT mg.MovieId)
+                      FROM Genres g
+                      LEFT JOIN MovieGenres mg ON mg.GenreId = g.Id
+                     GROUP BY g.Id, g.Name
+                     ORDER BY g.Id
+                    """;
+                await using var reader = await gCmd.ExecuteReaderAsync(token);
+                while (await reader.ReadAsync(token))
+                {
+                    string name = (reader.IsDBNull(1) ? "" : reader.GetString(1)).Trim();
+                    if (name.Length == 0) continue;
+                    genreItems.Add(new("genre", reader.GetInt64(0), name, reader.GetInt64(2), null, "同步标签", "genre"));
+                }
+            }
+
+            bool hasCategories = await SqlitePriority.TableExistsAsync(connection, "TagCategories", token);
+            bool hasCategoryIdCol = hasCategories && await SqlitePriority.ColumnExistsAsync(connection, "Tags", "CategoryId", token);
+            await using (var tCmd = connection.CreateCommand())
+            {
+                tCmd.CommandText = hasCategoryIdCol
+                    ? """
+                        SELECT t.Id, t.Name, COUNT(DISTINCT mt.MovieId), t.CategoryId, COALESCE(c.Name, ''), COALESCE(c.IsSystem, 0), COALESCE(t.Source, '')
+                          FROM Tags t
+                          LEFT JOIN MovieTags mt ON mt.TagId = t.Id
+                          LEFT JOIN TagCategories c ON c.Id = t.CategoryId
+                         WHERE t.Source IN ('User','LegacyLabel','NFO')
+                           AND t.Name NOT IN ('已收藏','我的收藏','新加入')
+                         GROUP BY t.Id, t.Name, t.CategoryId, c.Name, c.IsSystem, t.Source
+                         ORDER BY t.Id
+                        """
+                    : """
+                        SELECT t.Id, t.Name, COUNT(DISTINCT mt.MovieId), NULL, '', 0, COALESCE(t.Source, '')
+                          FROM Tags t
+                          LEFT JOIN MovieTags mt ON mt.TagId = t.Id
+                         WHERE t.Source IN ('User','LegacyLabel','NFO')
+                           AND t.Name NOT IN ('已收藏','我的收藏','新加入')
+                         GROUP BY t.Id, t.Name, t.Source
+                         ORDER BY t.Id
+                        """;
+                await using var reader = await tCmd.ExecuteReaderAsync(token);
+                while (await reader.ReadAsync(token))
+                {
+                    string name = (reader.IsDBNull(1) ? "" : reader.GetString(1)).Trim();
+                    if (name.Length == 0) continue;
+                    long isSystem = reader.IsDBNull(5) ? 0 : reader.GetInt64(5);
+                    if (isSystem == 1 || name is "一星" or "二星" or "三星" or "四星" or "五星")
+                        continue;
+                    long? rawCatId = reader.IsDBNull(3) ? null : reader.GetInt64(3);
+                    string catName = reader.IsDBNull(4) ? "" : reader.GetString(4).Trim();
+                    bool hasValidCategory = rawCatId is > 0 && catName.Length > 0;
+                    if (hasValidCategory)
+                    {
+                        customItems.Add(new("tag", reader.GetInt64(0), name, reader.GetInt64(2), rawCatId, catName, "custom_tag"));
+                    }
+                    else
+                    {
+                        nfoItems.Add(new("tag", reader.GetInt64(0), name, reader.GetInt64(2), null, "NFO 导入（未分类）", "nfo_tag"));
+                    }
+                }
+            }
+        }
+
+        var groups = new List<TagDuplicateGroupDto>();
+        groups.AddRange(BuildDuplicateGroupsForScope(genreItems, "synced", requireCrossSource: false));
+        groups.AddRange(BuildDuplicateGroupsForScope(nfoItems, "nfo", requireCrossSource: false));
+        var crossItems = new List<TagDuplicateItemDto>(genreItems.Count + nfoItems.Count + (includeCustomTagsInCrossSource ? customItems.Count : 0));
+        if (includeCustomTagsInCrossSource)
+            crossItems.AddRange(customItems);
+        crossItems.AddRange(genreItems);
+        crossItems.AddRange(nfoItems);
+        groups.AddRange(BuildDuplicateGroupsForScope(crossItems, "cross_source", requireCrossSource: true));
+
+        int redundant = groups.Sum(g => Math.Max(0, g.Items.Count - 1));
+        return new(groups, groups.Count, redundant);
+    }
+
+    private static List<TagDuplicateGroupDto> BuildDuplicateGroupsForScope(
+        IReadOnlyList<TagDuplicateItemDto> pool,
+        string scope,
+        bool requireCrossSource)
+    {
+        int n = pool.Count;
+        if (n < 2) return [];
+
+        int[] parent = Enumerable.Range(0, n).ToArray();
+        int Find(int x)
+        {
+            while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+            return x;
+        }
+        void Union(int a, int b)
+        {
+            int ra = Find(a), rb = Find(b);
+            if (ra != rb) parent[rb] = ra;
+        }
+
+        void RegisterBuckets(Func<TagDuplicateItemDto, string?> keySelector)
+        {
+            var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < n; i++)
+            {
+                string? k = keySelector(pool[i]);
+                if (string.IsNullOrWhiteSpace(k)) continue;
+                if (map.TryGetValue(k, out int first))
+                    Union(first, i);
+                else
+                    map[k] = i;
+            }
+        }
+
+        RegisterBuckets(item => TagGovernanceStore.NormalizeName(item.Name));
+        RegisterBuckets(item => CanonicalScriptKey(item.Name));
+        RegisterBuckets(item => LookupSynonymKey(item.Name));
+
+        var clusters = new Dictionary<int, List<int>>();
+        for (int i = 0; i < n; i++)
+        {
+            int r = Find(i);
+            if (!clusters.TryGetValue(r, out var list)) clusters[r] = list = [];
+            list.Add(i);
+        }
+
+        var groups = new List<TagDuplicateGroupDto>();
+        foreach (List<int> indices in clusters.Values)
+        {
+            if (indices.Count < 2) continue;
+            var groupItems = indices
+                .Select(idx => pool[idx])
+                .OrderByDescending(i => SourcePriority(i.SourceKind))
+                .ThenByDescending(i => i.MovieCount)
+                .ThenBy(i => i.Id)
+                .ToList();
+
+            if (requireCrossSource)
+            {
+                int distinctSources = groupItems.Select(i => i.SourceKind).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+                if (distinctSources < 2) continue;
+            }
+
+            string reason = ResolveClusterReason(groupItems);
+            string reasonLabel = scope == "cross_source"
+                ? reason switch
+                {
+                    "exact_cross_type" => "跨源同名",
+                    "script_variant" => "跨源简繁等价",
+                    _ => "跨源中日同义",
+                }
+                : reason switch
+                {
+                    "exact_cross_type" => "同名重复",
+                    "script_variant" => "简繁/异体等价",
+                    _ => "中日同义词",
+                };
+
+            TagDuplicateItemDto suggested = scope == "cross_source"
+                ? PickSuggestedCrossSourceTarget(groupItems)
+                : PickSuggestedTarget(groupItems);
+            string groupKey = $"{scope}:{reason}:{suggested.Kind}:{suggested.Id}:{string.Join(",", groupItems.Select(x => $"{x.Kind[0]}{x.Id}"))}";
+            // Tab 1 (synced) & Tab 2 (nfo) default checked; Tab 3 (cross_source) default UNCHECKED to protect custom tags.
+            bool defaultSelected = scope != "cross_source";
+            groups.Add(new(
+                groupKey,
+                reason,
+                reasonLabel,
+                suggested.Kind,
+                suggested.Id,
+                suggested.Name,
+                suggested.Kind == "tag" ? suggested.CategoryId : null,
+                defaultSelected,
+                groupItems,
+                scope));
+        }
+
+        return groups
+            .OrderBy(g => g.Reason == "exact_cross_type" ? 0 : g.Reason == "script_variant" ? 1 : 2)
+            .ThenByDescending(g => g.Items.Sum(i => i.MovieCount))
+            .ToList();
+    }
+
+    private static int SourcePriority(string sourceKind) => sourceKind switch
+    {
+        "custom_tag" => 3,
+        "genre" => 2,
+        _ => 1,
+    };
+
+    private static TagDuplicateItemDto PickSuggestedCrossSourceTarget(IReadOnlyList<TagDuplicateItemDto> items)
+    {
+        // Safe default for cross-source merge: ALWAYS keep custom_tag over genre over nfo_tag,
+        // so user-organized custom tags are never overwritten by synced/NFO tags by default.
+        return items
+            .OrderByDescending(i => SourcePriority(i.SourceKind))
+            .ThenByDescending(i => ScoreDisplayName(i.Name))
+            .ThenByDescending(i => i.MovieCount)
+            .ThenBy(i => i.Id)
+            .First();
+    }
+
+    public async Task<TagDuplicateApplyResult> ApplyDuplicateTagsAsync(TagDuplicateApplyCommand input, CancellationToken token = default)
+    {
+        IReadOnlyList<TagDuplicateApplyGroupCommand> groups = input?.Groups ?? [];
+        if (groups.Count == 0)
+            return new(0, 0, 0, [], "未选择需要合并的重复标签组。");
+
+        int mergedGroups = 0;
+        int mergedSources = 0;
+        int failedGroups = 0;
+        var errors = new List<string>();
+        foreach (TagDuplicateApplyGroupCommand group in groups)
+        {
+            try
+            {
+                TagCrossMergeResult res = await CrossMergeAsync(
+                    new TagCrossMergeCommand(group.Sources, group.TargetKind, group.TargetName, group.TargetCategoryId),
+                    token);
+                if (res.Changed)
+                {
+                    mergedGroups++;
+                    mergedSources += res.MergedSources;
+                }
+            }
+            catch (Exception ex)
+            {
+                failedGroups++;
+                errors.Add($"「{group.TargetName}」：{ex.Message}");
+            }
+        }
+
+        string msg = failedGroups == 0
+            ? $"已完成 {mergedGroups} 组重复标签合并（共归并 {mergedSources} 个标签），并写入防复活规则。"
+            : $"已合并 {mergedGroups} 组，{failedGroups} 组失败。";
+        return new(mergedGroups, mergedSources, failedGroups, errors, msg);
+    }
+
+    private static string ResolveClusterReason(IReadOnlyList<TagDuplicateItemDto> items)
+    {
+        var exactKeys = items.Select(i => TagGovernanceStore.NormalizeName(i.Name)).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        if (exactKeys == 1) return "exact_cross_type";
+        var scriptKeys = items.Select(i => CanonicalScriptKey(i.Name)).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        if (scriptKeys == 1) return "script_variant";
+        return "jp_cn_synonym";
+    }
+
+    private static TagDuplicateItemDto PickSuggestedTarget(IReadOnlyList<TagDuplicateItemDto> items)
+    {
+        // Prefer: (1) Simplified Chinese over Japanese kana/Traditional, (2) higher movie count, (3) user tag if tied.
+        return items
+            .OrderByDescending(i => ScoreDisplayName(i.Name))
+            .ThenByDescending(i => i.MovieCount)
+            .ThenBy(i => i.Kind == "tag" ? 0 : 1)
+            .ThenBy(i => i.Id)
+            .First();
+    }
+
+    private static int ScoreDisplayName(string name)
+    {
+        bool hasKana = name.Any(c => (c >= '\u3040' && c <= '\u309F') || (c >= '\u30A0' && c <= '\u30FF'));
+        bool hasTrad = name.Any(c => ScriptFoldMap.ContainsKey(c));
+        if (!hasKana && !hasTrad) return 3;
+        if (!hasKana) return 2;
+        return 1;
+    }
+
+    internal static string CanonicalScriptKey(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        string trimmed = raw.Trim().Normalize(System.Text.NormalizationForm.FormKC);
+        var sb = new System.Text.StringBuilder(trimmed.Length);
+        foreach (char c in trimmed)
+        {
+            if (char.IsWhiteSpace(c) || c is '・' or '·' or '-' or '_' or '/' or '（' or '）' or '(' or ')')
+                continue;
+            char mapped = ScriptFoldMap.TryGetValue(c, out char folded) ? folded : char.ToLowerInvariant(c);
+            sb.Append(mapped);
+        }
+        return sb.ToString();
+    }
+
+    private static string? LookupSynonymKey(string raw)
+    {
+        string key = CanonicalScriptKey(raw);
+        if (key.Length == 0) return null;
+        return CuratedSynonymGroups.TryGetValue(key, out string? group) ? group : null;
+    }
+
+    private static readonly Dictionary<char, char> ScriptFoldMap = new()
+    {
+        ['単'] = '单', ['單'] = '单', ['體'] = '体', ['時'] = '时', ['間'] = '间',
+        ['無'] = '无', ['碼'] = '码', ['顔'] = '颜', ['顏'] = '颜', ['畫'] = '画',
+        ['質'] = '质', ['實'] = '实', ['學'] = '学', ['戲'] = '戏', ['劇'] = '剧',
+        ['連'] = '连', ['褲'] = '裤', ['襪'] = '袜', ['觀'] = '观', ['視'] = '视',
+        ['稱'] = '称', ['攝'] = '摄', ['撮'] = '摄', ['婦'] = '妇', ['馬'] = '马',
+        ['賽'] = '赛', ['數'] = '数', ['藝'] = '艺', ['裝'] = '装', ['戀'] = '恋',
+        ['電'] = '电', ['獨'] = '独', ['專'] = '专', ['條'] = '条', ['餘'] = '余',
+        ['長'] = '长', ['姉'] = '姐', ['黒'] = '黑', ['変'] = '变', ['処'] = '处',
+        ['嬢'] = '娘', ['満'] = '满', ['広'] = '广', ['楽'] = '乐', ['売'] = '卖',
+        ['発'] = '发', ['経'] = '经', ['総'] = '总', ['編'] = '编', ['歳'] = '岁',
+        ['愛'] = '爱', ['夢'] = '梦', ['輪'] = '轮', ['姦'] = '奸', ['亂'] = '乱',
+        ['濫'] = '滥', ['絲'] = '丝', ['內'] = '内', ['腳'] = '脚', ['雙'] = '双',
+        ['對'] = '对', ['國'] = '国', ['産'] = '产', ['錄'] = '录', ['紀'] = '纪',
+        ['網'] = '网', ['紅'] = '红', ['綁'] = '绑', ['縛'] = '缚', ['調'] = '调',
+        ['蕩'] = '荡', ['癡'] = '痴', ['絕'] = '绝', ['頂'] = '顶', ['極'] = '极',
+        ['開'] = '开', ['關'] = '关', ['門'] = '门', ['問'] = '问', ['題'] = '题',
+        ['點'] = '点', ['線'] = '线', ['頭'] = '头', ['髮'] = '发', ['臉'] = '脸',
+        ['陰'] = '阴', ['陽'] = '阳', ['氣'] = '气', ['聲'] = '声', ['聽'] = '听',
+        ['說'] = '说', ['話'] = '话', ['語'] = '语', ['讀'] = '读', ['寫'] = '写',
+        ['書'] = '书', ['圖'] = '图', ['頻'] = '频', ['號'] = '号', ['頁'] = '页',
+        ['檔'] = '档', ['資'] = '资', ['庫'] = '库', ['區'] = '区', ['組'] = '组',
+        ['類'] = '类', ['種'] = '种', ['樣'] = '样', ['標'] = '标', ['籤'] = '签',
+        ['記'] = '记', ['誌'] = '志', ['詳'] = '详', ['簡'] = '简', ['備'] = '备',
+        ['註'] = '注', ['詞'] = '词', ['節'] = '节', ['場'] = '场', ['鏡'] = '镜',
+        ['幀'] = '帧', ['鐘'] = '钟', ['週'] = '周', ['後'] = '后', ['裏'] = '里',
+        ['雜'] = '杂', ['舊'] = '旧', ['寬'] = '宽', ['淺'] = '浅', ['濃'] = '浓',
+        ['輕'] = '轻', ['遠'] = '远', ['強'] = '强', ['軟'] = '软', ['熱'] = '热',
+        ['溫'] = '温', ['涼'] = '凉', ['乾'] = '干', ['濕'] = '湿', ['藍'] = '蓝',
+        ['綠'] = '绿', ['黃'] = '黄', ['銀'] = '银', ['騎'] = '骑', ['乗'] = '乘',
+        ['軌'] = '轨', ['嬌'] = '娇', ['癮'] = '瘾', ['競'] = '竞', ['業'] = '业',
+        ['偽'] = '伪', ['僅'] = '仅',
+    };
+
+    private static readonly Dictionary<string, string> CuratedSynonymGroups = BuildSynonymMap(
+    [
+        ("syn:creampie", ["中出し", "中出"]),
+        ("syn:squirt", ["潮吹き", "潮吹"]),
+        ("syn:slender", ["スレンダー", "苗条"]),
+        ("syn:jk", ["女子校生", "高中女生"]),
+        ("syn:jd", ["女子大生", "女大学生"]),
+        ("syn:drama", ["ドラマ", "剧情", "戏剧"]),
+        ("syn:documentary", ["ドキュメンタリー", "纪录片"]),
+        ("syn:cosplay", ["コスプレ", "角色扮演"]),
+        ("syn:pantyhose", ["パンストタイツ", "丝袜", "连裤袜"]),
+        ("syn:oral", ["フェラ", "口交"]),
+        ("syn:paizuri", ["パイズリ", "乳交"]),
+        ("syn:shaved", ["パイパン", "バイパン", "白虎", "无毛"]),
+        ("syn:toy", ["おもちゃ", "玩具"]),
+        ("syn:solo", ["オナニー", "自慰"]),
+        ("syn:handjob", ["手コキ", "打手枪"]),
+        ("syn:best", ["ベスト総集編", "合集"]),
+        ("syn:debut", ["デビュー作品", "首次亮相"]),
+        ("syn:married", ["人妻主婦", "人妻", "已婚妇女"]),
+        ("syn:older_sister", ["お姉さん", "姐姐"]),
+        ("syn:swimsuit", ["競泳スクール水着", "学校泳装"]),
+        ("syn:idol", ["アイドル芸能人", "偶像艺人"]),
+        ("syn:group", ["3p4p", "多p", "多人"]),
+        ("syn:mature", ["熟女", "成熟的女人"]),
+        ("syn:hd", ["ハイビジョン", "高清", "高画质"]),
+        ("syn:pov", ["主観", "主观视角", "第一人称摄影"]),
+        ("syn:cunnilingus", ["クンニ", "舔阴"]),
+        ("syn:deepthroat", ["イラマチオ", "深喉"]),
+        ("syn:cowgirl", ["騎乗位", "女上位"]),
+        ("syn:kiss", ["キス接吻", "接吻"]),
+        ("syn:voyeur", ["盗撮のぞき", "偷拍"]),
+        ("syn:bondage", ["拘束", "捆绑"]),
+        ("syn:amateur", ["素人", "业余"]),
+        ("syn:uncensored", ["無修正", "无码"]),
+        ("syn:hours4", ["4時間以上作品", "4小时以上作品"]),
+    ]);
+
+    private static Dictionary<string, string> BuildSynonymMap((string Group, string[] Terms)[] defs)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach ((string group, string[] terms) in defs)
+        {
+            foreach (string term in terms)
+            {
+                string folded = CanonicalScriptKey(term);
+                if (folded.Length > 0) map[folded] = group;
+            }
+        }
+        return map;
     }
 
     public async Task<long[]> ReadTagMovieIdsAsync(long tagId, CancellationToken token = default)

@@ -22,6 +22,7 @@ export function attachMediaSource(
       const hls = new Hls({
         enableWorker: false,
         lowLatencyMode: false,
+        startFragPrefetch: true,
         maxBufferLength: 24,
         maxMaxBufferLength: 60,
         backBufferLength: 30,

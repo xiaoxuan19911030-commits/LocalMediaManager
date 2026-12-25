@@ -501,6 +501,12 @@ public sealed class ImageDownloadService(IHttpClientFactory? clients = null, Met
     internal static ImageDownloadOptions OptionsForSource(MetadataProviderContext settings, string source)
     {
         IReadOnlyList<string> javBusHosts = CollectJavBusHosts(settings.JavBus);
+        if ((source.Equals("MetaTube", StringComparison.OrdinalIgnoreCase)
+                || source.StartsWith("MetaTube/", StringComparison.OrdinalIgnoreCase))
+            && !string.IsNullOrWhiteSpace(settings.MetaTube.ApiToken)
+            && Uri.TryCreate(settings.MetaTube.BaseUrl, UriKind.Absolute, out Uri? metaTubeUri))
+            return new(RestrictedHost: metaTubeUri.Host, BearerToken: settings.MetaTube.ApiToken.Trim(),
+                UseKnownSourceReferer: true, KnownMirrorHosts: javBusHosts);
         if (source.Equals("Amane", StringComparison.OrdinalIgnoreCase)
             && Uri.TryCreate(settings.Amane.BaseUrl, UriKind.Absolute, out Uri? amaneUri))
             return new(RestrictedHost: amaneUri.Host, BearerToken: settings.Amane.ApiToken,
@@ -1828,6 +1834,7 @@ public sealed partial class MetadataSyncExecutor(
         var createdPaths = new List<string>();
         var partialFailures = new List<string>();
         bool automatic = false;
+        bool deepRetry = false;
         long movieId = 0;
         IDisposable? deletePermit = null;
         try {
@@ -1838,7 +1845,7 @@ public sealed partial class MetadataSyncExecutor(
             }
             movieId = movie.Id;
             automatic = taskPayload.Automatic;
-            bool deepRetry = taskPayload.DeepRetry;
+            deepRetry = taskPayload.DeepRetry;
             if (!deepRetry && automatic && autoSyncFailures is not null) {
                 if (await autoSyncFailures.ShouldSkipAsync(movie.Id, cancellationToken)) {
                     await FinishWithoutWriteAsync(taskId, "Blocked", "已跳过重复资源失败的自动同步",
@@ -2204,6 +2211,7 @@ public sealed partial class MetadataSyncExecutor(
             await EnqueueAutoScreenshotAfterSyncAsync(movie.Id, automatic, cancellationToken);
             if (automatic && autoSyncFailures is not null)
                 await autoSyncFailures.RecordSuccessfulAutomaticSyncAsync(movie.Id, cancellationToken);
+            await MetadataHealthRules.ClearNoResultAttemptsAsync(databasePath, movie.Id, CancellationToken.None);
         } catch (OperationCanceledException) {
             await SafeDeleteAsync(createdPaths);
             await MarkInterruptedAsync(taskId);
@@ -2226,6 +2234,8 @@ public sealed partial class MetadataSyncExecutor(
             await EnqueueAutoScreenshotAfterSyncAsync(movieId, automatic, CancellationToken.None);
             if (automatic && movieId > 0 && autoSyncFailures is not null && error.StableResourceFailure)
                 await autoSyncFailures.RecordResourceFailureAsync(movieId, "ProviderNoResult", error.Message, cancellationToken);
+            if (movieId > 0 && error.StableResourceFailure)
+                await MetadataHealthRules.RecordNoResultAttemptAsync(databasePath, movieId, deepRetry ? "deep" : "normal", CancellationToken.None);
         } catch (Exception error) {
             await SafeDeleteAsync(createdPaths);
             await FailAsync(taskId, error);
@@ -2282,12 +2292,16 @@ public sealed partial class MetadataSyncExecutor(
             try {
                 string? bearerToken = providerName.Equals("Amane", StringComparison.OrdinalIgnoreCase)
                     ? settings.Amane.ApiToken
-                    : null;
+                    : providerName.Equals("MetaTube", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(settings.MetaTube.ApiToken)
+                        ? settings.MetaTube.ApiToken.Trim()
+                        : null;
                 string? restrictedOrigin = providerName.Equals("Amane", StringComparison.OrdinalIgnoreCase)
                     ? settings.Amane.BaseUrl
-                    : providerName.Equals("JavBus", StringComparison.OrdinalIgnoreCase)
-                        ? settings.JavBus.BaseUrl
-                        : null;
+                    : providerName.Equals("MetaTube", StringComparison.OrdinalIgnoreCase)
+                        ? settings.MetaTube.BaseUrl
+                        : providerName.Equals("JavBus", StringComparison.OrdinalIgnoreCase)
+                            ? settings.JavBus.BaseUrl
+                            : null;
                 string? cookie = providerName.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? settings.JavBus.Cookie : null;
                 MovieImageImportResult result = await actorImageImporter.ImportActorImagesAsync(
                     group.ToArray(),
@@ -2317,6 +2331,7 @@ public sealed partial class MetadataSyncExecutor(
             return;
         try
         {
+            if (!await SettingsSaveCoordinator.ReadAutoScreenshotAndCoverEnabledAsync(databasePath, token)) return;
             if (generatedCoverSettings is not null && !(await generatedCoverSettings.ReadAsync(token)).Enabled) return;
             CoverResolver covers = new(databasePath);
             bool hasFormalPoster = await covers.HasFormalPosterAsync(movieId, token);
@@ -2342,6 +2357,8 @@ public sealed partial class MetadataSyncExecutor(
             return;
         try
         {
+            if (!await SettingsSaveCoordinator.ReadAutoScreenshotAndCoverEnabledAsync(databasePath, token))
+                return;
             FfmpegPluginSettingsDto ffmpeg = await ffmpegSettings.ReadAsync(token);
             if (!ffmpeg.Enabled || !ffmpeg.AutoScreenshotAfterLocalImport)
                 return;

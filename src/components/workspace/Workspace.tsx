@@ -21,6 +21,7 @@ export interface WorkspaceAction {
   variant?: 'text' | 'outlined' | 'contained'
   color?: 'inherit' | 'primary' | 'secondary' | 'success' | 'error' | 'info' | 'warning'
   disabled?: boolean
+  guideTarget?: string
 }
 
 export function WorkspacePage({
@@ -192,7 +193,7 @@ export function WorkspacePage({
 export function WorkspaceToolbar({ primaryActions, secondaryActions, moreActions, compact = false }: { primaryActions?: WorkspaceAction[]; secondaryActions?: WorkspaceAction[]; moreActions?: WorkspaceAction[]; compact?: boolean }) {
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null)
   const buttonSx = { height: { xs: 32, md: 36 }, whiteSpace: 'nowrap', ...(compact && { minWidth: 0, px: .9, flexShrink: 0, '& .MuiButton-startIcon': { mr: .5, ml: 0 }, '& .MuiSvgIcon-root': { fontSize: 18 } }) }
-  const render = (action: WorkspaceAction) => <Button key={action.key} size="small" variant={action.variant ?? 'outlined'} color={action.color ?? 'primary'} startIcon={action.icon} onClick={action.onClick} disabled={action.disabled} sx={buttonSx}>{action.label}</Button>
+  const render = (action: WorkspaceAction) => <Button key={action.key} size="small" variant={action.variant ?? 'outlined'} color={action.color ?? 'primary'} startIcon={action.icon} onClick={action.onClick} disabled={action.disabled} data-guide-target={action.guideTarget} sx={buttonSx}>{action.label}</Button>
   return <Stack direction="row" spacing={compact ? .75 : 1} useFlexGap sx={{ flexShrink: 0, flexWrap: compact ? { xs: 'wrap', md: 'nowrap' } : 'wrap', justifyContent: { xs: 'flex-start', md: 'flex-end' } }}>
     {primaryActions?.map(render)}
     {moreActions && moreActions.length > 0 && (

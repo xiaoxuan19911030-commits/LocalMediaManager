@@ -226,6 +226,7 @@ export default function AiProvidersPage() {
           label: '配置 AI 服务',
           icon: <SettingsRoundedIcon/>,
           variant: 'contained',
+          guideTarget: 'ai-configure',
           onClick: openConfig,
         },
       ]}

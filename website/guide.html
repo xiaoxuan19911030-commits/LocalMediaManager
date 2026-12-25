@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>安装与使用完整指南 · Local Media Manager v3.6.9</title>
-  <meta name="description" content="Local Media Manager v3.6.9 完整中文教程：Windows、飞牛 fnOS 与通用 NAS 安装，桌面端证书连接，媒体库选型，全自动代理与 47839 统一中继、Amane / MetaTube / Javinizer-Go 刮削器部署，FFmpeg、AI 助手、备份恢复与 FAQ。">
+  <title>安装与使用完整指南 · Local Media Manager v3.7.0</title>
+  <meta name="description" content="Local Media Manager v3.7.0 完整中文教程：Windows、飞牛 fnOS 与通用 NAS 安装，桌面端证书连接，四类媒体库选型与按演员归档，全自动代理与 47839 统一中继、Amane / MetaTube 刮削器部署，FFmpeg 动态 WebP、外挂字幕、AI 助手、备份恢复与 FAQ。">
   <meta name="theme-color" content="#f6f8fc">
   <link rel="icon" href="assets/lmm-mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
@@ -186,7 +186,7 @@
 
         <div class="toc-download">
           <span>当前版本</span>
-          <strong>v3.6.9</strong>
+          <strong>v3.7.0</strong>
           <a class="btn btn-primary btn-sm" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases/latest" target="_blank" rel="noopener noreferrer">
             <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
             下载最新版
@@ -208,7 +208,7 @@
           <span aria-hidden="true">/</span>
           <span>安装与使用指南</span>
         </nav>
-        <div class="guide-hero-badge"><span class="live-dot" aria-hidden="true"></span>v3.6.9 · 完整安装与部署教程</div>
+        <div class="guide-hero-badge"><span class="live-dot" aria-hidden="true"></span>v3.7.0 · 完整安装与部署教程</div>
         <h1>从安装到精通的<br><span class="grad-text">每一步，都写清楚了。</span></h1>
         <p>覆盖 Windows 独立桌面端、飞牛 fnOS 原生应用与通用 NAS Docker。按你的设备选择对应章节，即可完成安装、授权目录、建库扫描、配置刮削与 FFmpeg、连接桌面端、设置 AI 助手，并安全备份或迁移整套数据。想看日常界面与每个功能怎么操作，可直接打开 <a href="features.html">软件功能与使用手册</a>。</p>
         <div class="guide-hero-actions">
@@ -225,7 +225,7 @@
           <li><svg class="icon" aria-hidden="true"><use href="#i-monitor"></use></svg>Windows</li>
           <li><svg class="icon" aria-hidden="true"><use href="#i-box"></use></svg>飞牛 fnOS</li>
           <li><svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg>通用 NAS</li>
-          <li><svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg>完整覆盖 v3.6.9</li>
+          <li><svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg>完整覆盖 v3.7.0</li>
         </ul>
       </section>
 
@@ -531,7 +531,7 @@
                       </div>
                       <pre class="code-body" id="nasUp"><code>docker compose up -d</code></pre>
                     </div>
-                    <p>默认从 GHCR 拉取 <code>server</code> / <code>web</code> / <code>remote-edge</code> 三个同版本镜像。版本由 <code>LMM_VERSION</code> 控制，默认 <code>3.6.9</code>。</p>
+                    <p>默认从 GHCR 拉取 <code>server</code> / <code>web</code> / <code>remote-edge</code> 三个同版本镜像。版本由 <code>LMM_VERSION</code> 控制，默认 <code>3.7.0</code>。</p>
                   </div>
                 </li>
                 <li class="step">
@@ -685,8 +685,8 @@
           </div>
           <div class="archive-card archive-card-on">
             <span class="archive-state">开启后</span>
-            <h4>允许自动归档</h4>
-            <p><strong>「更多 → 整理文件」</strong> 才会把影片移入 <code>&lt;library&gt;/&lt;code&gt;/</code>（即 <code>&lt;媒体库&gt;/&lt;番号&gt;/</code>）。任务在后台执行，带 <strong>SHA-256 校验</strong>，并支持回滚。</p>
+            <h4>允许自动归档（支持按演员建目录）</h4>
+            <p><strong>「更多 → 整理文件」</strong> 会把影片移入 <code>&lt;媒体库&gt;/&lt;番号&gt;/</code>；若同时勾选右侧 <strong>「按演员建目录」</strong>，单演员影片自动归入 <code>&lt;媒体库&gt;/&lt;演员&gt;/&lt;番号&gt;/</code>（未知与多演员保持扁平）。全程带 <strong>SHA-256 校验</strong> 与回滚保护。</p>
           </div>
         </div>
 
@@ -721,8 +721,8 @@
         <div class="tool-grid">
           <article class="tool-card">
             <span class="tool-icon"><svg class="icon" aria-hidden="true"><use href="#i-image"></use></svg></span>
-            <h4>悬浮播放器 GIF</h4>
-            <p>播放时点工具栏的 <strong>GIF</strong> 按钮，即可从当前位置一键截取 <strong>3 秒 / 5 秒 / 8 秒</strong>（另可选 10 秒）<strong>720p 高清 GIF</strong>。生成后自动加入影片详情页图库。</p>
+            <h4>播放器时间轴标注与动态 WebP / GIF</h4>
+            <p>播放时按 <kbd>B</kbd> 可在进度条自由打点标注，点工具栏动图按钮可一键截取 <strong>3–10 秒动态 WebP 或高清 GIF</strong>；截图与动图自动附带时间戳，在详情页点角标即可精准秒跳回放。</p>
           </article>
           <article class="tool-card">
             <span class="tool-icon"><svg class="icon" aria-hidden="true"><use href="#i-copy"></use></svg></span>
@@ -763,7 +763,7 @@
           </div>
         </header>
 
-        <h3 class="subheading" id="proxy" data-spy>网络代理怎么填？（v3.6.9 全自动探测 + 统一中继）<a class="anchor-link" href="#proxy" aria-label="链接到本节">#</a></h3>
+        <h3 class="subheading" id="proxy" data-spy>网络代理怎么填？（v3.7.0 全自动探测 + 统一中继）<a class="anchor-link" href="#proxy" aria-label="链接到本节">#</a></h3>
         <div class="table-wrap">
           <table class="data-table">
             <thead><tr><th>使用场景</th><th>推荐设置方式</th><th>注意事项</th></tr></thead>
@@ -781,7 +781,7 @@
               <tr>
                 <td><strong>代理运行在局域网另一台设备上</strong></td>
                 <td>在代理所在设备开启 <strong>「允许局域网连接（Allow LAN）」</strong>；在 LMM「备用 / 自动发现代理地址」填入 <code>http://&lt;代理设备局域网IP&gt;:&lt;HTTP端口&gt;</code>（裸写 <code>IP:端口</code> 会自动补全 <code>http://</code>）。</td>
-                <td>只支持 <code>http://</code> 或 <code>https://</code>，<strong>不支持 <code>socks5://</code></strong>。</td>
+                <td>支持 <code>http://</code>、<code>https://</code> 与 <code>socks5://</code>（支持账密认证）。</td>
               </tr>
             </tbody>
           </table>
@@ -1206,8 +1206,8 @@ docker compose up -d</code></pre>
           <div class="step-item">
             <span class="step-num">A</span>
             <div class="step-body">
-              <h3>本地外挂字幕自动归位（本地永远优先）</h3>
-              <p>把下载好的 <code>.srt / .ass / .ssa / .vtt</code> 字幕直接放进<strong>影片同目录</strong>或<strong>媒体库根目录 / 任意子目录</strong>，触发一次扫描（增量扫描即可），LMM 会自动从文件名提取标准番号、校验后安全剪切归位到 <code>MediaStorage</code> 影片专属目录并补打「字幕」标签；无法识别的字幕原样保留不动。</p>
+              <h3>本地外挂字幕原地识别与按库可选归位（本地永远优先）</h3>
+              <p>把下载好的 <code>.srt / .ass / .ssa / .vtt</code> 字幕放进影片同目录触发扫描即可：<strong>默认原地识别并补打「字幕」标签，不移动原目录字幕文件</strong>；如需按库集中归位到 <code>MediaStorage</code>，可在「媒体库 → 编辑该标准库」手动开启「移动外挂字幕到软件目录」。</p>
             </div>
           </div>
 
@@ -1288,7 +1288,7 @@ docker compose up -d</code></pre>
             </button>
             <div class="accordion-panel" id="faq-4" role="region" aria-labelledby="faq-4-trigger" hidden>
               <div class="accordion-body">
-                <p>先打开「设置 → 插件中心 → 外网刮削与更新代理」，点 <strong>「自动检测网络」</strong> 查看 4 步探测结果：若状态显示橙色 <strong>「未检测到代理」</strong>，请先在本机或 NAS 启动本机 HTTP 代理服务，再点一次自动检测；若代理运行在局域网另一台设备上，请在代理服务里打开 <strong>「允许局域网连接」</strong> 并在「备用代理地址」填入 <code>http://&lt;局域网IP&gt;:&lt;HTTP端口&gt;</code>（不支持 <code>socks5://</code>）。</p>
+                <p>先打开「设置 → 插件中心 → 外网刮削与更新代理」，点 <strong>「自动检测网络」</strong> 查看 4 步探测结果：若状态显示橙色 <strong>「未检测到代理」</strong>，请先在本机或 NAS 启动本机代理服务，再点一次自动检测；若代理运行在局域网另一台设备上，请在代理服务里打开 <strong>「允许局域网连接」</strong> 并在「备用代理地址」填入 <code>http://</code> 或 <code>socks5://</code> 地址。</p>
               </div>
             </div>
           </div>
@@ -1370,7 +1370,7 @@ docker compose up -d</code></pre>
         <div class="guide-cta-actions">
           <a class="btn btn-primary" href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases/latest" target="_blank" rel="noopener noreferrer">
             <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
-            下载 v3.6.9
+            下载 v3.7.0
           </a>
           <a class="btn btn-secondary" href="features.html">
             <svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg>
@@ -1380,7 +1380,7 @@ docker compose up -d</code></pre>
       </section>
 
       <footer class="guide-footer">
-        <p>Local Media Manager v3.6.9 · 完整安装与部署教程 · GPL-3.0</p>
+        <p>Local Media Manager v3.7.0 · 完整安装与部署教程 · GPL-3.0</p>
         <p><a href="index.html">返回首页</a><span aria-hidden="true">·</span><a href="features.html">功能说明</a><span aria-hidden="true">·</span><a href="#guideMain">回到顶部</a><span aria-hidden="true">·</span><a href="https://github.com/xiaoxuan19911030-commits/LocalMediaManager/blob/main/docs/USER_GUIDE.md" target="_blank" rel="noopener noreferrer">原始用户指南</a></p>
       </footer>
     </main>

@@ -3,6 +3,8 @@ import type { WebDesktopPlayerKind } from '@/services/externalPlayerLinks'
 export interface MetaTubeSettings {
   enabled: boolean; baseUrl: string; timeoutSeconds: number; downloadImages: boolean
   writeNfo: boolean; autoExecute: boolean; nonDestructive: boolean; skipRepeatedResourceFailures: boolean
+  apiToken?: string
+  apiTokenUpdateRequested?: boolean
 }
 export interface Crawl4AiSettings {
   enabled: boolean
@@ -172,6 +174,7 @@ export interface ScanSettings {
   minFileSizeMb: number
   autoDownloadSubtitlesAfterScan?: boolean
   subtitleDownloadLanguage?: 'zh-CN' | 'zh-TW' | 'ja' | 'en'
+  autoScreenshotAndCoverEnabled?: boolean
 }
 export interface SearchSettings { defaultSort: string; defaultFilter: 'all' }
 export interface DataBackupSettings { enabled: boolean; frequencyDays: 1 | 3 | 7; retentionCount: 5 | 10 | 20; backupDirectory: string }
@@ -182,6 +185,7 @@ export interface SystemSettings {
   globalShortcutsEnabled: boolean
   autoCheckUpdates: boolean
   lastUpdateCheckAt?: string
+  recordDeletedMovieHistory?: boolean
 }
 export type MediaStorageLayoutMode = 'centralized' | 'per_movie_folder'
 export type LibraryStorageLayoutMode = 'inherit' | MediaStorageLayoutMode
@@ -203,9 +207,12 @@ export interface MediaStorageSettings {
   subtitleAutoManageMode?: 'copy' | 'move'
   layoutMode?: MediaStorageLayoutMode
   layoutChoiceConfirmed?: boolean
+  archiveActorFolderEnabled?: boolean
+  archiveMultiActorPolicy?: 'skip'
 }
 export interface MetadataHealthSettings {
   enabledFields: string[]
+  hideRepeatedNoResult?: boolean
 }
 export interface UnifiedSettings {
   amane?: AmaneSettings
@@ -346,6 +353,7 @@ export interface FfmpegPluginSettings {
   filterBlurredFrames: boolean
   filterDuplicateFrames: boolean
   settingsVersion?: number
+  animatedImageFormat?: 'gif' | 'webp'
 }
 export interface PersonDetectionStatus { available: boolean; unavailableReason?: string }
 export interface RenameAliasRule {

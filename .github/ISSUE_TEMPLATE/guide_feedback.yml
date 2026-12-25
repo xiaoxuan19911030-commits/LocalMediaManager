@@ -1,0 +1,21 @@
+name: 指南纠错与补充
+description: 反馈软件内置功能指南或官网文档中的错误、过时描述、引导跳偏，或建议补充教程与案例
+title: "[指南]: "
+labels: ["指南问题", "待排查"]
+body:
+  - type: input
+    id: guide_location
+    attributes:
+      label: 涉及的指南章节 / 卡片（选填，从软件内点击会自动填写）
+      placeholder: 例如：快速上手 · 第 2 步：一键部署 Docker 刮削服务与 4 级代理
+    validations:
+      required: false
+
+  - type: textarea
+    id: details
+    attributes:
+      label: 报错说明或希望补充的内容
+      description: 请说明哪一处写错了、引导定位有偏差，或希望补充哪项功能的教程、实战案例与常见问题（可直接粘贴截图）。
+      placeholder: 请描述指南中的错误、遗漏或希望补充的功能说明（可直接粘贴截图）
+    validations:
+      required: true

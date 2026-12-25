@@ -33,7 +33,9 @@ public sealed record LibraryCommand(
     long? RemoteConnectionId = null,
     string RemoteRootPath = "",
     string ScanSchedule = "manual",
-    bool AutoImportLocalSidecar = false);
+    bool AutoImportLocalSidecar = false,
+    bool ArchiveActorFolderEnabled = false,
+    bool MoveExternalSubtitlesToStorage = false);
 
 public sealed record LibraryMutationResult(long Id, bool Changed, long AuditId, string Message);
 public sealed record LibraryDeleteCommand(string ConfirmationToken, bool? RemoveExclusiveMovies = null)
@@ -58,6 +60,9 @@ public sealed record LibraryMissingCleanupPreview(
     string ConfirmationToken,
     IReadOnlyList<string> Warnings);
 public sealed record LibraryMissingCleanupResult(long LibraryId, long RemovedFiles, long AffectedMovies, long RemovedMovies, long AuditId, string Message);
+public sealed record LibraryIgnoredPathsDto(long LibraryId, int Count, IReadOnlyList<string> Paths);
+public sealed record RestoreLibraryIgnoredPathsCommand(bool ClearAll = false, IReadOnlyList<string>? Paths = null);
+public sealed record RestoreLibraryIgnoredPathsResult(long LibraryId, int RemovedCount, int RemainingCount, string Message);
 public sealed record ScanLibraryCommand(bool FullScan = false, bool AutoSync = true, bool ForceRefresh = false);
 public sealed record ScanLaunchResult(long TaskId, string Status, string Message);
 public sealed record TaskMutationResult(long TaskId, string Status, string Message);
@@ -270,10 +275,19 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             ? LibraryStorageLayoutStore.NormalizeOverride(clean.StorageLayoutMode)
             : "inherit";
         await LibraryStorageLayoutStore.SetOverrideAsync(connection, transaction, id, effectiveOverride);
-        bool effectiveAutoSidecar = createdType is LibraryType.Standard or LibraryType.Folder
+        bool effectiveAutoSidecar = createdType is LibraryType.Standard or LibraryType.Folder or LibraryType.Local
             && string.Equals(clean.StorageType, "local", StringComparison.OrdinalIgnoreCase)
             && clean.AutoImportLocalSidecar;
         await LibraryAutoSidecarStore.SetEnabledAsync(connection, transaction, id, effectiveAutoSidecar);
+        bool effectiveArchiveActorFolder = createdType == LibraryType.Standard
+            && string.Equals(clean.StorageType, "local", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(effectiveOverride, "per_movie_folder", StringComparison.OrdinalIgnoreCase)
+            && clean.ArchiveActorFolderEnabled;
+        await LibraryArchiveActorFolderStore.SetEnabledAsync(connection, transaction, id, effectiveArchiveActorFolder);
+        bool effectiveMoveSubtitles = createdType is LibraryType.Standard or LibraryType.Folder or LibraryType.Local
+            && string.Equals(clean.StorageType, "local", StringComparison.OrdinalIgnoreCase)
+            && clean.MoveExternalSubtitlesToStorage;
+        await LibraryMoveExternalSubtitlesStore.SetEnabledAsync(connection, transaction, id, effectiveMoveSubtitles);
         long auditId = await AuditAsync(connection, transaction, "LibraryCreate", "Library", id, null, clean);
         await transaction.CommitAsync();
         return new(id, true, auditId, "媒体库已创建。");
@@ -351,10 +365,19 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             ? LibraryStorageLayoutStore.NormalizeOverride(clean.StorageLayoutMode)
             : "inherit";
         await LibraryStorageLayoutStore.SetOverrideAsync(connection, transaction, libraryId, effectiveOverride);
-        bool effectiveAutoSidecar = parsedType is LibraryType.Standard or LibraryType.Folder
+        bool effectiveAutoSidecar = parsedType is LibraryType.Standard or LibraryType.Folder or LibraryType.Local
             && string.Equals(clean.StorageType, "local", StringComparison.OrdinalIgnoreCase)
             && clean.AutoImportLocalSidecar;
         await LibraryAutoSidecarStore.SetEnabledAsync(connection, transaction, libraryId, effectiveAutoSidecar);
+        bool effectiveArchiveActorFolder = parsedType == LibraryType.Standard
+            && string.Equals(clean.StorageType, "local", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(effectiveOverride, "per_movie_folder", StringComparison.OrdinalIgnoreCase)
+            && clean.ArchiveActorFolderEnabled;
+        await LibraryArchiveActorFolderStore.SetEnabledAsync(connection, transaction, libraryId, effectiveArchiveActorFolder);
+        bool effectiveMoveSubtitles = parsedType is LibraryType.Standard or LibraryType.Folder or LibraryType.Local
+            && string.Equals(clean.StorageType, "local", StringComparison.OrdinalIgnoreCase)
+            && clean.MoveExternalSubtitlesToStorage;
+        await LibraryMoveExternalSubtitlesStore.SetEnabledAsync(connection, transaction, libraryId, effectiveMoveSubtitles);
         string cloudChangedAt = Now();
         bool cloudMountFoldersChanged = false;
         if (clean.StorageType == "cloud_mount" && previousCloudMountFolders is not null) {
@@ -427,6 +450,67 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             }
         }
         return new(libraryId, true, auditId, "媒体库已保存。");
+    }
+
+    public async Task<LibraryIgnoredPathsDto> GetIgnoredScanPathsAsync(long libraryId, CancellationToken token = default)
+    {
+        await using var connection = await OpenAsync();
+        string? name = await ScalarTextAsync(connection, null, "SELECT Name FROM Libraries WHERE Id=$id", ("$id", libraryId));
+        if (name is null) throw new KeyNotFoundException("媒体库不存在。");
+        string[] folders = await ReadLibraryFolderPathsAsync(connection, libraryId, token);
+        HashSet<string> allIgnored = await LibraryIgnoredPathsStore.ReadAsync(connection, null, token);
+        string[] matched = allIgnored
+            .Where(path => folders.Any(folder => LibraryIgnoredPathsStore.IsPathUnderFolder(path, folder)))
+            .OrderBy(path => path, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+            .ToArray();
+        return new(libraryId, matched.Length, matched);
+    }
+
+    public async Task<RestoreLibraryIgnoredPathsResult> RestoreIgnoredScanPathsAsync(
+        long libraryId,
+        RestoreLibraryIgnoredPathsCommand command,
+        CancellationToken token = default)
+    {
+        await using var connection = await OpenAsync();
+        string? name = await ScalarTextAsync(connection, null, "SELECT Name FROM Libraries WHERE Id=$id", ("$id", libraryId));
+        if (name is null) throw new KeyNotFoundException("媒体库不存在。");
+        string[] folders = await ReadLibraryFolderPathsAsync(connection, libraryId, token);
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
+        HashSet<string> allIgnored = await LibraryIgnoredPathsStore.ReadAsync(connection, transaction, token);
+        string[] owned = allIgnored
+            .Where(path => folders.Any(folder => LibraryIgnoredPathsStore.IsPathUnderFolder(path, folder)))
+            .ToArray();
+        string[] targets = command.ClearAll
+            ? owned
+            : (command.Paths ?? [])
+                .Select(LibraryIgnoredPathsStore.NormalizePath)
+                .Where(p => p.Length > 0 && folders.Any(folder => LibraryIgnoredPathsStore.IsPathUnderFolder(p, folder)))
+                .ToArray();
+        int removed = targets.Length > 0
+            ? await LibraryIgnoredPathsStore.RemovePathsAsync(connection, transaction, targets, token)
+            : 0;
+        await transaction.CommitAsync(token);
+        int remaining = Math.Max(0, owned.Length - removed);
+        string msg = removed > 0
+            ? $"已从忽略列表恢复 {removed} 个路径，下次扫描将重新纳入识别。"
+            : "未找到需要恢复的忽略路径。";
+        return new(libraryId, removed, remaining, msg);
+    }
+
+    private static async Task<string[]> ReadLibraryFolderPathsAsync(SqliteConnection connection, long libraryId, CancellationToken token)
+    {
+        var folders = new List<string>();
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT FolderPath FROM LibraryFolders WHERE LibraryId=$id ORDER BY Id";
+        cmd.Parameters.AddWithValueSafe("$id", libraryId);
+        await using var reader = await cmd.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token)) {
+            if (!reader.IsDBNull(0)) {
+                string p = reader.GetString(0).Trim();
+                if (p.Length > 0) folders.Add(p);
+            }
+        }
+        return folders.ToArray();
     }
 
     public async Task<LibraryDeletePreview> PreviewDeleteLibraryAsync(long libraryId)
@@ -535,6 +619,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         await ExecuteAsync(connection, transaction, "DELETE FROM Libraries WHERE Id=$id", ("$id", libraryId));
         await LibraryStorageLayoutStore.RemoveOverrideAsync(connection, transaction, libraryId);
         await LibraryAutoSidecarStore.RemoveAsync(connection, transaction, libraryId);
+        await LibraryArchiveActorFolderStore.RemoveAsync(connection, transaction, libraryId);
+        await LibraryMoveExternalSubtitlesStore.RemoveAsync(connection, transaction, libraryId);
         long auditId = await AuditAsync(connection, transaction, "LibraryDelete", "Library", libraryId, before,
             new { RemovedExclusiveMovies = exclusiveMovieIds.Count, RemovedOrphanCloudMovies = orphanCloudMovies,
                 RemoveExclusiveMovies = input.ShouldRemoveExclusiveMovies });
@@ -1380,6 +1466,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     {
         var rawCandidates = new Dictionary<string, (long Length, long LastWriteTicks)>(PathComparer);
         var folderErrors = new List<string>();
+        HashSet<string> ignoredPaths = await LibraryIgnoredPathsStore.ReadAsync(connection, null, control.Cancellation.Token);
         if (sourceType == LibrarySourceType.RemoteMount) {
             foreach (ScanFolder folder in folders) {
                 string? availabilityError = ProbeDirectory(folder.Path);
@@ -1424,6 +1511,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                             || name.StartsWith(".Trash-", StringComparison.OrdinalIgnoreCase)
                             || name.Equals(".lmm-cache", StringComparison.OrdinalIgnoreCase)
                             || name.Equals(".lmm-temp", StringComparison.OrdinalIgnoreCase)
+                            || name.Equals(LibraryIgnoredPathsStore.PendingCleanupFolderName, StringComparison.OrdinalIgnoreCase)
                             || name.StartsWith(".lmm-delete", StringComparison.OrdinalIgnoreCase))
                             return false;
                         return !IsSuspiciousRecursiveSubdir(normalizedRoot, entry.Directory, name);
@@ -1437,7 +1525,9 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                         bool accepted;
                         using (scanMetrics.Measure("FILE_FILTER"))
                             accepted = MediaFileExtensions.IsLibraryVideoFile(file)
-                                && !IsExcluded(folder.Path, file, folder.ExcludePatterns);
+                                && !IsExcluded(folder.Path, file, folder.ExcludePatterns)
+                                && !LibraryIgnoredPathsStore.IsInsidePendingCleanupFolder(file, folder.Path)
+                                && (ignoredPaths.Count == 0 || !ignoredPaths.Contains(LibraryIgnoredPathsStore.NormalizePath(file)));
                         if (!accepted) continue;
                         if (length <= 0) {
                             skippedEmptyVideoCount++;
@@ -1530,7 +1620,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             FfmpegPluginSettingsDto? ffmpeg = ffmpegSettings is not null
                 ? await ffmpegSettings.ReadAsync(control.Cancellation.Token)
                 : null;
-            bool autoScreenshotEnabled = ffmpeg is { Enabled: true, AutoScreenshotAfterLocalImport: true };
+            bool autoScreenshotAndCoverEnabled = await SettingsSaveCoordinator.ReadAutoScreenshotAndCoverEnabledAsync(databasePath, control.Cancellation.Token);
+            bool autoScreenshotEnabled = autoScreenshotAndCoverEnabled && ffmpeg is { Enabled: true, AutoScreenshotAfterLocalImport: true };
             bool skipExistingScreenshots = ffmpeg?.SkipWhenScreenshotsExist ?? true;
             long minimumFileSizeBytes = await ReadMinimumFileSizeBytesAsync(connection);
 
@@ -1549,10 +1640,27 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                         // otherwise a file removed on the cloud never disappears.
                         CloudScanImportResult cloudResult = await cloudScan.ImportAsync(libId,
                             input.ForceRefresh,
-                            control.Cancellation.Token, reconcileMissing: true, autoSync: cloudAutoSync);
+                            control.Cancellation.Token, reconcileMissing: true, autoSync: cloudAutoSync,
+                            onProgress: async (p, ct) => {
+                                int pct = Math.Clamp(5 + (int)(85.0 * (1.0 - Math.Exp(-p.ScannedDirectories / 40.0))), 5, 92);
+                                string summary = $"正在扫描「{libName}」云端目录（已扫描 {p.ScannedDirectories} 个目录，发现 {p.DiscoveredVideos} 部视频）：{p.CurrentPath}";
+                                await ExecuteAsync(connection, null,
+                                    "UPDATE Tasks SET Stage='Scanning',Progress=$pct,TotalItems=$total,CompletedItems=$done,ResultSummary=$summary,UpdatedAt=$at WHERE Id=$id",
+                                    ("$pct", pct), ("$total", Math.Max(1, p.DiscoveredVideos)), ("$done", p.DiscoveredVideos),
+                                    ("$summary", summary), ("$at", Now()), ("$id", taskId));
+                            });
                         cloudAdded += cloudResult.Added;
-                        await LogAsync(connection, null, taskId, "Info",
-                            $"媒体库「{libName}」远程云扫描完成：{cloudResult.Message}");
+                        if (cloudResult.RateLimited) {
+                            rateLimitedLibraries++;
+                            await LogAsync(connection, null, taskId, "Warning",
+                                $"媒体库「{libName}」远程网盘限流已暂停：{cloudResult.Message}");
+                        } else if (cloudResult.Partial) {
+                            await LogAsync(connection, null, taskId, "Warning",
+                                $"媒体库「{libName}」远程云扫描部分完成：{cloudResult.Message}");
+                        } else {
+                            await LogAsync(connection, null, taskId, "Info",
+                                $"媒体库「{libName}」远程云扫描完成：{cloudResult.Message}");
+                        }
                         if (!string.IsNullOrWhiteSpace(cloudResult.MissingSkippedReason))
                             await LogAsync(connection, null, taskId, "Warning",
                                 $"缺失对账已跳过：{cloudResult.MissingSkippedReason}");
@@ -1728,17 +1836,17 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                     HashSet<long> autoSidecarIds = await LibraryAutoSidecarStore.ReadEnabledIdsAsync(connection, null, control.Cancellation.Token);
                     foreach (EnabledLibraryScanMeta sidecarLib in activeLibraries.Where(lib =>
                         lib.LibraryType == LibraryType.Imported
-                        || (lib.LibraryType is LibraryType.Standard or LibraryType.Folder && !CloudLibraryPolicy.IsCloud(lib.StorageType) && autoSidecarIds.Contains(lib.Id)))) {
+                        || (lib.LibraryType is LibraryType.Standard or LibraryType.Folder or LibraryType.Local && !CloudLibraryPolicy.IsCloud(lib.StorageType) && autoSidecarIds.Contains(lib.Id)))) {
                         try {
                             SidecarImportLaunchResult? launched = await onImportedLibraryScanCompleted(sidecarLib.Id, control.Cancellation.Token);
                             if (launched is not null) {
-                                string kindLabel = sidecarLib.LibraryType == LibraryType.Imported ? "只读资料库" : sidecarLib.LibraryType == LibraryType.Folder ? "文件夹媒体库" : "标准媒体库";
+                                string kindLabel = sidecarLib.LibraryType == LibraryType.Imported ? "只读资料库" : sidecarLib.LibraryType == LibraryType.Folder ? "文件夹媒体库" : sidecarLib.LibraryType == LibraryType.Local ? "普通媒体库" : "标准媒体库";
                                 await LogAsync(connection, null, taskId, "Info", $"{kindLabel}「{sidecarLib.Name}」扫描完成，已自动排队本地 NFO 与图片导入（任务 #{launched.TaskId}，共 {launched.TotalItems} 项）。");
                             }
                         } catch (OperationCanceledException) when (control.Cancellation.IsCancellationRequested) {
                             throw;
                         } catch (Exception error) {
-                            string kindLabel = sidecarLib.LibraryType == LibraryType.Imported ? "只读资料库" : sidecarLib.LibraryType == LibraryType.Folder ? "文件夹媒体库" : "标准媒体库";
+                            string kindLabel = sidecarLib.LibraryType == LibraryType.Imported ? "只读资料库" : sidecarLib.LibraryType == LibraryType.Folder ? "文件夹媒体库" : sidecarLib.LibraryType == LibraryType.Local ? "普通媒体库" : "标准媒体库";
                             await LogAsync(connection, null, taskId, "Warning", $"{kindLabel}「{sidecarLib.Name}」自动导入本地 NFO/图片排队跳过：{error.Message}");
                         }
                     }
@@ -1847,11 +1955,26 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 try {
                     CloudScanImportResult cloudResult = await cloudScan.ImportAsync(libraryId,
                         input.ForceRefresh,
-                        control.Cancellation.Token, reconcileMissing: true, autoSync: autoSync);
+                        control.Cancellation.Token, reconcileMissing: true, autoSync: autoSync,
+                        onProgress: async (p, ct) => {
+                            int pct = Math.Clamp(5 + (int)(85.0 * (1.0 - Math.Exp(-p.ScannedDirectories / 40.0))), 5, 92);
+                            string summary = $"正在扫描云端目录（已扫描 {p.ScannedDirectories} 个目录，发现 {p.DiscoveredVideos} 部视频）：{p.CurrentPath}";
+                            await ExecuteAsync(connection, null,
+                                "UPDATE Tasks SET Stage='Scanning',Progress=$pct,TotalItems=$total,CompletedItems=$done,ResultSummary=$summary,UpdatedAt=$at WHERE Id=$id",
+                                ("$pct", pct), ("$total", Math.Max(1, p.DiscoveredVideos)), ("$done", p.DiscoveredVideos),
+                                ("$summary", summary), ("$at", Now()), ("$id", taskId));
+                        });
+                    if (cloudResult.RateLimited) {
+                        await ExecuteAsync(connection, null,
+                            "UPDATE Tasks SET Status='Paused',Stage='Paused',Progress=100,CompletedItems=1,ResultSummary=$summary,ErrorMessage=$summary,UpdatedAt=$at WHERE Id=$id",
+                            ("$summary", cloudResult.Message), ("$at", Now()), ("$id", taskId));
+                        await LogAsync(connection, null, taskId, "Warning", cloudResult.Message);
+                        return;
+                    }
                     await ExecuteAsync(connection, null,
                         "UPDATE Tasks SET Status='Completed',Stage='Completed',Progress=100,CompletedItems=1,ResultSummary=$summary,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id",
                         ("$summary", cloudResult.Message), ("$at", Now()), ("$id", taskId));
-                    await LogAsync(connection, null, taskId, "Info", cloudResult.Message);
+                    await LogAsync(connection, null, taskId, cloudResult.Partial ? "Warning" : "Info", cloudResult.Message);
                     if (!string.IsNullOrWhiteSpace(cloudResult.MissingSkippedReason))
                         await LogAsync(connection, null, taskId, "Warning", $"缺失对账已跳过：{cloudResult.MissingSkippedReason}");
                     return;
@@ -1866,7 +1989,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             FfmpegPluginSettingsDto? ffmpeg = ffmpegSettings is not null
                 ? await ffmpegSettings.ReadAsync(control.Cancellation.Token)
                 : null;
-            bool autoScreenshotAfterLocalImport = !cloudLibrary && ffmpeg is { Enabled: true, AutoScreenshotAfterLocalImport: true };
+            bool autoScreenshotAndCoverEnabled = await SettingsSaveCoordinator.ReadAutoScreenshotAndCoverEnabledAsync(databasePath, control.Cancellation.Token);
+            bool autoScreenshotAfterLocalImport = autoScreenshotAndCoverEnabled && !cloudLibrary && ffmpeg is { Enabled: true, AutoScreenshotAfterLocalImport: true };
             bool skipExistingScreenshots = ffmpeg?.SkipWhenScreenshotsExist ?? true;
             await LogAsync(connection, null, taskId, "Info", $"媒体库类型：{libraryType}；来源类型：{sourceType}；元数据自动同步：{autoSync}。");
 
@@ -2001,20 +2125,20 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 if (subtitleService is not null && libraryType != LibraryType.Imported) {
                     await RunSubtitleAutoManageAsync(connection, taskId, [libraryId], control.Cancellation.Token);
                 }
-                bool autoSidecarForStandard = libraryType is LibraryType.Standard or LibraryType.Folder
+                bool autoSidecarForStandard = libraryType is LibraryType.Standard or LibraryType.Folder or LibraryType.Local
                     && !cloudLibrary
                     && await LibraryAutoSidecarStore.IsEnabledAsync(connection, libraryId, null, control.Cancellation.Token);
                 if ((libraryType == LibraryType.Imported || autoSidecarForStandard) && (imported > 0 || input.FullScan) && onImportedLibraryScanCompleted is not null) {
                     try {
                         SidecarImportLaunchResult? launched = await onImportedLibraryScanCompleted(libraryId, control.Cancellation.Token);
                         if (launched is not null) {
-                            string kindLabel = libraryType == LibraryType.Imported ? "只读资料库" : libraryType == LibraryType.Folder ? "文件夹媒体库" : "标准媒体库";
+                            string kindLabel = libraryType == LibraryType.Imported ? "只读资料库" : libraryType == LibraryType.Folder ? "文件夹媒体库" : libraryType == LibraryType.Local ? "普通媒体库" : "标准媒体库";
                             await LogAsync(connection, null, taskId, "Info", $"{kindLabel}扫描完成，已自动排队本地 NFO 与图片导入（任务 #{launched.TaskId}，共 {launched.TotalItems} 项）。");
                         }
                     } catch (OperationCanceledException) when (control.Cancellation.IsCancellationRequested) {
                         throw;
                     } catch (Exception error) {
-                        string kindLabel = libraryType == LibraryType.Imported ? "只读资料库" : libraryType == LibraryType.Folder ? "文件夹媒体库" : "标准媒体库";
+                        string kindLabel = libraryType == LibraryType.Imported ? "只读资料库" : libraryType == LibraryType.Folder ? "文件夹媒体库" : libraryType == LibraryType.Local ? "普通媒体库" : "标准媒体库";
                         await LogAsync(connection, null, taskId, "Warning", $"自动导入{kindLabel} NFO/图片排队跳过：{error.Message}");
                     }
                 }
@@ -2393,6 +2517,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 VALUES($code,$title,$title,0,0,'pending','LMM.Scan',$at,$at,$at);
                 SELECT last_insert_rowid();
                 """, ("$code", code), ("$title", title), ("$at", at));
+        await DeletedMovieHistoryService.RemoveByCodeInTransactionAsync(connection, transaction as SqliteTransaction, code, cancellationToken);
         string sourceType = ResolveMediaSourceType(path, librarySourceType);
         string? newEdition = FilenameSuffixTagService.DetectFileEdition(path, FilenameSuffixTagService.ExtractDedicatedFolderHint(path), isStandardScraped: false, movieCode: code).EditionLabel;
         using (scanMetrics.Measure("DB_INSERT"))
@@ -2738,6 +2863,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     {
         string relative = Path.GetRelativePath(root, path).Replace('\\', '/');
         string[] segments = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Any(segment => segment.Equals(LibraryIgnoredPathsStore.PendingCleanupFolderName, StringComparison.OrdinalIgnoreCase)))
+            return true;
         foreach (string raw in patterns) {
             string pattern = raw.Trim().Replace('\\', '/');
             if (pattern.Length == 0) continue;
@@ -2844,13 +2971,21 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         if (scanSchedule is not ("manual" or "daily" or "weekly"))
             throw new ArgumentException("定时增量扫只支持 manual、daily 或 weekly。");
         if (storageType == MediaLibraryStorageType.Local) scanSchedule = "manual";
-        bool autoImportLocalSidecar = parsedLibraryType is LibraryType.Standard or LibraryType.Folder
+        bool autoImportLocalSidecar = parsedLibraryType is LibraryType.Standard or LibraryType.Folder or LibraryType.Local
             && storageType == MediaLibraryStorageType.Local
             && input.AutoImportLocalSidecar;
+        bool archiveActorFolderEnabled = parsedLibraryType == LibraryType.Standard
+            && storageType == MediaLibraryStorageType.Local
+            && string.Equals(storageLayoutMode, "per_movie_folder", StringComparison.OrdinalIgnoreCase)
+            && input.ArchiveActorFolderEnabled;
+        bool moveExternalSubtitles = parsedLibraryType is LibraryType.Standard or LibraryType.Folder or LibraryType.Local
+            && storageType == MediaLibraryStorageType.Local
+            && input.MoveExternalSubtitlesToStorage;
         return new(name, input.Description?.Trim(), input.Enabled, folders, libraryType, sourceType, storageLayoutMode,
             CloudLibraryPolicy.StorageValue(storageType), input.RiskControlEnabled, input.ReadRemoteNfo,
             CloudLibraryPolicy.ParseNetworkPolicy(input.NetworkPolicy).ToString().ToLowerInvariant(),
-            input.RemoteConnectionId, primaryRemoteRoot, scanSchedule, autoImportLocalSidecar);
+            input.RemoteConnectionId, primaryRemoteRoot, scanSchedule, autoImportLocalSidecar, archiveActorFolderEnabled,
+            moveExternalSubtitles);
     }
 
     private static bool IsWithinRoot(string candidate, string root)
@@ -3301,7 +3436,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                     null,
                     taskId,
                     summary.Failed > 0 ? "Warning" : "Info",
-                    $"外挂字幕统一托管：复制 {summary.Copied}，迁移 {summary.Moved}，跳过已托管 {summary.Skipped}，失败 {summary.Failed}。");
+                    $"外挂字幕归位：复制 {summary.Copied}，移入软件目录 {summary.Moved}，原地保留/跳过 {summary.Skipped}，失败 {summary.Failed}。");
                 foreach (string warning in summary.Warnings.Take(3))
                     await LogAsync(connection, null, taskId, "Warning", warning);
             }

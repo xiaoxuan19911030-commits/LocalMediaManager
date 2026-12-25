@@ -529,6 +529,17 @@ export const CustomActorsBoard = forwardRef<CustomActorsBoardHandle, CustomActor
                   overflow: 'hidden',
                   borderColor: selected ? 'primary.main' : undefined,
                   boxShadow: selected ? (theme) => `0 0 0 2px ${theme.palette.primary.main}` : undefined,
+                  transition: 'transform .24s cubic-bezier(.2,.8,.2,1), border-color .22s ease, box-shadow .24s ease',
+                  '& .MuiAvatar-img': { transition: 'transform .36s cubic-bezier(.2,.8,.2,1)' },
+                  '@media (hover: hover) and (pointer: fine)': {
+                    '&:hover': {
+                      transform: 'translateY(-3px)',
+                      borderColor: 'primary.main',
+                      boxShadow: (theme) => theme.palette.mode === 'dark' ? '0 14px 28px rgba(0,0,0,.48)' : '0 12px 26px rgba(15,23,42,.14)',
+                    },
+                    '&:hover .MuiAvatar-img': { transform: 'scale(1.045)' },
+                  },
+                  '@media (prefers-reduced-motion: reduce)': { transition: 'none', '&:hover': { transform: 'none' }, '& .MuiAvatar-img': { transition: 'none' } },
                   '&:hover .custom-actor-actions, &:focus-within .custom-actor-actions, &:hover .card-fav-btn, &:focus-within .card-fav-btn': { opacity: 1, pointerEvents: 'auto' },
                 }}
               >

@@ -579,9 +579,20 @@ public sealed class StorageLayoutMigrationService(
             try { await RefreshMissingLocalImagesAsync(item, token).ConfigureAwait(false); } catch { /* best-effort local image refresh */ }
 
             // Stage 4 (post-commit only): Clean up superseded copies only inside safe asset roots.
+            // Never delete a source path that also served as a final destination of another copy/move
+            // in the same movie plan (prevents chained rename/renumber self-deletion).
+            var protectedDestinations = new HashSet<string>(PathCmp);
+            foreach (FileCopyPlan resolved in resolvedAssetCopies)
+                protectedDestinations.Add(resolved.DestinationPath);
+            foreach ((_, string dstSub) in completedSubMoves)
+                protectedDestinations.Add(dstSub);
+            foreach ((_, string dstVideo) in completedVideoMoves)
+                protectedDestinations.Add(dstVideo);
+
             foreach ((string src, string dst) in copiedSourcePairs)
             {
                 if (PathCmp.Equals(src, dst) || !File.Exists(dst)) continue;
+                if (protectedDestinations.Contains(src)) continue;
                 string ext = Path.GetExtension(src);
                 if (!SafeDeleteAssetExts.Contains(ext)) continue;
                 bool underMediaStorage = IsUnderRoot(src, mediaStorageRoot);
@@ -726,6 +737,7 @@ public sealed class StorageLayoutMigrationService(
         var videosByMovie = new Dictionary<long, List<VideoFileRow>>();
         var imagesByMovie = new Dictionary<long, List<ImageRow>>();
         var nfoDocsByMovie = new Dictionary<long, List<NfoDocRow>>();
+        var singleActorSegmentByMovie = new Dictionary<long, string>();
         var foreignDirsByDir = new Dictionary<string, HashSet<long>>(PathCmp);
 
         if (movieIds.Length > 0)
@@ -799,6 +811,13 @@ public sealed class StorageLayoutMigrationService(
                     list.Add(new(r.GetInt64(1), r.GetString(2)));
                 }
             }
+
+            bool libraryActorFolderEnabled = await LibraryArchiveActorFolderStore.IsEnabledAsync(conn, libraryId, null, token).ConfigureAwait(false);
+            if (targetMode == "per_movie_folder" && libraryActorFolderEnabled)
+            {
+                singleActorSegmentByMovie = await ReadSingleActorSegmentByMovieAsync(
+                    conn, idsJson, storageSettings.ArchiveMultiActorPolicy, token).ConfigureAwait(false);
+            }
         }
 
         var claimedTargetDirs = new Dictionary<string, long>(PathCmp);
@@ -846,13 +865,22 @@ public sealed class StorageLayoutMigrationService(
                     }
                     else
                     {
-                        if (alreadyDedicated && videos.All(v => PathCmp.Equals(Path.GetDirectoryName(Path.GetFullPath(v.FilePath))!.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), primaryDir)))
+                        singleActorSegmentByMovie.TryGetValue(movieId, out string? actorSegment);
+                        string? expectedActorParent = !string.IsNullOrWhiteSpace(actorSegment)
+                            ? NormalizeRoot(Path.Combine(matchedRoot, actorSegment))
+                            : null;
+                        bool allVideosInPrimaryDir = videos.All(v => PathCmp.Equals(Path.GetDirectoryName(Path.GetFullPath(v.FilePath))!.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), primaryDir));
+                        bool matchesActorHierarchy = expectedActorParent is null
+                            || PathCmp.Equals(NormalizeRoot(Path.GetDirectoryName(primaryDir) ?? string.Empty), expectedActorParent);
+
+                        if (alreadyDedicated && allVideosInPrimaryDir && matchesActorHierarchy)
                         {
                             targetMovieDir = primaryDir;
                         }
                         else
                         {
-                            string candidateParent = (isAtLibRoot || sharedDirWithOtherMovie) ? primaryDir : matchedRoot;
+                            string candidateParent = expectedActorParent
+                                ?? ((isAtLibRoot || sharedDirWithOtherMovie) ? primaryDir : matchedRoot);
                             string candidate = Path.Combine(candidateParent, movieNumSegment);
                             bool folderOccupiedByOther = (claimedTargetDirs.TryGetValue(candidate, out long prevOwner) && prevOwner != movieId)
                                 || (foreignDirsByDir.TryGetValue(candidate, out var diskOwners) && diskOwners.Any(id => id != movieId));
@@ -885,7 +913,10 @@ public sealed class StorageLayoutMigrationService(
                                 if (File.Exists(destV))
                                     conflict ??= $"目标目录已存在同名视频：{destV}";
                                 videoMoves.Add((v.Id, v.FilePath, destV));
-                                sampleMoves.Add($"视频: {Path.GetFileName(v.FilePath)} → {Path.GetFileName(targetMovieDir)}/{Path.GetFileName(destV)}");
+                                string relTargetFolder = singleActorSegmentByMovie.TryGetValue(movieId, out string? previewActorSeg) && !string.IsNullOrWhiteSpace(previewActorSeg)
+                                    ? $"{previewActorSeg}/{Path.GetFileName(targetMovieDir)}"
+                                    : Path.GetFileName(targetMovieDir);
+                                sampleMoves.Add($"视频: {Path.GetFileName(v.FilePath)} → {relTargetFolder}/{Path.GetFileName(destV)}");
 
                                 // Collect companion subtitles sitting beside the old video.
                                 string? oldDir = Path.GetDirectoryName(v.FilePath);
@@ -919,31 +950,8 @@ public sealed class StorageLayoutMigrationService(
                         matchedRoot,
                         libraryId);
 
-                    var plannedDestSeen = new HashSet<string>(PathCmp);
-                    foreach (ImageRow img in images)
-                    {
-                        if (!File.Exists(img.FilePath)) continue;
-                        // Wallcrop cache files carry anti-cache timestamps; never rename them in place.
-                        if (img.ImageType == "GeneratedCard" && IsUnderRoot(img.FilePath, mediaStorageRoot)) continue;
-                        string ext = Path.GetExtension(img.FilePath);
-                        if (string.IsNullOrWhiteSpace(ext)) ext = ".jpg";
-                        int? idx = img.ImageType is "Preview" or "Screenshot" ? img.IndexNumber : null;
-                        string? suffix = img.ImageType is "Poster" or "Fanart" or "Thumbnail" or "GIF" && img.IndexNumber > 1
-                            ? img.IndexNumber.ToString("00")
-                            : null;
-                        string destPath = FileMutationPaths.SafePath(pathResolver.ResolveForMovie(storageSettings, synthCtx, img.ImageType, ext, idx, suffix).FullPath);
-                        if (!plannedDestSeen.Add(destPath)) continue;
-                        if (!PathCmp.Equals(img.FilePath, destPath))
-                        {
-                            if (File.Exists(destPath) && !FilesEqual(img.FilePath, destPath))
-                            {
-                                autoMergedAssets++;
-                                if (sampleMoves.Count < 4) sampleMoves.Add($"图片冲突已自动保留较新版本：{Path.GetFileName(destPath)}");
-                            }
-                            assetCopies.Add(new(img.Id, "Image", img.FilePath, destPath));
-                            if (sampleMoves.Count < 4) sampleMoves.Add($"图片: {Path.GetFileName(img.FilePath)} → {Path.GetRelativePath(matchedRoot, destPath)}");
-                        }
-                    }
+                    autoMergedAssets += PlanNormalizedImages(
+                        images, storageSettings, synthCtx, mediaStorageRoot, matchedRoot, assetCopies, sampleMoves);
 
                     string? srcNfo = !string.IsNullOrWhiteSpace(movieNfoPath) && File.Exists(movieNfoPath)
                         ? movieNfoPath
@@ -959,7 +967,7 @@ public sealed class StorageLayoutMigrationService(
                                 if (sampleMoves.Count < 4) sampleMoves.Add($"NFO 冲突已自动保留合法较新版本：{Path.GetFileName(destNfo)}");
                             }
                             assetCopies.Add(new(null, "NFO", srcNfo, destNfo));
-                            if (sampleMoves.Count < 4) sampleMoves.Add($"NFO → {Path.GetRelativePath(matchedRoot, destNfo)}");
+                            if (sampleMoves.Count < 4) sampleMoves.Add($"NFO → {Path.GetRelativePath(matchedRoot, destNfo).Replace('\\', '/')}");
                         }
                     }
 
@@ -1004,31 +1012,8 @@ public sealed class StorageLayoutMigrationService(
                     libraryId);
                 string centralizedMovieDir = Path.Combine(mediaStorageRoot, SafeSegment(MetadataNamingPolicy.NormalizeMovieNumber(code, movieId)));
 
-                var plannedDestSeen = new HashSet<string>(PathCmp);
-                foreach (ImageRow img in images)
-                {
-                    if (!File.Exists(img.FilePath)) continue;
-                    // Keep already-centralized wallcrop files under their anti-cache-suffixed name.
-                    if (img.ImageType == "GeneratedCard" && IsUnderRoot(img.FilePath, mediaStorageRoot)) continue;
-                    string ext = Path.GetExtension(img.FilePath);
-                    if (string.IsNullOrWhiteSpace(ext)) ext = ".jpg";
-                    int? idx = img.ImageType is "Preview" or "Screenshot" ? img.IndexNumber : null;
-                    string? suffix = img.ImageType is "Poster" or "Fanart" or "Thumbnail" or "GIF" && img.IndexNumber > 1
-                        ? img.IndexNumber.ToString("00")
-                        : null;
-                    string destPath = FileMutationPaths.SafePath(pathResolver.ResolveForMovie(storageSettings, synthCtx, img.ImageType, ext, idx, suffix).FullPath);
-                    if (!plannedDestSeen.Add(destPath)) continue;
-                    if (!PathCmp.Equals(img.FilePath, destPath))
-                    {
-                        if (File.Exists(destPath) && !FilesEqual(img.FilePath, destPath))
-                        {
-                            autoMergedAssets++;
-                            if (sampleMoves.Count < 4) sampleMoves.Add($"图片冲突已自动保留较新版本：{Path.GetFileName(destPath)}");
-                        }
-                        assetCopies.Add(new(img.Id, "Image", img.FilePath, destPath));
-                        if (sampleMoves.Count < 4) sampleMoves.Add($"图片: {Path.GetFileName(img.FilePath)} → {Path.GetRelativePath(mediaStorageRoot, destPath)}");
-                    }
-                }
+                autoMergedAssets += PlanNormalizedImages(
+                    images, storageSettings, synthCtx, mediaStorageRoot, mediaStorageRoot, assetCopies, sampleMoves);
 
                 string? srcNfo = !string.IsNullOrWhiteSpace(movieNfoPath) && File.Exists(movieNfoPath)
                     ? movieNfoPath
@@ -1044,7 +1029,7 @@ public sealed class StorageLayoutMigrationService(
                             if (sampleMoves.Count < 4) sampleMoves.Add($"NFO 冲突已自动保留合法较新版本：{Path.GetFileName(destNfo)}");
                         }
                         assetCopies.Add(new(null, "NFO", srcNfo, destNfo));
-                        if (sampleMoves.Count < 4) sampleMoves.Add($"NFO: {Path.GetFileName(srcNfo)} → {Path.GetRelativePath(mediaStorageRoot, destNfo)}");
+                        if (sampleMoves.Count < 4) sampleMoves.Add($"NFO: {Path.GetFileName(srcNfo)} → {Path.GetRelativePath(mediaStorageRoot, destNfo).Replace('\\', '/')}");
                     }
                 }
 
@@ -1064,7 +1049,7 @@ public sealed class StorageLayoutMigrationService(
                             if (sampleMoves.Count < 4) sampleMoves.Add($"字幕已重命名保留：{Path.GetFileName(destSub)}");
                         }
                         assetCopies.Add(new(null, "Subtitle", subFile, destSub));
-                        if (sampleMoves.Count < 4) sampleMoves.Add($"字幕: {Path.GetFileName(subFile)} → {Path.GetRelativePath(mediaStorageRoot, destSub)}");
+                        if (sampleMoves.Count < 4) sampleMoves.Add($"字幕: {Path.GetFileName(subFile)} → {Path.GetRelativePath(mediaStorageRoot, destSub).Replace('\\', '/')}");
                     }
                 }
             }
@@ -1095,7 +1080,7 @@ public sealed class StorageLayoutMigrationService(
         else if (targetMode == "centralized")
             warnings.Add(currentEffectiveMode == "centralized"
                 ? "当前库未开启移动原片，原视频与原目录保持不动；仅检查并规范软件资源目录中命名或位置不规范的图片、NFO 与托管字幕。"
-                : "切回「不移动原片」时，原视频与同目录字幕保持原地不动，仅将图片、NFO 与托管字幕按 Emby 规范归位至软件资源目录。");
+                : "切回「不移动原片」时，原视频与同目录字幕保持原地不动，仅将图片、NFO 与托管字幕按软件整理规范归位至软件资源目录。");
 
         string fp = ComputeFingerprint(moviePlans);
         return new(libraryId, libraryName, currentEffectiveMode, targetMode, includeVideos, mediaStorageRoot, libraryRoots, moviePlans, warnings, fp);
@@ -1199,8 +1184,158 @@ public sealed class StorageLayoutMigrationService(
     private static string NormalizeRoot(string path) =>
         Path.GetFullPath(path.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
+    private int PlanNormalizedImages(
+        List<ImageRow> images,
+        MediaStorageSettingsDto storageSettings,
+        MovieStorageContext synthCtx,
+        string mediaStorageRoot,
+        string sampleRelativeRoot,
+        List<FileCopyPlan> assetCopies,
+        List<string> sampleMoves)
+    {
+        int autoMerged = 0;
+        var plannedDestSeen = new HashSet<string>(PathCmp);
+        var reservedIndexed = new HashSet<(string Type, int Index)>();
+        var pending = new List<(ImageRow Img, string Ext, int? ExistingIdx)>();
+
+        // Pass 1: Keep Preview/Screenshot files that are ALREADY in the normalized target
+        // directory with a valid numbered filename (even when gaps exist like 11, 13, 14)
+        // so we never trigger needless gap-renumbering or chained overwrite-deletion loops.
+        foreach (ImageRow img in images)
+        {
+            if (!File.Exists(img.FilePath)) continue;
+            if (img.ImageType == "GeneratedCard" && IsUnderRoot(img.FilePath, mediaStorageRoot)) continue;
+            string ext = Path.GetExtension(img.FilePath);
+            if (string.IsNullOrWhiteSpace(ext)) ext = ".jpg";
+            if (img.ImageType is "Preview" or "Screenshot"
+                && TryExtractIndexedSuffix(img.FilePath, img.ImageType, out int existingIdx))
+            {
+                string sameDest = FileMutationPaths.SafePath(
+                    pathResolver.ResolveForMovie(storageSettings, synthCtx, img.ImageType, ext, existingIdx, null).FullPath);
+                string? srcDir = Path.GetDirectoryName(Path.GetFullPath(img.FilePath));
+                string? dstDir = Path.GetDirectoryName(Path.GetFullPath(sameDest));
+                if (PathCmp.Equals(img.FilePath, sameDest)
+                    || (srcDir is not null && dstDir is not null && PathCmp.Equals(srcDir, dstDir)))
+                {
+                    if (plannedDestSeen.Add(FileMutationPaths.SafePath(img.FilePath)))
+                        reservedIndexed.Add((img.ImageType, existingIdx));
+                    continue;
+                }
+                pending.Add((img, ext, existingIdx));
+            }
+            else
+            {
+                pending.Add((img, ext, null));
+            }
+        }
+
+        // Pass 2: Plan moves only for images that actually need relocation or normalization.
+        foreach ((ImageRow img, string ext, int? existingIdx) in pending)
+        {
+            int? idx = null;
+            if (img.ImageType is "Preview" or "Screenshot")
+            {
+                int candidate = existingIdx is > 0 && !reservedIndexed.Contains((img.ImageType, existingIdx.Value))
+                    ? existingIdx.Value
+                    : 1;
+                while (reservedIndexed.Contains((img.ImageType, candidate)))
+                    candidate++;
+                reservedIndexed.Add((img.ImageType, candidate));
+                idx = candidate;
+            }
+            string? suffix = img.ImageType is "Poster" or "Fanart" or "Thumbnail" or "GIF" && img.IndexNumber > 1
+                ? img.IndexNumber.ToString("00")
+                : null;
+            string destPath = FileMutationPaths.SafePath(
+                pathResolver.ResolveForMovie(storageSettings, synthCtx, img.ImageType, ext, idx, suffix).FullPath);
+            if (!plannedDestSeen.Add(destPath)) continue;
+            if (!PathCmp.Equals(img.FilePath, destPath))
+            {
+                if (File.Exists(destPath) && !FilesEqual(img.FilePath, destPath))
+                {
+                    autoMerged++;
+                    if (sampleMoves.Count < 4) sampleMoves.Add($"图片冲突已自动保留较新版本：{Path.GetFileName(destPath)}");
+                }
+                assetCopies.Add(new(img.Id, "Image", img.FilePath, destPath));
+                if (sampleMoves.Count < 4) sampleMoves.Add($"图片: {Path.GetFileName(img.FilePath)} → {Path.GetRelativePath(sampleRelativeRoot, destPath).Replace('\\', '/')}");
+            }
+        }
+        return autoMerged;
+    }
+
+    private static bool TryExtractIndexedSuffix(string filePath, string imageType, out int index)
+    {
+        index = 0;
+        string stem = Path.GetFileNameWithoutExtension(filePath);
+        string marker = imageType == "Screenshot" ? "-screenshot-" : "-preview-";
+        int pos = stem.LastIndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (pos < 0) return false;
+        string tail = stem[(pos + marker.Length)..];
+        // Also support timestamped filenames like ABC-001-screenshot-02-t123
+        int dash = tail.IndexOf('-');
+        string numPart = dash >= 0 ? tail[..dash] : tail;
+        return int.TryParse(numPart, out int parsed) && parsed > 0 && (index = parsed) > 0;
+    }
+
     private static string NormalizePath(string path) =>
         OperatingSystem.IsWindows() ? Path.GetFullPath(path).ToLowerInvariant() : Path.GetFullPath(path);
+
+    internal static string? SafeActorSegment(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        string clean = string.Concat(raw.Trim().Select(ch => Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch)).Trim();
+        while (clean.EndsWith('.') || clean.EndsWith(' ')) clean = clean[..^1];
+        if (string.IsNullOrWhiteSpace(clean) || clean is "." or "..") return null;
+        if (clean.Length > 60) clean = clean[..60].TrimEnd('.', ' ');
+        if (string.IsNullOrWhiteSpace(clean)) return null;
+        if (ReservedWindowsNames.Contains(clean)) clean = "_" + clean;
+        return clean;
+    }
+
+    internal static async Task<Dictionary<long, string>> ReadSingleActorSegmentByMovieAsync(
+        SqliteConnection conn,
+        string movieIdsJson,
+        string multiActorPolicy,
+        CancellationToken token)
+    {
+        var result = new Dictionary<long, string>();
+        if (!await SqlitePriority.TableExistsAsync(conn, "MovieActors", token).ConfigureAwait(false)
+            || !await SqlitePriority.TableExistsAsync(conn, "Actors", token).ConfigureAwait(false))
+        {
+            return result;
+        }
+        var actorsByMovie = new Dictionary<long, List<(long ActorId, string Name)>>();
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT DISTINCT ma.MovieId, a.Id, trim(COALESCE(a.Name,''))
+                  FROM MovieActors ma
+                  JOIN Actors a ON a.Id = ma.ActorId
+                 WHERE ma.MovieId IN (SELECT value FROM json_each($ids))
+                   AND trim(COALESCE(a.Name,'')) <> ''
+                 ORDER BY ma.MovieId ASC, a.Id ASC
+                """;
+            cmd.Parameters.AddWithValueSafe("$ids", movieIdsJson);
+            await using var r = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
+            while (await r.ReadAsync(token).ConfigureAwait(false))
+            {
+                long mId = r.GetInt64(0);
+                if (!actorsByMovie.TryGetValue(mId, out var list)) actorsByMovie[mId] = list = [];
+                list.Add((r.GetInt64(1), r.GetString(2)));
+            }
+        }
+        // Phase 1 rule: only single-actor movies use <ActorName>/<MovieCode>/.
+        // Multi-actor (>=2) and 0-actor movies remain flat; multiActorPolicy is reserved for future expansion.
+        _ = multiActorPolicy;
+        foreach ((long mId, List<(long ActorId, string Name)> actors) in actorsByMovie)
+        {
+            if (actors.Count != 1) continue;
+            string? seg = SafeActorSegment(actors[0].Name);
+            if (!string.IsNullOrWhiteSpace(seg))
+                result[mId] = seg;
+        }
+        return result;
+    }
 
     private static string SafeSegment(string? raw, string fallback = "unknown")
     {
@@ -1550,12 +1685,14 @@ public sealed class StorageLayoutMigrationService(
             return new(false, null, null, null, null);
         }
 
+        MediaStorageSettingsDto storageSettings = await pathResolver.GetSettingsAsync(cancellationToken).ConfigureAwait(false);
         await SyncFolderClaimGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var videos = new List<VideoFileRow>();
             string? currentMovieNfoPath = null;
             var nfoDocs = new List<NfoDocRow>();
+            string? singleActorSegment = null;
 
             await using (var roConn = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadOnly, cancellationToken).ConfigureAwait(false))
             {
@@ -1594,6 +1731,18 @@ public sealed class StorageLayoutMigrationService(
                     while (await nr.ReadAsync(cancellationToken).ConfigureAwait(false))
                         nfoDocs.Add(new(nr.GetInt64(0), nr.GetString(1)));
                 }
+
+                bool libraryActorFolderEnabled = ctx.LibraryId is > 0
+                    && await LibraryArchiveActorFolderStore.IsEnabledAsync(roConn, ctx.LibraryId.Value, null, cancellationToken).ConfigureAwait(false);
+                if (libraryActorFolderEnabled && string.IsNullOrWhiteSpace(ctx.DedicatedMovieDirectory))
+                {
+                    var actorMap = await ReadSingleActorSegmentByMovieAsync(
+                        roConn,
+                        JsonSerializer.Serialize(new[] { movieId }),
+                        storageSettings.ArchiveMultiActorPolicy,
+                        cancellationToken).ConfigureAwait(false);
+                    actorMap.TryGetValue(movieId, out singleActorSegment);
+                }
             }
 
             if (!string.IsNullOrWhiteSpace(ctx.DedicatedMovieDirectory))
@@ -1620,7 +1769,9 @@ public sealed class StorageLayoutMigrationService(
             }
             else
             {
-                string parentDir = NormalizeRoot(Path.GetDirectoryName(Path.GetFullPath(videos[0].FilePath))!);
+                string parentDir = !string.IsNullOrWhiteSpace(singleActorSegment)
+                    ? NormalizeRoot(Path.Combine(NormalizeRoot(ctx.LibraryFolderRoot), singleActorSegment))
+                    : NormalizeRoot(Path.GetDirectoryName(Path.GetFullPath(videos[0].FilePath))!);
                 string candidate = Path.Combine(parentDir, folderSegment);
                 var ownedVideoFullPaths = videos.Select(v => Path.GetFullPath(v.FilePath)).ToHashSet(PathCmp);
                 bool occupiedByOther = await IsFolderOccupiedByOtherMovieAsync(databasePath, movieId, candidate, ownedVideoFullPaths, cancellationToken).ConfigureAwait(false);

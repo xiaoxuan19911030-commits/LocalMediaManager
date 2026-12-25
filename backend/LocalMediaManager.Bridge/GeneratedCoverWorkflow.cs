@@ -99,6 +99,7 @@ public sealed class GeneratedCoverTaskService(
 
     public async Task<int> EnqueueEligibleAsync(GeneratedCoverSettingsDto? configured = null, CancellationToken token = default)
     {
+        if (!await SettingsSaveCoordinator.ReadAutoScreenshotAndCoverEnabledAsync(databasePath, token)) return 0;
         GeneratedCoverSettingsDto value = configured ?? await settings.ReadAsync(token);
         if (!value.Enabled || !value.BackgroundGeneration) return 0;
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
@@ -208,7 +209,10 @@ public sealed class GeneratedCoverTaskService(
                 }
                 Candidate recommended = finalized[0];
                 if (images is null) throw new InvalidOperationException("智能截图池未配置图片登记服务。");
-                await images.ReplaceGeneratedScreenshotsAsync(movieId, finalized.Select(item => item.Path).ToArray(), recommended.Path, token);
+                var captureSecondsByPath = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                foreach (Candidate item in finalized)
+                    captureSecondsByPath[item.Path] = Math.Round(Math.Max(0, item.Seconds), 3);
+                await images.ReplaceGeneratedScreenshotsAsync(movieId, finalized.Select(item => item.Path).ToArray(), recommended.Path, token, captureSecondsByPath);
                 FileInfo source = new(video); await SaveAsync(movieId, source, recommended.Path, recommended.Seconds, recommended.Score, token);
                 await CompleteAsync(taskId, $"智能截图池完成：实际尝试 {attempts} 次，保留 {finalized.Count} 张，推荐 {Path.GetFileName(recommended.Path)}。推荐截图已作为备用封面，正式 Poster 未覆盖。", token);
             } finally {

@@ -13,7 +13,7 @@ import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
 import { Alert, Autocomplete, Box, Button, ButtonBase, Card, CardContent, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, IconButton, LinearProgress, Link, ListItemIcon, ListItemText, Menu, MenuItem, Popover, Stack, Switch, TextField, Tooltip, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { AuthorizedDirectoryDialog } from '@/components/AuthorizedDirectoryDialog'
 import { LibraryMissingCleanupDialog } from '@/components/LibraryMissingCleanupDialog'
@@ -29,14 +29,14 @@ import { serialPoll } from '@/services/serialPoll'
 import { showToast } from '@/services/toast'
 import { isWebClient, clientCapabilities } from '@/services/clientPlatform'
 import { describeFolder, selectFolder, openFnosAppSettings } from '@/services/pathPicker'
-import { useVisiblePathMappings } from '@/services/visiblePath'
+import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import { isMediaDirectoryUnavailableError, NAS_MEDIA_ROOT } from '@/services/mediaLibraryDirectory'
-import type { LibraryDeletePreview, LibraryFolderInput, LibraryInput, MediaLibrary, TaskItem } from '@/types/media'
+import type { LibraryDeletePreview, LibraryFolderInput, LibraryIgnoredPaths, LibraryInput, MediaLibrary, TaskItem } from '@/types/media'
 import type { MediaDirectoryListing, RuntimeStorageInfo } from '@/types/settings'
 import { remoteProtocolLabel, type RemoteConnection } from '@/types/remoteStorage'
 
 const blankFolder = (path = ''): LibraryFolderInput => ({ path, includeSubfolders: true, enabled: true, scanMode: 'normal', excludePatterns: [] })
-const blankLibrary = (): LibraryInput => ({ name: '', description: '', enabled: true, folders: [blankFolder()], libraryType: 'Standard', sourceType: 'LocalStorage', storageType: 'local', riskControlEnabled: true, readRemoteNfo: false, networkPolicy: 'direct', scanSchedule: 'manual', storageLayoutMode: 'centralized', autoImportLocalSidecar: false })
+const blankLibrary = (): LibraryInput => ({ name: '', description: '', enabled: true, folders: [blankFolder()], libraryType: 'Standard', sourceType: 'LocalStorage', storageType: 'local', riskControlEnabled: true, readRemoteNfo: false, networkPolicy: 'direct', scanSchedule: 'manual', storageLayoutMode: 'centralized', autoImportLocalSidecar: false, archiveActorFolderEnabled: false })
 const isCloudLibrary = (library: Pick<MediaLibrary, 'storageType'>) => {
   const storage = (library.storageType ?? 'local').trim().toLowerCase()
   return storage === 'cloud_mount' || storage === 'remote_cloud'
@@ -60,6 +60,7 @@ function scanStageLabel(value?: string) {
 
 export default function LibrariesPage() {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const [libraries, setLibraries] = useState<MediaLibrary[]>()
   const [error, setError] = useState('')
   const [editor, setEditor] = useState<{ id?: number; value: LibraryInput }>()
@@ -143,7 +144,7 @@ export default function LibrariesPage() {
     folders: libraries?.reduce((sum, item) => sum + item.folders.length, 0) ?? 0,
   }), [libraries])
 
-  const openEdit = (library: MediaLibrary) => { setEditorError(''); setEditor({ id: library.id, value: {
+  const openEdit = useCallback((library: MediaLibrary) => { setEditorError(''); setEditor({ id: library.id, value: {
     name: library.name,
     description: library.description || '',
     enabled: library.enabled,
@@ -164,6 +165,12 @@ export default function LibrariesPage() {
     autoImportLocalSidecar: library.storageType === 'cloud_mount' || library.storageType === 'remote_cloud'
       ? false
       : library.autoImportLocalSidecar === true,
+    archiveActorFolderEnabled: library.storageType === 'cloud_mount' || library.storageType === 'remote_cloud'
+      ? false
+      : library.effectiveStorageLayoutMode === 'per_movie_folder' && library.archiveActorFolderEnabled === true,
+    moveExternalSubtitlesToStorage: library.storageType === 'cloud_mount' || library.storageType === 'remote_cloud' || library.libraryType === 'Imported'
+      ? false
+      : library.moveExternalSubtitlesToStorage === true,
     folders: (() => {
       const mapped = library.folders.map(folder => ({ path: folder.path, enabled: true, includeSubfolders: folder.includeSubfolders, scanMode: 'normal' as const, excludePatterns: folder.excludePatterns || [] }))
       if (library.storageType === 'remote_cloud' && mapped.length === 0 && library.remoteRootPath?.trim()) {
@@ -171,7 +178,43 @@ export default function LibrariesPage() {
       }
       return mapped
     })(),
-  } }) }
+  } }) }, [])
+
+  // Support deep-links from built-in Feature Guide (?openEditor=new|cloud|standard|readonly|first)
+  useEffect(() => {
+    const mode = searchParams.get('openEditor')
+    if (!mode) return
+    if (mode !== 'new' && mode !== 'cloud' && !libraries) return
+    const next = new URLSearchParams(searchParams)
+    next.delete('openEditor')
+    setSearchParams(next, { replace: true })
+    if (mode === 'new') {
+      setEditorError('')
+      setEditor({ value: blankLibrary() })
+      return
+    }
+    if (mode === 'cloud') {
+      setEditorError('')
+      setEditor({ value: { ...blankLibrary(), storageType: 'remote_cloud', sourceType: 'RemoteMount', folders: [] } })
+      return
+    }
+    if (mode === 'standard') {
+      const target = libraries?.find(item => (item.storageType ?? 'local') === 'local' && item.libraryType === 'Standard')
+      if (target) openEdit(target)
+      else { setEditorError(''); setEditor({ value: blankLibrary() }) }
+      return
+    }
+    if (mode === 'readonly') {
+      const target = libraries?.find(item => (item.storageType ?? 'local') === 'local' && item.libraryType === 'Imported')
+      if (target) openEdit(target)
+      return
+    }
+    if (mode === 'first') {
+      const target = libraries?.find(item => (item.storageType ?? 'local') !== 'remote_cloud')
+      if (target) openEdit(target)
+      else { setEditorError(''); setEditor({ value: blankLibrary() }) }
+    }
+  }, [libraries, openEdit, searchParams, setSearchParams])
   const updateEditor = (value: Partial<LibraryInput>) => setEditor(current => current ? ({ ...current, value: { ...current.value, ...value } }) : current)
   const updateFolder = (index: number, value: Partial<LibraryFolderInput>) => setEditor(current => current ? ({ ...current, value: { ...current.value, folders: current.value.folders.map((folder, folderIndex) => folderIndex === index ? { ...folder, ...value } : folder) } }) : current)
   const save = async () => {
@@ -184,13 +227,21 @@ export default function LibrariesPage() {
       const wasPerMovie = previous?.effectiveStorageLayoutMode === 'per_movie_folder'
       const nowPerMovie = clean.libraryType === 'Standard' && clean.storageLayoutMode === 'per_movie_folder'
       const switchedMode = Boolean(previous && previous.movieCount > 0 && clean.libraryType === 'Standard' && wasPerMovie !== nowPerMovie)
+      const switchedActorFolder = Boolean(
+        previous
+        && previous.movieCount > 0
+        && clean.libraryType === 'Standard'
+        && wasPerMovie
+        && nowPerMovie
+        && Boolean(previous.archiveActorFolderEnabled) !== Boolean(clean.archiveActorFolderEnabled),
+      )
       showToast({ message: result.message, severity: 'success' })
       setEditor(undefined); setEditorError(''); await load()
       if (clean.storageType === 'remote_cloud') {
         hadActiveScansRef.current = true
         void loadActiveScans()
       }
-      if (switchedMode) {
+      if (switchedMode || switchedActorFolder) {
         setMigrationTarget({
           libraryId: result.id,
           libraryName: clean.name,
@@ -248,7 +299,7 @@ export default function LibrariesPage() {
     primaryActions={[
       { key: 'scan-all-inc', label: activeAllScan ? '总扫描中…' : '增量扫描', icon: <RefreshRoundedIcon/>, variant: 'outlined', disabled: enabledLibraryCount === 0 || allScanBusy, onClick: () => void scanAll(false) },
       { key: 'scan-all-full', label: '全量扫描', variant: 'outlined', disabled: enabledLibraryCount === 0 || allScanBusy, onClick: () => void scanAll(true) },
-      { key: 'new', label: '新建媒体库', icon: <AddRoundedIcon/>, variant: 'outlined', onClick: () => { setEditorError(''); setEditor({ value: blankLibrary() }) } },
+      { key: 'new', label: '新建媒体库', icon: <AddRoundedIcon/>, variant: 'outlined', guideTarget: 'libraries-create', onClick: () => { setEditorError(''); setEditor({ value: blankLibrary() }) } },
       refreshAction(() => void load()),
     ]}>
     {activeAllScan && <Card variant="outlined" sx={{ mb: 2, borderColor: 'primary.main' }}><CardContent sx={{ py: 1.5, '&:last-child': { pb: 1.5 } }}>
@@ -340,14 +391,33 @@ export default function LibrariesPage() {
             : remoteServerMode ? 'NAS 本地' : '本机本地'
       const online = library.availabilityStatus !== 'Offline'
       const activeScan = activeScans.find(task => task.libraryId === library.id)
-      return <Card key={library.id}><CardContent>
+      return <Card
+        key={library.id}
+        sx={{
+          transition: 'transform .22s cubic-bezier(.2,.8,.2,1), border-color .2s ease, box-shadow .22s ease',
+          '@media (hover: hover) and (pointer: fine)': {
+            '&:hover': {
+              transform: 'translateY(-2px)',
+              borderColor: 'primary.main',
+              boxShadow: (theme) => theme.palette.mode === 'dark' ? '0 10px 26px rgba(0,0,0,.38)' : '0 10px 24px rgba(15,23,42,.08)',
+            },
+          },
+          '@media (prefers-reduced-motion: reduce)': { transition: 'none', '&:hover': { transform: 'none' } },
+        }}
+      ><CardContent>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start', gap: { xs: 1, md: 2 }, mb: { xs: 1, md: 2 }, flexWrap: 'wrap' }}>
-          <Box sx={{ display: 'flex', gap: { xs: 1, md: 1.5 }, alignItems: 'center' }}><Box sx={{ width: { xs: 34, md: 46 }, height: { xs: 34, md: 46 }, flexShrink: 0, borderRadius: 2, bgcolor: 'action.hover', display: 'grid', placeItems: 'center' }}><StorageRoundedIcon color="primary" sx={{ fontSize: { xs: 20, md: 24 } }}/></Box><Box sx={{ minWidth: 0 }}><Stack direction="row" spacing={.6} sx={{ alignItems: 'center' }}><Typography variant="h6" sx={{ fontWeight: { xs: 750, md: 800 } }}>{library.name}</Typography>{library.availabilityStatus === 'Offline' && <Tooltip title="上次检查不可访问，请重新扫描或修复远程连接"><Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'error.main', flexShrink: 0 }}/></Tooltip>}</Stack><Typography variant="body2" color="text.secondary">{library.libraryType === 'Standard' ? '标准影片库' : library.libraryType === 'Imported' ? '只读资料库' : library.libraryType === 'Folder' ? '文件夹媒体库' : '普通媒体库'} · {sourceLabel} · {library.description || '媒体库'} · {library.movieCount} 部影片</Typography></Box></Box>
+          <Box sx={{ display: 'flex', gap: { xs: 1, md: 1.5 }, alignItems: 'center' }}><Box sx={{ width: { xs: 34, md: 46 }, height: { xs: 34, md: 46 }, flexShrink: 0, borderRadius: 2, bgcolor: 'action.hover', display: 'grid', placeItems: 'center' }}><StorageRoundedIcon color="primary" sx={{ fontSize: { xs: 20, md: 24 } }}/></Box><Box sx={{ minWidth: 0 }}><Stack direction="row" spacing={.6} sx={{ alignItems: 'center' }}><Typography variant="h6" sx={{ fontWeight: { xs: 750, md: 800 } }}>{library.name}</Typography>{library.availabilityStatus === 'Offline' && <Tooltip title="上次检查不可访问，请重新扫描或修复远程连接"><Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'error.main', flexShrink: 0 }}/></Tooltip>}</Stack><Typography variant="body2" color="text.secondary">{[library.libraryType === 'Standard' ? '标准影片库' : library.libraryType === 'Imported' ? '只读资料库' : library.libraryType === 'Folder' ? '文件夹媒体库' : '普通媒体库', sourceLabel, library.description?.trim() || '', `${library.movieCount} 部影片`].filter(Boolean).join(' · ')}</Typography></Box></Box>
           <Stack direction="row" spacing={{ xs: 0.65, md: 1 }} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
             <StatusBadge tone={library.enabled ? 'success' : 'neutral'} label={library.enabled ? '已启用' : '已停用'}/>
             <StatusBadge tone={online ? 'success' : 'warning'} label={online ? '在线' : '离线'}/>
             {library.libraryType === 'Standard' && library.effectiveStorageLayoutMode === 'per_movie_folder' && (
-              <Chip size="small" variant="outlined" color="primary" label="自动归档影片" sx={{ fontWeight: 600 }}/>
+              <Chip
+                size="small"
+                variant="outlined"
+                color="primary"
+                label={library.archiveActorFolderEnabled ? '自动归档 · 按单演员' : '自动归档影片'}
+                sx={{ fontWeight: 600 }}
+              />
             )}
             <Button size="small" variant="outlined" onClick={() => navigate(`/media?libraryId=${library.id}&libraryName=${encodeURIComponent(library.name)}`)}>查看影片</Button>
             {library.storageType === 'remote_cloud' && (
@@ -414,7 +484,7 @@ export default function LibrariesPage() {
           {activeScan.status === 'Paused' && activeScan.errorMessage && <Typography variant="caption" color="warning.main" sx={{ display: 'block', mb: .5 }}>{activeScan.errorMessage}</Typography>}
           <LinearProgress variant={activeScan.progress > 0 ? 'determinate' : 'indeterminate'} value={Math.max(0, Math.min(100, activeScan.progress))}/>
         </Box>}
-        {!online && <Alert severity="warning" sx={{ mb: 2 }}>{library.sourceType === 'RemoteMount' ? '远程媒体库上次扫描时不可访问' : 'NAS 本地目录上次扫描时不可访问'}，已跳过该次扫描；现有影片不会删除，已入库影片仍可播放。请重新扫描以更新状态。</Alert>}
+        {!online && <Alert severity="warning" sx={{ mb: 2 }}>{library.sourceType === 'RemoteMount' ? '远程媒体库上次扫描时不可访问' : (remoteServerMode ? 'NAS 本地目录上次扫描时不可访问' : '本地目录上次扫描时不可访问')}，已跳过该次扫描；现有影片不会删除，已入库影片仍可播放。请重新扫描以更新状态。</Alert>}
         <HealthMeter
           label="文件可用率"
           value={library.movieCount === 0 && library.missingCount === 0 ? 0 : health}
@@ -444,6 +514,7 @@ export default function LibrariesPage() {
       fnosManaged={Boolean(runtimeStorage?.fnosManaged)}
       existingMovieCount={editor?.id ? (libraries?.find(item => item.id === editor.id)?.movieCount ?? 0) : 0}
       previousPerMovie={editor?.id ? (libraries?.find(item => item.id === editor.id)?.effectiveStorageLayoutMode === 'per_movie_folder') : false}
+      previousActorFolder={editor?.id ? Boolean(libraries?.find(item => item.id === editor.id)?.archiveActorFolderEnabled) : false}
       setEditor={(value) => { if (!value) setEditorError(''); setEditor(value) }}
       updateEditor={updateEditor}
       updateFolder={updateFolder}
@@ -585,6 +656,8 @@ function normalizeLibraryInput(input: LibraryInput): LibraryInput {
       remoteRootPath: normalizedRemoteFolders[0].path,
       storageLayoutMode: 'centralized',
       autoImportLocalSidecar: false,
+      archiveActorFolderEnabled: false,
+      moveExternalSubtitlesToStorage: false,
     }
   }
   if (folders.length === 0) throw new Error('媒体库至少需要一个来源文件夹。')
@@ -607,11 +680,13 @@ function normalizeLibraryInput(input: LibraryInput): LibraryInput {
       : libraryType === 'Standard'
         ? (input.storageLayoutMode === 'per_movie_folder' ? 'per_movie_folder' : 'centralized')
         : 'inherit',
-    autoImportLocalSidecar: !networkStorage && (libraryType === 'Standard' || libraryType === 'Folder') && input.autoImportLocalSidecar === true,
+    autoImportLocalSidecar: !networkStorage && libraryType !== 'Imported' && input.autoImportLocalSidecar === true,
+    archiveActorFolderEnabled: !networkStorage && libraryType === 'Standard' && input.storageLayoutMode === 'per_movie_folder' && input.archiveActorFolderEnabled === true,
+    moveExternalSubtitlesToStorage: !networkStorage && libraryType !== 'Imported' && input.moveExternalSubtitlesToStorage === true,
   }
 }
 
-function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCount, previousPerMovie, setEditor, updateEditor, updateFolder, save }: { editor?: { id?: number; value: LibraryInput }; editorError?: string; busy: boolean; fnosManaged?: boolean; existingMovieCount: number; previousPerMovie: boolean; setEditor: (value?: { id?: number; value: LibraryInput }) => void; updateEditor: (value: Partial<LibraryInput>) => void; updateFolder: (index: number, value: Partial<LibraryFolderInput>) => void; save: () => void }) {
+function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCount, previousPerMovie, previousActorFolder, setEditor, updateEditor, updateFolder, save }: { editor?: { id?: number; value: LibraryInput }; editorError?: string; busy: boolean; fnosManaged?: boolean; existingMovieCount: number; previousPerMovie: boolean; previousActorFolder: boolean; setEditor: (value?: { id?: number; value: LibraryInput }) => void; updateEditor: (value: Partial<LibraryInput>) => void; updateFolder: (index: number, value: Partial<LibraryFolderInput>) => void; save: () => void }) {
   const storageMode = editor?.value.storageType ?? 'local'
   const networkStorage = storageMode === 'cloud_mount' || storageMode === 'remote_cloud'
   const webClient = isWebClient() || clientCapabilities().isRemoteServer
@@ -626,7 +701,12 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
   const [pickerError, setPickerError] = useState('')
   const [directoryPicker, setDirectoryPicker] = useState<{ index?: number; listing: MediaDirectoryListing }>()
   const [moreOpen, setMoreOpen] = useState(false)
+  const [ignoredPathsState, setIgnoredPathsState] = useState<LibraryIgnoredPaths | null>(null)
+  const [ignoredPathsLoading, setIgnoredPathsLoading] = useState(false)
+  const [ignoredPathsBusy, setIgnoredPathsBusy] = useState(false)
+  const [ignoredPathsExpanded, setIgnoredPathsExpanded] = useState(false)
   const editorOpen = Boolean(editor)
+  const editingReadOnlyLibraryId = editorOpen && editor?.id && editor.value.libraryType === 'Imported' ? editor.id : undefined
   const selectedRemoteConnection = remoteConnections.find(item => item.id === editor?.value.remoteConnectionId)
   const scheduleLabel = editor?.value.scanSchedule === 'daily' ? '每天' : editor?.value.scanSchedule === 'weekly' ? '每周' : '仅手动'
   const moreSettingsLabel = networkStorage
@@ -634,7 +714,36 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
     : '更多可选设置（备注说明 · 文件排除规则）'
   useEffect(() => {
     setMoreOpen(false)
+    setIgnoredPathsExpanded(false)
   }, [editorOpen, editor?.id])
+  useEffect(() => {
+    let active = true
+    if (!editingReadOnlyLibraryId) {
+      setIgnoredPathsState(null)
+      setIgnoredPathsLoading(false)
+      return () => { active = false }
+    }
+    setIgnoredPathsLoading(true)
+    void bridge.libraryIgnoredPaths(editingReadOnlyLibraryId)
+      .then((res) => { if (active) setIgnoredPathsState(res) })
+      .catch(() => { if (active) setIgnoredPathsState(null) })
+      .finally(() => { if (active) setIgnoredPathsLoading(false) })
+    return () => { active = false }
+  }, [editingReadOnlyLibraryId])
+  const restoreIgnoredPaths = async (payload: { clearAll?: boolean; paths?: string[] }) => {
+    if (!editingReadOnlyLibraryId || ignoredPathsBusy) return
+    setIgnoredPathsBusy(true)
+    try {
+      const res = await bridge.restoreLibraryIgnoredPaths(editingReadOnlyLibraryId, payload)
+      showToast({ message: res.message, severity: 'success' })
+      const refreshed = await bridge.libraryIgnoredPaths(editingReadOnlyLibraryId)
+      setIgnoredPathsState(refreshed)
+    } catch (reason) {
+      showToast({ message: (reason as Error).message, severity: 'error' })
+    } finally {
+      setIgnoredPathsBusy(false)
+    }
+  }
   const libraryTypeOptions: Array<{
     value: LibraryInput['libraryType']
     title: string
@@ -644,25 +753,26 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
     {
       value: 'Standard',
       title: '标准影片库',
-      subtitle: '有番号影片（日韩、FC2）· 自动识别番号 · 在线同步资料 · 不移动原影片位置',
+      subtitle: '有番号影片（日韩、FC2）· 自动识别番号 · 在线同步资料。推荐使用软件下载同步资源，避免因其他软件不兼容导致的问题。',
     },
     {
       value: 'Imported',
       title: '只读资料库',
-      badge: 'Emby / MDCX / Kodi',
-      subtitle: '只读扫描原目录 · 原影片不复制移动 · .nfo 与海报剧照复制到本软件存储 · 不自动同步',
+      subtitle: '只读扫描原目录 · 原影片及文件夹不复制移动 · nfo 与海报剧照复制到本软件存储 · 不自动同步（用于 Emby / MDCX / Kodi 等软件整理好的影片）',
     },
     {
       value: 'Local',
       title: '普通媒体库',
       subtitle: networkStorage
-        ? '无番号单部视频 · 直接平铺浏览 · 详情页可按需截图 · 自定义标签与封面'
-        : '无番号单部视频 · 直接平铺浏览 · 自动截图 · 自定义标签与封面',
+        ? '无番号单部视频 · 直接平铺浏览 · 详情页可按需截图 · 不同步'
+        : '无番号单部视频 · 直接平铺浏览 · 仅自动截图 · 不同步',
     },
     {
       value: 'Folder',
       title: '文件夹媒体库',
-      subtitle: '目录合集 · 逐集浏览 · 主播/主题/AI短剧、剧集 · 自动识别外挂字幕',
+      subtitle: networkStorage
+        ? '无番号影片目录合集 · 合集卡片浏览 · 主播/主题/AI短剧、剧集 · 详情页可按需截图 · 不同步'
+        : '无番号影片目录合集 · 合集卡片浏览 · 主播/主题/AI短剧、剧集 · 仅自动截图 · 不同步',
     },
   ]
   const [layoutPreviewAnchor, setLayoutPreviewAnchor] = useState<HTMLElement | null>(null)
@@ -762,26 +872,91 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
     </DialogTitle>
     {editor && <DialogContent dividers><Stack spacing={2}>
       {editorError && <Alert severity="error">{editorError}</Alert>}
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1.85fr) minmax(0, 1fr)' }, gap: 1.5 }}>
-        <TextField size="small" label="名称" placeholder="例如：Emby 已整理影片" value={editor.value.name} onChange={event => updateEditor({ name: event.target.value })} required fullWidth/>
-        <TextField size="small" select label="来源类型" value={editor.value.storageType ?? 'local'} onChange={event => {
-          const storageType = event.target.value as NonNullable<LibraryInput['storageType']>
-          const toNetwork = storageType === 'cloud_mount' || storageType === 'remote_cloud'
-          updateEditor({
-            storageType,
-            sourceType: storageType === 'local' ? 'LocalStorage' : 'RemoteMount',
-            libraryType: toNetwork && editor.value.libraryType === 'Imported' ? 'Standard' : editor.value.libraryType,
-            storageLayoutMode: toNetwork ? 'centralized' : editor.value.storageLayoutMode,
-            autoImportLocalSidecar: toNetwork ? false : editor.value.autoImportLocalSidecar,
-            folders: storageType === 'remote_cloud'
-              ? (editor.value.remoteRootPath?.trim() ? [{ ...blankFolder(), path: editor.value.remoteRootPath.trim() }] : [])
-              : (editor.value.folders.length ? editor.value.folders : [blankFolder()]),
-          })
-        }} required fullWidth>
-          <MenuItem value="local">{webClient ? '本地磁盘 / NAS 本地' : '本地磁盘'}</MenuItem>
-          <MenuItem value="cloud_mount">网盘挂载目录</MenuItem>
-          <MenuItem value="remote_cloud">远程网盘</MenuItem>
-        </TextField>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 0.88fr) minmax(0, 1.32fr)' }, gap: 1.5, alignItems: 'center' }}>
+        <TextField size="small" label="名称" placeholder="例如：电影 / Emby 已整理" value={editor.value.name} onChange={event => updateEditor({ name: event.target.value })} required fullWidth/>
+        {(() => {
+          const sourceOptions: ReadonlyArray<{ value: NonNullable<LibraryInput['storageType']>; label: string }> = [
+            { value: 'local', label: webClient ? '本地 / NAS' : '本地磁盘' },
+            { value: 'cloud_mount', label: '网盘挂载目录' },
+            { value: 'remote_cloud', label: '远程网盘' },
+          ]
+          const currentStorage = editor.value.storageType ?? 'local'
+          const selectedIdx = Math.max(0, sourceOptions.findIndex(opt => opt.value === currentStorage))
+          const selectStorage = (storageType: NonNullable<LibraryInput['storageType']>) => {
+            const toNetwork = storageType === 'cloud_mount' || storageType === 'remote_cloud'
+            updateEditor({
+              storageType,
+              sourceType: storageType === 'local' ? 'LocalStorage' : 'RemoteMount',
+              libraryType: toNetwork && editor.value.libraryType === 'Imported' ? 'Standard' : editor.value.libraryType,
+              storageLayoutMode: toNetwork ? 'centralized' : editor.value.storageLayoutMode,
+              autoImportLocalSidecar: toNetwork ? false : editor.value.autoImportLocalSidecar,
+              moveExternalSubtitlesToStorage: toNetwork ? false : editor.value.moveExternalSubtitlesToStorage,
+              folders: storageType === 'remote_cloud'
+                ? (editor.value.remoteRootPath?.trim() ? [{ ...blankFolder(), path: editor.value.remoteRootPath.trim() }] : [])
+                : (editor.value.folders.length ? editor.value.folders : [blankFolder()]),
+            })
+          }
+          return (
+            <Box role="radiogroup" aria-label="来源类型" data-guide-target="lib-editor-source" sx={{ minWidth: 0 }}>
+              <Box
+                sx={{
+                  position: 'relative',
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                  gap: 0.5,
+                  p: 0.45,
+                  height: 40,
+                  boxSizing: 'border-box',
+                  borderRadius: 999,
+                  bgcolor: theme => theme.palette.mode === 'dark' ? 'rgba(255,255,255,.08)' : 'rgba(15,23,42,.06)',
+                }}
+              >
+                <Box
+                  aria-hidden
+                  sx={{
+                    position: 'absolute',
+                    zIndex: 0,
+                    top: 3.5,
+                    bottom: 3.5,
+                    left: 3.5,
+                    width: 'calc((100% - 7px - 8px) / 3)',
+                    borderRadius: 999,
+                    bgcolor: 'primary.main',
+                    transform: `translateX(calc(${selectedIdx} * (100% + 4px)))`,
+                    transition: 'transform 180ms ease, background-color 180ms ease',
+                  }}
+                />
+                {sourceOptions.map(opt => {
+                  const active = currentStorage === opt.value
+                  return (
+                    <ButtonBase
+                      key={opt.value}
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => selectStorage(opt.value)}
+                      sx={{
+                        position: 'relative',
+                        zIndex: 1,
+                        minWidth: 0,
+                        px: 0.75,
+                        borderRadius: 999,
+                        fontSize: '0.8rem',
+                        fontWeight: active ? 700 : 550,
+                        color: active ? 'primary.contrastText' : 'text.secondary',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        transition: 'color 160ms ease',
+                      }}
+                    >
+                      {opt.label}
+                    </ButtonBase>
+                  )
+                })}
+              </Box>
+            </Box>
+          )
+        })()}
       </Box>
       {(editor.value.storageType ?? 'local') === 'local' && editor.value.folders.some(folder => /CloudNAS|CloudDrive|115|rclone|openlist|alist|webdav/i.test(folder.path)) && <Alert severity="warning" action={<Button color="inherit" size="small" onClick={() => updateEditor({ storageType: 'cloud_mount', sourceType: 'RemoteMount' })}>一键切为网盘挂载</Button>}>该路径看起来是网盘挂载目录，建议切换为「网盘挂载目录」以启用防风控扫描。</Alert>}
       {(editor.value.storageType ?? 'local') === 'cloud_mount' && <Alert severity="info">防风控低速扫描：自动跳过探针、自动截帧与文件哈希，支持单库按需低速截封面，掉线时不会误删记录。</Alert>}
@@ -828,6 +1003,7 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
         <Box
           role="radiogroup"
           aria-label="媒体库类型"
+          data-guide-target="lib-editor-types"
           sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))', md: networkStorage ? 'repeat(3, minmax(0, 1fr))' : 'repeat(2, minmax(0, 1fr))' }, gap: 1.25 }}
         >
           {libraryTypeOptions.filter(option => !networkStorage || option.value !== 'Imported').map(option => {
@@ -881,32 +1057,66 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
           </Alert>
         )}
         {!networkStorage && editor.value.libraryType === 'Standard' && (
-          <Box sx={{ p: 1.5, borderRadius: 2, border: 1, borderColor: 'divider' }}>
-            <FormControlLabel
-              sx={{ m: 0 }}
-              control={
-                <Switch
-                  checked={editor.value.storageLayoutMode === 'per_movie_folder'}
-                  onChange={(_, checked) => updateEditor({ storageLayoutMode: checked ? 'per_movie_folder' : 'centralized' })}
+          <Box data-guide-target="lib-editor-archive" sx={{ p: 1.5, borderRadius: 2, border: 1, borderColor: 'divider' }}>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1fr) minmax(0, 1fr)' }, gap: 1.5, alignItems: 'start' }}>
+              <Box sx={{ minWidth: 0 }}>
+                <FormControlLabel
+                  sx={{ m: 0 }}
+                  control={
+                    <Switch
+                      size="small"
+                      checked={editor.value.storageLayoutMode === 'per_movie_folder'}
+                      onChange={(_, checked) => updateEditor({
+                        storageLayoutMode: checked ? 'per_movie_folder' : 'centralized',
+                        archiveActorFolderEnabled: checked ? Boolean(editor.value.archiveActorFolderEnabled) : false,
+                      })}
+                    />
+                  }
+                  label={<Typography variant="body2" sx={{ fontWeight: 700 }}>自动归档影片（移动原片）</Typography>}
                 />
-              }
-              label={<Typography variant="body2" sx={{ fontWeight: 700 }}>自动归档影片（移动影片源文件）</Typography>}
-            />
-            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.75, lineHeight: 1.5 }}>
-              {editor.value.storageLayoutMode === 'per_movie_folder'
-                ? '开启：同步后自动把原片与封面/NFO/字幕统一整理到当前媒体库的 <编号>/ 文件夹（兼容 Emby / Jellyfin / Kodi / 飞牛影视）。'
-                : '关闭（默认）：不移动原片，同步资源按 Emby 规范保存在软件资源目录（后续放入影片即可直接识别）。'}
-              {' '}
-              <Link
-                component="button"
-                type="button"
-                underline="hover"
-                onClick={(event) => setLayoutPreviewAnchor(current => current ? null : event.currentTarget)}
-                sx={{ fontSize: 'inherit', fontWeight: 600, verticalAlign: 'baseline' }}
-              >
-                目录格式
-              </Link>
-            </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.45, lineHeight: 1.45 }}>
+                  {editor.value.storageLayoutMode === 'per_movie_folder'
+                    ? '开启：整理到 <番号>/ 文件夹。'
+                    : '关闭：原片不动，资料存软件目录。'}
+                  {' '}
+                  <Link
+                    component="button"
+                    type="button"
+                    underline="hover"
+                    onClick={(event) => setLayoutPreviewAnchor(current => current ? null : event.currentTarget)}
+                    sx={{ fontSize: 'inherit', fontWeight: 600, verticalAlign: 'baseline' }}
+                  >
+                    目录格式
+                  </Link>
+                </Typography>
+              </Box>
+              <Box sx={{ minWidth: 0 }}>
+                <Stack direction="row" spacing={0.25} sx={{ alignItems: 'center' }}>
+                  <FormControlLabel
+                    sx={{ m: 0 }}
+                    control={
+                      <Switch
+                        size="small"
+                        checked={editor.value.archiveActorFolderEnabled === true}
+                        onChange={(_, checked) => updateEditor(checked
+                          ? { storageLayoutMode: 'per_movie_folder', archiveActorFolderEnabled: true }
+                          : { archiveActorFolderEnabled: false })}
+                      />
+                    }
+                    label={<Typography variant="body2" sx={{ fontWeight: 700 }}>按演员建目录</Typography>}
+                  />
+                  <HelpTip
+                    heading="按演员建目录规则"
+                    title={'• 开启后会自动启用左侧「自动归档影片」。\n• 目前支持单演员按「演员主名 / 番号 /」二级目录归档；未知与多演员暂不开放，保持「番号 /」。\n• 演员合并或改名不会静默搬移旧片，保存后可预览整理。'}
+                  />
+                </Stack>
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.45, lineHeight: 1.45 }}>
+                  {editor.value.archiveActorFolderEnabled
+                    ? '开启：单演员按 <演员>/<番号>/ 二级归档。目前支持单演员分类，未知、多演员暂不开放。'
+                    : '关闭：统一按 <番号>/ 扁平归档。'}
+                </Typography>
+              </Box>
+            </Box>
             <Popover
               open={Boolean(layoutPreviewAnchor)}
               anchorEl={layoutPreviewAnchor}
@@ -930,7 +1140,9 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
               <Box sx={{ whiteSpace: 'pre-line', fontSize: '0.78rem', lineHeight: 1.55 }}>
                 <Typography variant="caption" sx={{ display: 'block', fontWeight: 700, color: '#93c5fd', mb: 0.4 }}>
                   {editor.value.storageLayoutMode === 'per_movie_folder'
-                    ? '示例目录：当前媒体库 / ABC-123 /'
+                    ? (editor.value.archiveActorFolderEnabled
+                      ? '示例目录：当前媒体库 / 演员主名 / ABC-123 /'
+                      : '示例目录：当前媒体库 / ABC-123 /')
                     : '示例目录：软件资源目录 / ABC-123 /'}
                 </Typography>
                 {(editor.value.storageLayoutMode === 'per_movie_folder'
@@ -967,7 +1179,9 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
                   }}
                 >
                   {editor.value.storageLayoutMode === 'per_movie_folder'
-                    ? '注意：会移动影片原文件到当前媒体库 / <编号> / 文件夹'
+                    ? (editor.value.archiveActorFolderEnabled
+                      ? '注意：会移动单演员原片到 当前媒体库 / <演员主名> / <编号> /；多人与无演员原片保持在 <编号> /'
+                      : '注意：会移动影片原文件到当前媒体库 / <编号> / 文件夹')
                     : '注意：不移动影片原文件位置（原片保留在原文件夹不动，适合做种 / 只读盘）'}
                 </Typography>
               </Box>
@@ -979,27 +1193,112 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
                   : '保存后将预览并可创建后台任务把图片与 NFO 搬回软件集中目录（原视频和同目录字幕保持不动）。'}
               </Alert>
             )}
+            {existingMovieCount > 0 && previousPerMovie && editor.value.storageLayoutMode === 'per_movie_folder' && previousActorFolder !== Boolean(editor.value.archiveActorFolderEnabled) && (
+              <Alert severity="info" sx={{ mt: 1 }}>
+                {editor.value.archiveActorFolderEnabled
+                  ? '保存后将自动弹出整理预览，可将当前库已有单演员影片整理到「演员主名 / 番号 /」目录并清理旧空目录。'
+                  : '保存后将自动弹出整理预览，可将当前库影片统一整理回扁平「番号 /」目录。'}
+              </Alert>
+            )}
           </Box>
         )}
-        {!networkStorage && (editor.value.libraryType === 'Standard' || editor.value.libraryType === 'Folder') && (
-          <Box sx={{ p: 1.5, borderRadius: 2, border: 1, borderColor: 'divider' }}>
-            <FormControlLabel
-              sx={{ m: 0 }}
-              control={
-                <Switch
-                  checked={editor.value.autoImportLocalSidecar === true}
-                  onChange={(_, checked) => updateEditor({ autoImportLocalSidecar: checked })}
+        {!networkStorage && editor.value.libraryType === 'Standard' && (
+          <Box data-guide-target="lib-editor-sidecar" sx={{ p: 1.5, borderRadius: 2, border: 1, borderColor: 'divider' }}>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'minmax(0, 1fr) minmax(0, 1fr)' }, gap: 1.5, alignItems: 'start' }}>
+              <Box sx={{ minWidth: 0 }}>
+                <FormControlLabel
+                  sx={{ m: 0 }}
+                  control={
+                    <Switch
+                      size="small"
+                      checked={editor.value.autoImportLocalSidecar === true}
+                      onChange={(_, checked) => updateEditor({ autoImportLocalSidecar: checked })}
+                    />
+                  }
+                  label={<Typography variant="body2" sx={{ fontWeight: 700 }}>扫描时自动导入本地 NFO / 图片</Typography>}
                 />
-              }
-              label={<Typography variant="body2" sx={{ fontWeight: 700 }}>扫描时自动导入本地 NFO / 图片</Typography>}
-            />
-            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5, lineHeight: 1.5 }}>
-              开启后，每次扫描新增影片或全量扫描完成时，会自动将同目录已有的 .nfo 与海报/背景图/剧照导入到数据库（非覆盖模式，保留已有与手工锁定资料，不改动源视频文件）。
-            </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.45, lineHeight: 1.45 }}>
+                  非覆盖导入同目录 .nfo 与封面，不动原片。
+                </Typography>
+              </Box>
+              <Box sx={{ minWidth: 0 }}>
+                <Stack direction="row" spacing={0.25} sx={{ alignItems: 'center' }}>
+                  <FormControlLabel
+                    sx={{ m: 0 }}
+                    control={
+                      <Switch
+                        size="small"
+                        checked={editor.value.moveExternalSubtitlesToStorage === true}
+                        onChange={(_, checked) => updateEditor({ moveExternalSubtitlesToStorage: checked })}
+                      />
+                    }
+                    label={<Typography variant="body2" sx={{ fontWeight: 700 }}>移动外挂字幕到软件目录</Typography>}
+                  />
+                  <HelpTip
+                    heading="外挂字幕存放说明"
+                    title={'• 默认关闭：原地识别并加载影片同目录外挂字幕，不移动原字幕文件，外部播放器与 Emby / 飞牛影视均可直接读取。\n• 开启后：扫描时将匹配的外挂字幕安全归位到软件资源目录集中托管（不会改变原片位置）。\n• 只读资料库与远程网盘库永不移动原目录字幕。'}
+                  />
+                </Stack>
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.45, lineHeight: 1.45 }}>
+                  {editor.value.moveExternalSubtitlesToStorage
+                    ? '开启：扫描时安全归位到软件资源目录。'
+                    : '默认原地识别不移动，保留在原视频目录。'}
+                </Typography>
+              </Box>
+            </Box>
+          </Box>
+        )}
+        {editingReadOnlyLibraryId && (
+          <Box data-guide-target="lib-editor-ignored" sx={{ p: 1.5, borderRadius: 2, border: 1, borderColor: 'divider' }}>
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+              <Box>
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                  扫描忽略列表（{ignoredPathsLoading ? '读取中…' : `${ignoredPathsState?.count ?? 0} 条`}）
+                </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.25 }}>
+                  从只读资料库移除记录并勾选「以后扫描自动忽略」的影片路径会记录在此；如需重新扫描入库，可单条恢复或全部清空。
+                </Typography>
+              </Box>
+              {(ignoredPathsState?.count ?? 0) > 0 && (
+                <Stack direction="row" spacing={0.75} sx={{ flexShrink: 0 }}>
+                  <Button size="small" variant="outlined" onClick={() => setIgnoredPathsExpanded(v => !v)} disabled={ignoredPathsBusy}>
+                    {ignoredPathsExpanded ? '收起列表' : '查看列表'}
+                  </Button>
+                  <Button size="small" variant="outlined" color="warning" onClick={() => void restoreIgnoredPaths({ clearAll: true })} disabled={ignoredPathsBusy}>
+                    全部清空
+                  </Button>
+                </Stack>
+              )}
+            </Stack>
+            <Collapse in={ignoredPathsExpanded && (ignoredPathsState?.paths.length ?? 0) > 0}>
+              <Stack spacing={0.6} sx={{ mt: 1.25, maxHeight: 200, overflowY: 'auto', pr: 0.5 }}>
+                {(ignoredPathsState?.paths ?? []).map((ignoredPath) => (
+                  <Stack
+                    key={ignoredPath}
+                    direction="row"
+                    spacing={1}
+                    sx={{ alignItems: 'center', justifyContent: 'space-between', px: 1, py: 0.5, borderRadius: 1.25, bgcolor: 'action.hover' }}
+                  >
+                    <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace', wordBreak: 'break-all', flex: 1 }}>
+                      {formatVisiblePath(ignoredPath)}
+                    </Typography>
+                    <Button
+                      size="small"
+                      variant="text"
+                      disabled={ignoredPathsBusy}
+                      onClick={() => void restoreIgnoredPaths({ paths: [ignoredPath] })}
+                      sx={{ flexShrink: 0, minWidth: 0, px: 0.75, py: 0.15, fontSize: '0.72rem' }}
+                    >
+                      恢复扫描
+                    </Button>
+                  </Stack>
+                ))}
+              </Stack>
+            </Collapse>
           </Box>
         )}
       </Stack>
-      {storageMode === 'remote_cloud' && <Stack spacing={1}>
+      {storageMode === 'remote_cloud' && <Stack spacing={1} data-guide-target="lib-editor-folders">
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
           <Typography variant="body2" sx={{ fontWeight: 700 }}>媒体文件夹</Typography>
           <Button
@@ -1078,7 +1377,7 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
           ))
         )}
       </Stack>}
-      {storageMode !== 'remote_cloud' && <Stack spacing={1}>
+      {storageMode !== 'remote_cloud' && <Stack spacing={1} data-guide-target="lib-editor-folders">
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
           <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
             <Typography variant="body2" sx={{ fontWeight: 700 }}>媒体文件夹</Typography>
@@ -1162,7 +1461,22 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
                 <MenuItem value="weekly">每周</MenuItem>
               </TextField>
             )}
-            <TextField size="small" label="说明" placeholder="例如：已用 MDCX / Emby 整理好的片库" value={editor.value.description || ''} onChange={event => updateEditor({ description: event.target.value })} fullWidth/>
+            <TextField
+              size="small"
+              label="说明"
+              placeholder={
+                editor.value.libraryType === 'Imported'
+                  ? '例如：已用 MDCX / Emby 整理好的片库'
+                  : editor.value.libraryType === 'Local'
+                    ? '例如：无番号单部视频 / 日常短片'
+                    : editor.value.libraryType === 'Folder'
+                      ? '例如：主播录播合集 / AI 短剧与剧集'
+                      : '例如：日韩有番号主力库 / 4K 精选库'
+              }
+              value={editor.value.description || ''}
+              onChange={event => updateEditor({ description: event.target.value })}
+              fullWidth
+            />
             {storageMode !== 'remote_cloud' && editor.value.folders.map((folder, index) => (
               <Autocomplete
                 key={`exclude-${index}`}

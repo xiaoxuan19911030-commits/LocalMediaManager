@@ -1,6 +1,6 @@
 import NavigateBeforeRoundedIcon from '@mui/icons-material/NavigateBeforeRounded'
 import NavigateNextRoundedIcon from '@mui/icons-material/NavigateNextRounded'
-import { Button, CircularProgress, IconButton, Paper, Stack, TextField, Tooltip, Typography, useMediaQuery } from '@mui/material'
+import { Box, Button, CircularProgress, IconButton, Paper, Stack, TextField, Tooltip, Typography, useMediaQuery } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 import { bridge } from '@/services/bridge'
 
@@ -23,6 +23,7 @@ export function FloatingPagination({
   focusSignal = 0,
   enableKeyboardShortcuts = true,
   loading = false,
+  inline = false,
 }: {
   page: number
   totalPages: number
@@ -30,6 +31,7 @@ export function FloatingPagination({
   focusSignal?: number
   enableKeyboardShortcuts?: boolean
   loading?: boolean
+  inline?: boolean
 }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(String(page))
@@ -103,13 +105,17 @@ export function FloatingPagination({
   }
   const showShortcutHints = !enableKeyboardShortcuts || shortcutsEnabled
 
-  return <Paper elevation={8} sx={{
-    position: 'fixed',
-    left: isMobileLandscape ? '50%' : { xs: '50%', md: 'auto' },
-    right: isMobileLandscape ? 'auto' : { xs: 'auto', md: 24 },
-    transform: isMobileLandscape ? 'translateX(-50%)' : { xs: 'translateX(-50%)', md: 'none' },
-    bottom: isMobileLandscape ? 'calc(48px + env(safe-area-inset-bottom))' : { xs: 'calc(58px + env(safe-area-inset-bottom))', md: 24 },
-    zIndex: theme => theme.zIndex.appBar - 1,
+  const pill = <Paper elevation={inline ? 2 : 8} sx={{
+    ...(inline ? {
+      display: 'inline-flex',
+    } : {
+      position: 'fixed',
+      left: isMobileLandscape ? '50%' : { xs: '50%', md: 'auto' },
+      right: isMobileLandscape ? 'auto' : { xs: 'auto', md: 24 },
+      transform: isMobileLandscape ? 'translateX(-50%)' : { xs: 'translateX(-50%)', md: 'none' },
+      bottom: isMobileLandscape ? 'calc(48px + env(safe-area-inset-bottom))' : { xs: 'calc(58px + env(safe-area-inset-bottom))', md: 24 },
+      zIndex: theme => theme.zIndex.appBar - 1,
+    }),
     borderRadius: 999,
     px: { xs: 0.25, md: 0.75 },
     py: { xs: 0.15, md: 0.5 },
@@ -154,4 +160,8 @@ export function FloatingPagination({
       </Tooltip>
     </Stack>
   </Paper>
+
+  return inline
+    ? <Box sx={{ display: 'flex', justifyContent: 'center', pt: 2.25, pb: { xs: 2, md: 1.5 } }}>{pill}</Box>
+    : pill
 }

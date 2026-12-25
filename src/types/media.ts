@@ -259,6 +259,8 @@ export interface MediaLibrary {
   storageLayoutMode?: 'inherit' | 'centralized' | 'per_movie_folder'
   effectiveStorageLayoutMode?: 'centralized' | 'per_movie_folder'
   autoImportLocalSidecar?: boolean
+  archiveActorFolderEnabled?: boolean
+  moveExternalSubtitlesToStorage?: boolean
 }
 
 export type LibraryType = 'Standard' | 'Local' | 'Folder' | 'Imported'
@@ -373,9 +375,22 @@ export interface LibraryInput {
   scanSchedule?: 'manual' | 'daily' | 'weekly'
   storageLayoutMode?: 'inherit' | 'centralized' | 'per_movie_folder'
   autoImportLocalSidecar?: boolean
+  archiveActorFolderEnabled?: boolean
+  moveExternalSubtitlesToStorage?: boolean
 }
 
 export interface LibraryMutationResult extends MutationResult { id: number }
+export interface LibraryIgnoredPaths {
+  libraryId: number
+  count: number
+  paths: string[]
+}
+export interface RestoreLibraryIgnoredPathsResult {
+  libraryId: number
+  removedCount: number
+  remainingCount: number
+  message: string
+}
 export interface LibraryDeletePreview {
   libraryId: number
   name: string
@@ -522,7 +537,7 @@ export interface MovieNumberRecognition {
 }
 export interface MovieNumberUpdateResult { changed: boolean; message: string; recognition: MovieNumberRecognition }
 
-export interface EntityCard { id: number; name: string; movieCount: number; imageUrl?: string; isFavorite?: boolean }
+export interface EntityCard { id: number; name: string; movieCount: number; imageUrl?: string; isFavorite?: boolean; sortBadge?: string | null }
 export interface TypedEntityCard extends EntityCard { entityType: string }
 export interface ActorProfileFieldSource { source: string; updatedAt: string; userEdited: boolean }
 export interface ActorDetail { id: number; name: string; alias?: string; gender?: number; birthDate?: string; description?: string; heightCm?: number; cup?: string; birthPlace?: string; activityPeriod?: string; source?: string; categoryId?: number; avatarFetchStatus?: string; avatarFetchReason?: string; measurements?: string; bloodType?: string; debutDate?: string; sourceUrl?: string; fieldSources?: Record<string, ActorProfileFieldSource>; isFavorite?: boolean }
@@ -749,6 +764,8 @@ export interface MetadataHealthSummary {
   fields: MetadataHealthField[]; analysisDurationMs: number; analyzedAt: string
   scope: MetadataHealthScope; coverage: MetadataHealthCoverage; completeRule: string[]
   enabledFields?: string[]
+  hideRepeatedNoResult?: boolean
+  autoSuppressedCount?: number
 }
 export interface MetadataRepairScanCommand {
   poster: boolean; fanart: boolean; preview: boolean; screenshot: boolean; nfo: boolean
@@ -989,12 +1006,70 @@ export interface SafeDeletePreview {
   requiresStrongConfirmation: boolean
   downgradedToDatabaseOnly?: boolean
   downgradeReason?: string
+  recordableHistoryCount?: number
   confirmationToken: string
   warnings: string[]
   items: SafeDeleteMoviePreview[]
 }
 export interface SafeDeletePreviewCommand { movieIds: number[]; mode: 'metadata' | 'media' | 'permanent'; deleteDatabaseInfo?: boolean; preserveMovies?: boolean; mediaFileIds?: number[] }
+export interface SafeDeleteClassifyResult { writableMovieIds: number[]; readOnlyMovieIds: number[] }
+export interface SafeDeleteExecuteOptions { ignoreFutureScans?: boolean; moveToPendingCleanupFolder?: boolean; recordDeletedHistory?: boolean }
 export interface SafeDeleteLaunchResult { taskIds?: number[]; taskId: number; status: string; totalItems: number; message: string }
+export interface DeletedMovieHistoryItem {
+  id: number
+  normalizedCode: string
+  displayCode: string
+  title: string
+  actors: string
+  lastRating?: number | null
+  libraryName: string
+  sourceLibraryType: string
+  reason: string
+  deletedAt: string
+  updatedAt: string
+}
+export interface DeletedMovieHistoryPage {
+  total: number
+  items: DeletedMovieHistoryItem[]
+}
+export interface AddDeletedMovieHistoryCommand {
+  code: string
+  title?: string
+  actors?: string
+  lastRating?: number | null
+  reason?: string
+}
+export interface CodeCheckItem {
+  inputCode: string
+  normalizedCode: string
+  status: 'owned' | 'deleted' | 'not_owned'
+  movieId?: number | null
+  rating?: number | null
+  title?: string | null
+  actors?: string | null
+  deletedAt?: string | null
+  lastRating?: number | null
+  reason?: string | null
+  libraryName?: string | null
+}
+export interface CodeCheckResponse {
+  items: CodeCheckItem[]
+  ownedCount: number
+  deletedCount: number
+  notOwnedCount: number
+}
+export interface ImportHistoricalDeletedResult {
+  previewOnly: boolean
+  auditCandidates: number
+  legacyRatingCandidates: number
+  totalImportable: number
+  importedCount: number
+  skippedOwnedCount: number
+  skippedExistingCount: number
+  skippedNonCodeCount: number
+  sampleCodes: string[]
+  message: string
+}
 export interface DuplicateDeleteGroupCommand { groupKey: string; keepMovieId: number; candidateMovieIds: number[] }
 export interface DuplicateMergePreview {
   groupKey: string
@@ -1024,6 +1099,17 @@ export interface ImageAsset {
   id: number; type: string; url?: string; thumbnailUrl?: string; ownership: string; locked: boolean; derived: boolean
   primary: boolean; validationStatus: string; width: number; height: number; fileSize: number
   provider?: string; downloadedAt?: string; directory?: string; fileHash?: string
+  captureSeconds?: number | null
+}
+export interface MovieTimelineMarker {
+  id: number
+  movieId: number
+  mediaFileId?: number | null
+  positionSeconds: number
+  label: string
+  color: string
+  createdAt: string
+  updatedAt: string
 }
 export interface ImageMutationResult { changed: boolean; message: string }
 export type PlaybackUnavailableReason = 'MissingFile' | 'RemoteUnsupported' | 'ServerUnreachable' | 'NoSource'
@@ -1582,3 +1668,47 @@ export interface CloudLibraryScreenshotBatchResult {
 }
 
 
+
+export interface TagDuplicateItem {
+  kind: 'genre' | 'tag'
+  id: number
+  name: string
+  movieCount: number
+  categoryId?: number | null
+  categoryName?: string | null
+  sourceKind?: 'genre' | 'nfo_tag' | 'custom_tag'
+}
+
+export interface TagDuplicateGroup {
+  groupKey: string
+  reason: 'exact_cross_type' | 'script_variant' | 'jp_cn_synonym'
+  reasonLabel: string
+  suggestedTargetKind: 'genre' | 'tag'
+  suggestedTargetId: number
+  suggestedTargetName: string
+  suggestedTargetCategoryId?: number | null
+  defaultSelected: boolean
+  items: TagDuplicateItem[]
+  scope?: 'synced' | 'nfo' | 'cross_source'
+}
+
+export interface TagDuplicatePreview {
+  groups: TagDuplicateGroup[]
+  totalGroups: number
+  totalRedundantItems: number
+}
+
+export interface TagDuplicateApplyGroupCommand {
+  sources: { kind: 'genre' | 'tag'; id: number }[]
+  targetKind: 'genre' | 'tag'
+  targetName: string
+  targetCategoryId?: number | null
+}
+
+export interface TagDuplicateApplyResult {
+  mergedGroups: number
+  mergedSources: number
+  failedGroups: number
+  errors: string[]
+  message: string
+}

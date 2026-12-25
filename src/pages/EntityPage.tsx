@@ -6,6 +6,7 @@ import EditRoundedIcon from '@mui/icons-material/EditRounded'
 import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
 import HandymanRoundedIcon from '@mui/icons-material/HandymanRounded'
 import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded'
+import KeyboardArrowRightRoundedIcon from '@mui/icons-material/KeyboardArrowRightRounded'
 import LinkRoundedIcon from '@mui/icons-material/LinkRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import MergeTypeRoundedIcon from '@mui/icons-material/MergeTypeRounded'
@@ -37,6 +38,7 @@ import { showToast } from '@/services/toast'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { ScrollTopFab } from '@/components/BackToTopFab'
 import { getMainScrollContainer, getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
+import { getTagBadgeVisual } from '@/utils/tagVisuals'
 import type { EntityCard, FavoriteEntityType, MediaLibrary, TagCategory } from '@/types/media'
 
 const defaultPageSize = 48
@@ -63,6 +65,7 @@ export interface CustomTagsBoardHandle {
   openCreateForCategory: (categoryId: number) => void
   openSuffixBackfill: () => void
   toggleMergeMode: () => void
+  toggleCollapseAll: () => void
   refresh: () => void
 }
 
@@ -73,7 +76,7 @@ export interface CustomTagsBoardProps {
   libraryName?: string
   onSortCustom?: () => void
   onTotalChange?: (total: number) => void
-  onBusyChange?: (state: { suffixBackfilling: boolean; mergeMode: boolean; selectedCount: number }) => void
+  onBusyChange?: (state: { suffixBackfilling: boolean; mergeMode: boolean; selectedCount: number; allCollapsed?: boolean }) => void
 }
 
 export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoardProps>(function CustomTagsBoard(
@@ -89,8 +92,16 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
   const [batchTagIds, setBatchTagIds] = useState<number[]>([])
   const [editItem, setEditItem] = useState<EntityCard | null>(null)
   const [editName, setEditName] = useState('')
+  const [editOriginalCategoryId, setEditOriginalCategoryId] = useState<number | null>(null)
   const [creating, setCreating] = useState(false)
   const [tagCategoryId, setTagCategoryId] = useState<number | '' | 'new'>('')
+  const [collapsedCategoryIds, setCollapsedCategoryIds] = useState<number[]>(() => {
+    try {
+      const raw = sessionStorage.getItem('lmm.customTags.collapsedCategories')
+      const parsed = raw ? JSON.parse(raw) : []
+      return Array.isArray(parsed) ? parsed.filter((id): id is number => typeof id === 'number') : []
+    } catch { return [] }
+  })
   const [categoryName, setCategoryName] = useState('')
   const [categoryEditId, setCategoryEditId] = useState<number>()
   const [mergeTagIds, setMergeTagIds] = useState<number[]>([])
@@ -148,9 +159,32 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
     onTotalChange?.(filteredTotal)
   }, [filteredTotal, onTotalChange])
 
+  const allCollapsed = visibleCategories.length > 0
+    && visibleCategories.every(category => collapsedCategoryIds.includes(category.id))
+
   useEffect(() => {
-    onBusyChange?.({ suffixBackfilling, mergeMode, selectedCount: batchTagIds.length })
-  }, [batchTagIds.length, mergeMode, onBusyChange, suffixBackfilling])
+    try {
+      sessionStorage.setItem('lmm.customTags.collapsedCategories', JSON.stringify(collapsedCategoryIds))
+    } catch { /* ignore storage quota */ }
+  }, [collapsedCategoryIds])
+
+  const toggleCategoryCollapse = useCallback((categoryId: number) => {
+    setCollapsedCategoryIds(prev => prev.includes(categoryId)
+      ? prev.filter(id => id !== categoryId)
+      : [...prev, categoryId])
+  }, [])
+
+  const toggleCollapseAll = useCallback(() => {
+    setCollapsedCategoryIds(prev => {
+      const allIds = visibleCategories.map(c => c.id)
+      const currentlyAllCollapsed = allIds.length > 0 && allIds.every(id => prev.includes(id))
+      return currentlyAllCollapsed ? [] : allIds
+    })
+  }, [visibleCategories])
+
+  useEffect(() => {
+    onBusyChange?.({ suffixBackfilling, mergeMode, selectedCount: batchTagIds.length, allCollapsed })
+  }, [allCollapsed, batchTagIds.length, mergeMode, onBusyChange, suffixBackfilling])
 
   const sortTags = useCallback((tags: TagCategory['tags']) => {
     const copied = [...tags]
@@ -211,13 +245,16 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
     openCreateForCategory: (categoryId: number) => startCreate(categoryId),
     openSuffixBackfill: () => setAutoTagPromptOpen(true),
     toggleMergeMode,
+    toggleCollapseAll,
     refresh: () => load(true),
-  }), [load, startCreate, toggleMergeMode])
+  }), [load, startCreate, toggleCollapseAll, toggleMergeMode])
 
-  const startEditTag = (item: EntityCard) => {
+  const startEditTag = (item: EntityCard, currentCategoryId: number) => {
     setCreating(false)
     setEditItem(item)
     setEditName(readable(item.name))
+    setEditOriginalCategoryId(currentCategoryId)
+    setTagCategoryId(currentCategoryId)
   }
 
   const saveEdit = () => {
@@ -228,26 +265,37 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
         invalidateBridgeCache('/api/tags/groups')
         showToast({ message: result.message, severity: 'success' })
         setTagCategories(categories => [...categories, { id: Number(result.id), name: value, sortOrder: Math.max(-1, ...categories.map(category => category.sortOrder)) + 1, isSystem: false, tags: [] }])
-        setEditItem(null); setCreating(false); setTagCategoryId('')
+        setEditItem(null); setCreating(false); setTagCategoryId(''); setEditOriginalCategoryId(null)
       }).catch((reason: Error) => showToast({ message: reason.message, severity: 'error' }))
       return
     }
-    const action = creating
-      ? bridge.createTag({ name: value, categoryId: tagCategoryId === '' || tagCategoryId === 'new' ? undefined : tagCategoryId })
-      : bridge.updateTag(editItem!.id, { name: value })
+    if (!creating && editItem) {
+      const targetCatId = typeof tagCategoryId === 'number' ? tagCategoryId : editOriginalCategoryId
+      const nameChanged = value !== readable(editItem.name)
+      const categoryChanged = targetCatId !== null && editOriginalCategoryId !== null && targetCatId !== editOriginalCategoryId
+      const tasks: Promise<{ message: string }>[] = []
+      if (nameChanged || !categoryChanged) tasks.push(bridge.updateTag(editItem.id, { name: value }))
+      if (categoryChanged && targetCatId !== null) tasks.push(bridge.moveTag(editItem.id, targetCatId))
+      Promise.all(tasks).then((results) => {
+        invalidateBridgeCache('/api/tags/groups')
+        const msg = categoryChanged && nameChanged
+          ? '标签名称与所属分类已更新。'
+          : (results[results.length - 1]?.message || '标签已更新。')
+        showToast({ message: msg, severity: 'success' })
+        setEditItem(null); setCreating(false); setTagCategoryId(''); setEditOriginalCategoryId(null)
+        load(true, false)
+      }).catch((reason: Error) => showToast({ message: reason.message, severity: 'error' }))
+      return
+    }
+    const action = bridge.createTag({ name: value, categoryId: tagCategoryId === '' || tagCategoryId === 'new' ? undefined : tagCategoryId })
     action.then((result) => {
       invalidateBridgeCache('/api/tags/groups')
       showToast({ message: result.message, severity: 'success' })
-      setEditItem(null); setCreating(false)
-      if (creating && tagCategoryId !== 'new' && tagCategoryId !== '' && 'id' in result) {
+      setEditItem(null); setCreating(false); setEditOriginalCategoryId(null)
+      if (tagCategoryId !== 'new' && tagCategoryId !== '' && 'id' in result) {
         setTagCategories(categories => categories.map(category => category.id === tagCategoryId
           ? { ...category, tags: [...category.tags, { id: Number(result.id), name: value, movieCount: 0, isRating: false, categoryId: tagCategoryId }] }
           : category))
-      } else if (!creating) {
-        setTagCategories(categories => categories.map(category => ({
-          ...category,
-          tags: category.tags.map(tag => tag.id === editItem?.id ? { ...tag, name: value } : tag),
-        })))
       } else {
         load(true, false)
       }
@@ -455,13 +503,14 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
       {visibleCategories.length === 0 ? (
         <EmptyState title="暂无自定义标签分类" description="点击「新建标签」创建第一个分类与标签。"/>
       ) : (
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'repeat(2, minmax(0, 1fr))' }, gap: 1.5, alignItems: 'stretch' }}>
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'repeat(2, minmax(0, 1fr))' }, gap: 1.5, alignItems: 'start' }}>
           {visibleCategories.map((category) => {
             const matchedTags = category.tags.filter(tag => !normalizedQuery || tag.name.toLocaleLowerCase().includes(normalizedQuery))
             const tags = sortTags(matchedTags)
             const totalLinks = category.tags.reduce((sum, tag) => sum + tag.movieCount, 0)
             const maxCount = Math.max(1, ...category.tags.map(tag => tag.movieCount))
             const isDragTarget = dragOverCategoryId === category.id
+            const isCollapsed = !normalizedQuery && collapsedCategoryIds.includes(category.id)
 
             return (
               <Card
@@ -515,13 +564,28 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
                       <Button size="small" onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); setCategoryEditId(undefined); setCategoryName('') }}>取消</Button>
                     </Stack>
                   ) : (
-                    <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                    <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+                      <Tooltip title={isCollapsed ? '展开分类' : '折叠分类'}>
+                        <IconButton
+                          size="small"
+                          sx={{ p: 0.25, flexShrink: 0 }}
+                          onMouseDown={(event) => event.stopPropagation()}
+                          onClick={(event) => { event.stopPropagation(); toggleCategoryCollapse(category.id) }}
+                        >
+                          {isCollapsed ? <KeyboardArrowRightRoundedIcon sx={{ fontSize: 18 }}/> : <KeyboardArrowDownRoundedIcon sx={{ fontSize: 18 }}/>}
+                        </IconButton>
+                      </Tooltip>
                       <DragIndicatorRoundedIcon sx={{ fontSize: 16, color: 'text.disabled', flexShrink: 0 }}/>
-                      <Typography noWrap sx={{ fontWeight: 800, fontSize: '0.96rem', minWidth: 0 }} title={category.name}>
+                      <Typography
+                        noWrap
+                        sx={{ fontWeight: 800, fontSize: '0.96rem', minWidth: 0, cursor: 'pointer' }}
+                        title={category.name}
+                        onClick={(event) => { event.stopPropagation(); toggleCategoryCollapse(category.id) }}
+                      >
                         {category.name}
                       </Typography>
                       <Typography variant="caption" color="text.secondary" noWrap sx={{ ml: 0.25 }}>
-                        {category.tags.length} 个标签 · {totalLinks} 次关联
+                        {category.tags.length} 个标签 · {totalLinks} 次关联{isCollapsed && isDragTarget ? ' · 松手移入此分类' : ''}
                       </Typography>
                       <Box sx={{ flex: 1 }}/>
                       {category.id > 0 && (
@@ -563,6 +627,7 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
                   )}
                 </Box>
 
+                {!isCollapsed && <>
                 <Divider/>
 
                 <Box sx={{ p: 1.35, flex: 1 }}>
@@ -576,6 +641,7 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
                         const isSelected = mergeMode && batchTagIds.includes(tag.id)
                         const isZero = tag.movieCount === 0
                         const barRatio = tag.movieCount > 0 ? Math.max(4, Math.round((tag.movieCount / maxCount) * 100)) : 0
+                        const tagVisual = getTagBadgeVisual(tag.name, 'tags')
                         return (
                           <Box
                             key={tag.id}
@@ -659,16 +725,39 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
                               flexDirection: 'column',
                               gap: 0.75,
                               minWidth: 0,
-                              transition: 'border-color .15s, background-color .15s, transform .12s',
+                              transition: 'border-color .18s ease, background-color .18s ease, transform .2s cubic-bezier(.2,.8,.2,1), box-shadow .2s ease',
                               '& .tag-card-actions': { opacity: { xs: 1, md: 0 }, transition: 'opacity .14s' },
-                              '&:hover': {
-                                borderColor: isSelected ? 'primary.main' : alpha(theme.palette.primary.main, 0.45),
-                                bgcolor: isSelected ? alpha(theme.palette.primary.main, 0.1) : 'action.hover',
+                              '& .custom-tag-badge': { transition: 'transform .2s cubic-bezier(.2,.8,.2,1)' },
+                              '@media (hover: hover) and (pointer: fine)': {
+                                '&:hover': {
+                                  transform: 'translateY(-2px)',
+                                  borderColor: isSelected ? 'primary.main' : alpha(theme.palette.primary.main, 0.55),
+                                  bgcolor: isSelected ? alpha(theme.palette.primary.main, 0.1) : 'action.hover',
+                                  boxShadow: theme.palette.mode === 'dark' ? '0 8px 20px rgba(0,0,0,.35)' : '0 8px 18px rgba(15,23,42,.08)',
+                                },
+                                '&:hover .custom-tag-badge': { transform: 'scale(1.1)' },
                               },
+                              '@media (prefers-reduced-motion: reduce)': { transition: 'none', '&:hover': { transform: 'none' }, '& .custom-tag-badge': { transition: 'none' } },
                               '&:hover .tag-card-actions, &:focus-within .tag-card-actions': { opacity: 1 },
                             }}
                           >
-                            <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5, minWidth: 0 }}>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.65, minWidth: 0 }}>
+                              <Box
+                                className="custom-tag-badge"
+                                sx={{
+                                  width: 22,
+                                  height: 22,
+                                  borderRadius: 1,
+                                  flexShrink: 0,
+                                  display: 'grid',
+                                  placeItems: 'center',
+                                  bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.18 : 0.10),
+                                  color: 'primary.main',
+                                  '& .MuiSvgIcon-root': { fontSize: 14 },
+                                }}
+                              >
+                                {tagVisual.icon}
+                              </Box>
                               <Typography
                                 noWrap
                                 title={readable(tag.name)}
@@ -708,7 +797,7 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
                                       onMouseDown={(event) => event.stopPropagation()}
                                       onClick={(event) => {
                                         event.stopPropagation()
-                                        startEditTag({ id: tag.id, name: tag.name, movieCount: tag.movieCount })
+                                        startEditTag({ id: tag.id, name: tag.name, movieCount: tag.movieCount }, category.id)
                                       }}
                                     >
                                       <EditRoundedIcon sx={{ fontSize: 14 }}/>
@@ -752,6 +841,7 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
                     </Box>
                   )}
                 </Box>
+                </>}
               </Card>
             )
           })}
@@ -780,19 +870,28 @@ export const CustomTagsBoard = forwardRef<CustomTagsBoardHandle, CustomTagsBoard
         </DialogActions>
       </Dialog>
 
-      <Dialog open={Boolean(editItem)} onClose={() => { setEditItem(null); setCreating(false); setTagCategoryId('') }} fullWidth maxWidth="xs">
+      <Dialog open={Boolean(editItem)} onClose={() => { setEditItem(null); setCreating(false); setTagCategoryId(''); setEditOriginalCategoryId(null) }} fullWidth maxWidth="xs">
         <DialogTitle>{creating ? (tagCategoryId === 'new' ? '新建主分类' : '新建标签') : '编辑标签'}</DialogTitle>
         <DialogContent dividers>
           <TextField autoFocus fullWidth margin="normal" label={creating && tagCategoryId === 'new' ? '主分类名称' : '名称'} placeholder={creating && tagCategoryId === 'new' ? '输入新的主分类名称' : undefined} value={editName} onChange={(event) => setEditName(event.target.value)} slotProps={{ htmlInput: { maxLength: 100 } }}/>
-          {creating && (
+          {creating ? (
             <TextField select fullWidth margin="normal" label="所属分类" value={tagCategoryId} onChange={(event) => setTagCategoryId(event.target.value === 'new' ? 'new' : Number(event.target.value))}>
               {visibleCategories.map(category => <MenuItem key={category.id} value={category.id}>{category.name}</MenuItem>)}
               <MenuItem value="new">＋ 新建主分类</MenuItem>
             </TextField>
+          ) : (
+            <TextField select fullWidth margin="normal" label="所属分类" value={tagCategoryId === '' ? (editOriginalCategoryId ?? '') : tagCategoryId} onChange={(event) => setTagCategoryId(Number(event.target.value))}>
+              {visibleCategories.filter(category => category.id > 0).map(category => (
+                <MenuItem key={category.id} value={category.id}>{category.name}</MenuItem>
+              ))}
+              {(editOriginalCategoryId === 0 || visibleCategories.some(category => category.id === 0)) && (
+                <MenuItem value={0}>未分类（NFO 导入）</MenuItem>
+              )}
+            </TextField>
           )}
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => { setEditItem(null); setCreating(false); setTagCategoryId('') }}>取消</Button>
+          <Button onClick={() => { setEditItem(null); setCreating(false); setTagCategoryId(''); setEditOriginalCategoryId(null) }}>取消</Button>
           <Button variant="contained" disabled={!editName.trim() || (creating && tagCategoryId === '')} onClick={saveEdit}>保存</Button>
         </DialogActions>
       </Dialog>
@@ -859,12 +958,46 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const [query, setQuery] = useState(savedBrowseState.query ?? '')
   const [sort, setSort] = useState(savedBrowseState.sort ?? 'count')
   const [libraryId, setLibraryId] = useState(actorMode ? (savedBrowseState.libraryId ?? 0) : 0)
-  const [actorCategoryId, setActorCategoryId] = useState(
-    actorMode && (savedBrowseState.actorCategoryId === -1 || savedBrowseState.actorCategoryId === -2)
+  const [actorCategoryId, setActorCategoryId] = useState(() => {
+    const tabParam = searchParams.get('actorTab')
+    if (actorMode && tabParam === 'all') return 0
+    if (actorMode && tabParam === 'custom') return -1
+    if (actorMode && tabParam === 'synced') return -2
+    return actorMode && (savedBrowseState.actorCategoryId === -1 || savedBrowseState.actorCategoryId === -2)
       ? savedBrowseState.actorCategoryId
-      : 0,
-  )
-  const [favoriteOnly, setFavoriteOnly] = useState(Boolean(favoriteEntityType && savedBrowseState.favoriteOnly))
+      : 0
+  })
+  const [favoriteOnly, setFavoriteOnly] = useState(() => {
+    const tabParam = searchParams.get('actorTab')
+    if (actorMode && (tabParam === 'all' || tabParam === 'custom' || tabParam === 'synced')) return false
+    if (actorMode && tabParam === 'favorites') return true
+    return Boolean(favoriteEntityType && savedBrowseState.favoriteOnly)
+  })
+  useEffect(() => {
+    if (!actorMode) return
+    const tabParam = searchParams.get('actorTab')
+    if (!tabParam) return
+    if (tabParam === 'all') {
+      setFavoriteOnly(false)
+      setActorCategoryId(0)
+      setPage(1)
+    } else if (tabParam === 'custom') {
+      setFavoriteOnly(false)
+      setActorCategoryId(-1)
+      setPage(1)
+    } else if (tabParam === 'synced') {
+      setFavoriteOnly(false)
+      setActorCategoryId(-2)
+      setPage(1)
+    } else if (tabParam === 'favorites') {
+      setFavoriteOnly(true)
+      setActorCategoryId(0)
+      setPage(1)
+    }
+    const next = new URLSearchParams(searchParams)
+    next.delete('actorTab')
+    setSearchParams(next, { replace: true })
+  }, [actorMode, searchParams, setSearchParams])
   const [entityCtxMenu, setEntityCtxMenu] = useState<{ mouseX: number; mouseY: number; item: EntityCard } | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -878,7 +1011,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const [actorSortAnchor, setActorSortAnchor] = useState<HTMLElement | null>(null)
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
   const customTagsRef = useRef<CustomTagsBoardHandle>(null)
-  const [customTagState, setCustomTagState] = useState({ suffixBackfilling: false, mergeMode: false, selectedCount: 0 })
+  const [customTagState, setCustomTagState] = useState<{ suffixBackfilling: boolean; mergeMode: boolean; selectedCount: number; allCollapsed?: boolean }>({ suffixBackfilling: false, mergeMode: false, selectedCount: 0, allCollapsed: false })
   const customActorMode = actorMode && actorCategoryId === -1 && !favoriteOnly
   const customActorsRef = useRef<CustomActorsBoardHandle>(null)
   const [customActorState, setCustomActorState] = useState<CustomActorsBoardState>({ linkingAll: false, actorsCount: 0, mergeMode: false, selectedCount: 0, loading: false, error: '' })
@@ -1156,6 +1289,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
           size="small"
           variant="outlined"
           color="inherit"
+          data-guide-target="actors-sort-bar"
           endIcon={<KeyboardArrowDownRoundedIcon fontSize="small"/>}
           onClick={(event) => setActorSortAnchor(event.currentTarget)}
           sx={{
@@ -1279,12 +1413,12 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const primaryActions: WorkspaceAction[] | undefined = actorMode
     ? customActorMode
       ? [
-        { key: 'create-custom-actor', label: '新建演员', icon: <AddRoundedIcon/>, variant: 'outlined', onClick: () => customActorsRef.current?.openCreate() },
+        { key: 'create-custom-actor', label: '新建演员', icon: <AddRoundedIcon/>, variant: 'outlined', guideTarget: 'actors-custom-create', onClick: () => customActorsRef.current?.openCreate() },
         { key: 'link-all-custom', label: customActorState.linkingAll ? '批量关联中…' : '补全关联', icon: <LinkRoundedIcon/>, variant: 'outlined', disabled: customActorState.linkingAll || customActorState.actorsCount === 0, onClick: () => customActorsRef.current?.linkAll() },
         { key: 'merge-custom', label: customActorState.mergeMode ? (customActorState.selectedCount >= 2 ? `合并已选 (${customActorState.selectedCount})` : '退出合并') : '合并演员', icon: <GroupsRoundedIcon/>, variant: customActorState.mergeMode && customActorState.selectedCount >= 2 ? 'contained' : 'outlined', disabled: !customActorState.mergeMode && customActorState.actorsCount < 1, onClick: () => customActorsRef.current?.toggleMergeMode() },
       ]
       : [
-        { key: 'actor-maintenance', label: Math.max(duplicateGroupCount, healthAuditCount) > 0 ? `演员整理与修复 (${Math.max(duplicateGroupCount, healthAuditCount)})` : '演员整理与修复', icon: <HandymanRoundedIcon/>, variant: 'outlined', onClick: () => openMaintenance('overview') },
+        { key: 'actor-maintenance', label: Math.max(duplicateGroupCount, healthAuditCount) > 0 ? `演员整理与修复 (${Math.max(duplicateGroupCount, healthAuditCount)})` : '演员整理与修复', icon: <HandymanRoundedIcon/>, variant: 'outlined', guideTarget: 'actors-maintenance', onClick: () => openMaintenance('overview') },
         { key: 'complete-profiles', label: profileCompleting ? '创建中' : '补全全部演员', icon: <GroupsRoundedIcon/>, variant: 'outlined', disabled: profileCompleting, onClick: completeActorProfiles },
       ]
     : customTagMode
@@ -1332,10 +1466,24 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
         minWidth: 0,
         contentVisibility: 'auto',
         containIntrinsicSize: actorMode ? 'auto 210px' : 'auto 78px',
+        transition: 'transform .24s cubic-bezier(.2,.8,.2,1), border-color .22s ease, box-shadow .24s ease',
+        '& .MuiAvatar-img': { transition: 'transform .36s cubic-bezier(.2,.8,.2,1)' },
+        '@media (hover: hover) and (pointer: fine)': {
+          '&:hover': {
+            transform: actorMode ? 'translateY(-3px)' : 'translateY(-2px)',
+            borderColor: favoriteEntityType && item.isFavorite ? 'warning.main' : 'primary.main',
+            boxShadow: (theme) => theme.palette.mode === 'dark'
+              ? (actorMode ? '0 14px 28px rgba(0,0,0,.48)' : '0 10px 22px rgba(0,0,0,.38)')
+              : (actorMode ? '0 12px 26px rgba(15,23,42,.14)' : '0 8px 20px rgba(15,23,42,.08)'),
+          },
+          '&:hover .MuiAvatar-img': { transform: 'scale(1.045)' },
+        },
+        '@media (prefers-reduced-motion: reduce)': { transition: 'none', '&:hover': { transform: 'none' }, '& .MuiAvatar-img': { transition: 'none' } },
         ...(actorMode ? {
           aspectRatio: '156 / 196',
           overflow: 'hidden',
           '&:hover .card-edit-btn, &:focus-within .card-edit-btn': { opacity: 1, pointerEvents: 'auto' },
+          '&:hover .card-sort-badge, &:focus-within .card-sort-badge': { opacity: 0, transform: 'translateX(-4px)' },
         } : {}),
         border: favoriteEntityType && item.isFavorite ? 1 : undefined,
         borderColor: favoriteEntityType && item.isFavorite ? 'warning.main' : undefined,
@@ -1371,40 +1519,99 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
                     right: 0,
                     bottom: 0,
                     px: { xs: 0.65, md: 0.85 },
-                    py: { xs: 0.25, md: 0.35 },
-                    pr: { xs: 0.65, md: 4.5 },
-                    background: 'linear-gradient(to right, rgba(15,23,42,0.62) 0%, rgba(15,23,42,0.34) 55%, rgba(15,23,42,0) 92%)',
+                    py: { xs: 0.35, md: 0.5 },
+                    pt: { xs: 1.4, md: 1.8 },
+                    pr: item.sortBadge ? { xs: 0.65, md: 0.85 } : { xs: 0.65, md: 4.5 },
+                    background: 'linear-gradient(to top, rgba(10,15,26,0.82) 0%, rgba(10,15,26,0.44) 60%, rgba(10,15,26,0) 100%)',
+                    display: 'flex',
+                    alignItems: 'flex-end',
+                    justifyContent: 'space-between',
+                    gap: 0.65,
                     textAlign: 'left',
                     pointerEvents: 'none',
                   }}
                 >
-                  <Typography
-                    noWrap
-                    title={readable(item.name)}
-                    sx={{
-                      fontWeight: 800,
-                      fontSize: { xs: '0.74rem', md: '0.84rem' },
-                      lineHeight: 1.15,
-                      color: '#fff',
-                      textShadow: '0 1px 2px rgba(0,0,0,0.65)',
-                    }}
-                  >
-                    {readable(item.name)}
-                  </Typography>
-                  <Typography
-                    variant="caption"
-                    noWrap
-                    sx={{
-                      display: 'block',
-                      fontSize: { xs: '0.62rem', md: '0.68rem' },
-                      lineHeight: 1.1,
-                      mt: 0,
-                      color: 'rgba(255,255,255,0.88)',
-                      textShadow: '0 1px 2px rgba(0,0,0,0.6)',
-                    }}
-                  >
-                    {item.movieCount} 部影片
-                  </Typography>
+                  <Box sx={{ minWidth: 0, flex: 1 }}>
+                    <Typography
+                      noWrap
+                      title={readable(item.name)}
+                      sx={{
+                        fontWeight: 800,
+                        fontSize: { xs: '0.74rem', md: '0.84rem' },
+                        lineHeight: 1.18,
+                        color: '#fff',
+                        textShadow: '0 1px 2px rgba(0,0,0,0.65)',
+                      }}
+                    >
+                      {readable(item.name)}
+                    </Typography>
+                    <Typography
+                      variant="caption"
+                      noWrap
+                      sx={{
+                        display: 'block',
+                        fontSize: { xs: '0.62rem', md: '0.68rem' },
+                        lineHeight: 1.12,
+                        mt: 0.1,
+                        color: 'rgba(255,255,255,0.88)',
+                        textShadow: '0 1px 2px rgba(0,0,0,0.6)',
+                      }}
+                    >
+                      {item.movieCount} 部影片
+                    </Typography>
+                  </Box>
+                  {item.sortBadge && (() => {
+                    const sepIdx = item.sortBadge.indexOf('：')
+                    const badgeLabel = sepIdx >= 0 ? item.sortBadge.slice(0, sepIdx) : ''
+                    const badgeValue = sepIdx >= 0 ? item.sortBadge.slice(sepIdx + 1) : item.sortBadge
+                    return (
+                      <Box
+                        className="card-sort-badge"
+                        sx={{
+                          flexShrink: 0,
+                          textAlign: 'center',
+                          px: { xs: 0.65, md: 0.75 },
+                          py: { xs: 0.25, md: 0.3 },
+                          borderRadius: '7px',
+                          bgcolor: 'rgba(15, 23, 42, 0.64)',
+                          border: '1px solid rgba(255,255,255,0.18)',
+                          backdropFilter: 'blur(5px)',
+                          color: '#fff',
+                          lineHeight: 1.16,
+                          whiteSpace: 'nowrap',
+                          transition: 'opacity 150ms ease, transform 150ms ease',
+                        }}
+                      >
+                        {badgeLabel && (
+                          <Box
+                            component="span"
+                            sx={{
+                              display: 'block',
+                              fontSize: { xs: '0.56rem', md: '0.61rem' },
+                              fontWeight: 500,
+                              color: 'rgba(255,255,255,0.82)',
+                              lineHeight: 1.15,
+                            }}
+                          >
+                            {badgeLabel}
+                          </Box>
+                        )}
+                        <Box
+                          component="span"
+                          sx={{
+                            display: 'block',
+                            fontSize: { xs: '0.62rem', md: '0.68rem' },
+                            fontWeight: 800,
+                            color: '#fff',
+                            lineHeight: 1.15,
+                            mt: badgeLabel ? '1px' : 0,
+                          }}
+                        >
+                          {badgeValue}
+                        </Box>
+                      </Box>
+                    )
+                  })()}
                 </Box>
               </>
           ) : (

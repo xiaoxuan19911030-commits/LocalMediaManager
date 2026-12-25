@@ -123,6 +123,7 @@ public sealed class ProductWriter(string databasePath)
             while (await ar.ReadAsync()) formerActorIds.Add(ar.GetInt64(0));
         }
         await DetachMovieFromGroupsAsync(connection, transaction, movieId);
+        await MovieTimelineMarkerService.DeleteForMovieAsync(connection, transaction, movieId);
         await SafeDeleteWorkflowService.RetainMovieResourcesAsync(
             connection, transaction, null, movieId, CancellationToken.None, includeMetadataSnapshot: false);
         await ExecuteAsync(connection, transaction, "DELETE FROM Movies WHERE Id=$id", ("$id", movieId));

@@ -23,6 +23,7 @@ export interface PlayMovieMeta {
   code?: string
   title?: string
   lastPositionSeconds?: number
+  startSeconds?: number
   isMultiFile?: boolean
   queue?: WebPlaybackQueueItem[]
   queueIndex?: number
@@ -132,6 +133,8 @@ export interface WebPlaybackLaunchDetail {
   url: string
   displayName: string
   lastPositionSeconds: number
+  startSeconds?: number
+  seekNonce?: number
   isMultiFile: boolean
   fnosHostPath?: string
   localFilePath?: string
@@ -177,13 +180,17 @@ async function dispatchBuiltInPlayback(
     if (lastPositionSeconds === undefined) lastPositionSeconds = isMultiFile ? 0 : (movie?.lastPositionSeconds ?? 0)
   }
   setActivePlayback({ movieId, mediaFileId: resolvedMediaFileId, mode: 'web' })
+  const explicitStart = typeof movieMeta?.startSeconds === 'number' && Number.isFinite(movieMeta.startSeconds) && movieMeta.startSeconds >= 0
+    ? movieMeta.startSeconds : undefined
   window.dispatchEvent(new CustomEvent<WebPlaybackLaunchDetail>('lmm:web-playback', {
     detail: {
       movieId,
       mediaFileId: resolvedMediaFileId,
       url,
       displayName,
-      lastPositionSeconds: isMultiFile ? 0 : (lastPositionSeconds ?? 0),
+      lastPositionSeconds: explicitStart ?? (isMultiFile ? 0 : (lastPositionSeconds ?? 0)),
+      startSeconds: explicitStart,
+      seekNonce: explicitStart !== undefined ? Date.now() : undefined,
       isMultiFile,
       fnosHostPath: extras?.fnosHostPath,
       localFilePath: extras?.localFilePath,
@@ -249,6 +256,8 @@ export async function resolveWebPlaybackStream(movieId: number, mediaFileId?: nu
 }
 
 export async function playMovie(movieId: number, _filters: AdvancedSearchFilters = { query: '', sort: 'newest' }, mediaFileId?: number, movieMeta?: PlayMovieMeta) {
+  const hasExplicitStart = typeof movieMeta?.startSeconds === 'number' && Number.isFinite(movieMeta.startSeconds) && movieMeta.startSeconds >= 0
+  const forceWeb = Boolean(movieMeta?.forceWebPlayer || hasExplicitStart)
   let source: PlaybackSource
   try { source = mediaFileId ? await bridge.playSourceFile(movieId, mediaFileId) : await bridge.playSource(movieId) } catch (error) {
     if (isConnectivityError(error)) throw new Error('Server 不可达，无法获取播放源。')
@@ -259,7 +268,7 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
   if (isWebClient()) {
     const resolvedMediaFileId = resolved.mediaFileId || mediaFileId || 0
     const fnosHostPath = resolved.type === 'RemoteStream' ? resolved.fnosHostPath : undefined
-    if (!movieMeta?.forceWebPlayer && fnosHostPath && isFnosMobileApp()) {
+    if (!forceWeb && fnosHostPath && isFnosMobileApp()) {
       const opened = await tryOpenInFnosNativePlayer(fnosHostPath)
       if (opened) {
         setActivePlayback({ movieId, mediaFileId: resolvedMediaFileId, mode: 'external' })
@@ -284,7 +293,7 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
     }
     const url = resolvePlaybackUrl(preAuthorizedUrl || ticket!.url)
     if (!url) throw new Error('Server 没有返回合法的远程播放地址。')
-    if (!movieMeta?.forceWebPlayer && !isMobileWebViewport()) {
+    if (!forceWeb && !isMobileWebViewport()) {
       const webPlayer = loadWebDesktopPlayerConfig()
       const launched = launchWebDesktopPlayer(webPlayer, url)
       if (launched.launched) {
@@ -301,6 +310,7 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
     }
     await dispatchBuiltInPlayback(movieId, resolvedMediaFileId, url, _filters, {
       ...movieMeta,
+      forceWebPlayer: forceWeb,
       isMultiFile: movieMeta?.isMultiFile ?? Boolean(mediaFileId),
       sourceType: movieMeta?.sourceType ?? (preAuthorized ? 'RemoteCloud' : undefined),
     }, {
@@ -317,7 +327,7 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
   const playback = await bridge.clientPlaybackSettings()
   const resolvedMediaFileId = resolved.mediaFileId || mediaFileId || 0
   const customPlayerPath = playback.useSystemDefault ? '' : playback.playerPath.trim()
-  const useCustomExternalPlayer = !movieMeta?.forceWebPlayer && customPlayerPath.length > 0
+  const useCustomExternalPlayer = !forceWeb && customPlayerPath.length > 0
   if (!useCustomExternalPlayer) {
     let ticket: Awaited<ReturnType<typeof bridge.streamTicket>> | undefined
     const preAuthorizedUrl = resolved.type === 'RemoteStream' && isPreAuthorizedRemoteUrl(resolved.url) ? resolved.url : ''
@@ -332,6 +342,7 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
     if (!url) throw new Error('Server 没有返回合法的播放流地址。')
     await dispatchBuiltInPlayback(movieId, resolvedMediaFileId, url, _filters, {
       ...movieMeta,
+      forceWebPlayer: forceWeb,
       isMultiFile: movieMeta?.isMultiFile ?? Boolean(mediaFileId),
       sourceType: movieMeta?.sourceType ?? (preAuthorized ? 'RemoteCloud' : undefined),
     }, {
@@ -348,7 +359,8 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
   }
   if (resolved.type === 'LocalFile') {
     const extension = resolved.extension || resolved.path.match(/\.[a-z0-9]+$/i)?.[0] || '.mp4'
-    await bridge.openMedia(customPlayerPath, resolved.path, extension, false)
+    const externalSubtitle = await resolveExternalSubtitle(movieId, resolvedMediaFileId, false)
+    await bridge.openMedia(customPlayerPath, resolved.path, extension, false, externalSubtitle)
     setActivePlayback({ movieId, mediaFileId: resolvedMediaFileId, mode: 'external' })
     const playedAt = new Date().toISOString()
     void bridge.recordPlayback(movieId, {

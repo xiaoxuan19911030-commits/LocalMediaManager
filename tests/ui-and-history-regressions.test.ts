@@ -16,7 +16,7 @@ test('SectionTitle guards right action buttons against wrapping and squeezing', 
 test('LibrariesPage describes all four library types including read-only and folder collection use case', () => {
   const src = fs.readFileSync(path.join(repoRoot, 'src/pages/LibrariesPage.tsx'), 'utf8')
   assert.ok(src.includes('标准影片库'))
-  assert.ok(src.includes('不移动原影片位置'))
+  assert.ok(src.includes('在线同步资料'))
   assert.ok(src.includes('只读资料库'))
   assert.ok(src.includes('Emby / MDCX / Kodi'))
   assert.ok(src.includes('普通媒体库'))

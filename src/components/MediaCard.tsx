@@ -73,7 +73,7 @@ export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onP
     if (!grid || !onPageCapacityChange || !hasItems) return
     let lastWidth = -1
     let lastViewportHeight = -1
-    const aspectRatio = display.posterOrientation === 'landscape' ? (9 / 16) : (3 / 2)
+    const aspectRatio = display.posterOrientation === 'landscape' ? (2 / 3) : (3 / 2)
     const updateCapacity = () => {
       const currentWidth = grid.clientWidth
       const currentViewportHeight = window.innerHeight
@@ -392,35 +392,74 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
           </Tooltip>
         </Box>
       </Box>
-      <CardContent sx={isMobile ? { p: compact ? 0.4 : 0.55, flex: '1 1 auto', display: 'flex', flexDirection: 'column', '&:last-child': { pb: compact ? 0.45 : 0.6 } } : { px: compact ? 0.65 : 1, pt: compact ? 0.45 : 0.65, pb: compact ? 0.5 : 0.65, flex: '1 1 auto', display: 'flex', flexDirection: 'column', '&:last-child': { pb: compact ? 0.5 : 0.65 } }}>
-        <Tooltip title={primaryText} placement="top"><Typography align="center" noWrap sx={isMobile ? { fontWeight: 700, fontSize: compact ? '0.68rem' : '0.74rem', lineHeight: 1.25, height: compact ? 15 : 16 } : { fontWeight: 800, fontSize: compact ? '0.8rem' : '0.94rem', lineHeight: 1.25, height: compact ? 17 : 19 }}>{isCollection ? primaryText : (item.code || `#${item.dataId}`)}</Typography></Tooltip>
-        <Tooltip title={secondaryTitle || primaryText} placement="top"><Typography variant="caption" color="text.secondary" noWrap align="center" sx={{ display: 'block', mt: .1, height: isMobile ? 14 : 15, ...(isMobile ? { fontSize: '0.65rem', lineHeight: 1.2 } : { lineHeight: 1.25 }) }}>{secondaryTitle || '\u00A0'}</Typography></Tooltip>
-        {isMobile ? (
-          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: .25, mt: .2, px: .1, height: 16 }}>
-            <Typography variant="caption" color="text.secondary" noWrap sx={{ fontSize: '0.64rem' }}>
-              {isCollection ? (item.importedAt?.slice(0, 10) || '文件夹合集') : (item.releaseDate?.slice(0, 10) || item.importedAt?.slice(0, 10) || '日期未知')}
-            </Typography>
-            {item.grade > 0 && (
-              <Typography variant="caption" sx={{ fontWeight: 750, color: 'warning.main', fontSize: '0.66rem', flexShrink: 0 }}>
-                {`★ ${item.grade}`}
-              </Typography>
-            )}
-          </Box>
-        ) : (
-          <Box sx={{ mt: 'auto' }}>
-            <Typography variant="body2" color="text.secondary" noWrap align="center" sx={{ mt: .2, fontSize: compact ? '0.72rem' : '0.78rem', lineHeight: 1.25, height: 17 }}>
-              {isCollection
-                ? `${item.importedAt?.slice(0, 10) || '日期未知'}${item.folderTotalBytes ? ` · ${formatBytes(item.folderTotalBytes)}` : ''}`
-                : (item.releaseDate?.slice(0, 10) || item.importedAt?.slice(0, 10) || '日期未知')}
-            </Typography>
-            <Box onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} sx={{ display: 'flex', justifyContent: 'center', height: compact ? 20 : 23 }}>
-              <Tooltip title={onRatingClick && !isCollection ? '收藏评分：点击 1–5 星自动加入「我的收藏」' : ''}>
-                <Box sx={{ display: 'inline-flex' }}>
-                  <Rating size="medium" readOnly={!onRatingClick || isCollection} value={Math.max(0, Math.min(5, item.grade))} onChange={(_, value) => onRatingClick?.(item, value)} sx={{ mt: .2, display: 'flex', '& .MuiRating-icon': { mx: .05, fontSize: compact ? '1rem' : '1.15rem' } }} />
-                </Box>
+      <CardContent sx={isMobile
+        ? { p: compact ? 0.4 : 0.55, flex: '1 1 auto', display: 'flex', flexDirection: 'column', '&:last-child': { pb: compact ? 0.45 : 0.6 } }
+        : display.posterOrientation === 'landscape'
+          ? { px: compact ? 0.85 : 1.15, pt: compact ? 0.55 : 0.7, pb: compact ? 0.5 : 0.65, flex: '1 1 auto', display: 'flex', flexDirection: 'column', gap: 0.3, '&:last-child': { pb: compact ? 0.5 : 0.65 } }
+          : { px: compact ? 0.65 : 1, pt: compact ? 0.45 : 0.65, pb: compact ? 0.5 : 0.65, flex: '1 1 auto', display: 'flex', flexDirection: 'column', '&:last-child': { pb: compact ? 0.5 : 0.65 } }}>
+        {!isMobile && display.posterOrientation === 'landscape' ? (
+          <>
+            <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 0.75, minWidth: 0 }}>
+              <Tooltip title={primaryText} placement="top">
+                <Typography noWrap sx={{ fontWeight: 850, fontSize: compact ? '0.82rem' : '0.9rem', lineHeight: 1.3, flexShrink: 0, maxWidth: isCollection ? '100%' : '48%' }}>
+                  {isCollection ? primaryText : (item.code || `#${item.dataId}`)}
+                </Typography>
               </Tooltip>
+              {!isCollection && secondaryTitle && (
+                <Tooltip title={secondaryTitle} placement="top">
+                  <Typography variant="caption" color="text.secondary" noWrap sx={{ flex: 1, minWidth: 0, fontSize: compact ? '0.73rem' : '0.78rem', lineHeight: 1.3 }}>
+                    {secondaryTitle}
+                  </Typography>
+                </Tooltip>
+              )}
             </Box>
-          </Box>
+            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 0.85, mt: 'auto', minWidth: 0 }}>
+              <Typography variant="caption" color="text.secondary" noWrap sx={{ fontSize: compact ? '0.7rem' : '0.75rem', lineHeight: 1.2 }}>
+                {isCollection
+                  ? `${item.importedAt?.slice(0, 10) || '日期未知'}${item.folderTotalBytes ? ` · ${formatBytes(item.folderTotalBytes)}` : ''}`
+                  : (item.releaseDate?.slice(0, 10) || item.importedAt?.slice(0, 10) || '日期未知')}
+              </Typography>
+              <Box onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} sx={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+                <Tooltip title={onRatingClick && !isCollection ? '收藏评分：点击 1–5 星自动加入「我的收藏」' : ''}>
+                  <Box sx={{ display: 'inline-flex' }}>
+                    <Rating size="small" readOnly={!onRatingClick || isCollection} value={Math.max(0, Math.min(5, item.grade))} onChange={(_, value) => onRatingClick?.(item, value)} sx={{ display: 'flex', '& .MuiRating-icon': { mx: .03, fontSize: compact ? '0.92rem' : '1.02rem' } }} />
+                  </Box>
+                </Tooltip>
+              </Box>
+            </Box>
+          </>
+        ) : (
+          <>
+            <Tooltip title={primaryText} placement="top"><Typography align="center" noWrap sx={isMobile ? { fontWeight: 700, fontSize: compact ? '0.68rem' : '0.74rem', lineHeight: 1.25, height: compact ? 15 : 16 } : { fontWeight: 800, fontSize: compact ? '0.8rem' : '0.94rem', lineHeight: 1.25, height: compact ? 17 : 19 }}>{isCollection ? primaryText : (item.code || `#${item.dataId}`)}</Typography></Tooltip>
+            <Tooltip title={secondaryTitle || primaryText} placement="top"><Typography variant="caption" color="text.secondary" noWrap align="center" sx={{ display: 'block', mt: .1, height: isMobile ? 14 : 15, ...(isMobile ? { fontSize: '0.65rem', lineHeight: 1.2 } : { lineHeight: 1.25 }) }}>{secondaryTitle || '\u00A0'}</Typography></Tooltip>
+            {isMobile ? (
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: .25, mt: .2, px: .1, height: 16 }}>
+                <Typography variant="caption" color="text.secondary" noWrap sx={{ fontSize: '0.64rem' }}>
+                  {isCollection ? (item.importedAt?.slice(0, 10) || '文件夹合集') : (item.releaseDate?.slice(0, 10) || item.importedAt?.slice(0, 10) || '日期未知')}
+                </Typography>
+                {item.grade > 0 && (
+                  <Typography variant="caption" sx={{ fontWeight: 750, color: 'warning.main', fontSize: '0.66rem', flexShrink: 0 }}>
+                    {`★ ${item.grade}`}
+                  </Typography>
+                )}
+              </Box>
+            ) : (
+              <Box sx={{ mt: 'auto' }}>
+                <Typography variant="body2" color="text.secondary" noWrap align="center" sx={{ mt: .2, fontSize: compact ? '0.72rem' : '0.78rem', lineHeight: 1.25, height: 17 }}>
+                  {isCollection
+                    ? `${item.importedAt?.slice(0, 10) || '日期未知'}${item.folderTotalBytes ? ` · ${formatBytes(item.folderTotalBytes)}` : ''}`
+                    : (item.releaseDate?.slice(0, 10) || item.importedAt?.slice(0, 10) || '日期未知')}
+                </Typography>
+                <Box onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} sx={{ display: 'flex', justifyContent: 'center', height: compact ? 20 : 23 }}>
+                  <Tooltip title={onRatingClick && !isCollection ? '收藏评分：点击 1–5 星自动加入「我的收藏」' : ''}>
+                    <Box sx={{ display: 'inline-flex' }}>
+                      <Rating size="medium" readOnly={!onRatingClick || isCollection} value={Math.max(0, Math.min(5, item.grade))} onChange={(_, value) => onRatingClick?.(item, value)} sx={{ mt: .2, display: 'flex', '& .MuiRating-icon': { mx: .05, fontSize: compact ? '1rem' : '1.15rem' } }} />
+                    </Box>
+                  </Tooltip>
+                </Box>
+              </Box>
+            )}
+          </>
         )}
       </CardContent>
     </Card>

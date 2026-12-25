@@ -1,7 +1,7 @@
+import ChecklistRoundedIcon from '@mui/icons-material/ChecklistRounded'
 import CheckRoundedIcon from '@mui/icons-material/CheckRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import DriveFileRenameOutlineRoundedIcon from '@mui/icons-material/DriveFileRenameOutlineRounded'
-import EditRoundedIcon from '@mui/icons-material/EditRounded'
 import KeyboardArrowRightRoundedIcon from '@mui/icons-material/KeyboardArrowRightRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
@@ -12,6 +12,7 @@ import { Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, D
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
+import { AnimatedFormatHintDialog, hasSeenAnimatedFormatHint } from '@/components/AnimatedFormatHintDialog'
 import { InlineTagQuickCreatePill } from '@/components/InlineTagQuickCreatePill'
 import { RenamePreviewDialog } from '@/components/RenamePreviewDialog'
 import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
@@ -90,6 +91,8 @@ export function useMovieWallBatchControls({
   const [batchRemoveTagIds, setBatchRemoveTagIds] = useState<number[]>([])
   const [batchBusy, setBatchBusy] = useState(false)
   const [subtitleBatchBusy, setSubtitleBatchBusy] = useState(false)
+  const [gifHintPending, setGifHintPending] = useState<{ mode: 'single'; item: MediaItem } | { mode: 'batch' } | null>(null)
+  const [gifHintBusy, setGifHintBusy] = useState(false)
   const contextMenuRef = useRef<HTMLDivElement>(null)
   const cropSubmenuRef = useRef<HTMLDivElement>(null)
   const renameRequestSeqRef = useRef(0)
@@ -263,14 +266,29 @@ export function useMovieWallBatchControls({
     }
   }
 
+  const runContextImageGenerate = (item: MediaItem, type: string) => {
+    bridge.generateMovieImage(item.dataId, type, true, true)
+      .then((result) => onNotice(`${result.message} 可在任务中心查看进度。`))
+      .catch((reason: Error) => onNotice(reason.message))
+  }
+
   const generateContextImage = (type: string) => {
     const item = contextMenu?.item
     closeContextMenu()
-    if (item) {
-      bridge.generateMovieImage(item.dataId, type, true, true)
-        .then((result) => onNotice(`${result.message} 可在任务中心查看进度。`))
-        .catch((reason: Error) => onNotice(reason.message))
+    if (!item) return
+    if (type === 'GIF' && !hasSeenAnimatedFormatHint()) {
+      void bridge.ffmpegSettings()
+        .then((cfg) => {
+          if (cfg.animatedImageFormat === 'webp') {
+            runContextImageGenerate(item, type)
+          } else {
+            setGifHintPending({ mode: 'single', item })
+          }
+        })
+        .catch(() => runContextImageGenerate(item, type))
+      return
     }
+    runContextImageGenerate(item, type)
   }
 
   const openContextLocation = () => {
@@ -390,7 +408,7 @@ export function useMovieWallBatchControls({
     })
     .catch((reason: Error) => onNotice(reason.message))
 
-  const createBatchImageTasks = async (type: string) => {
+  const runBatchImageTasks = async (type: string) => {
     if (!selected.length || screenshotBusy) return
     const ids = [...selected]
     setScreenshotBusy(true)
@@ -404,12 +422,48 @@ export function useMovieWallBatchControls({
           else failed += 1
         }
       }
-      onNotice(`已创建 ${succeeded} 个${type === 'GIF' ? ' GIF' : '截图'}任务${failed ? `（${failed} 个失败）` : ''}，可在任务中心查看进度。`)
+      onNotice(`已创建 ${succeeded} 个${type === 'GIF' ? '动图' : '截图'}任务${failed ? `（${failed} 个失败）` : ''}，可在任务中心查看进度。`)
       setFilteredSelectState(null)
       setSelected([])
     } finally {
       setScreenshotBusy(false)
     }
+  }
+
+  const createBatchImageTasks = async (type: string) => {
+    if (!selected.length || screenshotBusy) return
+    if (type === 'GIF' && !hasSeenAnimatedFormatHint()) {
+      try {
+        const cfg = await bridge.ffmpegSettings()
+        if (cfg.animatedImageFormat !== 'webp') {
+          setGifHintPending({ mode: 'batch' })
+          return
+        }
+      } catch {
+        // continue directly
+      }
+    }
+    await runBatchImageTasks(type)
+  }
+
+  const handleGifHintChoice = async (format: 'gif' | 'webp') => {
+    const pending = gifHintPending
+    if (!pending) return
+    setGifHintBusy(true)
+    try {
+      if (format === 'webp') {
+        const current = await bridge.ffmpegSettings()
+        await bridge.saveFfmpegSettings({ ...current, animatedImageFormat: 'webp' })
+        onNotice('已切换为动态 WebP（.webp），正在创建动图任务…')
+      }
+    } catch {
+      // continue with existing setting
+    } finally {
+      setGifHintBusy(false)
+      setGifHintPending(null)
+    }
+    if (pending.mode === 'single') runContextImageGenerate(pending.item, 'GIF')
+    else void runBatchImageTasks('GIF')
   }
 
   const openBatchRating = useCallback(() => {
@@ -554,7 +608,7 @@ export function useMovieWallBatchControls({
 
   const buildPrimaryActions = (_context: MovieWallRenderContext, _extraEditActions: WorkspaceAction[] = []): WorkspaceAction[] => {
     if (editMode) return []
-    return [{ key: 'edit', label: '编辑', icon: <EditRoundedIcon/>, variant: 'outlined', onClick: enterEditMode }]
+    return [{ key: 'edit', label: '多选编辑', icon: <ChecklistRoundedIcon/>, variant: 'outlined', onClick: enterEditMode, guideTarget: 'wall-batch-edit' }]
   }
 
   const renderBatchBar = (context: MovieWallRenderContext, options?: { inline?: boolean }): ReactNode => {
@@ -571,6 +625,7 @@ export function useMovieWallBatchControls({
 
     const content = (
       <Stack
+        data-guide-target="wall-batch-edit"
         direction="row"
         spacing={inline ? 0.5 : 0.75}
         useFlexGap
@@ -743,6 +798,10 @@ export function useMovieWallBatchControls({
     batchAddTagIds,
     batchRemoveTagIds,
     batchBusy,
+    gifHintPending,
+    setGifHintPending,
+    gifHintBusy,
+    handleGifHintChoice,
     openBatchRating,
     applyBatchRating,
     openBatchTags,
@@ -835,6 +894,10 @@ export function MovieWallContextOverlay({
     batchAddTagIds,
     batchRemoveTagIds,
     batchBusy,
+    gifHintPending,
+    setGifHintPending,
+    gifHintBusy,
+    handleGifHintChoice,
     openBatchRating,
     applyBatchRating,
     openBatchTags,
@@ -960,5 +1023,11 @@ export function MovieWallContextOverlay({
         <Button variant="contained" disabled={batchBusy || (!batchAddTagIds.length && !batchRemoveTagIds.length)} onClick={() => void applyBatchTags()}>应用变更（+{batchAddTagIds.length} / −{batchRemoveTagIds.length}）</Button>
       </DialogActions>
     </Dialog>
+    <AnimatedFormatHintDialog
+      open={Boolean(gifHintPending)}
+      busy={gifHintBusy}
+      onChoose={(format) => void handleGifHintChoice(format)}
+      onCancel={() => setGifHintPending(null)}
+    />
   </>
 }

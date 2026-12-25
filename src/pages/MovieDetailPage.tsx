@@ -88,7 +88,7 @@ import { actorAvatarUrl, invalidateMovieImages, prefetchActorImageTickets, prefe
 import { clientCapabilities } from '@/services/clientPlatform'
 import { formatBytes } from '@/utils/format'
 import { scrollMainTo } from '@/utils/mainScroll'
-import type { AdvancedSearchFilters, FavoriteEntityType, ImageAsset, MovieDetail, NamedItem, OrganizerLaunchResult, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion, TaskItem, VideoSubtitleTrack } from '@/types/media'
+import type { AdvancedSearchFilters, FavoriteEntityType, ImageAsset, MovieDetail, MovieTimelineMarker, NamedItem, OrganizerLaunchResult, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion, TaskItem, VideoSubtitleTrack } from '@/types/media'
 import type { AiProviderStatus, RenameSettings } from '@/types/settings'
 import type { MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 
@@ -101,6 +101,24 @@ const formatDuration = (seconds: number) => {
   const hours = Math.floor(seconds / 3600)
   const minutes = Math.round((seconds % 3600) / 60)
   return hours ? `${hours} 小时 ${minutes} 分钟` : `${minutes} 分钟`
+}
+const formatCaptureTime = (seconds: number) => {
+  if (!Number.isFinite(seconds) || seconds < 0) return '00:00'
+  const total = Math.floor(seconds)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
+const MARKER_COLOR_HEX: Record<string, string> = {
+  primary: '#38bdf8',
+  amber: '#f59e0b',
+  rose: '#fb7185',
+  emerald: '#34d399',
+  violet: '#a78bfa',
+  cyan: '#22d3ee',
 }
 
 function isUsableImageAsset(asset: ImageAsset): boolean {
@@ -455,7 +473,7 @@ function DetailActorRail({ actors, onOpen, onEdit, onToggleFavorite, onContextMe
       )}
     </Box>) : <Typography variant="body2" color="text.secondary" sx={{ alignSelf: 'center' }}>暂无演员信息</Typography>}
     {onEdit && (
-      <Tooltip title="编辑演员">
+      <Tooltip title="编辑演员" placement="top">
         <Box
           component="button"
           type="button"
@@ -501,7 +519,7 @@ function DetailActorRail({ actors, onOpen, onEdit, onToggleFavorite, onContextMe
   </Box>
 }
 
-function DetailImageRail({ imageTab, stillsCount, screenshotsCount, gifsCount, displayedImages, activeImageUrl, defaultHeroUrl, onImageTabChange, onUploadForTab, onSelect, onOpenViewer, onScreenshotContextMenu, onSetScreenshotTarget, busy }: {
+function DetailImageRail({ imageTab, stillsCount, screenshotsCount, gifsCount, displayedImages, activeImageUrl, defaultHeroUrl, onImageTabChange, onUploadForTab, onSelect, onOpenViewer, onPlayAtSeconds, onScreenshotContextMenu, onSetScreenshotTarget, busy }: {
   imageTab: 'stills' | 'screenshots' | 'gifs'
   stillsCount: number
   screenshotsCount: number
@@ -513,6 +531,7 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, gifsCount, d
   onUploadForTab?: (tab: 'stills' | 'screenshots' | 'gifs') => void
   onSelect: (asset: ImageAsset) => void
   onOpenViewer: (index: number) => void
+  onPlayAtSeconds?: (seconds: number) => void
   onScreenshotContextMenu?: (event: ReactMouseEvent<HTMLElement>, asset: ImageAsset) => void
   onSetScreenshotTarget?: (asset: ImageAsset, target: 'wall' | 'detail' | 'both') => void
   busy?: boolean
@@ -612,7 +631,7 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, gifsCount, d
             },
           }}
         >
-          <ToggleButton value="stills">{`剧照 (${stillsCount})`}</ToggleButton>
+          <ToggleButton value="stills" data-guide-target="movie-detail-gallery">{`剧照 (${stillsCount})`}</ToggleButton>
           <ToggleButton value="screenshots">{`截图 (${screenshotsCount})`}</ToggleButton>
           <ToggleButton value="gifs">{`GIF (${gifsCount})`}</ToggleButton>
         </ToggleButtonGroup>
@@ -767,6 +786,45 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, gifsCount, d
           >
             <CheckRoundedIcon sx={{ fontSize: 14 }}/>
           </Box>
+        )}
+        {typeof asset.captureSeconds === 'number' && Number.isFinite(asset.captureSeconds) && asset.captureSeconds >= 0 && (
+          <Tooltip title={`点击从 ${formatCaptureTime(asset.captureSeconds)} 播放`}>
+            <ButtonBase
+              onClick={(event) => {
+                event.stopPropagation()
+                onPlayAtSeconds?.(asset.captureSeconds!)
+              }}
+              aria-label={`从 ${formatCaptureTime(asset.captureSeconds)} 播放`}
+              sx={{
+                position: 'absolute',
+                left: '50%',
+                bottom: 8,
+                transform: 'translateX(-50%)',
+                zIndex: 4,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 0.4,
+                px: 1.15,
+                py: 0.35,
+                borderRadius: 99,
+                bgcolor: 'rgba(10, 14, 22, 0.84)',
+                border: '1px solid rgba(255,255,255,0.28)',
+                boxShadow: '0 4px 12px rgba(0,0,0,0.42)',
+                color: '#fff',
+                fontSize: '0.78rem',
+                fontWeight: 750,
+                fontFamily: 'ui-monospace, monospace',
+                lineHeight: 1.15,
+                whiteSpace: 'nowrap',
+                backdropFilter: 'blur(6px)',
+                transition: 'background-color .15s ease, border-color .15s ease, transform .15s ease',
+                '&:hover': { bgcolor: 'primary.main', borderColor: 'primary.main', transform: 'translateX(-50%) scale(1.06)' },
+              }}
+            >
+              <PlayArrowRoundedIcon sx={{ fontSize: 15 }}/>
+              <span>{formatCaptureTime(asset.captureSeconds)}</span>
+            </ButtonBase>
+          </Tooltip>
         )}
         {(asset.type === 'Screenshot' || asset.type === 'Preview' || asset.type === 'ExtraPic') && onSetScreenshotTarget && (
           <Stack
@@ -1147,6 +1205,7 @@ export default function MovieDetailPage() {
   const [descriptionOverflow, setDescriptionOverflow] = useState(false)
   const descriptionRef = useRef<HTMLDivElement | null>(null)
   const [imageTab, setImageTab] = useState<'stills' | 'screenshots' | 'gifs'>('stills')
+  const [timelineMarkers, setTimelineMarkers] = useState<MovieTimelineMarker[]>([])
   const [heroOverrideUrl, setHeroOverrideUrl] = useState<string>()
   const [screenshotContext, setScreenshotContext] = useState<{ asset: ImageAsset; x: number; y: number }>()
   const [imageDeletePreview, setImageDeletePreview] = useState<{ imageId: number; type: string; fileName: string; path?: string; fileWillBeDeleted: boolean; confirmationToken: string; warnings: string[]; assetUrl?: string }>()
@@ -1901,6 +1960,53 @@ export default function MovieDetailPage() {
       setNotice(reason instanceof Error ? reason.message : '打开外部播放器失败。')
     }
   }
+  useEffect(() => {
+    if (!movie?.id) { setTimelineMarkers([]); return }
+    let active = true
+    const controller = new AbortController()
+    const loadMarkers = () => {
+      void bridge.timelineMarkers(movie.id, controller.signal)
+        .then(list => { if (active) setTimelineMarkers(list ?? []) })
+        .catch(() => { if (active) setTimelineMarkers([]) })
+    }
+    loadMarkers()
+    const onUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ movieId?: number }>).detail
+      if (!detail?.movieId || detail.movieId === movie.id) loadMarkers()
+    }
+    window.addEventListener('lmm:timeline-markers-updated', onUpdated)
+    return () => {
+      active = false
+      controller.abort()
+      window.removeEventListener('lmm:timeline-markers-updated', onUpdated)
+    }
+  }, [movie?.id])
+
+  const playAtSeconds = useCallback((seconds: number, mediaFileId?: number) => {
+    if (!movie || !Number.isFinite(seconds) || seconds < 0) return
+    const targetFileId = mediaFileId ?? playableFiles.find(file => file.primary)?.id ?? playableFiles[0]?.id
+    void playMovie(movie.id, context?.filters, targetFileId, {
+      code: movie.code,
+      title: movie.title,
+      startSeconds: seconds,
+      forceWebPlayer: true,
+      isMultiFile: playableFiles.length > 1,
+      sourceType: playableFiles.find(file => file.id === targetFileId)?.sourceType,
+    }).catch((reason: Error) => setNotice(reason.message))
+  }, [context?.filters, movie, playableFiles, setNotice])
+
+  const deleteMarkerFromDetail = useCallback(async (marker: MovieTimelineMarker) => {
+    if (!movie) return
+    try {
+      await bridge.deleteTimelineMarker(movie.id, marker.id)
+      setTimelineMarkers(prev => prev.filter(item => item.id !== marker.id))
+      window.dispatchEvent(new CustomEvent('lmm:timeline-markers-updated', { detail: { movieId: movie.id } }))
+      setNotice(`已删除时间轴标注：${marker.label}`)
+    } catch (reason) {
+      setNotice(`删除标注失败：${reason instanceof Error ? reason.message : String(reason)}`)
+    }
+  }, [movie, setNotice])
+
   const play = () => {
     if (!movie) return
     if (playbackPreference && playbackPreference !== 'web') {
@@ -2890,7 +2996,7 @@ export default function MovieDetailPage() {
               )}
             </Box>
           </Tooltip>
-          <DetailImageRail imageTab={imageTab} stillsCount={stills.length} screenshotsCount={screenshots.length} gifsCount={gifs.length} displayedImages={displayedImages} activeImageUrl={displayedHeroImageUrl} defaultHeroUrl={heroImageUrl} onImageTabChange={onImageTabChange} onUploadForTab={(tab) => void uploadMovieGalleryAsset(tab)} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }} onOpenViewer={(index) => openViewer(displayedImages, index)} onScreenshotContextMenu={(event, asset) => { event.preventDefault(); event.stopPropagation(); setScreenshotContext({ asset, x: event.clientX, y: event.clientY }) }} onSetScreenshotTarget={(asset, target) => void setScreenshotAsDisplay(asset, target)} busy={busy}/>
+          <DetailImageRail imageTab={imageTab} stillsCount={stills.length} screenshotsCount={screenshots.length} gifsCount={gifs.length} displayedImages={displayedImages} activeImageUrl={displayedHeroImageUrl} defaultHeroUrl={heroImageUrl} onImageTabChange={onImageTabChange} onUploadForTab={(tab) => void uploadMovieGalleryAsset(tab)} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }} onOpenViewer={(index) => openViewer(displayedImages, index)} onPlayAtSeconds={(seconds) => playAtSeconds(seconds)} onScreenshotContextMenu={(event, asset) => { event.preventDefault(); event.stopPropagation(); setScreenshotContext({ asset, x: event.clientX, y: event.clientY }) }} onSetScreenshotTarget={(asset, target) => void setScreenshotAsDisplay(asset, target)} busy={busy}/>
         </Stack>
         <Box
           ref={detailInfoRef}
@@ -3184,10 +3290,31 @@ export default function MovieDetailPage() {
                     }
                   />
                 </DetailField>
+                {timelineMarkers.length > 0 && (
+                  <DetailField label="时间轴标注">
+                    <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                      {timelineMarkers.map(marker => {
+                        const dotColor = MARKER_COLOR_HEX[marker.color] ?? '#f59e0b'
+                        return (
+                          <Chip
+                            key={marker.id}
+                            size="small"
+                            clickable
+                            onClick={() => playAtSeconds(marker.positionSeconds, marker.mediaFileId ?? undefined)}
+                            onDelete={() => void deleteMarkerFromDetail(marker)}
+                            icon={<Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: dotColor, ml: 0.75, flexShrink: 0 }}/>}
+                            label={`${formatCaptureTime(marker.positionSeconds)} · ${marker.label}`}
+                            sx={{ height: 24, fontSize: '0.75rem', fontWeight: 600 }}
+                          />
+                        )
+                      })}
+                    </Stack>
+                  </DetailField>
+                )}
                 <Box sx={{ height: { xs: 0, md: 18 } }}/>
               </>
             )}
-            {playableFiles.length > 1 && <Box sx={{ minWidth: 0, p: 1.25, border: 1, borderColor: 'divider', borderRadius: 1 }}>
+            {playableFiles.length > 1 && <Box data-guide-target="movie-detail-files" sx={{ minWidth: 0, p: 1.25, border: 1, borderColor: 'divider', borderRadius: 1 }}>
               <SectionTitle icon={<FolderRoundedIcon/>} title="关联文件"/>
               <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 76px), 1fr))', maxWidth: 568, maxHeight: 220, overflowY: 'auto', pr: 0.25, gap: .75, minWidth: 0 }}>
                 {playableFiles.map((file) => {
@@ -3235,11 +3362,12 @@ export default function MovieDetailPage() {
           >
             <Stack direction="row" spacing={0.5} useFlexGap sx={{ alignItems: 'center', flexWrap: { xs: 'wrap', md: 'nowrap' }, width: '100%', minWidth: 0, overflow: 'hidden', '& > *': { flex: { md: '1 1 auto' }, display: 'flex', minWidth: 0 }, '& > span > .MuiButton-root': { flex: '1 1 auto' }, '& .MuiButton-root': { minWidth: 0, px: 0.75, py: 0.6, fontSize: '0.8rem', whiteSpace: 'nowrap' }, '& .MuiButton-startIcon': { mr: 0.3, ml: -0.15, '& > svg': { fontSize: 16 } }, '& .MuiButton-endIcon': { ml: 0.25, mr: -0.15, '& > svg': { fontSize: 16 } } }}>
               <Tooltip title={shortcutsEnabled ? '返回 (Esc)' : ''}><Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)} sx={{ whiteSpace: 'nowrap' }}>返回</Button></Tooltip>
-              <Tooltip title={shortcutsEnabled ? '播放影片 (P)' : ''}><Button variant="contained" startIcon={<PlayArrowRoundedIcon/>} onClick={play} sx={{ whiteSpace: 'nowrap' }}>播放影片</Button></Tooltip>
+              <Tooltip title={shortcutsEnabled ? '播放影片 (P)' : ''}><Button data-guide-target="movie-detail-play" variant="contained" startIcon={<PlayArrowRoundedIcon/>} onClick={play} sx={{ whiteSpace: 'nowrap' }}>播放影片</Button></Tooltip>
               {!isNonStandardLibrary && <>
                 <Tooltip title={syncStageTooltip}>
                   <span>
                     <Button
+                      data-guide-target="movie-detail-resync"
                       variant="outlined"
                       startIcon={<SyncRoundedIcon/>}
                       endIcon={!isSyncing ? <ArrowDropDownRoundedIcon/> : undefined}
@@ -3321,7 +3449,7 @@ export default function MovieDetailPage() {
             return tip ? <Tooltip key={item.label} title={tip}>{pill}</Tooltip> : <Box key={item.label} sx={{ display: 'inline-flex' }}>{pill}</Box>
           })}
           <Divider orientation="vertical" flexItem sx={{ mx: .25, my: .25, display: { xs: 'none', sm: 'block' } }}/>
-          <Button variant="outlined" size="small" startIcon={<EditRoundedIcon/>} onClick={() => setMetadataEditorOpen(true)}>编辑 / NFO</Button>
+          <Button data-guide-target="movie-detail-edit" variant="outlined" size="small" startIcon={<EditRoundedIcon/>} onClick={() => setMetadataEditorOpen(true)}>编辑 / NFO</Button>
           <Button variant="outlined" size="small" startIcon={<AutoAwesomeRoundedIcon/>} disabled={busy} onClick={() => setAiEnrichOpen(true)}>AI 补全</Button>
           <Tooltip placement="top" title={selectedIsCloud ? '按需单部低频抽帧（最多 4 张，防风控）' : ''}>
             <span>
@@ -4001,6 +4129,20 @@ export default function MovieDetailPage() {
         </>}
       </DialogContent>
       <DialogActions sx={{ flexWrap: 'wrap', gap: 0.5 }}>
+        {currentViewer && typeof currentViewer.captureSeconds === 'number' && Number.isFinite(currentViewer.captureSeconds) && currentViewer.captureSeconds >= 0 && (
+          <Button
+            variant="contained"
+            size="small"
+            startIcon={<PlayArrowRoundedIcon/>}
+            onClick={() => {
+              const sec = currentViewer.captureSeconds!
+              setViewerItems([])
+              playAtSeconds(sec)
+            }}
+          >
+            {`从 ${formatCaptureTime(currentViewer.captureSeconds)} 播放`}
+          </Button>
+        )}
         {(currentViewer?.type === 'Screenshot' || currentViewer?.type === 'Preview' || currentViewer?.type === 'ExtraPic') && (
           <>
             <Button variant="outlined" size="small" disabled={busy} onClick={() => void setScreenshotAsDisplay(currentViewer, 'wall')}>设为影片墙封面</Button>

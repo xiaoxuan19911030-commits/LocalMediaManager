@@ -25,7 +25,7 @@ public sealed class ImageValidationMemo
 
 public sealed record ImageAssetDto(long Id, string Type, string? Url, string Ownership, bool Locked, bool Derived,
     bool Primary, string ValidationStatus, int Width, int Height, long FileSize, string? Provider, string? DownloadedAt, string? Directory,
-    string? ThumbnailUrl = null, string? FileHash = null);
+    string? ThumbnailUrl = null, string? FileHash = null, double? CaptureSeconds = null);
 
 public sealed record ImageAssetContent(string Path, string ContentType);
 public sealed record ImageAssetStatusDto(long Id, string Type, string Status, string CacheStatus, string? Url, string? Message);
@@ -282,11 +282,13 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         CancellationToken cancellationToken = default)
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken);
+        bool hasCaptureSeconds = await HasColumnCachedAsync(connection, "Images", "CaptureSeconds", cancellationToken);
+        string captureCol = hasCaptureSeconds ? ",CaptureSeconds" : ",NULL";
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT Id,ImageType,Ownership,IsLocked,IsDerived,IsPrimary,ValidationStatus,
                    COALESCE(Width,0),COALESCE(Height,0),COALESCE(FileSize,0),SourceProvider,DownloadedAt
-                   ,FilePath,FileHash
+                   ,FilePath,FileHash{captureCol}
               FROM Images
              WHERE MovieId=$movie AND {DisplayImagePredicate}
              ORDER BY CASE WHEN ImageType='Screenshot' AND (IsLocked=1 OR Ownership='User') THEN 1 ELSE 0 END DESC,
@@ -303,6 +305,9 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 string? filePath = reader.IsDBNull(12) ? null : reader.GetString(12);
                 string? provider = reader.IsDBNull(10) ? null : reader.GetString(10);
                 string? fileHash = reader.IsDBNull(13) ? null : reader.GetString(13);
+                double? captureSeconds = reader.IsDBNull(14) ? null : reader.GetDouble(14);
+                if (captureSeconds is null && filePath is not null)
+                    captureSeconds = TryParseCaptureSecondsFromPath(filePath);
                 assetFiles.Add((type, filePath, provider));
                 bool isGif = string.Equals(type, "Gif", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(Path.GetExtension(filePath ?? string.Empty), ".gif", StringComparison.OrdinalIgnoreCase);
@@ -312,7 +317,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                     provider, reader.IsDBNull(11) ? null : reader.GetString(11),
                     filePath is null ? null : Path.GetDirectoryName(filePath),
                     isGif ? null : $"{bridgeUrl}/api/image-assets/{id}/content?variant=thumbnail",
-                    fileHash));
+                    fileHash, captureSeconds));
             }
         }
         // Validate current files only after closing the reader: a NAS/bind
@@ -350,6 +355,20 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             // it visible with its honest status only when nothing better exists.
             return !usableCurrentTypes.Contains(entry.Item.Type) && !legacyTypes.Contains(entry.Item.Type);
         }).Select(entry => entry.Item).ToArray();
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex LegacyPlayerShotSecondsRegex =
+        new(@"player-shot-\d+-(\d+(?:\.\d+)?)s\.", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    internal static double? TryParseCaptureSecondsFromPath(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return null;
+        var match = LegacyPlayerShotSecondsRegex.Match(Path.GetFileName(filePath));
+        if (!match.Success) return null;
+        return double.TryParse(match.Groups[1].Value, System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out double seconds) && double.IsFinite(seconds) && seconds >= 0
+            ? seconds
+            : null;
     }
 
     public async Task<ImageCenterStatusDto> ReadMovieStatusAsync(long movieId, string bridgeUrl,

@@ -186,6 +186,10 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
             AmaneSettingsDto amaneSettings = await settings.ReadAmaneAsync();
             return (amaneSettings.ApiToken, amaneSettings.BaseUrl, null);
         }
+        if (source.Equals("MetaTube", StringComparison.OrdinalIgnoreCase)) {
+            MetaTubeSettingsDto metaTubeSettings = await settings.ReadMetaTubeAsync();
+            return (string.IsNullOrWhiteSpace(metaTubeSettings.ApiToken) ? null : metaTubeSettings.ApiToken.Trim(), metaTubeSettings.BaseUrl, null);
+        }
         if (source.Equals("JavBus", StringComparison.OrdinalIgnoreCase)) {
             JavBusSettingsDto javBusSettings = await settings.ReadJavBusAsync();
             return (null, javBusSettings.BaseUrl, javBusSettings.Cookie);
@@ -418,7 +422,7 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
             const int metaTubePriority = 4;
             maxPrimaryPriority = Math.Max(maxPrimaryPriority, metaTubePriority);
             values.Add((metaTube, new WebMetadataSettingsDto(metaTubeSettings.Enabled, metaTubePriority,
-                metaTubeSettings.BaseUrl, Math.Min(metaTubeSettings.TimeoutSeconds, 30), 1, "",
+                metaTubeSettings.BaseUrl, Math.Min(metaTubeSettings.TimeoutSeconds, 30), 1, metaTubeSettings.ApiToken,
                 metaTubeSettings.DownloadImages, true)));
         }
         // Keep Wikipedia JP strictly after Amane / MetaTube even if an existing DB still stores legacy priority=2.
@@ -1574,6 +1578,10 @@ public sealed class MetaTubeActorProfileProvider(IHttpClientFactory? clients = n
         client.DefaultRequestHeaders.UserAgent.Clear();
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LocalMediaManager", ProductVersion.Current));
         client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        if (!string.IsNullOrWhiteSpace(settings.Cookie))
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", settings.Cookie.Trim());
+        else
+            client.DefaultRequestHeaders.Authorization = null;
         return client;
     }
 

@@ -308,7 +308,29 @@ public sealed class VideoSubtitleServiceTests : IDisposable
         var tickets = new ResourceAccessTicketService();
         var subtitleService = new VideoSubtitleService(dbPath, locator, ffmpegSettings, tickets, mediaStorage);
 
-        // 1. Auto-manage is always enabled in safe move mode -> moves unique sidecars, preserves shared multi-movie sidecar as copy
+        // 1. Default OFF: sidecar subtitles stay untouched on disk (in-place recognition only), while still tagging 字幕 and listing sidecars
+        SubtitleAutoManageSummary defaultSummary = await subtitleService.AutoManageSidecarSubtitlesForLibrariesAsync([1], CancellationToken.None);
+        Assert.Equal(0, defaultSummary.Moved);
+        Assert.Equal(0, defaultSummary.Copied);
+        Assert.Equal(0, defaultSummary.Failed);
+        Assert.True(File.Exists(cd1Sub));
+        Assert.True(File.Exists(cd2Sub));
+        Assert.True(File.Exists(abpSub));
+        Assert.True(File.Exists(sharedSub));
+        VideoSubtitleListDto defaultAbpTracks = await subtitleService.ListAsync(702, 803, CancellationToken.None);
+        Assert.Single(defaultAbpTracks.Items);
+        Assert.Equal("sidecar", defaultAbpTracks.Items[0].Source);
+
+        // 2. When explicitly enabled per library -> moves unique sidecars, preserves shared multi-movie sidecar as copy
+        await using (var enableConn = new SqliteConnection($"Data Source={dbPath}"))
+        {
+            await enableConn.OpenAsync();
+            await using var enableTx = await enableConn.BeginTransactionAsync();
+            await LibraryMoveExternalSubtitlesStore.SetEnabledAsync(enableConn, enableTx, 1, true);
+            await enableTx.CommitAsync();
+        }
+        SqliteConnection.ClearAllPools();
+
         SubtitleAutoManageSummary moveSummary = await subtitleService.AutoManageSidecarSubtitlesForLibrariesAsync([1], CancellationToken.None);
         Assert.Equal(3, moveSummary.Moved);
         Assert.Equal(2, moveSummary.Copied);
@@ -395,8 +417,16 @@ public sealed class VideoSubtitleServiceTests : IDisposable
         var libraryService = new LibraryWorkflowService(dbPath, new MovieNumberExtractor(FindMovieNumberRules()), subtitleService: subtitleService);
         LibraryMutationResult lib = await libraryService.CreateLibraryAsync(new("ScanSub", null, true, [new(mediaDir)], nameof(LibraryType.Standard)));
 
-        // First scan automatically moves matched sidecar subtitles into MediaStorage without needing any toggle
-        ScanLaunchResult scan1 = await libraryService.StartScanAsync(lib.Id, new(FullScan: true, AutoSync: false));
+        // First scan with default OFF leaves sidecar subtitle untouched in the movie folder (in-place recognition)
+        ScanLaunchResult scan0 = await libraryService.StartScanAsync(lib.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await libraryService.RunQueuedScanForTestsAsync(scan0.TaskId));
+        Assert.True(File.Exists(sub1));
+        Assert.False(File.Exists(Path.Combine(imageRoot, "CAWD-500", "CAWD-500.chs.srt")));
+
+        // Enabling per-library MoveExternalSubtitlesToStorage moves matched sidecar subtitles into MediaStorage
+        await libraryService.UpdateLibraryAsync(lib.Id, new("ScanSub", null, true, [new(mediaDir)], nameof(LibraryType.Standard),
+            MoveExternalSubtitlesToStorage: true));
+        ScanLaunchResult scan1 = await libraryService.StartScanAsync(lib.Id, new(FullScan: false, AutoSync: false));
         Assert.True(await libraryService.RunQueuedScanForTestsAsync(scan1.TaskId));
         Assert.True(File.Exists(Path.Combine(imageRoot, "CAWD-500", "CAWD-500.chs.srt")));
         Assert.False(File.Exists(sub1));
@@ -414,6 +444,20 @@ public sealed class VideoSubtitleServiceTests : IDisposable
         Assert.True(File.Exists(Path.Combine(imageRoot, "CAWD-500", "CAWD-500.cht.srt")));
         Assert.False(File.Exists(looseMatched));
         Assert.True(File.Exists(looseUnknown));
+
+        // Read-only (Imported) libraries must NEVER persist or execute subtitle moving
+        string roDir = Path.Combine(root, "ReadOnlyLib");
+        Directory.CreateDirectory(roDir);
+        string roVideo = Path.Combine(roDir, "RO-100.mp4");
+        string roSub = Path.Combine(roDir, "RO-100.srt");
+        await File.WriteAllBytesAsync(roVideo, new byte[4096]);
+        await File.WriteAllTextAsync(roSub, "1\n00:00:01,000 --> 00:00:02,000\n只读字幕\n");
+        LibraryMutationResult roLib = await libraryService.CreateLibraryAsync(new("ReadOnly", null, true, [new(roDir)], nameof(LibraryType.Imported),
+            MoveExternalSubtitlesToStorage: true));
+        ScanLaunchResult roScan = await libraryService.StartScanAsync(roLib.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await libraryService.RunQueuedScanForTestsAsync(roScan.TaskId));
+        Assert.True(File.Exists(roSub));
+        Assert.False(File.Exists(Path.Combine(imageRoot, "RO-100", "RO-100.srt")));
     }
 
     private static string FindMovieNumberRules()

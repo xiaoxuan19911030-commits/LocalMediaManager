@@ -871,7 +871,7 @@ internal sealed partial class AdaptivePlaybackHlsService : IDisposable
                         return (targetPath, attemptUsedVaapi);
                     break;
                 }
-                await Task.Delay(40, token);
+                await Task.Delay(25, token);
             }
 
             if (IsSegmentCompleted(sessionDir, segIndex, watchedProcess))

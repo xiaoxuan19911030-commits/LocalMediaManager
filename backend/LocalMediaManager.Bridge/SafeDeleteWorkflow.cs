@@ -9,16 +9,21 @@ using Microsoft.VisualBasic.FileIO;
 
 namespace LocalMediaManager.Bridge;
 
+public sealed record SafeDeleteClassifyCommand(IReadOnlyList<long> MovieIds);
+public sealed record SafeDeleteClassifyResult(IReadOnlyList<long> WritableMovieIds, IReadOnlyList<long> ReadOnlyMovieIds);
 public sealed record SafeDeletePreviewCommand(IReadOnlyList<long> MovieIds, string Mode, bool DeleteDatabaseInfo = true, bool PreserveMovies = false, IReadOnlyList<long>? MediaFileIds = null);
-public sealed record SafeDeleteExecuteCommand(string ConfirmationToken, bool ConfirmOriginalMedia = false, int? ConfirmCount = null, bool AllowPermanentDelete = false);
+public sealed record SafeDeleteExecuteCommand(string ConfirmationToken, bool ConfirmOriginalMedia = false, int? ConfirmCount = null, bool AllowPermanentDelete = false,
+    bool IgnoreFutureScans = false, bool MoveToPendingCleanupFolder = false, bool RecordDeletedHistory = false);
 public sealed record SafeDeleteExecuteRequest(IReadOnlyList<long> MovieIds, string Mode, bool DeleteDatabaseInfo,
-    string ConfirmationToken, bool ConfirmOriginalMedia = false, int? ConfirmCount = null, bool AllowPermanentDelete = false, bool PreserveMovies = false, IReadOnlyList<long>? MediaFileIds = null);
+    string ConfirmationToken, bool ConfirmOriginalMedia = false, int? ConfirmCount = null, bool AllowPermanentDelete = false, bool PreserveMovies = false, IReadOnlyList<long>? MediaFileIds = null,
+    bool IgnoreFutureScans = false, bool MoveToPendingCleanupFolder = false, bool RecordDeletedHistory = false);
 public sealed record SafeDeleteLaunchResult(long TaskId, string Status, int TotalItems, string Message) { public IReadOnlyList<long> TaskIds { get; init; } = []; }
 public sealed record SafeDeletePreview(string Mode, bool DeleteDatabaseInfo, int MovieCount, long EstimatedBytes,
     bool DeletesOriginalMedia, bool RequiresStrongConfirmation, string ConfirmationToken,
     IReadOnlyList<string> Warnings, IReadOnlyList<SafeDeleteMoviePreview> Items, bool PreserveMovies = false,
     long FileCheckMs = 0, long MovieQueryMs = 0, long MediaFileQueryMs = 0,
-    bool DowngradedToDatabaseOnly = false, string? DowngradeReason = null);
+    bool DowngradedToDatabaseOnly = false, string? DowngradeReason = null,
+    int RecordableHistoryCount = 0);
 public sealed record SafeDeleteMoviePreview(long MovieId, string Code, string Title, string? PrimaryPath,
     bool PrimaryExists, long EstimatedBytes, IReadOnlyList<string> DatabaseInfo,
     IReadOnlyList<SafeDeletePathPreview> Files, IReadOnlyList<string> Warnings,
@@ -27,7 +32,123 @@ public sealed record SafeDeletePathPreview(string Kind, string Path, bool Exists
 public sealed record SafeDeleteTaskPayload(string Mode, bool DeleteDatabaseInfo, IReadOnlyList<long> MovieIds,
     IReadOnlyList<SafeDeleteMoviePreview> Items, bool PreserveMovies = false, long PreviewMs = 0,
     long FileCheckMs = 0, long MovieQueryMs = 0, long MediaFileQueryMs = 0, string? TaskCreatedAt = null, bool PermanentConfirmed = false,
-    IReadOnlyList<DuplicateMergeItemPlan>? DuplicateMerges = null, IReadOnlyList<long>? MediaFileIds = null);
+    IReadOnlyList<DuplicateMergeItemPlan>? DuplicateMerges = null, IReadOnlyList<long>? MediaFileIds = null,
+    bool IgnoreFutureScans = false, bool MoveToPendingCleanupFolder = false, bool RecordDeletedHistory = false);
+
+public static class LibraryIgnoredPathsStore
+{
+    public const string SettingKey = "library.ignoredFilePaths.v1";
+    public const string PendingCleanupFolderName = "_LMM_待清理";
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    public static string NormalizePath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return string.Empty;
+        try { return Path.GetFullPath(path.Trim()); }
+        catch { return path.Trim(); }
+    }
+
+    public static bool IsInsidePendingCleanupFolder(string path, string? libraryRoot = null)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        string target = path;
+        if (!string.IsNullOrWhiteSpace(libraryRoot)) {
+            try {
+                string rel = Path.GetRelativePath(Path.GetFullPath(libraryRoot), Path.GetFullPath(path));
+                if (!string.IsNullOrWhiteSpace(rel) && !rel.StartsWith("..", StringComparison.Ordinal))
+                    target = rel;
+            } catch { }
+        }
+        string[] segments = target.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        return segments.Any(s => s.Equals(PendingCleanupFolderName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static async Task<HashSet<string>> ReadAsync(SqliteConnection connection, SqliteTransaction? tx, CancellationToken token)
+    {
+        var result = new HashSet<string>(PathComparer);
+        if (!await SqlitePriority.TableExistsAsync(connection, "AppSettings", token, tx))
+            return result;
+        await using SqliteCommand cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT ValueJson FROM AppSettings WHERE Key=$key LIMIT 1";
+        cmd.Parameters.AddWithValueSafe("$key", SettingKey);
+        string? raw = Convert.ToString(await cmd.ExecuteScalarAsync(token));
+        if (string.IsNullOrWhiteSpace(raw)) return result;
+        try {
+            string[]? items = JsonSerializer.Deserialize<string[]>(raw);
+            if (items is not null) {
+                foreach (string item in items) {
+                    string norm = NormalizePath(item);
+                    if (norm.Length > 0) result.Add(norm);
+                }
+            }
+        } catch (JsonException) { }
+        return result;
+    }
+
+    public static async Task AddPathsAsync(SqliteConnection connection, SqliteTransaction? tx, IEnumerable<string> paths, CancellationToken token)
+    {
+        if (!await SqlitePriority.TableExistsAsync(connection, "AppSettings", token, tx))
+            return;
+        var incoming = paths.Select(NormalizePath).Where(p => p.Length > 0).ToArray();
+        if (incoming.Length == 0) return;
+        HashSet<string> current = await ReadAsync(connection, tx, token);
+        int before = current.Count;
+        foreach (string p in incoming) current.Add(p);
+        if (current.Count == before) return;
+        string json = JsonSerializer.Serialize(current.OrderBy(p => p, PathComparer).ToArray());
+        await using SqliteCommand cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO AppSettings(Key, ValueJson, ValueType, UpdatedAt)
+            VALUES($key, $val, 'json', $at)
+            ON CONFLICT(Key) DO UPDATE SET ValueJson=excluded.ValueJson, ValueType='json', UpdatedAt=excluded.UpdatedAt
+            """;
+        cmd.Parameters.AddWithValueSafe("$key", SettingKey);
+        cmd.Parameters.AddWithValueSafe("$val", json);
+        cmd.Parameters.AddWithValueSafe("$at", DateTimeOffset.UtcNow.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(token);
+    }
+
+    public static bool IsPathUnderFolder(string filePath, string folderPath)
+    {
+        string normFile = NormalizePath(filePath);
+        string normFolder = NormalizePath(folderPath).TrimEnd('/', '\\');
+        if (normFile.Length == 0 || normFolder.Length == 0) return false;
+        StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (string.Equals(normFile, normFolder, cmp)) return true;
+        if (!normFile.StartsWith(normFolder, cmp)) return false;
+        char next = normFile[normFolder.Length];
+        return next is '/' or '\\';
+    }
+
+    public static async Task<int> RemovePathsAsync(SqliteConnection connection, SqliteTransaction? tx, IEnumerable<string> paths, CancellationToken token)
+    {
+        if (!await SqlitePriority.TableExistsAsync(connection, "AppSettings", token, tx))
+            return 0;
+        var toRemove = paths.Select(NormalizePath).Where(p => p.Length > 0).ToArray();
+        if (toRemove.Length == 0) return 0;
+        HashSet<string> current = await ReadAsync(connection, tx, token);
+        int removed = 0;
+        foreach (string p in toRemove) {
+            if (current.Remove(p)) removed++;
+        }
+        if (removed == 0) return 0;
+        string json = JsonSerializer.Serialize(current.OrderBy(p => p, PathComparer).ToArray());
+        await using SqliteCommand cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            INSERT INTO AppSettings(Key, ValueJson, ValueType, UpdatedAt)
+            VALUES($key, $val, 'json', $at)
+            ON CONFLICT(Key) DO UPDATE SET ValueJson=excluded.ValueJson, ValueType='json', UpdatedAt=excluded.UpdatedAt
+            """;
+        cmd.Parameters.AddWithValueSafe("$key", SettingKey);
+        cmd.Parameters.AddWithValueSafe("$val", json);
+        cmd.Parameters.AddWithValueSafe("$at", DateTimeOffset.UtcNow.ToString("O"));
+        await cmd.ExecuteNonQueryAsync(token);
+        return removed;
+    }
+}
 public sealed record DuplicateMergeItemPlan(string GroupKey, long KeepMovieId, long SourceMovieId);
 public sealed record SafeDeleteMovieResult(long MovieId, string Code, string Status, string Message,
     IReadOnlyList<SafeDeleteFileResult> Files, long? AuditId);
@@ -70,6 +191,31 @@ public sealed partial class SafeDeleteWorkflowService(
     internal Task SignalCancellation(long id) => cancellations.TryGetValue(id, out var source) ? source.CancelAsync() : Task.CompletedTask;
     internal Task WaitForPostDeleteCleanupAsync() => Task.WhenAll(postDeleteCleanups.Values.ToArray());
     private readonly ConcurrentDictionary<long, long> taskCreateTimings = new();
+
+    public async Task<SafeDeleteClassifyResult> ClassifyMoviesAsync(SafeDeleteClassifyCommand command, CancellationToken token = default)
+    {
+        long[] ids = (command?.MovieIds ?? []).Distinct().Where(id => id > 0).ToArray();
+        if (ids.Length == 0) return new([], []);
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
+        var readOnlySet = new HashSet<long>();
+        if (await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "IsReadOnlySidecar", token)) {
+            await using SqliteCommand cmd = connection.CreateCommand();
+            cmd.CommandText = """
+                SELECT DISTINCT f.MovieId
+                  FROM MediaFiles f
+                  JOIN Libraries l ON l.Id=f.LibraryId
+                 WHERE f.MovieId IN (SELECT value FROM json_each($ids))
+                   AND COALESCE(l.IsReadOnlySidecar,0)=1
+                """;
+            cmd.Parameters.AddWithValueSafe("$ids", JsonSerializer.Serialize(ids));
+            await using SqliteDataReader reader = await cmd.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token))
+                readOnlySet.Add(reader.GetInt64(0));
+        }
+        long[] readOnlyIds = ids.Where(readOnlySet.Contains).ToArray();
+        long[] writableIds = ids.Where(id => !readOnlySet.Contains(id)).ToArray();
+        return new(writableIds, readOnlyIds);
+    }
 
     public Task<SafeDeletePreview> PreviewAsync(SafeDeletePreviewCommand command, CancellationToken token = default) =>
         PreviewAsync(command, allowSharedVideoRetention: false, token);
@@ -143,10 +289,14 @@ public sealed partial class SafeDeleteWorkflowService(
             confirmations[confirmation] = (Token(mode, command.DeleteDatabaseInfo, items), DateTimeOffset.UtcNow.AddMinutes(15));
             permanentPreviews[confirmation] = items.ToArray();
         }
+        int recordableHistoryCount = !command.PreserveMovies && command.DeleteDatabaseInfo
+            ? await DeletedMovieHistoryService.CountRecordableMoviesAsync(connection, items.Select(i => i.MovieId).ToArray(), mode, token)
+            : 0;
         var result = new SafeDeletePreview(mode, command.DeleteDatabaseInfo, items.Count, bytes, deletesOriginal,
             deletesOriginal, confirmation, warnings, items, command.PreserveMovies,
             metrics.FileCheckMs, metrics.MovieQueryMs, metrics.MediaFileQueryMs,
-            downgradedToDatabaseOnly, downgradedToDatabaseOnly ? DatabaseOnlyDowngradeReason : null);
+            downgradedToDatabaseOnly, downgradedToDatabaseOnly ? DatabaseOnlyDowngradeReason : null,
+            recordableHistoryCount);
         if (mode != "permanent") {
             var now = DateTimeOffset.UtcNow;
             foreach (var stale in previewCache.Where(pair => pair.Value.Expires < now).ToArray())
@@ -276,9 +426,13 @@ public sealed partial class SafeDeleteWorkflowService(
             await ReleaseTerminalProtectionsAsync(preview.Items.Select(item => item.MovieId).ToArray(), token);
         string taskType = preview.Mode != "metadata" ? "DeleteMedia" : "DeleteMetadata";
         string taskCreatedAt = Now();
+        bool effectiveIgnoreFutureScans = preview.Mode == "metadata" && executeCommand.IgnoreFutureScans;
+        bool effectiveMoveToPendingCleanup = preview.Mode == "metadata" && executeCommand.MoveToPendingCleanupFolder;
+        bool effectiveRecordDeletedHistory = !preview.PreserveMovies && preview.DeleteDatabaseInfo && duplicateMerges is null && executeCommand.RecordDeletedHistory;
         string payload = JsonSerializer.Serialize(new SafeDeleteTaskPayload(preview.Mode, preview.DeleteDatabaseInfo,
             preview.Items.Select(item => item.MovieId).ToArray(), preview.Items, preview.PreserveMovies, previewMs,
-            preview.FileCheckMs, preview.MovieQueryMs, preview.MediaFileQueryMs, taskCreatedAt, preview.Mode == "permanent", duplicateMerges, previewCommand.MediaFileIds));
+            preview.FileCheckMs, preview.MovieQueryMs, preview.MediaFileQueryMs, taskCreatedAt, preview.Mode == "permanent", duplicateMerges, previewCommand.MediaFileIds,
+            effectiveIgnoreFutureScans, effectiveMoveToPendingCleanup, effectiveRecordDeletedHistory));
         var taskCreateTimer = Stopwatch.StartNew();
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
         await using SqliteTransaction? acceptance = duplicateMerges is null ? null : connection.BeginTransaction(deferred: true);
@@ -335,7 +489,8 @@ public sealed partial class SafeDeleteWorkflowService(
 
     public Task<SafeDeleteLaunchResult> ExecuteAsync(SafeDeleteExecuteRequest request, CancellationToken token = default) =>
         ExecuteAsync(new SafeDeletePreviewCommand(request.MovieIds, request.Mode, request.DeleteDatabaseInfo, request.PreserveMovies, request.MediaFileIds),
-            new SafeDeleteExecuteCommand(request.ConfirmationToken, request.ConfirmOriginalMedia, request.ConfirmCount, request.AllowPermanentDelete), token);
+            new SafeDeleteExecuteCommand(request.ConfirmationToken, request.ConfirmOriginalMedia, request.ConfirmCount, request.AllowPermanentDelete,
+                request.IgnoreFutureScans, request.MoveToPendingCleanupFolder, request.RecordDeletedHistory), token);
 
     public async Task ReleaseTerminalProtectionsAsync(IReadOnlyList<long> movieIds, CancellationToken token = default)
     {
@@ -500,7 +655,7 @@ public sealed partial class SafeDeleteWorkflowService(
         }
     }
 
-    private async Task RunAsync(long taskId, CancellationToken token)
+    internal async Task RunAsync(long taskId, CancellationToken token)
     {
         if(await RunResourceTaskAsync(taskId,token)) return;
         var workflowTimer = Stopwatch.StartNew();
@@ -527,7 +682,7 @@ public sealed partial class SafeDeleteWorkflowService(
                 await EnsureRunnableAsync(taskId, itemToken);
                 SafeDeleteMovieResult result = payload.Mode == "permanent"
                     ? await DeletePermanentCoreAsync(taskId, item, payload.PermanentConfirmed,
-                        payload.DuplicateMerges?.FirstOrDefault(plan => plan.SourceMovieId == item.MovieId), payload.DuplicateMerges, payload.PreserveMovies, payload.MediaFileIds, itemToken)
+                        payload.DuplicateMerges?.FirstOrDefault(plan => plan.SourceMovieId == item.MovieId), payload.DuplicateMerges, payload.PreserveMovies, payload.MediaFileIds, itemToken, payload.RecordDeletedHistory)
                     : payload.Mode == "media"
                     ? await DeleteMediaItemAsync(taskId, item, payload.DeleteDatabaseInfo, payload.PreserveMovies,
                         payload.MediaFileIds, previous?.Items.FirstOrDefault(result => result.MovieId == item.MovieId), metrics, itemToken)
@@ -555,7 +710,7 @@ public sealed partial class SafeDeleteWorkflowService(
                 metrics.TaskLogWriteMs += itemLogTimer.ElapsedMilliseconds;
             }
             if (payload.Mode == "metadata") {
-                await RunMetadataBatchesAsync(taskId, payload.Items.Count, pendingItems, results, metrics, token);
+                await RunMetadataBatchesAsync(taskId, payload, pendingItems, results, metrics, token);
             } else if (payload.Mode == "permanent" && pendingItems.Count > 1 && !(payload.PreserveMovies && payload.MediaFileIds is { Count: > 0 })) {
                 await RunPermanentBatchesAsync(taskId, payload, pendingItems, results, metrics, token);
             } else {
@@ -634,26 +789,103 @@ public sealed partial class SafeDeleteWorkflowService(
         }
     }
 
-    private async Task RunMetadataBatchesAsync(long taskId, int totalCount, List<SafeDeleteMoviePreview> pendingItems,
+    private async Task RunMetadataBatchesAsync(long taskId, SafeDeleteTaskPayload payload, List<SafeDeleteMoviePreview> pendingItems,
         List<SafeDeleteMovieResult> results, DeletePerformanceMetrics metrics, CancellationToken token)
     {
         const int ChunkSize = 32;
         foreach (SafeDeleteMoviePreview[] chunk in pendingItems.Chunk(ChunkSize)) {
             await EnsureRunnableAsync(taskId, token);
             var chunkResults = new List<SafeDeleteMovieResult>(chunk.Length);
+            var moveWarnings = new List<string>();
+            var ignorePathsByMovie = new Dictionary<long, List<string>>();
+            var moveTargetsByMovie = new Dictionary<long, List<(string FilePath, string LibraryRoot)>>();
+
+            if (payload.IgnoreFutureScans || payload.MoveToPendingCleanupFolder) {
+                await using SqliteConnection readDb = await OpenAsync(SqliteOpenMode.ReadOnly, token);
+                long[] chunkMovieIds = chunk.Select(item => item.MovieId).ToArray();
+                string chunkIdsJson = JsonSerializer.Serialize(chunkMovieIds);
+                var movieVideos = new Dictionary<long, List<(string FilePath, long LibraryId)>>();
+                await using (SqliteCommand q = readDb.CreateCommand()) {
+                    q.CommandText = "SELECT MovieId, FilePath, COALESCE(LibraryId, 0) FROM MediaFiles WHERE MovieId IN (SELECT value FROM json_each($ids)) AND MediaType='Video' AND trim(COALESCE(FilePath,''))<>''";
+                    q.Parameters.AddWithValueSafe("$ids", chunkIdsJson);
+                    await using SqliteDataReader r = await q.ExecuteReaderAsync(token);
+                    while (await r.ReadAsync(token)) {
+                        long mid = r.GetInt64(0);
+                        string fp = r.GetString(1);
+                        long libId = r.GetInt64(2);
+                        if (!movieVideos.TryGetValue(mid, out var list)) movieVideos[mid] = list = [];
+                        list.Add((fp, libId));
+                    }
+                }
+                var libraryRoots = new Dictionary<long, List<string>>();
+                if (payload.MoveToPendingCleanupFolder && await SqlitePriority.TableExistsAsync(readDb, "LibraryFolders", token)) {
+                    await using SqliteCommand fq = readDb.CreateCommand();
+                    fq.CommandText = "SELECT LibraryId, FolderPath FROM LibraryFolders WHERE trim(COALESCE(FolderPath,''))<>''";
+                    await using SqliteDataReader r = await fq.ExecuteReaderAsync(token);
+                    while (await r.ReadAsync(token)) {
+                        long libId = r.GetInt64(0);
+                        if (!libraryRoots.TryGetValue(libId, out var list)) libraryRoots[libId] = list = [];
+                        list.Add(r.GetString(1));
+                    }
+                }
+                string[] allVideoPaths = movieVideos.Values.SelectMany(v => v.Select(x => x.FilePath)).Distinct(StringComparer.Ordinal).ToArray();
+                Dictionary<string, HashSet<long>> pathOwners = payload.MoveToPendingCleanupFolder && allVideoPaths.Length > 0
+                    ? await SharedPathOwnersBatchAsync(readDb, allVideoPaths, token, null)
+                    : [];
+                foreach ((long mid, var files) in movieVideos) {
+                    foreach ((string fp, long libId) in files) {
+                        if (payload.IgnoreFutureScans) {
+                            if (!ignorePathsByMovie.TryGetValue(mid, out var pList)) ignorePathsByMovie[mid] = pList = [];
+                            pList.Add(fp);
+                        }
+                        if (payload.MoveToPendingCleanupFolder && !fp.Contains("://", StringComparison.Ordinal)) {
+                            bool shared = pathOwners.TryGetValue(ReferenceKey(fp), out var owners) && owners.Any(o => o != mid);
+                            if (shared) {
+                                moveWarnings.Add($"跳过移动共享视频文件（其他影片仍引用）：{Path.GetFileName(fp)}");
+                                continue;
+                            }
+                            string? bestRoot = ResolveLongestMatchingRoot(fp, libraryRoots.TryGetValue(libId, out var roots) ? roots : []);
+                            if (!string.IsNullOrWhiteSpace(bestRoot)) {
+                                if (!moveTargetsByMovie.TryGetValue(mid, out var mList)) moveTargetsByMovie[mid] = mList = [];
+                                mList.Add((fp, bestRoot));
+                            }
+                        }
+                    }
+                }
+            }
+
+            var succeededMovieIds = new HashSet<long>();
             await using SqliteConnection db = await OpenAsync(SqliteOpenMode.ReadWrite, token);
             var writeTimer = Stopwatch.StartNew();
             await using SqliteTransaction tx = db.BeginTransaction(deferred: false);
+            if (payload.RecordDeletedHistory) {
+                await DeletedMovieHistoryService.RecordMoviesBeforeDeleteInTransactionAsync(
+                    db, tx, chunk.Select(c => c.MovieId).ToArray(), payload.Mode, token);
+            }
             foreach (SafeDeleteMoviePreview item in chunk) {
                 token.ThrowIfCancellationRequested();
                 try {
                     MutationResult deleted = await writer.DeleteMovieInTransactionAsync(item.MovieId, null, db, tx);
-                    chunkResults.Add(new(item.MovieId, item.Code, "Success", deleted.Message, [], deleted.AuditId));
+                    succeededMovieIds.Add(item.MovieId);
+                    string suffix = payload.MoveToPendingCleanupFolder && payload.IgnoreFutureScans
+                        ? "（已加入扫描忽略列表并尝试移至 _LMM_待清理）"
+                        : payload.MoveToPendingCleanupFolder
+                            ? "（已尝试移至 _LMM_待清理）"
+                            : payload.IgnoreFutureScans
+                                ? "（已加入扫描忽略列表，后续扫描不再导回）"
+                                : "";
+                    chunkResults.Add(new(item.MovieId, item.Code, "Success", deleted.Message + suffix, [], deleted.AuditId));
                 }
                 catch (Exception error) {
                     chunkResults.Add(new(item.MovieId, item.Code, "DbUpdateFailed", error.Message, [], null));
                 }
             }
+            var committedIgnorePaths = succeededMovieIds
+                .Where(ignorePathsByMovie.ContainsKey)
+                .SelectMany(id => ignorePathsByMovie[id])
+                .ToArray();
+            if (committedIgnorePaths.Length > 0)
+                await LibraryIgnoredPathsStore.AddPathsAsync(db, tx, committedIgnorePaths, token);
             metrics.DatabaseWriteMs += writeTimer.ElapsedMilliseconds;
             results.AddRange(chunkResults);
             var progTimer = Stopwatch.StartNew();
@@ -662,9 +894,72 @@ public sealed partial class SafeDeleteWorkflowService(
             LibraryCacheVersion.BumpMetadata(databasePath);
             SmartOrganizationReader.Invalidate(databasePath);
             metrics.TaskProgressWriteMs += progTimer.ElapsedMilliseconds;
+
+            // Only move local video files AFTER the DB delete transaction has committed,
+            // and only for movies that were actually deleted, so a failed DB write never orphans files.
+            foreach (long deletedMovieId in succeededMovieIds) {
+                if (!moveTargetsByMovie.TryGetValue(deletedMovieId, out var targets)) continue;
+                foreach ((string filePath, string libraryRoot) in targets) {
+                    token.ThrowIfCancellationRequested();
+                    TryMoveToPendingCleanup(filePath, libraryRoot, moveWarnings);
+                }
+            }
+
+            foreach (string warn in moveWarnings)
+                await logs.EnqueueDetachedAsync(taskId, "Warning", warn, token);
             foreach (SafeDeleteMovieResult res in chunkResults)
                 await logs.EnqueueDetachedAsync(taskId, res.Status == "Success" ? "Info" : "Error", $"{res.Code}: {res.Message}", token);
         }
+    }
+
+    private static string? ResolveLongestMatchingRoot(string filePath, IReadOnlyList<string> roots)
+    {
+        if (roots.Count == 0) return null;
+        string fullFile;
+        try { fullFile = Path.GetFullPath(filePath); } catch { return null; }
+        StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string? best = null;
+        foreach (string rawRoot in roots) {
+            string fullRoot;
+            try { fullRoot = Path.GetFullPath(rawRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
+            catch { continue; }
+            if (fullFile.StartsWith(fullRoot + Path.DirectorySeparatorChar, cmp)
+                && (best is null || fullRoot.Length > best.Length)) {
+                best = fullRoot;
+            }
+        }
+        return best;
+    }
+
+    private static void TryMoveToPendingCleanup(string filePath, string libraryRoot, List<string> warnings)
+    {
+        try {
+            string fullFile = Path.GetFullPath(filePath);
+            if (!File.Exists(fullFile)) return;
+            if (LibraryIgnoredPathsStore.IsInsidePendingCleanupFolder(fullFile, libraryRoot)) return;
+            string relative = Path.GetRelativePath(libraryRoot, fullFile);
+            if (string.IsNullOrWhiteSpace(relative) || relative.StartsWith("..", StringComparison.Ordinal)) return;
+            string cleanupBase = Path.Combine(libraryRoot, LibraryIgnoredPathsStore.PendingCleanupFolderName);
+            string destPath = EnsureUniqueDestPath(Path.Combine(cleanupBase, relative));
+            string? destDir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrWhiteSpace(destDir)) Directory.CreateDirectory(destDir);
+            File.Move(fullFile, destPath);
+        } catch (Exception error) {
+            warnings.Add($"移至 {LibraryIgnoredPathsStore.PendingCleanupFolderName} 失败（原文件保留不动，仅移除软件记录）：{Path.GetFileName(filePath)} — {error.Message}");
+        }
+    }
+
+    private static string EnsureUniqueDestPath(string targetPath)
+    {
+        if (!File.Exists(targetPath)) return targetPath;
+        string dir = Path.GetDirectoryName(targetPath) ?? "";
+        string stem = Path.GetFileNameWithoutExtension(targetPath);
+        string ext = Path.GetExtension(targetPath);
+        for (int i = 1; i < 1000; i++) {
+            string candidate = Path.Combine(dir, $"{stem} ({i}){ext}");
+            if (!File.Exists(candidate)) return candidate;
+        }
+        return Path.Combine(dir, $"{stem}_{Guid.NewGuid():N}{ext}");
     }
 
     private async Task RunPermanentBatchesAsync(long taskId, SafeDeleteTaskPayload payload, List<SafeDeleteMoviePreview> pendingItems,
@@ -1005,6 +1300,16 @@ public sealed partial class SafeDeleteWorkflowService(
                                         await rel.ExecuteNonQueryAsync(retryToken);
                                     }
 
+                                    if (payload.RecordDeletedHistory) {
+                                        long[] historyIds = finalConfirmed
+                                            .Where(entry => entry.Merge is null)
+                                            .Select(entry => entry.Item.MovieId)
+                                            .ToArray();
+                                        if (historyIds.Length > 0) {
+                                            await DeletedMovieHistoryService.RecordMoviesBeforeDeleteInTransactionAsync(
+                                                final, commit, historyIds, payload.Mode, retryToken);
+                                        }
+                                    }
                                     foreach (var entry in finalConfirmed) {
                                         await RetainMovieResourcesAsync(final, commit, taskId, entry.Item, retryToken);
                                         MutationResult delRes = await writer.DeleteMovieInTransactionAsync(entry.Item.MovieId, "", final, commit);
@@ -1051,7 +1356,7 @@ public sealed partial class SafeDeleteWorkflowService(
                             foreach (var entry in readyForFinal) {
                                 DuplicateMergeItemPlan? merge = entry.Merge;
                                 SafeDeleteMovieResult single = await DeletePermanentCoreAsync(taskId, entry.Item, payload.PermanentConfirmed,
-                                    merge, payload.DuplicateMerges, payload.PreserveMovies, payload.MediaFileIds, token);
+                                    merge, payload.DuplicateMerges, payload.PreserveMovies, payload.MediaFileIds, token, payload.RecordDeletedHistory);
                                 chunkResults[entry.Item.MovieId] = single;
                             }
                             var orderedBatchResults = chunk.Select(c => chunkResults[c.MovieId]).ToList();
@@ -1582,7 +1887,7 @@ public sealed partial class SafeDeleteWorkflowService(
         DeletePermanentCoreAsync(taskId, item, confirmed, duplicateMerge, allMerges, preserveMovies: false, mediaFileIds: null, token);
 
     private async Task<SafeDeleteMovieResult> DeletePermanentCoreAsync(long taskId, SafeDeleteMoviePreview item, bool confirmed,
-        DuplicateMergeItemPlan? duplicateMerge, IReadOnlyList<DuplicateMergeItemPlan>? allMerges, bool preserveMovies, IReadOnlyList<long>? mediaFileIds, CancellationToken token)
+        DuplicateMergeItemPlan? duplicateMerge, IReadOnlyList<DuplicateMergeItemPlan>? allMerges, bool preserveMovies, IReadOnlyList<long>? mediaFileIds, CancellationToken token, bool recordDeletedHistory = false)
     {
         bool singleFilePreserve = preserveMovies && mediaFileIds is { Count: > 0 };
         var files = new List<SafeDeleteFileResult>();
@@ -1742,6 +2047,10 @@ public sealed partial class SafeDeleteWorkflowService(
                         : "已永久删除选中的关联视频文件及记录，影片及评分、收藏、标签和元数据已保留。",
                     files.ToArray(), auditId);
             } else {
+                if (recordDeletedHistory && duplicateMerge is null) {
+                    await DeletedMovieHistoryService.RecordMoviesBeforeDeleteInTransactionAsync(
+                        final, commit, [item.MovieId], "permanent", token);
+                }
                 await RetainMovieResourcesAsync(final, commit, taskId, item, token);
                 MutationResult result = await writer.DeleteMovieInTransactionAsync(item.MovieId, backup, final, commit);
                 if (duplicateMerge is not null)

@@ -275,33 +275,78 @@ public sealed class VideoSubtitleService(
         catch (OperationCanceledException) { throw; }
         catch { return new(0, 0, 0, 0, []); }
 
-        // Subtitle auto-management is always enabled on library scan: safely move matched sidecar & loose coded subtitles into MediaStorage.
-        bool moveSource = true;
+        // Default OFF: recognize sidecar subtitles in place without moving or duplicating source files.
+        // Only local non-readonly libraries that explicitly enabled "移动外挂字幕到软件目录" move subtitles into MediaStorage.
         StringComparer pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         StringComparison pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         string normalizedStorageRoot = NormalizeDirectoryPath(settings.RootPath);
 
-        var rowsByDirectory = new Dictionary<string, List<(long MovieId, string FilePath, string MovieCode)>>(pathComparer);
+        var rowsByDirectory = new Dictionary<string, List<(long MovieId, string FilePath, string MovieCode, long LibraryId)>>(pathComparer);
         var libraryRoots = new List<string>();
         var moviesByCode = new Dictionary<string, List<(long MovieId, string FilePath)>>(StringComparer.OrdinalIgnoreCase);
+        var effectiveMoveLibraryIds = new HashSet<long>();
         await using (SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadOnly, token))
         {
             long[] distinctIds = libraryIds.Where(id => id > 0).Distinct().ToArray();
             if (distinctIds.Length == 0) return new(0, 0, 0, 0, []);
+            HashSet<long> configuredMoveIds = await LibraryMoveExternalSubtitlesStore.ReadEnabledIdsAsync(connection, null, token);
             string placeholders = string.Join(",", distinctIds.Select((_, idx) => $"$lib{idx}"));
-            await using (SqliteCommand libCmd = connection.CreateCommand())
+            bool hasReadOnlyCol = await HasColumnAsync(connection, "Libraries", "IsReadOnlySidecar", token);
+            bool hasFolderCol = await HasColumnAsync(connection, "Libraries", "IsFolder", token);
+            var autoRecognizeLibraryIds = new HashSet<long>();
+            await using (SqliteCommand optCmd = connection.CreateCommand())
             {
+                string roExpr = hasReadOnlyCol ? "COALESCE(IsReadOnlySidecar, 0)" : "0";
+                string folderExpr = hasFolderCol ? "COALESCE(IsFolder, 0)" : "0";
+                optCmd.CommandText = $"""
+                    SELECT Id, LOWER(COALESCE(StorageType, 'local')), COALESCE(LibraryType, 'Standard'), {folderExpr}, {roExpr}
+                      FROM Libraries
+                     WHERE Id IN ({placeholders})
+                    """;
+                for (int i = 0; i < distinctIds.Length; i++)
+                    optCmd.Parameters.AddWithValueSafe($"$lib{i}", distinctIds[i]);
+                await using SqliteDataReader optReader = await optCmd.ExecuteReaderAsync(token);
+                while (await optReader.ReadAsync(token))
+                {
+                    long libId = optReader.GetInt64(0);
+                    string storageType = optReader.GetString(1);
+                    string libTypeRaw = optReader.GetString(2);
+                    bool isFolder = optReader.GetInt64(3) == 1;
+                    bool isReadOnly = optReader.GetInt64(4) == 1;
+                    LibraryType effectiveType = MediaLibraryType.ResolveEffectiveType(libTypeRaw, isFolder, isReadOnly);
+                    // Only Standard libraries participate in scan-time sidecar subtitle auto-recognition & optional moving.
+                    // Local & Folder libraries skip scan-time subtitle recognition/tagging; ReadOnly & Cloud never move.
+                    if (effectiveType != LibraryType.Standard)
+                        continue;
+                    autoRecognizeLibraryIds.Add(libId);
+                    if (string.Equals(storageType, "local", StringComparison.OrdinalIgnoreCase)
+                        && !isReadOnly
+                        && configuredMoveIds.Contains(libId))
+                    {
+                        effectiveMoveLibraryIds.Add(libId);
+                    }
+                }
+            }
+            if (autoRecognizeLibraryIds.Count == 0) return new(0, 0, 0, 0, []);
+            long[] scanLibIds = autoRecognizeLibraryIds.ToArray();
+            string scanPlaceholders = string.Join(",", scanLibIds.Select((_, idx) => $"$slib{idx}"));
+
+            if (effectiveMoveLibraryIds.Count > 0)
+            {
+                long[] moveIdArray = effectiveMoveLibraryIds.ToArray();
+                string movePlaceholders = string.Join(",", moveIdArray.Select((_, idx) => $"$mlib{idx}"));
+                await using SqliteCommand libCmd = connection.CreateCommand();
                 libCmd.CommandText = $"""
                     SELECT lf.FolderPath
                       FROM LibraryFolders lf
                       JOIN Libraries l ON l.Id = lf.LibraryId
-                     WHERE lf.LibraryId IN ({placeholders})
+                     WHERE lf.LibraryId IN ({movePlaceholders})
                        AND LOWER(COALESCE(l.StorageType, 'local')) = 'local'
                        AND COALESCE(lf.IsEnabled, 1) = 1
                        AND trim(COALESCE(lf.FolderPath, '')) <> ''
                     """;
-                for (int i = 0; i < distinctIds.Length; i++)
-                    libCmd.Parameters.AddWithValueSafe($"$lib{i}", distinctIds[i]);
+                for (int i = 0; i < moveIdArray.Length; i++)
+                    libCmd.Parameters.AddWithValueSafe($"$mlib{i}", moveIdArray[i]);
                 await using SqliteDataReader libReader = await libCmd.ExecuteReaderAsync(token);
                 while (await libReader.ReadAsync(token))
                 {
@@ -317,17 +362,17 @@ public sealed class VideoSubtitleService(
 
             await using SqliteCommand cmd = connection.CreateCommand();
             cmd.CommandText = $"""
-                SELECT mf.MovieId, mf.FilePath, COALESCE(m.Code, '')
+                SELECT mf.MovieId, mf.FilePath, COALESCE(m.Code, ''), mf.LibraryId
                   FROM MediaFiles mf
                   JOIN Movies m ON m.Id = mf.MovieId
-                 WHERE mf.LibraryId IN ({placeholders})
+                 WHERE mf.LibraryId IN ({scanPlaceholders})
                    AND mf.MediaType = 'Video'
                    AND COALESCE(mf.ExistsState, 'Present') = 'Present'
                    AND trim(COALESCE(mf.FilePath, '')) <> ''
                  ORDER BY mf.MovieId, mf.Id
                 """;
-            for (int i = 0; i < distinctIds.Length; i++)
-                cmd.Parameters.AddWithValueSafe($"$lib{i}", distinctIds[i]);
+            for (int i = 0; i < scanLibIds.Length; i++)
+                cmd.Parameters.AddWithValueSafe($"$slib{i}", scanLibIds[i]);
 
             await using SqliteDataReader reader = await cmd.ExecuteReaderAsync(token);
             while (await reader.ReadAsync(token))
@@ -335,6 +380,7 @@ public sealed class VideoSubtitleService(
                 long movieId = reader.GetInt64(0);
                 string filePath = reader.GetString(1);
                 string movieCode = reader.GetString(2);
+                long rowLibId = reader.GetInt64(3);
                 string? dir = Path.GetDirectoryName(filePath);
                 if (string.IsNullOrWhiteSpace(dir)) continue;
                 string normalizedDir = NormalizeDirectoryPath(dir);
@@ -345,20 +391,23 @@ public sealed class VideoSubtitleService(
                     list = [];
                     rowsByDirectory[normalizedDir] = list;
                 }
-                list.Add((movieId, filePath, movieCode));
+                list.Add((movieId, filePath, movieCode, rowLibId));
 
-                string normalizedCode = NormalizeSubtitleCodeKey(movieCode);
-                if (string.IsNullOrWhiteSpace(normalizedCode))
-                    normalizedCode = ExtractLooseSubtitleCodeKey(Path.GetFileNameWithoutExtension(filePath));
-                if (!string.IsNullOrWhiteSpace(normalizedCode))
+                if (effectiveMoveLibraryIds.Contains(rowLibId))
                 {
-                    if (!moviesByCode.TryGetValue(normalizedCode, out var codeList))
+                    string normalizedCode = NormalizeSubtitleCodeKey(movieCode);
+                    if (string.IsNullOrWhiteSpace(normalizedCode))
+                        normalizedCode = ExtractLooseSubtitleCodeKey(Path.GetFileNameWithoutExtension(filePath));
+                    if (!string.IsNullOrWhiteSpace(normalizedCode))
                     {
-                        codeList = [];
-                        moviesByCode[normalizedCode] = codeList;
+                        if (!moviesByCode.TryGetValue(normalizedCode, out var codeList))
+                        {
+                            codeList = [];
+                            moviesByCode[normalizedCode] = codeList;
+                        }
+                        if (!codeList.Any(item => item.MovieId == movieId))
+                            codeList.Add((movieId, filePath));
                     }
-                    if (!codeList.Any(item => item.MovieId == movieId))
-                        codeList.Add((movieId, filePath));
                 }
             }
         }
@@ -377,7 +426,7 @@ public sealed class VideoSubtitleService(
         var handledSubPaths = new HashSet<string>(pathComparer);
         var libraryRootSet = new HashSet<string>(libraryRoots, pathComparer);
 
-        foreach ((string directory, List<(long MovieId, string FilePath, string MovieCode)> videoRows) in rowsByDirectory)
+        foreach ((string directory, List<(long MovieId, string FilePath, string MovieCode, long LibraryId)> videoRows) in rowsByDirectory)
         {
             token.ThrowIfCancellationRequested();
             if (!Directory.Exists(directory)) continue;
@@ -410,10 +459,10 @@ public sealed class VideoSubtitleService(
             if (subtitleFiles.Count == 0) continue;
 
             var matchedMovieIdsBySubPath = new Dictionary<string, HashSet<long>>(pathComparer);
-            var pairs = new List<(long MovieId, string SubPath, string RefVideoPath)>();
+            var pairs = new List<(long MovieId, string SubPath, string RefVideoPath, long LibraryId)>();
             var seenPairs = new HashSet<(long MovieId, string SubPath)>(MoviePathPairComparer.Create(pathComparer));
 
-            foreach ((long movieId, string videoPath, string movieCode) in videoRows)
+            foreach ((long movieId, string videoPath, string movieCode, long rowLibId) in videoRows)
             {
                 string videoStem = Path.GetFileNameWithoutExtension(videoPath);
                 List<FileInfo> matched = subtitleFiles
@@ -460,11 +509,11 @@ public sealed class VideoSubtitleService(
                     idSet.Add(movieId);
 
                     if (seenPairs.Add((movieId, fullSubPath)))
-                        pairs.Add((movieId, fullSubPath, videoPath));
+                        pairs.Add((movieId, fullSubPath, videoPath, rowLibId));
                 }
             }
 
-            foreach ((long movieId, string subPath, string refVideoPath) in pairs)
+            foreach ((long movieId, string subPath, string refVideoPath, long rowLibId) in pairs)
             {
                 token.ThrowIfCancellationRequested();
                 handledSubPaths.Add(Path.GetFullPath(subPath));
@@ -487,6 +536,16 @@ public sealed class VideoSubtitleService(
                     {
                         skipped++;
                         AddWarning($"跳过空文件或超过 10 MB 的字幕：{Path.GetFileName(subPath)}");
+                        continue;
+                    }
+
+                    bool moveSource = effectiveMoveLibraryIds.Contains(rowLibId);
+                    if (!moveSource)
+                    {
+                        // Default in-place mode: recognize the sidecar subtitle and keep the 字幕 tag
+                        // without moving, copying, or deleting the original subtitle file.
+                        await TryEnsureSubtitleTagAsync(movieId, refVideoPath, token);
+                        skipped++;
                         continue;
                     }
 
@@ -1553,6 +1612,15 @@ public sealed class VideoSubtitleService(
             }
             return new(resolvedMediaFileId, path, movieCode, isInLibraryRoot);
         }
+    }
+
+    private static async Task<bool> HasColumnAsync(SqliteConnection db, string table, string column, CancellationToken token)
+    {
+        await using SqliteCommand cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info($table) WHERE name=$column";
+        cmd.Parameters.AddWithValueSafe("$table", table);
+        cmd.Parameters.AddWithValueSafe("$column", column);
+        return Convert.ToInt64(await cmd.ExecuteScalarAsync(token) ?? 0L) > 0;
     }
 
     private sealed record MovieVideoContext(long MediaFileId, string FilePath, string? MovieCode, bool IsInLibraryRoot = false);

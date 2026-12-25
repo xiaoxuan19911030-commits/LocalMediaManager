@@ -370,7 +370,7 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
 
   const librariesSource = read('src/pages/LibrariesPage.tsx')
   assert.match(librariesSource, /只读资料库/)
-  assert.match(librariesSource, /不移动原影片位置/)
+  assert.match(librariesSource, /在线同步资料/)
   assert.match(librariesSource, /AI短剧、剧集/)
   assert.doesNotMatch(librariesSource, /只读保护承诺：/)
 

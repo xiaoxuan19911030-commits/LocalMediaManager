@@ -480,6 +480,7 @@ public sealed class MovieMetadataEditorService(
             savedLocks = lockedFields;
         }
 
+        await MetadataHealthRules.ClearNoResultAttemptsAsync(databasePath, movieId, CancellationToken.None);
         SmartOrganizationReader.Invalidate(databasePath);
         LibraryCacheVersion.BumpMetadata(databasePath);
 

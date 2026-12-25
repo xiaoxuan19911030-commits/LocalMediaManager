@@ -33,7 +33,7 @@ export const defaultMovieWallDisplay: MovieWallDisplaySettings = {
 
 export const movieWallAspectRatio: Record<MovieWallPosterOrientation, string> = {
   portrait: '2 / 3',
-  landscape: '16 / 9',
+  landscape: '3 / 2',
 }
 
 export const movieWallMinWidth: Record<MovieWallPosterOrientation, Record<MovieWallPosterSize, number>> = {

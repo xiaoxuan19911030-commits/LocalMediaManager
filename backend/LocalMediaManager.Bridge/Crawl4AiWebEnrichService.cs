@@ -1487,6 +1487,7 @@ public sealed class Crawl4AiWebEnrichService(
                 if (transientErrors > 0 && successfulPages == 0 && lastTransientError is not null)
                     throw lastTransientError;
                 string detailSuffix = string.IsNullOrWhiteSpace(aiFailureReason) ? "" : $"（AI：{aiFailureReason}）";
+                await MetadataHealthRules.RecordNoResultAttemptAsync(databasePath, movie.Id, "deep", CancellationToken.None).ConfigureAwait(false);
                 await CompleteWithoutWriteAsync(
                     taskId,
                     "NoResult",
@@ -1500,6 +1501,7 @@ public sealed class Crawl4AiWebEnrichService(
             ProviderMetadata? filtered = accumulator.ToProviderMetadata(movie, requiredMissing, allMissing, includeImages: true, normalizedCode, enrichProvider);
             if (filtered is null || !ProviderMetadataEvidence.HasUsefulMetadata(filtered))
             {
+                await MetadataHealthRules.RecordNoResultAttemptAsync(databasePath, movie.Id, "deep", CancellationToken.None).ConfigureAwait(false);
                 await CompleteWithoutWriteAsync(taskId, "NoResult", "未发现可补充的缺失字段", "可用来源没有包含当前缺失的字段内容。", ct).ConfigureAwait(false);
                 return;
             }
@@ -1602,9 +1604,11 @@ public sealed class Crawl4AiWebEnrichService(
             (string humanSummary, bool persistedAny) = FormatCompletedSummaryFromApplied(resultJson, filtered, savedImages, usedSnippetOnly);
             if (!persistedAny)
             {
+                await MetadataHealthRules.RecordNoResultAttemptAsync(databasePath, movie.Id, "deep", CancellationToken.None).ConfigureAwait(false);
                 await CompleteWithoutWriteAsync(taskId, "NoResult", "未写入新字段（可能已被锁定或已有最新数据）", "候选结果与库内最新状态比对后无可新增写入字段。", ct).ConfigureAwait(false);
                 return;
             }
+            await MetadataHealthRules.ClearNoResultAttemptsAsync(databasePath, movie.Id, CancellationToken.None).ConfigureAwait(false);
             if (totalRequiredHits.Count == 0 && remainingRequired.Count > 0)
                 humanSummary += $"（仍缺失：{FormatFieldLabels(remainingRequired)}）";
 

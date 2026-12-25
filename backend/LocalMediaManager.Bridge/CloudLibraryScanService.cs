@@ -30,21 +30,40 @@ public sealed record CloudScanPreviewDto(
 /// per-library network policy, never reads file content, and returns an
 /// incremental plan. Import/commit remains a separate explicitly confirmed step.
 /// </summary>
+public sealed record CloudScanProgress(
+    int ScannedDirectories,
+    int DiscoveredVideos,
+    int DiscoveredSubtitles,
+    string CurrentPath);
+
 public sealed record CloudScanImportResult(int Added, int Moved, int SubtitleFiles, string Message,
-    int MissingMarked = 0, int Restored = 0, string MissingSkippedReason = "");
+    int MissingMarked = 0, int Restored = 0, string MissingSkippedReason = "",
+    bool Partial = false, bool RateLimited = false);
 
 public sealed class CloudLibraryScanService(
     string databasePath,
     RemoteConnectionService connections,
     MetadataProviderSettingsService settings,
-    IMovieNumberExtractor numberExtractor)
+    IMovieNumberExtractor numberExtractor,
+    Func<RemoteStorageContext, ProviderNetworkSettingsDto?, IRemoteStorageProvider>? providerFactory = null)
 {
+    internal const int MaxScanFiles = 50_000;
+    internal const int MaxPagesPerDirectory = 500;
+
     public async Task<CloudScanImportResult> ImportAsync(long libraryId, bool forceRefresh, CancellationToken token,
-        bool reconcileMissing = false, bool autoSync = true)
+        bool reconcileMissing = false, bool autoSync = true,
+        Func<CloudScanProgress, CancellationToken, Task>? onProgress = null)
     {
-        CloudScanPreviewDto preview = await PreviewAsync(libraryId, forceRefresh, token);
-        if (!preview.Complete)
+        CloudScanPreviewDto preview = await PreviewAsync(libraryId, forceRefresh, token, onProgress);
+        bool hasPendingChanges = (preview.AddedFiles?.Count ?? 0) > 0
+            || (preview.MovedFiles?.Count ?? 0) > 0
+            || (preview.RestoredFiles?.Count ?? 0) > 0
+            || (preview.SubtitleFiles?.Count ?? 0) > 0;
+        if (!preview.Complete && !hasPendingChanges) {
+            if (preview.RateLimited)
+                throw new RemoteRateLimitException(429, preview.Message);
             throw new InvalidOperationException(preview.Message);
+        }
         if (preview.AddedFiles is null || preview.MovedFiles is null) return new(0, 0, 0, "没有需要写入的增量。");
         await using var db = new SqliteConnection($"Data Source={databasePath}");
         await db.OpenAsync(token);
@@ -316,11 +335,11 @@ public sealed class CloudLibraryScanService(
             await prune.ExecuteNonQueryAsync(token);
         }
         int missingMarked = 0;
-        string missingSkippedReason = "";
-        if (reconcileMissing) {
+        string missingSkippedReason = preview.Complete ? "" : preview.Message;
+        if (reconcileMissing && preview.Complete) {
             // Out-of-root rows belong to the library's previous folder binding.
             // They are stale regardless of the in-root cleanup guard.
-            if (preview.Complete && preview.OutOfRootFiles is { Count: > 0 })
+            if (preview.OutOfRootFiles is { Count: > 0 })
                 missingMarked += await MarkMissingAsync(db, (SqliteTransaction)tx, preview.OutOfRootFiles, token);
             if (preview.MissingFiles is { Count: > 0 }) {
                 if (!preview.CleanupAllowed) missingSkippedReason = preview.CleanupReason;
@@ -331,6 +350,14 @@ public sealed class CloudLibraryScanService(
         if (syncTasksCreated > 0) TaskQueueWakeup.Signal(TaskQueueWakeup.MetadataSync);
         LibraryCacheVersion.BumpMetadata(databasePath);
         SmartOrganizationReader.Invalidate(databasePath);
+        if (!preview.Complete) {
+            string prefix = preview.RateLimited
+                ? "云端扫描触发网盘限流已暂停，已保留当前扫到的增量"
+                : "云端目录未完整读取，已先保存已扫到的增量（已跳过缺失清理）";
+            return new(added, preview.MovedFiles.Count, subtitleCount,
+                $"{prefix}：新增 {added} 部，原地更新 {preview.MovedFiles.Count} 个，恢复 {restored} 个，外挂字幕 {subtitleCount} 个。原因：{preview.Message}",
+                missingMarked, restored, missingSkippedReason, Partial: true, RateLimited: preview.RateLimited);
+        }
         string missingMessage = missingMarked > 0
             ? $"，标记 {missingMarked} 个缺失文件"
             : string.IsNullOrWhiteSpace(missingSkippedReason) ? "" : $"，缺失清理已跳过：{missingSkippedReason}";
@@ -339,7 +366,8 @@ public sealed class CloudLibraryScanService(
             missingMarked, restored, missingSkippedReason);
     }
 
-    public async Task<CloudScanPreviewDto> PreviewAsync(long libraryId, bool forceRefresh, CancellationToken token)
+    public async Task<CloudScanPreviewDto> PreviewAsync(long libraryId, bool forceRefresh, CancellationToken token,
+        Func<CloudScanProgress, CancellationToken, Task>? onProgress = null)
     {
         await using var db = new SqliteConnection($"Data Source={databasePath}");
         await db.OpenAsync(token);
@@ -350,12 +378,15 @@ public sealed class CloudLibraryScanService(
         var (storage, connectionId, _, effectiveRoots, policy, _) = await ReadLibraryAsync(db, libraryId, token);
         if (storage != MediaLibraryStorageType.RemoteCloud)
             throw new ArgumentException("云端目录预览仅适用于 remote_cloud 媒体库。");
+        long minimumFileSizeBytes = Math.Max(1024L * 1024L, await ReadMinimumFileSizeBytesAsync(db, token));
         if (connectionId <= 0) throw new ArgumentException("媒体库尚未关联远程连接。");
         using IDisposable scanLease = await RemoteConnectionScanLock.EnterAsync(connectionId, token);
         RemoteConnectionRecord record = await connections.GetRecordAsync(connectionId, token)
             ?? throw new KeyNotFoundException("媒体库关联的远程连接不存在。");
         RemoteStorageContext context = await connections.BuildContextAsync(record, policy, token, forceRefresh ? 500 : 300);
-        IRemoteStorageProvider provider = RemoteStorageProviderFactory.Create(context, await settings.ReadNetworkAsync());
+        IRemoteStorageProvider provider = providerFactory is not null
+            ? providerFactory(context, await settings.ReadNetworkAsync())
+            : RemoteStorageProviderFactory.Create(context, await settings.ReadNetworkAsync());
 
         var files = new List<CloudDiscoveredFile>();
         var seenFilePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -363,24 +394,59 @@ public sealed class CloudLibraryScanService(
         var seenSubtitlePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var errorDetails = new List<string>();
         int directoryErrors = 0;
+        int scannedDirectories = 0;
+        DateTimeOffset lastProgressAt = DateTimeOffset.MinValue;
+        int lastProgressVideos = -1;
         bool rateLimited = false;
         bool limitReached = false;
+        bool depthLimitReached = false;
         string pauseReason = "";
+
+        async Task ReportProgressAsync(string currentPath, bool force = false)
+        {
+            if (onProgress is null) return;
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            if (!force
+                && scannedDirectories > 1
+                && (files.Count - lastProgressVideos) < 100
+                && (now - lastProgressAt) < TimeSpan.FromSeconds(4)) {
+                return;
+            }
+            lastProgressAt = now;
+            lastProgressVideos = files.Count;
+            try {
+                await onProgress(new CloudScanProgress(scannedDirectories, files.Count, subtitles.Count, currentPath), token);
+            } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+                throw;
+            } catch {
+                // Progress updates are best-effort hints and must never abort a cloud scan.
+            }
+        }
+
         async Task WalkAsync(string path, int depth)
         {
-            if (depth > 8) { limitReached = true; return; }
-            if (files.Count >= 5000) { limitReached = true; return; }
+            if (rateLimited) return;
+            if (depth > 12) { depthLimitReached = true; limitReached = true; return; }
+            if (files.Count >= MaxScanFiles) { limitReached = true; return; }
+            scannedDirectories++;
+            await ReportProgressAsync(path, force: scannedDirectories == 1);
             try {
-                for (int pageNumber = 1; files.Count < 5000; pageNumber++) {
+                long seenInDir = 0;
+                for (int pageNumber = 1; files.Count < MaxScanFiles && !rateLimited; pageNumber++) {
                     RemoteDirectoryPage page = await provider.ListAsync(context, path, pageNumber, 200, forceRefresh, token);
                     if (page.Entries.Count == 0) break;
-                    if (pageNumber >= 100) limitReached = true;
+                    seenInDir += page.Entries.Count;
+                    if (pageNumber >= MaxPagesPerDirectory) limitReached = true;
                     foreach (RemoteDirectoryEntry entry in page.Entries.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)) {
+                        if (rateLimited) break;
                         if (entry.IsDirectory) {
-                            if (!IsIgnoredDirectory(entry.Name)) await WalkAsync(entry.Path, depth + 1);
+                            if (!IsIgnoredDirectory(entry.Name)) {
+                                await WalkAsync(entry.Path, depth + 1);
+                                if (rateLimited) break;
+                            }
                         } else if (entry.Size <= 0 || entry.Name.EndsWith(".aria2", StringComparison.OrdinalIgnoreCase)) {
                             continue;
-                        } else if (IsVideo(entry.Name) && entry.Size >= 1024 * 1024) {
+                        } else if (IsVideo(entry.Name) && entry.Size >= minimumFileSizeBytes) {
                             if (seenFilePaths.Add(NormalizeCloudRoot(entry.Path)))
                                 files.Add(new(entry.Path, entry.Name, entry.Size));
                         } else if (IsSubtitle(entry.Name)) {
@@ -389,12 +455,13 @@ public sealed class CloudLibraryScanService(
                             if (seenSubtitlePaths.Add(NormalizeCloudRoot(entry.Path)))
                                 subtitles.Add(new(entry.Path, entry.Name, entry.Size));
                         }
-                        if (files.Count >= 5000) { limitReached = true; break; }
+                        if (files.Count >= MaxScanFiles) { limitReached = true; break; }
                     }
-                    if (files.Count >= 5000) break;
+                    await ReportProgressAsync(path);
+                    if (rateLimited || files.Count >= MaxScanFiles) break;
                     // Providers may return a short final page or a page whose
-                    // Total includes non-video entries; use both signals.
-                    if (!ShouldReadNextPage(pageNumber, page.PageSize, page.Entries.Count, page.Total, files.Count)) break;
+                    // Total includes non-video entries; use cumulative seen count when available.
+                    if (!ShouldReadNextPage(pageNumber, page.PageSize, page.Entries.Count, page.Total, files.Count, seenInDir)) break;
                 }
             } catch (RemoteRateLimitException error) {
                 rateLimited = true;
@@ -411,9 +478,10 @@ public sealed class CloudLibraryScanService(
             }
         }
         foreach (string rootPath in effectiveRoots) {
-            if (rateLimited || files.Count >= 5000) break;
+            if (rateLimited || files.Count >= MaxScanFiles) break;
             await WalkAsync(rootPath, 0);
         }
+        await ReportProgressAsync(effectiveRoots.LastOrDefault() ?? "/", force: true);
 
         var existing = new List<CloudExistingFile>();
         await using (var command = db.CreateCommand()) {
@@ -432,13 +500,15 @@ public sealed class CloudLibraryScanService(
         var inRootExisting = existing.Where(item => effectiveRoots.Any(r => IsPathUnderRoot(r, item.Path))).ToList();
         var outOfRootExisting = existing.Where(item => !effectiveRoots.Any(r => IsPathUnderRoot(r, item.Path))).ToList();
         CloudScanPlan plan = CloudScanReconciliation.BuildPlan(inRootExisting, files);
-        bool complete = !rateLimited && !limitReached && directoryErrors == 0 && files.Count < 5000;
+        bool complete = !rateLimited && !limitReached && directoryErrors == 0 && files.Count < MaxScanFiles;
         CloudCleanupGuardResult cleanup = CloudScanReconciliation.CanCleanup(
             complete, directoryErrors, rateLimited, rootAccessible: true, rootEmpty: files.Count == 0,
             existingCount: inRootExisting.Count, missingCount: plan.Missing.Count,
             allowEmptySmallLibrary: forceRefresh && inRootExisting.Count < 10);
         string message = rateLimited ? pauseReason
-            : limitReached ? "云端扫描已达到 5000 文件或 100 页上限，本次保留现有记录并跳过缺失对账。"
+            : limitReached ? (depthLimitReached && files.Count < MaxScanFiles
+                ? "部分云端目录层级超过 12 层上限，已保留已扫到的影片并跳过缺失对账。"
+                : $"云端扫描已达到单次 {MaxScanFiles} 文件或 {MaxPagesPerDirectory} 页上限，已保留已扫到的影片并跳过缺失对账。")
             : !complete ? (errorDetails.Count > 0
                 ? $"云端目录未完整读取（{directoryErrors} 个目录失败），已保留新增项并跳过删除清理。首个错误：{errorDetails[0]}"
                 : "云端目录未完整读取，已保留新增项并跳过删除清理。")
@@ -558,20 +628,23 @@ public sealed class CloudLibraryScanService(
             || file.Equals(root, StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static bool ShouldReadNextPage(int pageNumber, int pageSize, int entries, long total, int fileCount)
+    internal static bool ShouldReadNextPage(int pageNumber, int pageSize, int entries, long total, int fileCount, long seenEntriesInDirectory = -1)
     {
-        if (fileCount >= 5000 || entries == 0) return false;
+        if (fileCount >= MaxScanFiles || entries == 0) return false;
+        if (pageNumber >= MaxPagesPerDirectory) return false;
         // WebDAV and single-page providers advertise the whole directory in
         // one response; a full page equal to Total must never ask for page 2.
         if (total > 0 && entries >= total) return false;
+        if (seenEntriesInDirectory >= 0 && total > 0)
+            return seenEntriesInDirectory < total;
         int size = Math.Max(1, pageSize);
         // Some OpenList deployments return a short intermediate page but still
         // expose the real total. A short page is authoritative only when the
         // advertised total does not point at another page.
         if (entries < size)
-            return total > (long)pageNumber * size && pageNumber < 100;
+            return total > (long)pageNumber * size;
         if (total > 0 && (long)pageNumber * size >= total) return false;
-        return pageNumber < 100; // defensive cap: 20,000 entries per directory
+        return true;
     }
 
     private static bool IsIgnoredDirectory(string name) =>
@@ -616,6 +689,22 @@ public sealed class CloudLibraryScanService(
         command.Parameters.AddWithValueSafe("$table", table);
         command.Parameters.AddWithValueSafe("$column", column);
         return Convert.ToInt64(await command.ExecuteScalarAsync(token) ?? 0L) > 0;
+    }
+
+    private static async Task<long> ReadMinimumFileSizeBytesAsync(SqliteConnection db, CancellationToken token)
+    {
+        if (!await TableExistsAsync(db, "AppSettings", token)) return 0;
+        await using var command = db.CreateCommand();
+        command.CommandText = "SELECT ValueJson FROM AppSettings WHERE Key='scan.minFileSizeMb'";
+        string? raw = Convert.ToString(await command.ExecuteScalarAsync(token));
+        double mb = 0;
+        if (!string.IsNullOrWhiteSpace(raw)) {
+            try { mb = System.Text.Json.JsonSerializer.Deserialize<double>(raw); }
+            catch (System.Text.Json.JsonException) { mb = 0; }
+        }
+        if (double.IsNaN(mb) || double.IsInfinity(mb) || mb < 0) mb = 0;
+        mb = Math.Min(mb, 1024 * 1024);
+        return (long)Math.Round(mb * 1024d * 1024d, MidpointRounding.AwayFromZero);
     }
 
     private static async Task<bool> TableExistsAsync(SqliteConnection db, string table, CancellationToken token)

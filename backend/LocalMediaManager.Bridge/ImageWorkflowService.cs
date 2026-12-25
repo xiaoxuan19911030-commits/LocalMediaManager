@@ -34,7 +34,7 @@ public sealed record CloudLibraryScreenshotBatchCommand(string Mode = "cover", i
 public sealed record CloudLibraryScreenshotBatchResult(
     int Created, int Reused, int SkippedExisting, int RemainingUnqueued,
     string Mode, IReadOnlyList<long> TaskIds, string Message);
-public sealed record VideoGifCaptureCommand(double StartSeconds, double DurationSeconds = 5.0);
+public sealed record VideoGifCaptureCommand(double StartSeconds, double DurationSeconds = 5.0, string? Format = null);
 
 public sealed partial class ImageWorkflowService(string databasePath, string imageRoot, MediaStoragePathResolver pathResolver, ResourceAccessTicketService? tickets = null)
 {
@@ -43,12 +43,14 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         + "split[s0][s1];"
         + "[s0]palettegen=max_colors=256:reserve_transparent=0:stats_mode=diff[p];"
         + "[s1][p]paletteuse=dither=floyd_steinberg:diff_mode=rectangle";
+    internal const string HighQualityWebpFilter =
+        "fps=12,scale='trunc(if(gte(iw,ih),min(1280,iw),min(720,iw))/2)*2':-2:flags=lanczos,format=yuv420p";
     private static readonly HashSet<string> SupportedTypes = new(StringComparer.OrdinalIgnoreCase)
         { "Poster", "Thumbnail", "Fanart", "Preview", "Screenshot", "GeneratedCard", "GIF" };
     private string CacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "thumbnails"));
 
     public async Task<ImageMutationResult> ReplaceAsync(long movieId, string type, string sourcePath,
-        CancellationToken cancellationToken = default, bool allowOverwriteLocked = false)
+        CancellationToken cancellationToken = default, bool allowOverwriteLocked = false, double? captureSeconds = null)
     {
         using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [], cancellationToken);
 
@@ -59,8 +61,10 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
 
         ImageValidationResult validation = await ImageFileValidator.ValidateAsync(fullSource, null, cancellationToken, verifyDecode: true);
         if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "图片校验失败。");
-        if (normalized == "GIF" && !string.Equals(validation.ContentType, "image/gif", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("请上传有效的 GIF 动图文件。");
+        if (normalized == "GIF"
+            && !string.Equals(validation.ContentType, "image/gif", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(validation.ContentType, "image/webp", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("请上传有效的 GIF 或动态 WebP 动图文件。");
 
         bool multiAssetType = normalized is "Preview" or "Screenshot" or "GIF";
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
@@ -129,8 +133,10 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
                     cancellationToken, ("$at", Now()), ("$movie", movieId), ("$type", normalized));
             }
             bool markPrimary = !multiAssetType && normalized is "Poster" or "Thumbnail" or "Fanart" or "GeneratedCard";
+            double? normalizedCaptureSeconds = captureSeconds is { } cs && double.IsFinite(cs) && cs >= 0
+                ? Math.Round(cs, 3) : null;
             await RegisterImageAsync(connection, movieId, normalized, target, validation, "User", false,
-                markPrimary, "LocalReplace", cancellationToken, transaction);
+                markPrimary, "LocalReplace", cancellationToken, transaction, normalizedCaptureSeconds);
             await transaction.CommitAsync(cancellationToken);
             committed = true;
             diagnostics?.Complete("commit");
@@ -721,7 +727,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         return platform.OpenDirectory(row.Path);
     }
 
-    public async Task RegisterGeneratedAsync(long movieId, string type, string path, CancellationToken cancellationToken = default)
+    public async Task RegisterGeneratedAsync(long movieId, string type, string path, CancellationToken cancellationToken = default, double? captureSeconds = null)
     {
         using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [], cancellationToken);
 
@@ -730,13 +736,14 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "生成图片校验失败。");
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         await RegisterImageAsync(connection, movieId, normalized, path, validation, "Generated", true,
-            normalized is "Poster" or "Preview" or "GeneratedCard", "FFmpeg", cancellationToken);
+            normalized is "Poster" or "Preview" or "GeneratedCard", "FFmpeg", cancellationToken, captureSeconds: captureSeconds);
         LibraryCacheVersion.BumpMetadata(databasePath);
         SmartOrganizationReader.Invalidate(databasePath);
         await InvalidateMovieCacheAsync(connection, movieId, cancellationToken);
     }
 
-    public async Task RegisterGeneratedBatchAsync(long movieId, string type, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
+    public async Task RegisterGeneratedBatchAsync(long movieId, string type, IReadOnlyList<string> paths, CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, double>? captureSecondsByPath = null)
     {
         if (paths.Count == 0) return;
         using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [], cancellationToken);
@@ -750,8 +757,10 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
         foreach ((string path, ImageValidationResult validation) in validated) {
+            double? captured = captureSecondsByPath is not null && captureSecondsByPath.TryGetValue(path, out double sec)
+                ? sec : null;
             await RegisterImageAsync(connection, movieId, normalized, path, validation, "Generated", true,
-                normalized is "Poster" or "Preview" or "GeneratedCard", "FFmpeg", cancellationToken, transaction);
+                normalized is "Poster" or "Preview" or "GeneratedCard", "FFmpeg", cancellationToken, transaction, captured);
         }
         await transaction.CommitAsync(cancellationToken);
         LibraryCacheVersion.BumpMetadata(databasePath);
@@ -760,7 +769,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
     }
 
     public async Task ReplaceGeneratedScreenshotsAsync(long movieId, IReadOnlyList<string> paths, string primaryPath,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, IReadOnlyDictionary<string, double>? captureSecondsByPath = null)
     {
         using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [], cancellationToken);
 
@@ -797,8 +806,10 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         foreach ((string path, ImageValidationResult validation) in validated)
         {
             bool primary = string.Equals(path, primaryPath, StringComparison.OrdinalIgnoreCase);
+            double? captured = captureSecondsByPath is not null && captureSecondsByPath.TryGetValue(path, out double sec)
+                ? sec : null;
             await RegisterImageAsync(connection, movieId, "Screenshot", path, validation, "Generated", true, primary,
-                "GeneratedCover", cancellationToken, transaction);
+                "GeneratedCover", cancellationToken, transaction, captured);
         }
         await transaction.CommitAsync(cancellationToken);
         foreach ((string oldPath, string? oldHash, long oldSize) in replacedRows.DistinctBy(r => r.Path, pathComparer))
@@ -832,7 +843,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
 
     private async Task RegisterImageAsync(SqliteConnection connection, long movieId, string type, string path,
         ImageValidationResult validation, string ownership, bool derived, bool primary, string provider,
-        CancellationToken cancellationToken, SqliteTransaction? transaction = null)
+        CancellationToken cancellationToken, SqliteTransaction? transaction = null, double? captureSeconds = null)
     {
         string at = Now();
         bool effectivePrimary = primary;
@@ -846,15 +857,30 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         }
         if (effectivePrimary) await ExecuteAsync(connection, transaction, "UPDATE Images SET IsPrimary=0,UpdatedAt=$at WHERE MovieId=$movie AND ImageType=$type AND IsLocked=0 AND COALESCE(Ownership,'')<>'User'",
             cancellationToken, ("$at", at), ("$movie", movieId), ("$type", type));
-        await ExecuteAsync(connection, transaction, """
-            INSERT INTO Images(MovieId,ActorId,ImageType,FilePath,Width,Height,FileSize,FileHash,IsPrimary,SourceProvider,
-                DownloadedAt,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ContentType,ValidationStatus,ValidatedAt)
-            VALUES($movie,NULL,$type,$path,$width,$height,$size,$hash,$primary,$provider,$at,$at,$at,$ownership,
-                CASE WHEN $ownership='User' THEN 1 ELSE 0 END,$derived,$content,'Valid',$at)
-            """, cancellationToken, ("$movie", movieId), ("$type", type), ("$path", path), ("$width", validation.Width),
-            ("$height", validation.Height), ("$size", validation.FileSize), ("$hash", validation.Sha256),
-            ("$primary", effectivePrimary ? 1 : 0), ("$provider", provider), ("$at", at), ("$ownership", ownership),
-            ("$derived", derived ? 1 : 0), ("$content", validation.ContentType));
+        bool hasCaptureCol = await SqlitePriority.ColumnExistsAsync(connection, "Images", "CaptureSeconds", cancellationToken, transaction);
+        double? safeCapture = captureSeconds is { } cs && double.IsFinite(cs) && cs >= 0 ? Math.Round(cs, 3) : null;
+        if (hasCaptureCol) {
+            await ExecuteAsync(connection, transaction, """
+                INSERT INTO Images(MovieId,ActorId,ImageType,FilePath,Width,Height,FileSize,FileHash,IsPrimary,SourceProvider,
+                    DownloadedAt,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ContentType,ValidationStatus,ValidatedAt,CaptureSeconds)
+                VALUES($movie,NULL,$type,$path,$width,$height,$size,$hash,$primary,$provider,$at,$at,$at,$ownership,
+                    CASE WHEN $ownership='User' THEN 1 ELSE 0 END,$derived,$content,'Valid',$at,$captureSeconds)
+                """, cancellationToken, ("$movie", movieId), ("$type", type), ("$path", path), ("$width", validation.Width),
+                ("$height", validation.Height), ("$size", validation.FileSize), ("$hash", validation.Sha256),
+                ("$primary", effectivePrimary ? 1 : 0), ("$provider", provider), ("$at", at), ("$ownership", ownership),
+                ("$derived", derived ? 1 : 0), ("$content", validation.ContentType),
+                ("$captureSeconds", safeCapture.HasValue ? safeCapture.Value : DBNull.Value));
+        } else {
+            await ExecuteAsync(connection, transaction, """
+                INSERT INTO Images(MovieId,ActorId,ImageType,FilePath,Width,Height,FileSize,FileHash,IsPrimary,SourceProvider,
+                    DownloadedAt,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ContentType,ValidationStatus,ValidatedAt)
+                VALUES($movie,NULL,$type,$path,$width,$height,$size,$hash,$primary,$provider,$at,$at,$at,$ownership,
+                    CASE WHEN $ownership='User' THEN 1 ELSE 0 END,$derived,$content,'Valid',$at)
+                """, cancellationToken, ("$movie", movieId), ("$type", type), ("$path", path), ("$width", validation.Width),
+                ("$height", validation.Height), ("$size", validation.FileSize), ("$hash", validation.Sha256),
+                ("$primary", effectivePrimary ? 1 : 0), ("$provider", provider), ("$at", at), ("$ownership", ownership),
+                ("$derived", derived ? 1 : 0), ("$content", validation.ContentType));
+        }
     }
 
     private static async Task<bool> RequiresDisplaySelectionConfirmationAsync(SqliteConnection connection, long movieId,
@@ -1020,13 +1046,15 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         _ => "Poster",
     };
 
-    internal static string Label(string type) => NormalizeType(type) switch {
+    internal static string Label(string type) => Label(type, null);
+
+    internal static string Label(string type, string? animatedFormat) => NormalizeType(type) switch {
         "Thumbnail" => "缩略图",
         "Fanart" => "背景图",
         "Preview" => "预览图",
         "Screenshot" => "截图",
         "GeneratedCard" => "Wall crop",
-        "GIF" => "GIF",
+        "GIF" => string.Equals(animatedFormat, "webp", StringComparison.OrdinalIgnoreCase) ? "动态 WebP" : "GIF",
         _ => "封面",
     };
 
@@ -1210,10 +1238,14 @@ public sealed class ImageGenerationTaskService(
             if (automatic)
                 return new(0, "Skipped", normalized, "网盘影片不执行自动截图，避免触发网盘风控。");
         }
+        string? animatedFormat = normalized == "GIF"
+            ? (await pluginSettings.ReadAsync(cancellationToken)).AnimatedImageFormat
+            : null;
+        string typeLabel = ImageWorkflowService.Label(normalized, animatedFormat);
         long active = await ScalarLongAsync(connection,
             "SELECT COALESCE(MAX(Id),0) FROM Tasks WHERE TaskType=$type AND CurrentMovieId=$movie AND Status NOT IN ('Completed','Failed','Cancelled')",
             cancellationToken, ("$type", normalized), ("$movie", movieId));
-        if (active > 0) return new(active, "Pending", normalized, $"{ImageWorkflowService.Label(normalized)} 生成任务已在队列中。");
+        if (active > 0) return new(active, "Pending", normalized, $"{typeLabel} 生成任务已在队列中。");
 
         string payload = JsonSerializer.Serialize(new { MovieId = movieId, Type = normalized, Force = force, Automatic = automatic });
         await using SqliteCommand command = connection.CreateCommand();
@@ -1226,16 +1258,17 @@ public sealed class ImageGenerationTaskService(
         command.Parameters.AddWithValueSafe("$at", Now());
         command.Parameters.AddWithValueSafe("$movie", movieId);
         long id = Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken));
-        await logs.WriteAsync(id, "Info", $"{ImageWorkflowService.Label(normalized)} 生成任务已创建。", cancellationToken);
+        await logs.WriteAsync(id, "Info", $"{typeLabel} 生成任务已创建。", cancellationToken);
         TaskQueueWakeup.Signal(TaskQueueWakeup.ImageGeneration);
-        return new(id, "Pending", normalized, $"{ImageWorkflowService.Label(normalized)} 任务已进入任务中心。");
+        return new(id, "Pending", normalized, $"{typeLabel} 任务已进入任务中心。");
     }
 
     public async Task<ImageMutationResult> CaptureGifClipAsync(
         long movieId,
         double startSeconds,
         double durationSeconds = 5.0,
-        CancellationToken token = default)
+        CancellationToken token = default,
+        string? formatOverride = null)
     {
         if (movieId <= 0)
             throw new ArgumentException("无效的影片 ID。");
@@ -1264,7 +1297,11 @@ public sealed class ImageGenerationTaskService(
             start = Math.Max(0, duration.Value.TotalSeconds - Math.Min(dur, duration.Value.TotalSeconds));
         }
 
-        string stagedPath = Path.Combine(Path.GetTempPath(), $"lmm-player-gif-{movieId}-{Guid.NewGuid():N}.gif");
+        string effectiveFormat = string.IsNullOrWhiteSpace(formatOverride)
+            ? FfmpegPluginSettingsService.NormalizeAnimatedFormat(settings.AnimatedImageFormat)
+            : FfmpegPluginSettingsService.NormalizeAnimatedFormat(formatOverride);
+        bool useWebp = string.Equals(effectiveFormat, "webp", StringComparison.OrdinalIgnoreCase);
+        string stagedPath = Path.Combine(Path.GetTempPath(), $"lmm-player-gif-{movieId}-{Guid.NewGuid():N}.{(useWebp ? "webp" : "gif")}");
         try {
             string seekText = start.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
             string durText = dur.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
@@ -1279,16 +1316,33 @@ public sealed class ImageGenerationTaskService(
                 "-t", durText,
                 "-i", videoInput.InputPathOrUrl,
                 "-an", "-sn", "-dn",
-                "-vf", ImageWorkflowService.HighQualityGifFilter,
-                stagedPath,
             });
-            // Render GIF to local temp storage before registering so NAS/SQLite never contend.
+            if (useWebp) {
+                args.AddRange(new[] {
+                    "-vf", ImageWorkflowService.HighQualityWebpFilter,
+                    "-c:v", "libwebp_anim",
+                    "-lossless", "0",
+                    "-compression_level", "4",
+                    "-q:v", "74",
+                    "-loop", "0",
+                    "-f", "webp",
+                    stagedPath,
+                });
+            } else {
+                args.AddRange(new[] {
+                    "-vf", ImageWorkflowService.HighQualityGifFilter,
+                    stagedPath,
+                });
+            }
+            // Render animated image to local temp storage before registering so NAS/SQLite never contend.
             await RunProcessAsync(ffmpeg, args, TimeSpan.FromSeconds(120), token);
             if (!File.Exists(stagedPath) || new FileInfo(stagedPath).Length == 0)
-                throw new InvalidOperationException("FFmpeg 未能生成有效的 GIF 动图文件。");
+                throw new InvalidOperationException(useWebp ? "FFmpeg 未能生成有效的动态 WebP 文件。" : "FFmpeg 未能生成有效的 GIF 动图文件。");
 
-            await images.ReplaceAsync(movieId, "GIF", stagedPath, token, allowOverwriteLocked: true);
-            return new(true, $"已从当前位置制作 {dur:0.#} 秒 GIF 并加入详情页。");
+            await images.ReplaceAsync(movieId, "GIF", stagedPath, token, allowOverwriteLocked: true, captureSeconds: start);
+            return new(true, useWebp
+                ? $"已从当前位置制作 {dur:0.#} 秒动态 WebP 并加入详情页。"
+                : $"已从当前位置制作 {dur:0.#} 秒 GIF 并加入详情页。");
         } finally {
             TryDelete(stagedPath);
         }
@@ -1577,6 +1631,7 @@ public sealed class ImageGenerationTaskService(
         TimeSpan? failedCooldown = null)
     {
         await SqlitePriority.WaitForBackgroundTurnAsync(cancellationToken);
+        if (!await SettingsSaveCoordinator.ReadAutoScreenshotAndCoverEnabledAsync(databasePath, cancellationToken)) return [];
         FfmpegPluginSettingsDto settings = await pluginSettings.ReadAsync(cancellationToken);
         if (!settings.Enabled) return [];
 
@@ -1907,7 +1962,8 @@ public sealed class ImageGenerationTaskService(
                 throw new FileNotFoundException(lookup.Message);
             string ffmpeg = lookup.Path;
             string? ffprobe = LocateProbe(ffmpeg, ffmpegLocator.LocateProbe());
-            await logs.WriteAsync(taskId, "Info", $"使用 FFmpeg 生成 {ImageWorkflowService.Label(input.Type)}（{lookup.Source}）。", token);
+            string activeLabel = ImageWorkflowService.Label(input.Type, settings.AnimatedImageFormat);
+            await logs.WriteAsync(taskId, "Info", $"使用 FFmpeg 生成 {activeLabel}（{lookup.Source}）。", token);
             await using (SqliteConnection statusConnection = await OpenAsync(SqliteOpenMode.ReadWrite, token)) {
                 await ExecuteAsync(statusConnection,
                     "UPDATE Tasks SET Status='Running',Stage='Running',Progress=25,StartedAt=COALESCE(StartedAt,$at),UpdatedAt=$at WHERE Id=$id",
@@ -1947,10 +2003,15 @@ public sealed class ImageGenerationTaskService(
                 if (input.Type.Equals("Screenshot", StringComparison.OrdinalIgnoreCase)) {
                     await GenerateScreenshotsAsync(taskId, input.MovieId, ffmpeg, videoInput, duration, settings, token, input.CloudMode);
                 } else {
-                    string target = await TargetPathAsync(input.MovieId, input.Type, null, token);
+                    string animatedFormat = FfmpegPluginSettingsService.NormalizeAnimatedFormat(settings.AnimatedImageFormat);
+                    string target = await TargetPathAsync(input.MovieId, input.Type, null, token, animatedFormat);
                     pathResolver.EnsureDirectoryForWrite(target);
-                    await RunFfmpegAsync(ffmpeg, videoInput, target, input.Type, duration, settings, token);
-                    await images.RegisterGeneratedAsync(input.MovieId, input.Type, target, token);
+                    double capturedAt = await RunFfmpegAsync(ffmpeg, videoInput, target, input.Type, duration, settings, token);
+                    double? recordedCaptureSeconds = input.Type.Equals("GIF", StringComparison.OrdinalIgnoreCase)
+                        || input.Type.Equals("Screenshot", StringComparison.OrdinalIgnoreCase)
+                        ? Math.Round(Math.Max(0, capturedAt), 3)
+                        : null;
+                    await images.RegisterGeneratedAsync(input.MovieId, input.Type, target, token, recordedCaptureSeconds);
                 }
             }
             if (isCloudScreenshot) {
@@ -1977,7 +2038,7 @@ public sealed class ImageGenerationTaskService(
             } else {
                 await ExecuteMediaWorkAsync();
             }
-            await CompleteAsync(taskId, input, token);
+            await CompleteAsync(taskId, input, token, animatedFormat: settings.AnimatedImageFormat);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
             // Host shutdown: leave task Running/Preparing so RecoverInterruptedAsync resumes it on restart.
@@ -2053,9 +2114,12 @@ public sealed class ImageGenerationTaskService(
         return new(path, new Dictionary<string, string>(), null, IsRemoteCloud: false, MediaFileId: 0, OriginalFilePath: path);
     }
 
-    private async Task<string> TargetPathAsync(long movieId, string type, int? index, CancellationToken token)
+    private async Task<string> TargetPathAsync(long movieId, string type, int? index, CancellationToken token, string? animatedFormat = null)
     {
-        string extension = type.Equals("GIF", StringComparison.OrdinalIgnoreCase) ? ".gif" : ".jpg";
+        bool isGif = type.Equals("GIF", StringComparison.OrdinalIgnoreCase);
+        string extension = isGif
+            ? (string.Equals(animatedFormat, "webp", StringComparison.OrdinalIgnoreCase) ? ".webp" : ".gif")
+            : ".jpg";
         string suffix = $"generated-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}";
         return (await pathResolver.ResolveForMovieAsync(movieId, type, extension, index, suffix, token)).FullPath;
     }
@@ -2344,7 +2408,10 @@ public sealed class ImageGenerationTaskService(
             await logs.EnqueueDetachedAsync(taskId, "Info",
                 $"截图候选：序号={candidate.Index}；时间点={TimeSpan.FromSeconds(candidate.Seconds):hh\\:mm\\:ss\\.fff}；影片时长={TimeSpan.FromSeconds(totalSeconds):hh\\:mm\\:ss\\.fff}；检测到人物={(candidate.Person.Available ? candidate.Person.HasPerson.ToString() : "不可用")}；人物数量={(candidate.Person.Available ? candidate.Person.PersonCount.ToString() : "不可用")}；最大人物面积占比={(candidate.Person.Available ? candidate.Person.LargestPersonAreaRatio.ToString("0.000") : "不可用")}；置信度={(candidate.Person.Available ? candidate.Person.Confidence.ToString("0.000") : "不可用")}；亮度评分={BrightnessScore(candidate.Quality):0.0}；清晰度评分={BlurScore(candidate.Quality):0.0}；重复度评分={candidate.DuplicateDistance}/64；最终评分={candidate.Score:0.0}；已过滤={candidate.Filtered}；过滤原因={candidate.FilterReason ?? "无"}；已保留={isRetained}；推荐={candidate.Index == recommended.Index}；是否重试={candidate.IsRetry}", token);
         }
-        await images.RegisterGeneratedBatchAsync(movieId, "Screenshot", selected.Select(item => item.Path).ToArray(), token);
+        var captureSecondsByPath = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        foreach (ScreenshotCandidate item in selected)
+            captureSecondsByPath[item.Path] = Math.Round(Math.Max(0, item.Seconds), 3);
+        await images.RegisterGeneratedBatchAsync(movieId, "Screenshot", selected.Select(item => item.Path).ToArray(), token, captureSecondsByPath);
         foreach (ScreenshotCandidate candidate in selected)
         {
             await logs.EnqueueDetachedAsync(taskId, "Info",
@@ -2651,21 +2718,25 @@ public sealed class ImageGenerationTaskService(
                 string.Join("\r\n", otherHeaders.Select(header => $"{header.Key}: {header.Value}")) + "\r\n"]);
     }
 
-    private static async Task RunFfmpegAsync(string ffmpeg, ServerSideFfmpegInput videoInput, string target, string type, TimeSpan? duration, FfmpegPluginSettingsDto settings, CancellationToken token)
+    private static async Task<double> RunFfmpegAsync(string ffmpeg, ServerSideFfmpegInput videoInput, string target, string type, TimeSpan? duration, FfmpegPluginSettingsDto settings, CancellationToken token)
     {
         double totalSeconds = Math.Max(1, duration?.TotalSeconds ?? 5);
         SafeIntervalResult interval = SafeInterval(totalSeconds, duration.HasValue, settings);
         double captureAt = duration.HasValue ? interval.Start + ((interval.End - interval.Start) * 0.5) : interval.Start;
         string seek = captureAt.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
         bool isGif = type.Equals("GIF", StringComparison.OrdinalIgnoreCase);
+        bool useWebp = isGif && string.Equals(FfmpegPluginSettingsService.NormalizeAnimatedFormat(settings.AnimatedImageFormat), "webp", StringComparison.OrdinalIgnoreCase);
         string threads = settings.EffectiveThreadsPerProcess.ToString();
         var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", threads };
         AppendRemoteInputArgs(args, videoInput);
-        if (isGif)
+        if (useWebp)
+            args.AddRange(new[] { "-ss", seek, "-t", "5", "-i", videoInput.InputPathOrUrl, "-an", "-sn", "-dn", "-vf", ImageWorkflowService.HighQualityWebpFilter, "-c:v", "libwebp_anim", "-lossless", "0", "-compression_level", "4", "-q:v", "74", "-loop", "0", "-f", "webp", target });
+        else if (isGif)
             args.AddRange(new[] { "-ss", seek, "-t", "5", "-i", videoInput.InputPathOrUrl, "-an", "-sn", "-dn", "-vf", ImageWorkflowService.HighQualityGifFilter, target });
         else
             args.AddRange(new[] { "-noaccurate_seek", "-ss", seek, "-i", videoInput.InputPathOrUrl, "-an", "-sn", "-dn", "-frames:v", "1", target });
         await RunProcessAsync(ffmpeg, args, isGif ? TimeSpan.FromSeconds(180) : TimeSpan.FromSeconds(60), token);
+        return captureAt;
     }
 
     private static async Task RunProcessAsync(string executable, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken token)
@@ -2700,10 +2771,23 @@ public sealed class ImageGenerationTaskService(
         }
         _ = await stdoutTask;
         string stderr = await stderrTask;
-        if (process.ExitCode != 0)
-            throw new InvalidOperationException(string.IsNullOrWhiteSpace(stderr)
-                ? "FFmpeg 生成失败。"
-                : BridgeErrorText.TranslateMessage(stderr.Trim().Split('\n').Last().Trim(), "FFmpeg 处理视频画面失败，请检查视频文件完整性。"));
+        if (process.ExitCode != 0) {
+            string lastLine = string.IsNullOrWhiteSpace(stderr)
+                ? ""
+                : stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault() ?? "";
+            string safeLastLine = string.IsNullOrWhiteSpace(lastLine) ? "" : RemoteConnectionService.RedactSignedUrls(lastLine);
+            if (!string.IsNullOrWhiteSpace(safeLastLine))
+                RuntimeLogHub.WriteApp("Warning", "ImageWorkflow.FFmpeg", $"FFmpeg exit={process.ExitCode}: {safeLastLine}");
+            if (string.IsNullOrWhiteSpace(safeLastLine))
+                throw new InvalidOperationException("FFmpeg 生成失败。");
+            const string genericFallback = "FFmpeg 处理视频画面失败，请检查视频文件完整性。";
+            string translated = BridgeErrorText.TranslateMessage(safeLastLine, genericFallback);
+            if (string.Equals(translated, genericFallback, StringComparison.Ordinal)) {
+                string snippet = safeLastLine.Length > 180 ? safeLastLine[..180] + "…" : safeLastLine;
+                translated = $"FFmpeg 处理视频画面失败（{snippet}）。";
+            }
+            throw new InvalidOperationException(translated);
+        }
     }
 
     private static void TryKillProcessTree(Process process)
@@ -2730,11 +2814,11 @@ public sealed class ImageGenerationTaskService(
 
     private static void TryDelete(string path) { try { if (File.Exists(path)) File.Delete(path); } catch { } }
 
-    private async Task CompleteAsync(long taskId, TaskInput input, CancellationToken token, string? customSummary = null)
+    private async Task CompleteAsync(long taskId, TaskInput input, CancellationToken token, string? customSummary = null, string? animatedFormat = null)
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
         string summary = string.IsNullOrWhiteSpace(customSummary)
-            ? $"{ImageWorkflowService.Label(input.Type)} 已生成，详情页图片缓存已刷新。"
+            ? $"{ImageWorkflowService.Label(input.Type, animatedFormat)} 已生成，详情页图片缓存已刷新。"
             : customSummary;
         await ExecuteAsync(connection,
             "UPDATE Tasks SET Status='Completed',Stage='Completed',Progress=100,CompletedItems=1,ResultSummary=$summary,ErrorMessage=NULL,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id",

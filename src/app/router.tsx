@@ -19,6 +19,7 @@ const AiProvidersPage = deferred(() => import('@/pages/AiProvidersPage'))
 const SmartOrganizationPage = deferred(() => import('@/pages/SmartOrganizationPage'))
 const OrganizerPage = deferred(() => import('@/pages/OrganizerPage'))
 const FolderCollectionPage = deferred(() => import('@/pages/FolderCollectionPage'))
+const GuidePage = deferred(() => import('@/pages/GuidePage'))
 
 // Keep route chunks lazy for startup, but warm the next page while a user
 // hovers or focuses navigation. React.lazy reuses the same module promise.
@@ -39,6 +40,7 @@ const routePreloaders: Record<string, () => Promise<unknown>> = {
   '/orphan-resources': () => import('@/pages/SmartOrganizationPage'),
   '/organizer': () => import('@/pages/OrganizerPage'),
   '/ai-providers': () => import('@/pages/AiProvidersPage'),
+  '/guide': () => import('@/pages/GuidePage'),
 }
 
 const preloadedRoutes = new Set<string>()
@@ -116,6 +118,7 @@ export const router = createHashRouter([{ path: '/', Component: AppShell, childr
   { path: 'tasks', Component: TasksPage },
   { path: 'plugins', element: <Navigate to="/settings" replace /> },
   { path: 'ai-providers', Component: AiProvidersPage },
+  { path: 'guide', Component: GuidePage },
   { path: 'settings', Component: SettingsPage },
   { path: '*', Component: NotFoundRoute },
 ]}])

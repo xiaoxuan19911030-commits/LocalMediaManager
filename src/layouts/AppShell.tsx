@@ -3,6 +3,7 @@ import LockRoundedIcon from '@mui/icons-material/LockRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
 import FeedbackOutlinedIcon from '@mui/icons-material/FeedbackOutlined'
+import MenuBookRoundedIcon from '@mui/icons-material/MenuBookRounded'
 import { Alert, Badge, BottomNavigation, BottomNavigationAction, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton, InputAdornment, List, ListItemButton, ListItemIcon, ListItemText, Menu, MenuItem, OutlinedInput, Paper, Stack, Typography, useMediaQuery } from '@mui/material'
 import { alpha } from '@mui/material/styles'
 import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react'
@@ -10,6 +11,7 @@ import { Outlet, useLocation, useNavigate } from 'react-router'
 import { BackToTopFab } from '@/components/BackToTopFab'
 import { BrandMark } from '@/components/BrandMark'
 import { FloatingCinemaPlayer, type PlayerWindowRect } from '@/components/FloatingCinemaPlayer'
+import { GuideSpotlightOverlay } from '@/components/GuideSpotlightOverlay'
 import { NavActorsIcon, NavAiIcon, NavFavoritesIcon, NavHistoryIcon, NavHomeIcon, NavLibrariesIcon, NavMoreIcon, NavMoviesIcon, NavSettingsIcon, NavTagsIcon, NavTasksIcon } from '@/components/NavIcons'
 import { buildInfo } from '@/buildInfo'
 import { bridge, LMM_DATA_CHANGED_EVENT } from '@/services/bridge'
@@ -250,9 +252,10 @@ export default function AppShell(){
     const onSettings=(event:Event)=>applySettings((event as CustomEvent<PlaybackSettings>).detail)
     const onPlayback=(event:Event)=>{
       const detail=(event as CustomEvent<WebPlaybackLaunchDetail>).detail
-      const initialPosition = detail.isMultiFile ? 0 : (detail.lastPositionSeconds ?? 0)
+      const hasExplicitStart = typeof detail.startSeconds === 'number' && Number.isFinite(detail.startSeconds) && detail.startSeconds >= 0
+      const initialPosition = hasExplicitStart ? detail.startSeconds! : (detail.isMultiFile ? 0 : (detail.lastPositionSeconds ?? 0))
       playbackPosition.current=initialPosition;lastPositionSave.current=0;setResumePosition(initialPosition);setPlayerError('');mobileFullscreenAttemptedRef.current=false;mobileAutoFallbackRef.current=false;mobilePendingRestoreRef.current=null;setMobileExternalMenuAnchor(null);setMobileCompatMode(false);setMobileCompatDeinterlace(false);setMobileReloadNonce(0)
-      if (!detail.isMultiFile && detail.lastPositionSeconds === undefined) {
+      if (!hasExplicitStart && !detail.isMultiFile && detail.lastPositionSeconds === undefined) {
         void bridge.movie(detail.movieId).then(movie=>{
           const videoFiles = (movie.mediaFiles ?? []).filter(file => file.existsState !== 'Missing')
           const multiFile = videoFiles.length > 1
@@ -269,7 +272,7 @@ export default function AppShell(){
   useEffect(()=>{if(!webPlayback||!playbackSettingsLoaded){if(!webPlayback)playerInitializedRef.current=false;return}if(playerInitializedRef.current)return;playerInitializedRef.current=true;const settings=playbackSettings;const width=settings.rememberSize&&settings.windowWidth>=360?settings.windowWidth:960;const height=settings.rememberSize&&settings.windowHeight>=240?settings.windowHeight:Math.round(width/(16/9));const savedPosition=settings.rememberPosition&&(settings.windowX!==0||settings.windowY!==0);const x=savedPosition?settings.windowX:Math.max(16,(window.innerWidth-width)/2);const y=savedPosition?settings.windowY:Math.max(16,(window.innerHeight-height)/2);setPlayerRect(clampPlayerRect({x,y,width,height}))},[webPlayback,playbackSettingsLoaded])
   useEffect(()=>{if(!isMobile||!webPlayback){setMobileSubtitles([]);return}const controller=new AbortController();const local=bridge.videoSubtitles(webPlayback.movieId,webPlayback.mediaFileId,controller.signal).then(res=>res?.items??[]).catch(()=>[]);const cloud=webPlayback.sourceType==='RemoteCloud'?bridge.cloudSubtitles(webPlayback.movieId,webPlayback.mediaFileId,controller.signal).then(res=>res?.items??[]).catch(()=>[]):Promise.resolve([]);void Promise.all([local,cloud]).then(([a,b])=>setMobileSubtitles([...a,...b])).catch(()=>setMobileSubtitles([]));return()=>controller.abort()},[isMobile,webPlayback?.movieId,webPlayback?.mediaFileId,webPlayback?.sourceType])
   useEffect(()=>()=>{if(saveRectTimer.current!==undefined)window.clearTimeout(saveRectTimer.current);if(saveVolumeTimer.current!==undefined)window.clearTimeout(saveVolumeTimer.current)},[])
-  useEffect(()=>{const video=videoRef.current;const hlsOn=Boolean(webPlayback&&((mobileCompatMode&&webPlayback.transcodeHlsUrl)||(!mobileCompatMode&&webPlayback.hlsUrl&&webPlayback.playbackMode&&webPlayback.playbackMode!=='direct')));if(!isMobile||!webPlayback||!video||hlsOn||mobileCompatMode)return;if(webPlayback.isMultiFile||!playbackSettings.rememberProgress||resumePosition<=0)return;const restore=()=>{if(video.duration>0)video.currentTime=Math.min(resumePosition,Math.max(0,video.duration-1))};if(video.readyState>=1)restore();else{video.addEventListener('loadedmetadata',restore,{once:true});return()=>video.removeEventListener('loadedmetadata',restore)}},[isMobile,webPlayback?.url,webPlayback?.isMultiFile,webPlayback?.hlsUrl,webPlayback?.playbackMode,webPlayback?.transcodeHlsUrl,mobileCompatMode,resumePosition,playbackSettings.rememberProgress])
+  useEffect(()=>{const video=videoRef.current;const hlsOn=Boolean(webPlayback&&((mobileCompatMode&&webPlayback.transcodeHlsUrl)||(!mobileCompatMode&&webPlayback.hlsUrl&&webPlayback.playbackMode&&webPlayback.playbackMode!=='direct')));if(!isMobile||!webPlayback||!video||hlsOn||mobileCompatMode)return;const explicitStart=typeof webPlayback.startSeconds==='number'&&webPlayback.startSeconds>=0?webPlayback.startSeconds:null;const target=explicitStart!==null?explicitStart:(!webPlayback.isMultiFile&&playbackSettings.rememberProgress&&resumePosition>0?resumePosition:null);if(target===null)return;const restore=()=>{if(video.duration>0)video.currentTime=Math.min(target,Math.max(0,video.duration-1))};if(video.readyState>=1)restore();else{video.addEventListener('loadedmetadata',restore,{once:true});return()=>video.removeEventListener('loadedmetadata',restore)}},[isMobile,webPlayback?.url,webPlayback?.isMultiFile,webPlayback?.hlsUrl,webPlayback?.playbackMode,webPlayback?.transcodeHlsUrl,webPlayback?.startSeconds,webPlayback?.seekNonce,mobileCompatMode,resumePosition,playbackSettings.rememberProgress])
   const persistPlayerRect=(rect:PlayerWindowRect)=>{
     const prev = playbackSettingsRef.current
     const changed = Math.round(prev.windowX) !== Math.round(rect.x) || Math.round(prev.windowY) !== Math.round(rect.y) || Math.round(prev.windowWidth) !== Math.round(rect.width) || Math.round(prev.windowHeight) !== Math.round(rect.height)
@@ -359,18 +362,7 @@ export default function AppShell(){
     <Box><Divider/><Box sx={{px:2,py:1.25}}>
       <Box sx={{display:'grid',gridTemplateColumns:'max-content minmax(0,1fr)',columnGap:0.75,rowGap:0.25,alignItems:'baseline'}}>
         <Typography variant="caption" title={buildInfo.revision} sx={{fontWeight:600,color:bridgeOnline===false?'error.main':'text.secondary'}}>LMM</Typography>
-        <Box sx={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:0.5,minWidth:0}}>
-          <Typography variant="caption" title={`${buildInfo.version}${buildInfo.devTag ? ` ${buildInfo.devTag}` : ''} · ${buildInfo.revision}`} sx={{fontWeight:600,fontVariantNumeric:'tabular-nums',overflowWrap:'anywhere',color:bridgeOnline===false?'error.main':'text.secondary'}}>{buildInfo.version}{buildInfo.devTag ? ` ${buildInfo.devTag}` : ''}</Typography>
-          <Button
-            size="small"
-            color="inherit"
-            onClick={() => openFeedbackPage({ template: 'choose', version: buildInfo.version, isMobile })}
-            sx={{ minWidth: 'auto', flexShrink: 0, px: 0.5, py: 0, fontSize: '0.7rem', lineHeight: 1.5, color: 'text.secondary', '&:hover': { color: 'primary.main' } }}
-            startIcon={<FeedbackOutlinedIcon sx={{ fontSize: '13px !important' }}/>}
-          >
-            反馈
-          </Button>
-        </Box>
+        <Typography variant="caption" title={`${buildInfo.version}${buildInfo.devTag ? ` ${buildInfo.devTag}` : ''} · ${buildInfo.revision}`} sx={{fontWeight:600,fontVariantNumeric:'tabular-nums',overflowWrap:'anywhere',color:bridgeOnline===false?'error.main':'text.secondary'}}>{buildInfo.version}{buildInfo.devTag ? ` ${buildInfo.devTag}` : ''}</Typography>
         {bridgeOnline===false ? (
           <Typography variant="caption" title="服务暂时无响应" sx={{gridColumn:'1 / -1',fontWeight:600,color:'error.main'}}>服务无响应</Typography>
         ) : (
@@ -379,6 +371,29 @@ export default function AppShell(){
             <Typography variant="caption" title={`服务 ${health?.version ?? 'unknown'}${health?.devTag ? ` ${health.devTag}` : ''} 已连接`} sx={{fontWeight:600,fontVariantNumeric:'tabular-nums',overflowWrap:'anywhere',color:'success.main'}}>{health?.version ?? 'unknown'}{health?.devTag ? ` ${health.devTag}` : ''}</Typography>
           </>
         )}
+      </Box>
+      <Box sx={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:0.75,mt:0.85}}>
+        <Button
+          size="small"
+          variant={pathname.startsWith('/guide') ? 'contained' : 'outlined'}
+          color={pathname.startsWith('/guide') ? 'primary' : 'inherit'}
+          onMouseEnter={() => preloadRoute('/guide')}
+          onClick={() => { setMobileDrawerOpen(false); navigate('/guide') }}
+          sx={{ minWidth: 0, px: 0.75, py: 0.35, fontSize: '0.73rem', lineHeight: 1.35, borderRadius: 1.5, borderColor: pathname.startsWith('/guide') ? undefined : 'divider', color: pathname.startsWith('/guide') ? undefined : 'text.secondary', '&:hover': pathname.startsWith('/guide') ? undefined : { color: 'primary.main', borderColor: 'primary.main' } }}
+          startIcon={<MenuBookRoundedIcon sx={{ fontSize: '14px !important' }}/>}
+        >
+          指南
+        </Button>
+        <Button
+          size="small"
+          variant="outlined"
+          color="inherit"
+          onClick={() => openFeedbackPage({ template: 'choose', version: buildInfo.version, isMobile })}
+          sx={{ minWidth: 0, px: 0.75, py: 0.35, fontSize: '0.73rem', lineHeight: 1.35, borderRadius: 1.5, borderColor: 'divider', color: 'text.secondary', '&:hover': { color: 'primary.main', borderColor: 'primary.main' } }}
+          startIcon={<FeedbackOutlinedIcon sx={{ fontSize: '14px !important' }}/>}
+        >
+          反馈
+        </Button>
       </Box>
       {updateNotice?.status==='update-available'&&updateNotice.latestVersion&&<Chip size="small" color="warning" variant="outlined" label={`发现新版本 v${updateNotice.latestVersion}`} onClick={()=>{setMobileDrawerOpen(false);setUpdateDialogOpen(true)}} sx={{mt:.75,maxWidth:'100%',height:22,fontSize:'0.7rem',cursor:'pointer'}}/>}
     </Box></Box>
@@ -664,6 +679,7 @@ export default function AppShell(){
         )}
       </DialogActions>
     </Dialog>
+    <GuideSpotlightOverlay/>
   </Box>
 }
 

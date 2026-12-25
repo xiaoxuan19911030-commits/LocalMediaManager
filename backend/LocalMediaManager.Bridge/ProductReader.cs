@@ -56,7 +56,8 @@ public sealed record LibraryDto(long Id, string Name, string? Description, bool 
     string StorageLayoutMode = "inherit", string EffectiveStorageLayoutMode = "centralized",
     string StorageType = "local", bool RiskControlEnabled = true, bool ReadRemoteNfo = false,
     string NetworkPolicy = "direct", long? RemoteConnectionId = null, string RemoteRootPath = "",
-    string ScanSchedule = "manual", bool AutoImportLocalSidecar = false);
+    string ScanSchedule = "manual", bool AutoImportLocalSidecar = false, bool ArchiveActorFolderEnabled = false,
+    bool MoveExternalSubtitlesToStorage = false);
 public sealed record TaskStatusCountDto(string Type, string Status, long Count);
 public sealed record TaskPageDto(IReadOnlyList<TaskDto> Items, long Total, int Limit, int Offset, IReadOnlyList<TaskStatusCountDto> Counts);
 public sealed record TaskDto(long Id, string Type, string Status, string Name, double Progress, long TotalItems,
@@ -78,7 +79,7 @@ public sealed record MovieDetailDto(long Id, string? Code, string? Title, string
     IReadOnlyList<NamedDto> Genres, IReadOnlyList<NamedDto> Studios, IReadOnlyList<NamedDto> Series,
     MovieNumberExtractionResult? NumberRecognition, string LibraryType = "Standard",
     SyncFailureSummary? LastSyncFailure = null);
-public sealed record EntityCardDto(long Id, string Name, long MovieCount, string? ImageUrl, bool IsFavorite = false);
+public sealed record EntityCardDto(long Id, string Name, long MovieCount, string? ImageUrl, bool IsFavorite = false, string? SortBadge = null);
 public sealed record ActorDetailDto(long Id, string Name, string? Alias, int? Gender, string? BirthDate, string? Description,
     int? HeightCm, string? Cup, string? BirthPlace, string? ActivityPeriod, string? Source = null, long? CategoryId = null,
     string? AvatarFetchStatus = null, string? AvatarFetchReason = null,
@@ -239,6 +240,8 @@ public static class ProductReader
         (long complete, long pending, long unscraped) = await ReadMetadataCountsAsync(connection, token);
         IReadOnlyList<string> enabledFields = await MetadataHealthRules.ReadEnabledFieldsAsync(connection, token);
         IReadOnlyList<string> ruleLabels = MetadataHealthRules.LabelsFor(enabledFields);
+        bool hideRepeatedNoResult = await MetadataHealthRules.ReadHideRepeatedNoResultAsync(connection, token);
+        long autoSuppressedCount = (await MetadataHealthRules.ReadAutoSuppressedMovieIdsAsync(connection, token)).Count;
         long actors = await ScalarAsync(connection, "SELECT COUNT(*) FROM Actors");
         long directors = hasDirectors ? await ScalarAsync(connection, "SELECT COUNT(*) FROM Directors") : 0;
         long tags = await ScalarAsync(connection, "SELECT COUNT(*) FROM Tags");
@@ -254,9 +257,11 @@ public static class ProductReader
             && health.TotalMovies == scope.StandardMovies
             && health.CompleteMovies == complete
             && health.IncompleteMovies == pending + unscraped
+            && health.HideRepeatedNoResult == hideRepeatedNoResult
+            && health.AutoSuppressedCount == autoSuppressedCount
             && (health.EnabledFields ?? MetadataHealthRules.DefaultEnabledFields).SequenceEqual(enabledFields, StringComparer.OrdinalIgnoreCase);
         MetadataHealthSummary healthValue = health is null
-            ? PendingHealthSummary(scope, complete, pending, unscraped, enabledFields, ruleLabels)
+            ? PendingHealthSummary(scope, complete, pending, unscraped, enabledFields, ruleLabels, hideRepeatedNoResult, autoSuppressedCount)
             : healthMatchesLive
                 ? health
                 : health with {
@@ -266,6 +271,8 @@ public static class ProductReader
                     CompleteRate = completeRate,
                     CompleteRule = ruleLabels,
                     EnabledFields = enabledFields,
+                    HideRepeatedNoResult = hideRepeatedNoResult,
+                    AutoSuppressedCount = autoSuppressedCount,
                 };
         long missingImages = health?.Coverage.MissingCoreImageMovies ?? 0;
         long missingNfo = health is null ? 0 : Math.Max(0, health.TotalMovies - health.Coverage.Nfo.PhysicalMovies);
@@ -312,7 +319,9 @@ public static class ProductReader
         long pending,
         long unscraped,
         IReadOnlyList<string>? enabledFields = null,
-        IReadOnlyList<string>? ruleLabels = null) =>
+        IReadOnlyList<string>? ruleLabels = null,
+        bool hideRepeatedNoResult = false,
+        long autoSuppressedCount = 0) =>
         new(scope.StandardMovies, complete, pending + unscraped, scope.StandardMovies == 0 ? 100 : complete * 100d / scope.StandardMovies,
             [], 0, "pending", scope,
             new MetadataHealthCoverage(0, 0, 0, 0, 0, 0, 0,
@@ -322,7 +331,9 @@ public static class ProductReader
                 new MetadataResourceCoverage(0, 0, 0, 0),
                 new MetadataNfoCoverage(0, 0, 0, 0, 0), 0, 0, 0, false),
             ruleLabels ?? MetadataHealthDefinition.CompleteRule,
-            enabledFields ?? MetadataHealthRules.DefaultEnabledFields);
+            enabledFields ?? MetadataHealthRules.DefaultEnabledFields,
+            hideRepeatedNoResult,
+            autoSuppressedCount);
 
     public static async Task<DashboardDto> RefreshDashboardUserStateAsync(
         string databasePath, DashboardDto snapshot, CancellationToken token = default)
@@ -849,10 +860,14 @@ public static class ProductReader
         string globalLayoutMode = "centralized";
         Dictionary<long, string> layoutOverrides = new();
         HashSet<long> autoSidecarIds = new();
+        HashSet<long> archiveActorFolderIds = new();
+        HashSet<long> moveExternalSubtitlesIds = new();
         await using (var connection = await OpenAsync(databasePath)) {
             globalLayoutMode = await LibraryStorageLayoutStore.ReadGlobalLayoutModeAsync(connection);
             layoutOverrides = await LibraryStorageLayoutStore.ReadOverridesAsync(connection);
             autoSidecarIds = await LibraryAutoSidecarStore.ReadEnabledIdsAsync(connection);
+            archiveActorFolderIds = await LibraryArchiveActorFolderStore.ReadEnabledIdsAsync(connection);
+            moveExternalSubtitlesIds = await LibraryMoveExternalSubtitlesStore.ReadEnabledIdsAsync(connection);
             bool hasFolderColumn = await HasColumnCachedAsync(connection, databasePath, "Libraries", "IsFolder");
             bool hasReadOnlyColumn = await HasColumnCachedAsync(connection, databasePath, "Libraries", "IsReadOnlySidecar");
             bool hasStorageType = await HasColumnCachedAsync(connection, databasePath, "Libraries", "StorageType");
@@ -930,13 +945,24 @@ public static class ProductReader
             string effectiveLayout = LibraryStorageLayoutStore.ResolveEffective(library.Type, library.IsFolder, library.IsReadOnlySidecar, rawOverride, globalLayoutMode);
             string displayOverride = string.Equals(effectiveType, nameof(LibraryType.Standard), StringComparison.OrdinalIgnoreCase) ? rawOverride : "centralized";
             bool autoImportLocalSidecar = (string.Equals(effectiveType, nameof(LibraryType.Standard), StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(effectiveType, nameof(LibraryType.Folder), StringComparison.OrdinalIgnoreCase))
+                    || string.Equals(effectiveType, nameof(LibraryType.Folder), StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(effectiveType, nameof(LibraryType.Local), StringComparison.OrdinalIgnoreCase))
                 && string.Equals(library.StorageType, "local", StringComparison.OrdinalIgnoreCase)
                 && autoSidecarIds.Contains(library.Id);
+            bool archiveActorFolderEnabled = string.Equals(effectiveType, nameof(LibraryType.Standard), StringComparison.OrdinalIgnoreCase)
+                && string.Equals(library.StorageType, "local", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(effectiveLayout, "per_movie_folder", StringComparison.OrdinalIgnoreCase)
+                && archiveActorFolderIds.Contains(library.Id);
+            bool moveExternalSubtitlesToStorage = (string.Equals(effectiveType, nameof(LibraryType.Standard), StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(effectiveType, nameof(LibraryType.Folder), StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(effectiveType, nameof(LibraryType.Local), StringComparison.OrdinalIgnoreCase))
+                && string.Equals(library.StorageType, "local", StringComparison.OrdinalIgnoreCase)
+                && moveExternalSubtitlesIds.Contains(library.Id);
             result.Add(new(library.Id,library.Name,library.Description,library.Enabled,library.Movies,library.Missing,folders,
                 effectiveType,library.SourceType,availabilities[i],library.LastAvailabilityCheckAt,uniqueMovieCount,library.MissingFiles,
                 displayOverride,effectiveLayout,library.StorageType,library.RiskControlEnabled,library.ReadRemoteNfo,
-                library.NetworkPolicy,library.RemoteConnectionId,library.RemoteRootPath,library.ScanSchedule,autoImportLocalSidecar));
+                library.NetworkPolicy,library.RemoteConnectionId,library.RemoteRootPath,library.ScanSchedule,autoImportLocalSidecar,
+                archiveActorFolderEnabled,moveExternalSubtitlesToStorage));
         }
         return result;
     }
@@ -1854,7 +1880,8 @@ public static class ProductReader
         if (categoryId.HasValue) cmd.Parameters.AddWithValueSafe("$category", categoryId.Value);
         if (favType is not null) cmd.Parameters.AddWithValueSafe("$favType", favType);
 
-        var rows = new List<(long Id, string Name, long MovieCount, bool IsFavorite, int? MetricValue)>();
+        var rows = new List<(long Id, string Name, long MovieCount, bool IsFavorite, int? MetricValue, string? SortBadge)>();
+        DateTime today = DateTime.Today;
         await using var reader = await cmd.ExecuteReaderAsync();
         while (await reader.ReadAsync()) {
             long id = reader.GetInt64(0);
@@ -1862,23 +1889,44 @@ public static class ProductReader
             long movieCount = reader.GetInt64(2);
             bool isFavorite = reader.GetInt64(3) == 1;
             int? metricValue = null;
+            string? sortBadge = null;
             switch (metric) {
                 case "age": {
                     string? birth = reader.IsDBNull(4) ? null : reader.GetString(4);
-                    if (ActorProfileService.TryParseBirthDateSortKey(birth, out int ymd))
+                    if (ActorProfileService.TryParseBirthDateSortKey(birth, out int ymd)) {
                         metricValue = ymd; // Larger BirthDate = younger
+                        int by = ymd / 10000;
+                        int bm = (ymd / 100) % 100;
+                        int bd = ymd % 100;
+                        int ageYears = today.Year - by - (today.Month < bm || (today.Month == bm && today.Day < bd) ? 1 : 0);
+                        if (ageYears is >= 14 and <= 110)
+                            sortBadge = $"年龄：{ageYears}岁";
+                    }
                     break;
                 }
                 case "height": {
                     if (!reader.IsDBNull(5)) {
                         int h = reader.GetInt32(5);
-                        if (h > 0) metricValue = h;
+                        if (h > 0) {
+                            metricValue = h;
+                            sortBadge = $"身高：{h}cm";
+                        }
                     }
                     break;
                 }
                 case "cup": {
                     string? cup = reader.IsDBNull(6) ? null : reader.GetString(6);
                     metricValue = ActorProfileService.GetCupSortRank(cup);
+                    if (metricValue.HasValue) {
+                        string cupLabel = metricValue.Value switch {
+                            1 => "AAA",
+                            2 => "AA",
+                            >= 3 and <= 28 => ((char)('A' + (metricValue.Value - 3))).ToString(),
+                            _ => (cup ?? "").Trim().ToUpperInvariant(),
+                        };
+                        if (!string.IsNullOrEmpty(cupLabel))
+                            sortBadge = $"罩杯：{cupLabel}";
+                    }
                     break;
                 }
                 case "bust":
@@ -1887,11 +1935,15 @@ public static class ProductReader
                     string? meas = reader.IsDBNull(7) ? null : reader.GetString(7);
                     if (ActorProfileService.TryParseMeasurements(meas, out int? b, out int? w, out int? h)) {
                         metricValue = metric switch { "bust" => b, "waist" => w, _ => h };
+                        if (metricValue.HasValue) {
+                            string prefix = metric switch { "bust" => "胸围", "waist" => "腰围", _ => "臀围" };
+                            sortBadge = $"{prefix}：{metricValue.Value}";
+                        }
                     }
                     break;
                 }
             }
-            rows.Add((id, name, movieCount, isFavorite, metricValue));
+            rows.Add((id, name, movieCount, isFavorite, metricValue, sortBadge));
         }
 
         // For age: ascending age (younger -> older) corresponds to descending BirthDate (larger YYYYMMDD first).
@@ -1915,7 +1967,7 @@ public static class ProductReader
         var pageItems = rows
             .Skip(Math.Max(0, offset))
             .Take(Math.Max(0, limit))
-            .Select(r => new EntityCardDto(r.Id, r.Name, r.MovieCount, config.ImageUrl(r.Id), r.IsFavorite))
+            .Select(r => new EntityCardDto(r.Id, r.Name, r.MovieCount, config.ImageUrl(r.Id), r.IsFavorite, r.SortBadge))
             .ToArray();
         return new(pageItems, total, limit, offset);
     }

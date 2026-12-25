@@ -20,7 +20,7 @@ import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import { Alert, Box, Button, Chip, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, LinearProgress, Paper, Stack, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { MediaCard } from '@/components/MediaCard'
 import { EmptyState, StatCard, SurfaceSection } from '@/components/ProductComponents'
 import { ALL_METADATA_HEALTH_FIELDS, MetadataHealthRulesDialog, resolveMetadataHealthFields } from '@/components/workspace/MetadataHealthRulesDialog'
@@ -157,6 +157,16 @@ export default function HomePage() {
   const [recommendationsLoading, setRecommendationsLoading] = useState(false)
   const [rulesDialogOpen, setRulesDialogOpen] = useState(false)
   const [savingRules, setSavingRules] = useState(false)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const openHealthRulesRequested = searchParams.get('openHealthRules') === '1'
+
+  useEffect(() => {
+    if (!openHealthRulesRequested || !dashboard) return
+    setRulesDialogOpen(true)
+    const next = new URLSearchParams(searchParams)
+    next.delete('openHealthRules')
+    setSearchParams(next, { replace: true })
+  }, [dashboard, openHealthRulesRequested, searchParams, setSearchParams])
   const [onboardingDismissed, setOnboardingDismissed] = useState(() => {
     try { return typeof window !== 'undefined' && window.localStorage.getItem(ONBOARDING_DISMISSED_KEY) === '1' } catch { return false }
   })
@@ -715,7 +725,7 @@ export default function HomePage() {
         </Alert>
       )}
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' }, gap: 1.25 }}>
-        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1, transition: 'transform .2s cubic-bezier(.2,.8,.2,1), border-color .2s ease, box-shadow .2s ease', '@media (hover: hover) and (pointer: fine)': { '&:hover': { transform: 'translateY(-2px)', borderColor: 'primary.main', boxShadow: 2 } }, '@media (prefers-reduced-motion: reduce)': { transition: 'none', '&:hover': { transform: 'none' } } }}>
           <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 1 · 媒体资源目录</Typography>
           <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>设置同步图片与 NFO 存储目录</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
@@ -725,7 +735,7 @@ export default function HomePage() {
             前往媒体资源设置
           </Button>
         </Paper>
-        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1, transition: 'transform .2s cubic-bezier(.2,.8,.2,1), border-color .2s ease, box-shadow .2s ease', '@media (hover: hover) and (pointer: fine)': { '&:hover': { transform: 'translateY(-2px)', borderColor: 'primary.main', boxShadow: 2 } }, '@media (prefers-reduced-motion: reduce)': { transition: 'none', '&:hover': { transform: 'none' } } }}>
           <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 2 · 网络与同步</Typography>
           <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>配置代理与同步服务</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
@@ -735,7 +745,7 @@ export default function HomePage() {
             前往插件与网络
           </Button>
         </Paper>
-        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1, ...(needFnosQuickAuth ? { borderColor: 'primary.main', boxShadow: 1 } : {}) }}>
+        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1, transition: 'transform .2s cubic-bezier(.2,.8,.2,1), border-color .2s ease, box-shadow .2s ease', '@media (hover: hover) and (pointer: fine)': { '&:hover': { transform: 'translateY(-2px)', borderColor: 'primary.main', boxShadow: 2 } }, '@media (prefers-reduced-motion: reduce)': { transition: 'none', '&:hover': { transform: 'none' } }, ...(needFnosQuickAuth ? { borderColor: 'primary.main', boxShadow: 1 } : {}) }}>
           <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 3 · {needFnosQuickAuth ? '授权并建库' : '新建媒体库'}</Typography>
           <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>{needFnosQuickAuth ? '应用内一键授权媒体目录' : '选择视频目录并选型'}</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
@@ -778,7 +788,7 @@ export default function HomePage() {
             </Button>
           </Stack>
         </Paper>
-        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1, transition: 'transform .2s cubic-bezier(.2,.8,.2,1), border-color .2s ease, box-shadow .2s ease', '@media (hover: hover) and (pointer: fine)': { '&:hover': { transform: 'translateY(-2px)', borderColor: 'primary.main', boxShadow: 2 } }, '@media (prefers-reduced-motion: reduce)': { transition: 'none', '&:hover': { transform: 'none' } } }}>
           <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 4 · 扫描入库</Typography>
           <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>一键导入全部影片</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
@@ -795,13 +805,13 @@ export default function HomePage() {
   const retryDashboard = () => { void load(false, true, false, true) }
 
   const enabledRuleFields = resolveMetadataHealthFields(dashboardView?.metadataHealth.enabledFields, dashboardView?.metadataHealth.fields)
-  const saveHealthRules = async (nextFields: string[]) => {
+  const saveHealthRules = async (nextFields: string[], nextHideRepeatedNoResult: boolean) => {
     setSavingRules(true)
     try {
-      await bridge.saveMetadataHealthRules(nextFields)
+      await bridge.saveMetadataHealthRules(nextFields, nextHideRepeatedNoResult)
       setRulesDialogOpen(false)
       await load(false, true, false, true)
-      setNotice(`已更新资料完整性检查项（${nextFields.length}/${ALL_METADATA_HEALTH_FIELDS.length}）`)
+      setNotice(`已更新资料完整性规则（检查项 ${nextFields.length}/${ALL_METADATA_HEALTH_FIELDS.length}${nextHideRepeatedNoResult ? ' · 已开启多次无结果隐藏' : ''}）`)
     } catch (reason) {
       setNotice(reason instanceof Error ? reason.message : '保存检查项失败。')
     } finally {
@@ -812,6 +822,8 @@ export default function HomePage() {
     <MetadataHealthRulesDialog
       open={rulesDialogOpen}
       enabledFields={enabledRuleFields}
+      hideRepeatedNoResult={dashboardView.metadataHealth.hideRepeatedNoResult ?? false}
+      autoSuppressedCount={dashboardView.metadataHealth.autoSuppressedCount ?? 0}
       fields={dashboardView.metadataHealth.fields}
       mode="immediate"
       busy={savingRules}
@@ -955,7 +967,7 @@ export default function HomePage() {
         </Stack>
       </Paper>
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'repeat(2,minmax(0,1fr))' }, gridTemplateAreas: { xs: '"core" "need" "materials" "data"', lg: '"core need" "materials data"' }, gap: { xs: 2, xl: 2.5 }, alignItems: 'stretch' }}>
-      <Box sx={{ gridArea: 'core', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection title="核心总览" description="媒体库与个人使用情况">
+      <Box data-guide-target="home-core" sx={{ gridArea: 'core', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection title="核心总览" description="媒体库与个人使用情况">
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', sm: 'repeat(4,minmax(0,1fr))', lg: 'repeat(2,minmax(0,1fr))', xl: 'repeat(4,minmax(0,1fr))' }, gap: 1.25 }}>
         <Box onClick={() => navigate('/media')} sx={{ cursor: 'pointer' }}><StatCard label="全部影片" value={dashboardView.movieCount} icon={<MovieRoundedIcon/>}/></Box>
         <Box onClick={() => navigate('/favorites')} sx={{ cursor: 'pointer' }}><StatCard label="收藏" value={dashboardView.favoriteCount} icon={<FavoriteRoundedIcon/>} tone="error.main"/></Box>
@@ -963,7 +975,7 @@ export default function HomePage() {
         <Box onClick={() => navigate('/tasks')} sx={{ cursor: 'pointer' }}><StatCard label="活动任务" value={dashboardView.activeTaskCount} icon={<SyncRoundedIcon/>} tone="warning.main"/></Box>
       </Box>
       </SurfaceSection></Box>
-      <Box sx={{ gridArea: 'materials', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection
+      <Box data-guide-target="home-materials" sx={{ gridArea: 'materials', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection
         title="标准媒体库资料状态"
         description={`覆盖率分母：标准库 ${dashboardView.standardMovieCount} 部`}
         action={
@@ -995,7 +1007,7 @@ export default function HomePage() {
             </Typography>
           </Stack>
       </SurfaceSection></Box>
-      <Box sx={{ gridArea: 'need', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection title="需要处理" description="只读检查结果；问题数按类别累加，同一影片可能涉及多个类别。">
+      <Box data-guide-target="home-need" sx={{ gridArea: 'need', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection title="需要处理" description="只读检查结果；问题数按类别累加，同一影片可能涉及多个类别。">
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', sm: 'repeat(3,minmax(0,1fr))' }, gap: 1.25 }}>
           <Box onClick={() => navigate('/smart-organization?category=duplicates')} sx={{ cursor: 'pointer' }}><StatCard label="重复影片" value={organizationCount('duplicates')} icon={<ContentCopyRoundedIcon/>} tone="warning.main"/></Box>
           <Box onClick={() => navigate('/tasks?status=attention')} sx={{ cursor: 'pointer' }}><StatCard label="失败任务" value={organizationCount('tasks')} icon={<SyncRoundedIcon/>} tone="error.main"/></Box>
@@ -1012,7 +1024,7 @@ export default function HomePage() {
           </Box>
         </Box>
       </SurfaceSection></Box>
-      <Box sx={{ gridArea: 'data', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection title="数据问题处理" description="资料不完整与缺少字幕按标准库统计，图片异常与缺失文件按全库统计；点击卡片查看详情。">
+      <Box data-guide-target="home-data" sx={{ gridArea: 'data', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection title="数据问题处理" description="资料不完整与缺少字幕按标准库统计，图片异常与缺失文件按全库统计；点击卡片查看详情。">
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', sm: 'repeat(4,minmax(0,1fr))' }, gap: 1.25 }}>
           <Box onClick={() => navigate('/smart-organization?category=missing-media')} sx={{ cursor: 'pointer' }}><StatCard label="缺失文件" value={organizationCount('missing-media')} icon={<FolderOffRoundedIcon/>} tone="warning.main"/></Box>
           <Box onClick={() => navigate('/smart-organization?category=metadata')} sx={{ cursor: 'pointer' }}><StatCard label="资料不完整" value={organizationCount('metadata')} icon={<DescriptionRoundedIcon/>} tone="warning.main"/></Box>

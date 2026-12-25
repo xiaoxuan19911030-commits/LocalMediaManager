@@ -180,8 +180,8 @@ public sealed class SubtitleCatSyncService(
 
         SubtitleAutoManageSummary summary = await subtitleService.AutoManageSidecarSubtitlesForLibrariesAsync(libIds, token);
         string msg = summary.Moved + summary.Copied > 0
-            ? $"本地字幕扫描完成：剪切归位 {summary.Moved} 条，复制托管 {summary.Copied} 条，跳过 {summary.Skipped} 条。"
-            : $"本地字幕扫描完成：未发现新的可归位字幕（跳过 {summary.Skipped} 条）。";
+            ? $"本地字幕扫描完成：移入软件目录 {summary.Moved} 条，复制托管 {summary.Copied} 条，原地识别/跳过 {summary.Skipped} 条。"
+            : $"本地字幕扫描完成：已原地识别并保留原目录外挂字幕（共 {summary.Skipped} 条；如需移入软件目录可在媒体库编辑中开启「移动外挂字幕到软件目录」）。";
         return new(summary.Moved, summary.Copied, summary.Skipped, summary.Failed, msg);
     }
 

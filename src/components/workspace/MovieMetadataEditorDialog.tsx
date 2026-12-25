@@ -482,7 +482,7 @@ export function MovieMetadataEditorDialog({
   const handleUploadFiles = async (type: 'Poster' | 'Fanart' | 'Preview' | 'Screenshot' | 'GIF', files: FileList | File[]) => {
     if (!movieId) return
     const imageFiles = Array.from(files).filter((f) => type === 'GIF'
-      ? f.type === 'image/gif' || /\.gif$/i.test(f.name)
+      ? f.type === 'image/gif' || f.type === 'image/webp' || /\.(gif|webp)$/i.test(f.name)
       : f.type.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif)$/i.test(f.name))
     if (imageFiles.length === 0) return
     setBusyAction(`upload-${type}`)
@@ -1366,7 +1366,7 @@ export function MovieMetadataEditorDialog({
                 <input ref={fanartInputRef} type="file" accept="image/*" hidden onChange={(e) => { if (e.target.files) void handleUploadFiles('Fanart', e.target.files); e.target.value = '' }} />
                 <input ref={stillsInputRef} type="file" accept="image/*" multiple hidden onChange={(e) => { if (e.target.files) void handleUploadFiles('Preview', e.target.files); e.target.value = '' }} />
                 <input ref={screenshotsInputRef} type="file" accept="image/*" multiple hidden onChange={(e) => { if (e.target.files) void handleUploadFiles('Screenshot', e.target.files); e.target.value = '' }} />
-                <input ref={gifInputRef} type="file" accept="image/gif,.gif" multiple hidden onChange={(e) => { if (e.target.files) void handleUploadFiles('GIF', e.target.files); e.target.value = '' }} />
+                <input ref={gifInputRef} type="file" accept="image/gif,image/webp,.gif,.webp" multiple hidden onChange={(e) => { if (e.target.files) void handleUploadFiles('GIF', e.target.files); e.target.value = '' }} />
               </Box>
             </Stack>
           ) : (

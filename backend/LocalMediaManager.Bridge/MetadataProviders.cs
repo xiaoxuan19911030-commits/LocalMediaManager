@@ -442,11 +442,35 @@ public sealed class MetaTubeProvider(IHttpClientFactory? clients = null) : IMeta
             // route, which still proves that DNS, TCP and the MetaTube HTTP server are
             // alive; transport failures and 5xx responses remain unavailable.
             Uri uri = HealthEndpoint(settings.BaseUrl);
+            string token = settings.ApiToken?.Trim() ?? "";
+            Action<HttpRequestMessage> configureHeaders = request => {
+                ProviderNetworkDiagnostics.JsonHeaders(request);
+                if (!string.IsNullOrWhiteSpace(token))
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            };
+            ProviderNetworkSettingsDto effectiveNetwork = ProviderHttpClients.ForEndpoint(uri.AbsoluteUri, context.NetworkSettings);
             string networkTrace = await ProviderNetworkDiagnostics.ProbeHttpAsync(Name, uri, Math.Clamp(settings.TimeoutSeconds, 5, 180),
-                ProviderNetworkDiagnostics.JsonHeaders, cancellationToken, ProviderHttpClients.ForEndpoint(uri.AbsoluteUri, context.NetworkSettings));
-            string trace = $"Health Endpoint: {uri.AbsolutePath} -> {networkTrace}";
-            watch.Stop();
+                configureHeaders, cancellationToken, effectiveNetwork);
             bool success = IsHealthyTrace(networkTrace);
+            string trace = success
+                ? $"MetaTube 服务连接正常（{ExtractHttpStatusLabel(networkTrace)}）。"
+                : $"MetaTube 服务连接失败：{networkTrace}";
+            if (success && !string.IsNullOrWhiteSpace(token)) {
+                Uri authUri = new(new Uri(settings.BaseUrl.Trim().TrimEnd('/') + "/"), "v1/movies/search?q=LMM-AUTH-CHECK&fallback=False");
+                string authTrace = await ProviderNetworkDiagnostics.ProbeHttpAsync(Name, authUri, Math.Clamp(settings.TimeoutSeconds, 5, 180),
+                    configureHeaders, cancellationToken, effectiveNetwork);
+                bool authRejected = Regex.IsMatch(authTrace, @"\bHTTP (?:401|403)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                if (authRejected) {
+                    success = false;
+                    trace = "MetaTube 访问 Token 认证失败（HTTP 401/403），请核对 Token 配置。";
+                } else {
+                    success = IsHealthyTrace(authTrace);
+                    trace = success
+                        ? $"MetaTube 连接与 Token 鉴权通过（{ExtractHttpStatusLabel(authTrace)}）。"
+                        : $"MetaTube Token 鉴权检测失败：{authTrace}";
+                }
+            }
+            watch.Stop();
             return new(success, Name, trace, watch.ElapsedMilliseconds);
         } catch (Exception error) when (error is HttpRequestException or TaskCanceledException) {
             watch.Stop();
@@ -458,6 +482,12 @@ public sealed class MetaTubeProvider(IHttpClientFactory? clients = null) : IMeta
 
     internal static bool IsHealthyTrace(string trace) =>
         Regex.IsMatch(trace, @"\bHTTP (?:2\d\d|3\d\d|404)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static string ExtractHttpStatusLabel(string trace)
+    {
+        Match m = Regex.Match(trace ?? "", @"\bHTTP\s+\d{3}\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        return m.Success ? m.Value.ToUpperInvariant() : "HTTP 200";
+    }
 
     private HttpClient CreateClient(MetaTubeSettingsDto settings, ProviderNetworkSettingsDto network, bool deepRetry = false)
     {
@@ -472,6 +502,10 @@ public sealed class MetaTubeProvider(IHttpClientFactory? clients = null) : IMeta
         client.DefaultRequestHeaders.UserAgent.Clear();
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LocalMediaManager", ProductVersion.Current));
         client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        if (!string.IsNullOrWhiteSpace(settings.ApiToken))
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiToken.Trim());
+        else
+            client.DefaultRequestHeaders.Authorization = null;
         return client;
     }
 

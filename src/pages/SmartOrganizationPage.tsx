@@ -951,7 +951,24 @@ function CategoryCard({ item, active, onClick, imageBreakdown, duplicateBreakdow
         ? '扫描结果待更新 · 点击排查'
         : item.count > 0 ? '点击排查处理' : '当前无异常'
   const card = (
-    <Card variant="outlined" sx={{ height: '100%', borderColor: active ? 'primary.main' : 'divider', bgcolor: surface, overflow: 'hidden' }}>
+    <Card
+      variant="outlined"
+      sx={{
+        height: '100%',
+        borderColor: active ? 'primary.main' : 'divider',
+        bgcolor: surface,
+        overflow: 'hidden',
+        transition: 'transform .22s cubic-bezier(.2,.8,.2,1), border-color .2s ease, box-shadow .22s ease',
+        '@media (hover: hover) and (pointer: fine)': {
+          '&:hover': {
+            transform: 'translateY(-2px)',
+            borderColor: 'primary.main',
+            boxShadow: (theme) => theme.palette.mode === 'dark' ? '0 10px 24px rgba(0,0,0,.38)' : '0 10px 22px rgba(15,23,42,.08)',
+          },
+        },
+        '@media (prefers-reduced-motion: reduce)': { transition: 'none', '&:hover': { transform: 'none' } },
+      }}
+    >
       <CardActionArea role="tab" aria-selected={active} onClick={onClick} sx={{ height: '100%', minHeight: 78, bgcolor: surface, '&:hover, &:focus-visible': { bgcolor: active ? surface : 'action.hover' }, '& .MuiCardActionArea-focusHighlight': { display: 'none' } }}>
         <CardContent sx={{ px: 1.5, py: 1.15, '&:last-child': { pb: 1.15 }, height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 0.4 }}>
           <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>

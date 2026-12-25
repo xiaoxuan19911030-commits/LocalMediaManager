@@ -12,12 +12,14 @@ public sealed record MovieWallDisplaySettingsDto(string PosterOrientation, strin
 public sealed record ScanSettingsDto(
     double MinFileSizeMb,
     bool AutoDownloadSubtitlesAfterScan = false,
-    string SubtitleDownloadLanguage = "zh-CN");
+    string SubtitleDownloadLanguage = "zh-CN",
+    bool AutoScreenshotAndCoverEnabled = true);
 public sealed record SearchSettingsDto(string DefaultSort, string DefaultFilter);
 public sealed record DataBackupSettingsDto(bool Enabled, int FrequencyDays, int RetentionCount,
     string BackupDirectory = "");
 public sealed record SystemSettingsDto(string Language, string CloseBehavior, bool StartMinimizedToTray,
-    bool GlobalShortcutsEnabled, bool AutoCheckUpdates, string? LastUpdateCheckAt = null);
+    bool GlobalShortcutsEnabled, bool AutoCheckUpdates, string? LastUpdateCheckAt = null,
+    bool RecordDeletedMovieHistory = true);
 
 public sealed record MediaStorageSettingsDto(
     string RootPath,
@@ -35,7 +37,9 @@ public sealed record MediaStorageSettingsDto(
     bool SubtitleAutoManageEnabled = false,
     string SubtitleAutoManageMode = "copy",
     string LayoutMode = "centralized",
-    bool LayoutChoiceConfirmed = false);
+    bool LayoutChoiceConfirmed = false,
+    bool ArchiveActorFolderEnabled = false,
+    string ArchiveMultiActorPolicy = "skip");
 
 public sealed record StorageLayoutOnboardingStatusDto(
     bool NeedsOnboarding,
@@ -149,6 +153,8 @@ public sealed class SettingsSaveCoordinator(
         // Secret fields are not always returned to a web client after an
         // older deployment redacts them. An empty incoming Cookie therefore
         // means "leave the saved credential unchanged" during a unified save.
+        if (!clean.MetaTube.ApiTokenUpdateRequested && string.IsNullOrWhiteSpace(clean.MetaTube.ApiToken) && !string.IsNullOrWhiteSpace(before.MetaTube.ApiToken))
+            clean = clean with { MetaTube = clean.MetaTube with { ApiToken = before.MetaTube.ApiToken } };
         if (!clean.JavBus.CookieUpdateRequested && string.IsNullOrWhiteSpace(clean.JavBus.Cookie) && !string.IsNullOrWhiteSpace(before.JavBus.Cookie))
             clean = clean with { JavBus = clean.JavBus with { Cookie = before.JavBus.Cookie } };
         AmaneSettingsDto beforeAmane = MetadataProviderSettingsService.NormalizeAmane(before.Amane ?? SettingsDefaults.Amane);
@@ -188,6 +194,7 @@ public sealed class SettingsSaveCoordinator(
         IReadOnlyList<string> changed = ChangedFields(before, clean);
         if (changed.Count == 0)
             return new(clean with {
+                MetaTube = clean.MetaTube with { ApiTokenUpdateRequested = false },
                 JavBus = clean.JavBus with { CookieUpdateRequested = false },
                 Amane = cleanAmane with { SiteCookiesUpdateRequested = false },
                 Crawl4Ai = resolvedCrawl4Ai with { ApiKeyUpdateRequested = false },
@@ -215,6 +222,7 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "metadata.metatube.autoExecute", clean.MetaTube.AutoExecute, "boolean", token);
         await StoreAsync(connection, transaction, "metadata.metatube.nonDestructive", true, "boolean", token);
         await StoreAsync(connection, transaction, "metadata.metatube.skipRepeatedResourceFailures", clean.MetaTube.SkipRepeatedResourceFailures, "boolean", token);
+        await StoreAsync(connection, transaction, "metadata.metatube.apiToken", clean.MetaTube.ApiToken, "secret", token);
         await MetadataProviderSettingsService.StoreAmaneAsync(connection, transaction, clean.Amane ?? SettingsDefaults.Amane);
         await MetadataProviderSettingsService.StoreCrawl4AiAsync(connection, transaction, resolvedCrawl4Ai);
         await MetadataProviderSettingsService.StoreAiProviderAsync(connection, transaction, resolvedAiProvider);
@@ -263,11 +271,13 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "scan.minFileSizeMb", clean.Scan.MinFileSizeMb, "number", token);
         await StoreAsync(connection, transaction, "scan.autoDownloadSubtitlesAfterScan", clean.Scan.AutoDownloadSubtitlesAfterScan, "boolean", token);
         await StoreAsync(connection, transaction, "scan.subtitleDownloadLanguage", clean.Scan.SubtitleDownloadLanguage, "string", token);
+        await StoreAsync(connection, transaction, "scan.autoScreenshotAndCoverEnabled", clean.Scan.AutoScreenshotAndCoverEnabled, "boolean", token);
         await StoreAsync(connection, transaction, "system.language", clean.System.Language, "string", token);
         await StoreAsync(connection, transaction, "system.closeBehavior", clean.System.CloseBehavior, "string", token);
         await StoreAsync(connection, transaction, "system.startMinimizedToTray", clean.System.StartMinimizedToTray, "boolean", token);
         await StoreAsync(connection, transaction, "system.globalShortcutsEnabled", clean.System.GlobalShortcutsEnabled, "boolean", token);
         await StoreAsync(connection, transaction, "system.autoCheckUpdates", clean.System.AutoCheckUpdates, "boolean", token);
+        await StoreAsync(connection, transaction, "system.recordDeletedMovieHistory", clean.System.RecordDeletedMovieHistory, "boolean", token);
         await StoreAsync(connection, transaction, "mediaStorage.rootPath", clean.MediaStorage.RootPath, "string", token);
         await StoreAsync(connection, transaction, "mediaStorage.directory.posters", clean.MediaStorage.PostersDirectory, "string", token);
         await StoreAsync(connection, transaction, "mediaStorage.directory.thumbnails", clean.MediaStorage.ThumbnailsDirectory, "string", token);
@@ -283,8 +293,11 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "mediaStorage.subtitleAutoManage.mode", clean.MediaStorage.SubtitleAutoManageMode, "string", token);
         await StoreAsync(connection, transaction, "mediaStorage.layoutMode", clean.MediaStorage.LayoutMode, "string", token);
         await StoreAsync(connection, transaction, "mediaStorage.layoutChoiceConfirmed", clean.MediaStorage.LayoutChoiceConfirmed, "boolean", token);
+        await StoreAsync(connection, transaction, "mediaStorage.archiveActorFolder.enabled", clean.MediaStorage.ArchiveActorFolderEnabled, "boolean", token);
+        await StoreAsync(connection, transaction, "mediaStorage.archiveActorFolder.multiActorPolicy", clean.MediaStorage.ArchiveMultiActorPolicy, "string", token);
         await StoreAsync(connection, transaction, "rename.settings", clean.Rename!, "json", token);
         await MetadataHealthRules.WriteEnabledFieldsAsync(connection, transaction, resolvedMetadataHealth.EnabledFields, token);
+        await MetadataHealthRules.WriteHideRepeatedNoResultAsync(connection, transaction, resolvedMetadataHealth.HideRepeatedNoResult, token);
         await transaction.CommitAsync(token);
         metadata.InvalidateCache();
         if (changed.Contains("metadataHealth", StringComparer.Ordinal)) {
@@ -326,6 +339,7 @@ public sealed class SettingsSaveCoordinator(
         if (changed.Contains("providerNetwork", StringComparer.Ordinal))
             AutoProxyResolver.Shared.Invalidate();
         return new(clean with {
+            MetaTube = clean.MetaTube with { ApiTokenUpdateRequested = false },
             JavBus = clean.JavBus with { CookieUpdateRequested = false },
             Amane = cleanAmane with { SiteCookiesUpdateRequested = false },
             Crawl4Ai = resolvedCrawl4Ai with { ApiKeyUpdateRequested = false },
@@ -431,6 +445,7 @@ public sealed class SettingsSaveCoordinator(
                 TimeoutSeconds = Math.Clamp(input.MetaTube.TimeoutSeconds, 15, 180),
                 WriteNfo = true,
                 NonDestructive = true,
+                ApiToken = input.MetaTube.ApiToken?.Trim() ?? "",
             },
             MetadataProviderSettingsService.NormalizeJavBus(input.JavBus ?? SettingsDefaults.JavBus),
             new(nfoPolicy, nfoOutput, true, true),
@@ -622,7 +637,34 @@ public sealed class SettingsSaveCoordinator(
             try { subLang = JsonSerializer.Deserialize<string>(rawSubLang) ?? "zh-CN"; }
             catch (JsonException) { }
         }
-        return NormalizeScan(new(minMb, autoSub, subLang));
+        bool autoScreenshotAndCover = true;
+        string? rawAutoScreen = await ScalarTextAsync(connection, "SELECT ValueJson FROM AppSettings WHERE Key='scan.autoScreenshotAndCoverEnabled'", token);
+        if (!string.IsNullOrWhiteSpace(rawAutoScreen)) {
+            try { autoScreenshotAndCover = JsonSerializer.Deserialize<bool>(rawAutoScreen); }
+            catch (JsonException) { }
+        }
+        return NormalizeScan(new(minMb, autoSub, subLang, autoScreenshotAndCover));
+    }
+
+    public static async Task<bool> ReadAutoScreenshotAndCoverEnabledAsync(string databasePath, CancellationToken token = default)
+    {
+        if (string.IsNullOrWhiteSpace(databasePath) || !File.Exists(databasePath)) return true;
+        try {
+            await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+                DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private
+            }.ToString());
+            await connection.OpenAsync(token);
+            await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadOnly, token);
+            await using SqliteCommand cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT ValueJson FROM AppSettings WHERE Key='scan.autoScreenshotAndCoverEnabled'";
+            string? raw = Convert.ToString(await cmd.ExecuteScalarAsync(token));
+            if (string.IsNullOrWhiteSpace(raw)) return true;
+            return JsonSerializer.Deserialize<bool>(raw);
+        } catch (OperationCanceledException) {
+            throw;
+        } catch {
+            return true;
+        }
     }
 
     private async Task<MediaStorageSettingsDto> ReadMediaStorageAsync(CancellationToken token)
@@ -653,7 +695,9 @@ public sealed class SettingsSaveCoordinator(
             BoolSetting(values, "mediaStorage.subtitleAutoManage.enabled", false),
             NormalizeSubtitleAutoManageMode(TextSetting(values, "mediaStorage.subtitleAutoManage.mode", "copy")),
             NormalizeLayoutMode(TextSetting(values, "mediaStorage.layoutMode", "centralized")),
-            BoolSetting(values, "mediaStorage.layoutChoiceConfirmed", false));
+            BoolSetting(values, "mediaStorage.layoutChoiceConfirmed", false),
+            BoolSetting(values, "mediaStorage.archiveActorFolder.enabled", false),
+            NormalizeArchiveMultiActorPolicy(TextSetting(values, "mediaStorage.archiveActorFolder.multiActorPolicy", "skip")));
     }
 
     public async Task<StorageLayoutOnboardingStatusDto> ReadStorageLayoutOnboardingStatusAsync(CancellationToken token = default)
@@ -706,7 +750,19 @@ public sealed class SettingsSaveCoordinator(
             SubtitleAutoManageEnabled: input.SubtitleAutoManageEnabled,
             SubtitleAutoManageMode: NormalizeSubtitleAutoManageMode(input.SubtitleAutoManageMode),
             LayoutMode: layoutMode,
-            LayoutChoiceConfirmed: layoutConfirmed);
+            LayoutChoiceConfirmed: layoutConfirmed,
+            ArchiveActorFolderEnabled: input.ArchiveActorFolderEnabled,
+            ArchiveMultiActorPolicy: NormalizeArchiveMultiActorPolicy(input.ArchiveMultiActorPolicy));
+    }
+
+    internal static string NormalizeArchiveMultiActorPolicy(string? raw)
+    {
+        // Phase 1 reserves extensible multi-actor policy slot while keeping
+        // multi-actor / 0-actor movies in flat structure ("skip").
+        return (raw ?? string.Empty).Trim().ToLowerInvariant() switch {
+            "skip" => "skip",
+            _ => "skip",
+        };
     }
 
     internal static MovieWallDisplaySettingsDto NormalizeMovieWallDisplay(MovieWallDisplaySettingsDto? input)
@@ -732,10 +788,15 @@ public sealed class SettingsSaveCoordinator(
     private static SearchSettingsDto NormalizeSearch(SearchSettingsDto? input)
     {
         input ??= SettingsDefaults.Unified.Search;
-        string sort = input.DefaultSort?.ToLowerInvariant() switch {
-            "code" or "title" or "release" or "rating" or "oldest" => input.DefaultSort.ToLowerInvariant(),
-            _ => "newest"
+        string raw = (input.DefaultSort ?? "").Trim().ToLowerInvariant();
+        string[] parts = raw.Split(':', 2, StringSplitOptions.TrimEntries);
+        string baseKey = parts.Length > 0 ? parts[0] : "";
+        string dir = parts.Length == 2 && parts[1] is "asc" or "desc" ? parts[1] : "";
+        string normalizedBase = baseKey switch {
+            "newest" or "oldest" or "code" or "title" or "release" or "rating" or "size" or "files" => baseKey,
+            _ => "newest",
         };
+        string sort = dir.Length > 0 ? $"{normalizedBase}:{dir}" : normalizedBase;
         return new(sort, "all");
     }
 
@@ -924,7 +985,7 @@ public sealed class SettingsSaveCoordinator(
         if (AmaneChanged(before.Amane, after.Amane)) changed.Add("amane");
         if (Crawl4AiChanged(before.Crawl4Ai, after.Crawl4Ai)) changed.Add("crawl4Ai");
         if (AiProviderChanged(before.AiProvider, after.AiProvider)) changed.Add("aiProvider");
-        if (before.MetaTube != after.MetaTube) changed.Add("metaTube");
+        if (MetaTubeChanged(before.MetaTube, after.MetaTube)) changed.Add("metaTube");
         if (JavBusChanged(before.JavBus, after.JavBus)) changed.Add("javBus");
         if (WebProviderChanged(before.Minnano, after.Minnano)) changed.Add("minnano");
         if (WebProviderChanged(before.WikipediaJp, after.WikipediaJp)) changed.Add("wikipediaJp");
@@ -943,12 +1004,17 @@ public sealed class SettingsSaveCoordinator(
         return changed;
     }
 
-    public async Task<MetadataHealthSettingsDto> SaveMetadataHealthRulesAsync(IReadOnlyList<string> enabledFields, CancellationToken token = default)
+    public async Task<MetadataHealthSettingsDto> SaveMetadataHealthRulesAsync(
+        IReadOnlyList<string> enabledFields,
+        bool? hideRepeatedNoResult = null,
+        CancellationToken token = default)
     {
-        MetadataHealthSettingsDto clean = NormalizeMetadataHealth(new MetadataHealthSettingsDto(enabledFields));
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
         await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
+        bool effectiveHide = hideRepeatedNoResult ?? await MetadataHealthRules.ReadHideRepeatedNoResultAsync(connection, token, transaction);
+        MetadataHealthSettingsDto clean = NormalizeMetadataHealth(new MetadataHealthSettingsDto(enabledFields, effectiveHide));
         await MetadataHealthRules.WriteEnabledFieldsAsync(connection, transaction, clean.EnabledFields, token);
+        await MetadataHealthRules.WriteHideRepeatedNoResultAsync(connection, transaction, clean.HideRepeatedNoResult, token);
         await transaction.CommitAsync(token);
         LibraryCacheVersion.BumpMetadata(databasePath);
         SmartOrganizationReader.Invalidate(databasePath);
@@ -958,14 +1024,21 @@ public sealed class SettingsSaveCoordinator(
     private async Task<MetadataHealthSettingsDto> ReadMetadataHealthAsync(CancellationToken token)
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
-        return new(await MetadataHealthRules.ReadEnabledFieldsAsync(connection, token));
+        return new(
+            await MetadataHealthRules.ReadEnabledFieldsAsync(connection, token),
+            await MetadataHealthRules.ReadHideRepeatedNoResultAsync(connection, token));
     }
 
     private static MetadataHealthSettingsDto NormalizeMetadataHealth(MetadataHealthSettingsDto? input) =>
-        new(MetadataHealthRules.NormalizeEnabledFields(input?.EnabledFields));
+        new(MetadataHealthRules.NormalizeEnabledFields(input?.EnabledFields), input?.HideRepeatedNoResult ?? false);
 
-    private static bool MetadataHealthChanged(MetadataHealthSettingsDto? before, MetadataHealthSettingsDto? after) =>
-        !SequenceEqual(NormalizeMetadataHealth(before).EnabledFields, NormalizeMetadataHealth(after).EnabledFields);
+    private static bool MetadataHealthChanged(MetadataHealthSettingsDto? before, MetadataHealthSettingsDto? after)
+    {
+        MetadataHealthSettingsDto b = NormalizeMetadataHealth(before);
+        MetadataHealthSettingsDto a = NormalizeMetadataHealth(after);
+        return b.HideRepeatedNoResult != a.HideRepeatedNoResult
+            || !SequenceEqual(b.EnabledFields, a.EnabledFields);
+    }
 
     private static bool RenameChanged(RenameSettingsDto? before, RenameSettingsDto? after)
     {
@@ -1051,6 +1124,17 @@ public sealed class SettingsSaveCoordinator(
             before.PreferForActorProfile != after.PreferForActorProfile ||
             before.PreferForCandidateMatch != after.PreferForCandidateMatch;
     }
+
+    private static bool MetaTubeChanged(MetaTubeSettingsDto before, MetaTubeSettingsDto after) =>
+        before.Enabled != after.Enabled ||
+        before.BaseUrl != after.BaseUrl ||
+        before.TimeoutSeconds != after.TimeoutSeconds ||
+        before.DownloadImages != after.DownloadImages ||
+        before.WriteNfo != after.WriteNfo ||
+        before.AutoExecute != after.AutoExecute ||
+        before.NonDestructive != after.NonDestructive ||
+        before.SkipRepeatedResourceFailures != after.SkipRepeatedResourceFailures ||
+        before.ApiToken != after.ApiToken;
 
     private static bool JavBusChanged(JavBusSettingsDto before, JavBusSettingsDto after) =>
         before.Enabled != after.Enabled ||
@@ -1268,7 +1352,7 @@ public sealed class SettingsSaveCoordinator(
             "en" => "en",
             _ => "zh-CN",
         };
-        return new(Math.Clamp(value, 0, 1024 * 1024), autoSub, lang);
+        return new(Math.Clamp(value, 0, 1024 * 1024), autoSub, lang, input?.AutoScreenshotAndCoverEnabled ?? true);
     }
 
     private static async Task<long> ScalarLongAsync(SqliteConnection connection, SqliteTransaction transaction, string sql, CancellationToken token, params (string Name, object? Value)[] values)
@@ -1302,7 +1386,8 @@ public sealed class SettingsSaveCoordinator(
             BoolSetting(values, "system.startMinimizedToTray", defaults.StartMinimizedToTray),
             BoolSetting(values, "system.globalShortcutsEnabled", defaults.GlobalShortcutsEnabled),
             BoolSetting(values, "system.autoCheckUpdates", defaults.AutoCheckUpdates),
-            TextSetting(values, "updates.lastCheckedAt", defaults.LastUpdateCheckAt ?? "")));
+            TextSetting(values, "updates.lastCheckedAt", defaults.LastUpdateCheckAt ?? ""),
+            BoolSetting(values, "system.recordDeletedMovieHistory", defaults.RecordDeletedMovieHistory)));
     }
 
     private static SystemSettingsDto NormalizeSystem(SystemSettingsDto? input)
@@ -1313,7 +1398,8 @@ public sealed class SettingsSaveCoordinator(
         string closeBehavior = input.CloseBehavior is "exit" or "minimizeToTray" ? input.CloseBehavior : defaults.CloseBehavior;
         return new(language, closeBehavior, input.StartMinimizedToTray,
             input.GlobalShortcutsEnabled, input.AutoCheckUpdates,
-            string.IsNullOrWhiteSpace(input.LastUpdateCheckAt) ? null : input.LastUpdateCheckAt);
+            string.IsNullOrWhiteSpace(input.LastUpdateCheckAt) ? null : input.LastUpdateCheckAt,
+            input.RecordDeletedMovieHistory);
     }
 
     private static bool BoolSetting(IReadOnlyDictionary<string, string> values, string key, bool fallback)
@@ -1354,7 +1440,7 @@ public static class SettingsDefaults
         new("newest", "all"),
         new(true, 3, 10),
         new(0),
-        new("system", "exit", false, true, true, null),
+        new("system", "exit", false, true, true, null, true),
         Minnano,
         WikipediaJp,
         ProviderNetwork,

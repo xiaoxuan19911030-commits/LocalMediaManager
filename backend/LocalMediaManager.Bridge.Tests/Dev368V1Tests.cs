@@ -208,6 +208,24 @@ public sealed class Dev368V1Tests
 
             var resolver = new MediaStoragePathResolver(dbPath, storageRoot);
             var subtitleSvc = new VideoSubtitleService(dbPath, new FfmpegLocator(dbPath, tempDir), new FfmpegPluginSettingsService(dbPath), new ResourceAccessTicketService(), resolver);
+
+            // Default OFF: neither root loose subtitles nor subdir sidecars are moved
+            SubtitleAutoManageSummary defaultSummary = await subtitleSvc.AutoManageSidecarSubtitlesForLibrariesAsync([1], CancellationToken.None);
+            Assert.Equal(0, defaultSummary.Moved);
+            Assert.Equal(0, defaultSummary.Copied);
+            Assert.True(File.Exists(rootSubForHmn));
+            Assert.True(File.Exists(rootSubForSsis));
+            Assert.True(File.Exists(subdirGenericSub));
+
+            // Enable per-library move switch -> moves matched loose & subdir subtitles while still blocking unmatched/foreign ones
+            await using (var enableConn = new SqliteConnection($"Data Source={dbPath}")) {
+                await enableConn.OpenAsync();
+                await using var tx = await enableConn.BeginTransactionAsync();
+                await LibraryMoveExternalSubtitlesStore.SetEnabledAsync(enableConn, tx, 1, true);
+                await tx.CommitAsync();
+            }
+            SqliteConnection.ClearAllPools();
+
             SubtitleAutoManageSummary summary = await subtitleSvc.AutoManageSidecarSubtitlesForLibrariesAsync([1], CancellationToken.None);
 
             Assert.Equal(3, summary.Moved);

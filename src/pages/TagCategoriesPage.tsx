@@ -1,4 +1,5 @@
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
+import AutoFixHighRoundedIcon from '@mui/icons-material/AutoFixHighRounded'
 import BusinessRoundedIcon from '@mui/icons-material/BusinessRounded'
 import CategoryRoundedIcon from '@mui/icons-material/CategoryRounded'
 import CheckBoxOutlineBlankRoundedIcon from '@mui/icons-material/CheckBoxOutlineBlankRounded'
@@ -14,10 +15,15 @@ import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import StarBorderRoundedIcon from '@mui/icons-material/StarBorderRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
+import UnfoldLessRoundedIcon from '@mui/icons-material/UnfoldLessRounded'
+import UnfoldMoreRoundedIcon from '@mui/icons-material/UnfoldMoreRounded'
 import { Alert, Box, Button, Card, CardActionArea, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
+import { alpha } from '@mui/material/styles'
 import { ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
+import { TagDuplicatesDialog } from '@/components/TagDuplicatesDialog'
+import { getTagBadgeVisual } from '@/utils/tagVisuals'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
 import { FloatingPagination } from '@/components/workspace/FloatingPagination'
 import { WorkspacePage, refreshAction, type WorkspaceAction } from '@/components/workspace/Workspace'
@@ -84,7 +90,7 @@ const readable = (value: string) => value && !value.includes('\uFFFD') ? value :
 export default function TagCategoriesPage() {
   const saved = useMemo(readSavedState, [])
   const navigate = useNavigate()
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const urlCategory = searchParams.get('category') as CategoryKey | null
   const initialCategory: CategoryKey = urlCategory && urlCategory in categories ? urlCategory : (saved.category ?? 'all')
 
@@ -92,6 +98,14 @@ export default function TagCategoriesPage() {
   const [total, setTotal] = useState(0)
   const [libraries, setLibraries] = useState<MediaLibrary[]>([])
   const [category, setCategory] = useState<CategoryKey>(initialCategory)
+  useEffect(() => {
+    if (!urlCategory || !(urlCategory in categories)) return
+    setCategory(urlCategory)
+    setPage(1)
+    const next = new URLSearchParams(searchParams)
+    next.delete('category')
+    setSearchParams(next, { replace: true })
+  }, [searchParams, setSearchParams, urlCategory])
   const [sort, setSort] = useState<SortKey>(
     initialCategory === 'tags'
       ? (saved.sort === 'favorite' || !saved.sort || saved.sort === 'count' ? 'custom' : saved.sort)
@@ -120,7 +134,7 @@ export default function TagCategoriesPage() {
   const loadSeq = useRef(0)
   const customTagsRef = useRef<CustomTagsBoardHandle>(null)
   const [customTagTotal, setCustomTagTotal] = useState(0)
-  const [customTagBusy, setCustomTagBusy] = useState({ suffixBackfilling: false, mergeMode: false, selectedCount: 0 })
+  const [customTagBusy, setCustomTagBusy] = useState<{ suffixBackfilling: boolean; mergeMode: boolean; selectedCount: number; allCollapsed?: boolean }>({ suffixBackfilling: false, mergeMode: false, selectedCount: 0, allCollapsed: false })
 
   const customTabActive = category === 'tags'
   const meta = categories[category]
@@ -337,6 +351,7 @@ export default function TagCategoriesPage() {
   const [tagCategoryGroups, setTagCategoryGroups] = useState<TagCategory[]>([])
   const [deleteGenreTarget, setDeleteGenreTarget] = useState<DisplayEntityCard | null>(null)
   const [deletingGenre, setDeletingGenre] = useState(false)
+  const [duplicatesOpen, setDuplicatesOpen] = useState(false)
 
   const canCrossMergeTab = category === 'all' || category === 'genres'
   useEffect(() => {
@@ -418,8 +433,16 @@ export default function TagCategoriesPage() {
   }
 
   const customTagActions: WorkspaceAction[] = customTabActive ? [
-    { key: 'create-tag', label: '新建标签', icon: <AddRoundedIcon/>, variant: 'contained', onClick: () => customTagsRef.current?.openCreate() },
-    { key: 'suffix-backfill', label: customTagBusy.suffixBackfilling ? '识别补全中…' : '按文件名后缀补全标签', icon: <LocalOfferRoundedIcon/>, variant: 'outlined', disabled: customTagBusy.suffixBackfilling, onClick: () => customTagsRef.current?.openSuffixBackfill() },
+    { key: 'create-tag', label: '新建标签', icon: <AddRoundedIcon/>, variant: 'contained', guideTarget: 'tags-custom-create', onClick: () => customTagsRef.current?.openCreate() },
+    {
+      key: 'toggle-collapse-all',
+      label: customTagBusy.allCollapsed ? '全部展开' : '全部折叠',
+      icon: customTagBusy.allCollapsed ? <UnfoldMoreRoundedIcon/> : <UnfoldLessRoundedIcon/>,
+      variant: 'outlined',
+      onClick: () => customTagsRef.current?.toggleCollapseAll(),
+    },
+    { key: 'duplicate-tags', label: '整理重复标签', icon: <AutoFixHighRoundedIcon/>, variant: 'outlined', guideTarget: 'tags-duplicates', onClick: () => setDuplicatesOpen(true) },
+    { key: 'suffix-backfill', label: customTagBusy.suffixBackfilling ? '识别补全中…' : '后缀补全标签', icon: <LocalOfferRoundedIcon/>, variant: 'outlined', guideTarget: 'tags-custom-suffix', disabled: customTagBusy.suffixBackfilling, onClick: () => customTagsRef.current?.openSuffixBackfill() },
     {
       key: 'merge-tags',
       label: customTagBusy.mergeMode
@@ -430,6 +453,7 @@ export default function TagCategoriesPage() {
       onClick: () => customTagsRef.current?.toggleMergeMode(),
     },
   ] : canCrossMergeTab ? [
+    { key: 'duplicate-tags', label: '整理重复标签', icon: <AutoFixHighRoundedIcon/>, variant: 'outlined', guideTarget: 'tags-duplicates', onClick: () => setDuplicatesOpen(true) },
     {
       key: 'cross-merge-tags',
       label: crossMergeMode
@@ -502,7 +526,7 @@ export default function TagCategoriesPage() {
         <Stack spacing={0.65}>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.65, minHeight: 32 }}>
             <Typography variant="subtitle1" noWrap sx={{ fontWeight: 800, minWidth: 0 }}>标签</Typography>
-            <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>{`共 ${displayCount} 个${category === 'all' ? '分类项' : meta.noun}`}</Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>{!customTabActive && loading && items.length === 0 ? '加载中…' : `共 ${displayCount} 个${category === 'all' ? '分类项' : meta.noun}`}</Typography>
             <Stack direction="row" spacing={0.35} sx={{ ml: 'auto', alignItems: 'center', flexShrink: 0 }}>
               <IconButton size="small" aria-label="页内搜索" color={mobileSearchOpen || query ? 'primary' : 'default'} onClick={() => setMobileSearchOpen(value => !value)}>
                 <SearchRoundedIcon fontSize="small"/>
@@ -575,10 +599,12 @@ export default function TagCategoriesPage() {
       {error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}
       {customTabActive ? customTagsContent : (
         loading && items.length === 0 ? <Box sx={{ minHeight: 240, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : (
-          items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 0.65, pb: total > pageSize ? 9 : 0 }}>
+          items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 0.65 }}>
             {items.map((item) => {
-              const cardFavType = favTypeForCategory(item.categoryKey ?? category)
-              return <Card key={`${item.categoryKey ?? category}-${item.id}`} variant="outlined" sx={{
+              const itemCategory = item.categoryKey ?? category
+              const cardFavType = favTypeForCategory(itemCategory)
+              const visual = getTagBadgeVisual(item.name, itemCategory)
+              return <Card key={`${itemCategory}-${item.id}`} variant="outlined" sx={{
                 position: 'relative',
                 minWidth: 0,
                 contentVisibility: 'auto',
@@ -590,7 +616,7 @@ export default function TagCategoriesPage() {
                   onContextMenu={cardFavType ? (event) => { event.preventDefault(); event.stopPropagation(); setTagCtxMenu({ mouseX: event.clientX, mouseY: event.clientY, item, favType: cardFavType }) } : undefined}
                 >
                   <CardContent sx={{ display: 'flex', alignItems: 'center', gap: 0.75, p: 0.8, pr: cardFavType ? 3.5 : 0.8, '&:last-child': { pb: 0.8 } }}>
-                    <Box sx={{ width: 28, height: 28, flex: '0 0 auto', borderRadius: 1.25, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center', '& .MuiSvgIcon-root': { fontSize: 16 } }}>{categories[item.categoryKey ?? category].icon}</Box>
+                    <Box sx={{ width: 28, height: 28, flex: '0 0 auto', borderRadius: 1.25, bgcolor: (theme) => alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.18 : 0.10), color: 'primary.main', display: 'grid', placeItems: 'center', '& .MuiSvgIcon-root': { fontSize: 16 } }}>{visual.icon}</Box>
                     <Box sx={{ minWidth: 0, flex: 1 }}>
                       <Typography noWrap sx={{ fontWeight: 700, fontSize: '0.8rem' }}>{readable(item.name)}</Typography>
                       <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: '0.68rem' }}>{category === 'all' ? `${categories[item.categoryKey ?? category].noun} · ` : ''}{item.movieCount} 部</Typography>
@@ -612,7 +638,7 @@ export default function TagCategoriesPage() {
           </Box> : <EmptyState title={favoriteOnly ? '暂无收藏内容' : '没有匹配内容'} description={favoriteOnly ? '可在影片详情页或本页点亮星标收藏标签、厂商、导演或系列。' : '当前范围下没有可展示的分类项。'}/>
         )
       )}
-      {!customTabActive && !waterfall && total > pageSize && <FloatingPagination page={page} totalPages={totalPages} loading={loading} onPageChange={(value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
+      {!customTabActive && !waterfall && total > pageSize && <FloatingPagination inline page={page} totalPages={totalPages} loading={loading} onPageChange={(value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
       {!customTabActive && waterfall && items.length > 0 && (
         <Box ref={waterfallSentinelRef} sx={{ py: 2, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           {loadingMore ? (
@@ -699,23 +725,33 @@ export default function TagCategoriesPage() {
           </Button>
         </DialogActions>
       </Dialog>
+      <TagDuplicatesDialog
+        open={duplicatesOpen}
+        onClose={() => setDuplicatesOpen(false)}
+        onMerged={() => {
+          invalidateBridgeCache('/api/entities')
+          invalidateBridgeCache('/api/tags/groups')
+          load()
+        }}
+      />
     </Box>
   }
 
-  return <WorkspacePage listToolbar title="标签" description={`共 ${displayCount} 个${category === 'all' ? '分类项' : meta.noun}`} headerSearch={headerSearch}
+  return <WorkspacePage listToolbar title="标签" description={!customTabActive && loading && items.length === 0 ? '加载中…' : `共 ${displayCount} 个${category === 'all' ? '分类项' : meta.noun}`} headerSearch={headerSearch}
     filters={filters} activeFilterCount={dirty ? 1 : 0} onClearFilters={clearFilters} loading={!customTabActive && loading && items.length === 0} error={error}
     primaryActions={[
       ...customTagActions,
       refreshAction(() => { invalidateBridgeCache('/api/entities'); load() }),
     ]}>
     {customTabActive ? customTagsContent : (
-      items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(260px,1fr))', gap: 1, pb: total > pageSize ? { xs: 9, md: 10 } : 0 }}>
+      items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(260px,1fr))', gap: 1 }}>
         {items.map((item) => {
           const itemCategory = item.categoryKey ?? category
           const cardFavType = favTypeForCategory(itemCategory)
           const mergeKind = mergeKindForCard(item)
           const selectedForMerge = Boolean(mergeKind && crossSelected.some(s => s.kind === mergeKind && s.id === item.id))
           const isGenreCard = itemCategory === 'genres'
+          const visual = getTagBadgeVisual(item.name, itemCategory)
           return <Card key={`${itemCategory}-${item.id}`} variant="outlined" sx={{
             position: 'relative',
             minWidth: 0,
@@ -723,6 +759,18 @@ export default function TagCategoriesPage() {
             containIntrinsicSize: 'auto 82px',
             borderColor: selectedForMerge ? 'primary.main' : (cardFavType && item.isFavorite ? 'warning.main' : undefined),
             boxShadow: selectedForMerge ? (theme) => `0 0 0 1px ${theme.palette.primary.main}` : undefined,
+            transition: 'transform .22s cubic-bezier(.2,.8,.2,1), border-color .2s ease, box-shadow .22s ease',
+            '@media (hover: hover) and (pointer: fine)': {
+              '&:hover': {
+                transform: 'translateY(-2px)',
+                borderColor: selectedForMerge ? 'primary.main' : (cardFavType && item.isFavorite ? 'warning.main' : 'primary.main'),
+                boxShadow: (theme) => theme.palette.mode === 'dark' ? '0 10px 24px rgba(0,0,0,.38)' : '0 10px 22px rgba(15,23,42,.08)',
+              },
+              '&:hover .tag-visual-badge': {
+                transform: 'scale(1.08)',
+              },
+            },
+            '@media (prefers-reduced-motion: reduce)': { transition: 'none', '&:hover': { transform: 'none' }, '& .tag-visual-badge': { transition: 'none' } },
             '&:hover .card-fav-btn, &:focus-within .card-fav-btn, &:hover .card-del-btn, &:focus-within .card-del-btn': { opacity: 1, pointerEvents: 'auto' },
           }}>
             <CardActionArea
@@ -730,10 +778,23 @@ export default function TagCategoriesPage() {
               onContextMenu={cardFavType ? (event) => { event.preventDefault(); event.stopPropagation(); setTagCtxMenu({ mouseX: event.clientX, mouseY: event.clientY, item, favType: cardFavType }) } : undefined}
             >
               <CardContent sx={{ display: 'flex', alignItems: 'center', gap: 1.25, pr: isGenreCard ? 8.5 : (cardFavType ? 5 : 2) }}>
-                <Box sx={{ width: 38, height: 38, flex: '0 0 auto', borderRadius: 1.5, bgcolor: selectedForMerge ? 'primary.main' : 'action.hover', color: selectedForMerge ? 'primary.contrastText' : 'primary.main', display: 'grid', placeItems: 'center' }}>
+                <Box
+                  className="tag-visual-badge"
+                  sx={{
+                    width: 38,
+                    height: 38,
+                    flex: '0 0 auto',
+                    borderRadius: 1.5,
+                    bgcolor: selectedForMerge ? 'primary.main' : (theme) => alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.18 : 0.10),
+                    color: selectedForMerge ? 'primary.contrastText' : 'primary.main',
+                    display: 'grid',
+                    placeItems: 'center',
+                    transition: 'transform .22s cubic-bezier(.2,.8,.2,1)',
+                  }}
+                >
                   {crossMergeMode && mergeKind
                     ? (selectedForMerge ? <CheckBoxRoundedIcon/> : <CheckBoxOutlineBlankRoundedIcon/>)
-                    : categories[itemCategory].icon}
+                    : visual.icon}
                 </Box>
                 <Box sx={{ minWidth: 0, flex: 1 }}>
                   <Typography sx={{ fontWeight: 850, overflowWrap: 'anywhere' }}>{readable(item.name)}</Typography>
@@ -905,6 +966,15 @@ export default function TagCategoriesPage() {
         </Button>
       </DialogActions>
     </Dialog>
+    <TagDuplicatesDialog
+      open={duplicatesOpen}
+      onClose={() => setDuplicatesOpen(false)}
+      onMerged={() => {
+        invalidateBridgeCache('/api/entities')
+        invalidateBridgeCache('/api/tags/groups')
+        load()
+      }}
+    />
   </WorkspacePage>
 }
 

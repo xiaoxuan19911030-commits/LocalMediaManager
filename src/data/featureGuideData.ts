@@ -1,0 +1,1106 @@
+import type { GuideRelayStep } from '@/components/GuideSpotlightOverlay'
+import type { GuideDiagramKind } from '@/components/GuideVisualDiagram'
+import { GUIDE_BUTTON_CARDS, GUIDE_OPS_SECTION } from './featureGuideButtonTables'
+import type { GuideRealCase } from './featureGuideCases'
+import { GUIDE_HEALTH_SECTION } from './featureGuideHealthTopic'
+import { GUIDE_TROUBLESHOOTING_SECTION } from './featureGuideTroubleshooting'
+
+export interface GuideButtonChip {
+  label: string
+  tone?: 'default' | 'primary' | 'danger' | 'code'
+}
+
+export interface GuideButtonTableRow {
+  location: string
+  buttons: Array<string | GuideButtonChip>
+  note: string
+}
+
+export interface FeatureGuideCard {
+  id: string
+  title: string
+  badge?: string
+  entry: string
+  route?: string
+  routeLabel?: string
+  guideTarget?: string
+  guideTip?: string
+  guideAutoOpen?: 'batch' | 'display'
+  guideOpenEditor?: 'new' | 'cloud' | 'standard' | 'readonly' | 'first'
+  guideBanner?: boolean
+  guideRelay?: GuideRelayStep[]
+  diagram?: GuideDiagramKind
+  description: string
+  steps?: string[]
+  cases?: GuideRealCase[]
+  faqs?: Array<{ q: string; a: string }>
+  table?: {
+    headers: [string, string, string]
+    rows: Array<[string, string, string]>
+  }
+  buttonTable?: {
+    headers?: [string, string, string]
+    rows: GuideButtonTableRow[]
+  }
+  tip?: string
+  tipTone?: 'info' | 'success' | 'warning'
+  keywords?: string[]
+}
+
+export interface FeatureGuideSection {
+  id: string
+  group: 'nav' | 'topic'
+  title: string
+  subtitle: string
+  cards: FeatureGuideCard[]
+}
+
+export const GUIDE_HOT_TAGS: Array<{ label: string; query: string }> = [
+  { label: '常见报错排障', query: '报错' },
+  { label: '一键部署 Docker', query: 'Docker' },
+  { label: '媒体库类型', query: '媒体库类型' },
+  { label: '演员头像裁剪', query: '头像' },
+  { label: '已删番号簿', query: '已删番号簿' },
+  { label: '快捷键', query: '快捷键' },
+  { label: '无损恢复', query: '无损恢复' },
+]
+
+export const FEATURE_GUIDE_SECTIONS: FeatureGuideSection[] = [
+  // ================= 第一块：按左侧导航栏 1:1 对应 =================
+  {
+    id: 'quickstart',
+    group: 'nav',
+    title: '快速上手',
+    subtitle: '从零开始只需 4 步 + 3 套照抄方案：建库授权、一键部署刮削与代理、调外观、看任务进度。',
+    cards: [
+      {
+        id: 'qs-recipes',
+        title: '新手 3 套典型场景照抄方案（对号入座）',
+        badge: '照抄',
+        entry: '按你的片库现状直接选对应一套照做即可',
+        route: '/libraries',
+        guideOpenEditor: 'new',
+        guideTarget: 'lib-editor-types',
+        guideTip: '已为你打开「新建媒体库」！对照下方的 3 套场景方案，先选好最适合你的媒体库类型。',
+        description: '不知道该怎么搭配建库、代理与开关？根据最常见的 3 类用户环境，整理好直接照抄即可落地的完整路线。',
+        table: {
+          headers: ['你的场景', '推荐建库类型', '核心照抄顺序'],
+          rows: [
+            ['方案 A：从零整理日韩/FC2 新库', '标准影片库', '授权目录 → 建标准库 → 插件中心一键部署 Docker → 代理留「自动」 → 增量扫描等待自动同步'],
+            ['方案 B：已有 Emby / MDCX / Kodi 成品库', '只读资料库', '建只读资料库（原盘零改动） → 扫描自动导入现有 NFO 与海报 → 满意后再按需建标准库管新下载'],
+            ['方案 C：OpenList / 115 大量网盘片', '远程网盘库', '建库顶部切「远程网盘」 → 绑定 OpenList → 不开自动截图 → 增量扫描 → 重点片用「低速截图」'],
+          ],
+        },
+        steps: [
+          '方案 A（从零建库）：新建「标准影片库」选好影片目录 → 去「设置 → 插件中心」一键部署 Amane + MetaTube，代理保持「自动」→ 回媒体库点「增量扫描」，后续如需自动规范目录名再去库设置开「自动归档」。',
+          '方案 B（老库无损迁移）：新建「只读资料库」指向你的 Emby / MDCX / Kodi 成品盘 → 扫描会自动把既有 .nfo 和海报复制到软件目录，绝不改动或移动原盘任何文件与目录结构。',
+          '方案 C（网盘大库防风控）：新建媒体库顶部切「远程网盘」绑定 OpenList / 115 → 关闭自动截图防风控 → 点增量扫描并在「任务中心」看实时进度 → 封面缺失时用卡片「低速截图」或详情页按需截图。',
+        ],
+        cases: [
+          {
+            title: '实战混合用法：旧盘「只读库」+ 新下载「标准库」+ 主播录播「文件夹库」',
+            before: '既有 2,000 部 Emby 老库不敢动，又有每天新下的番号片和一堆主播合集视频。',
+            action: '按内容拆分建 3 个独立媒体库，分别对应只读资料库、标准影片库和文件夹媒体库。',
+            after: '三类内容互不串味、各用各的策略，既保住老库原貌，又让新片自动刮削整理、主播合集按文件夹清爽归类。',
+          },
+        ],
+        faqs: [
+          { q: '一开始选「只读资料库」，以后想改成由软件自动同步整理怎么办？', a: '随时可以在媒体库里编辑修改或新建标准影片库，也可以先用只读库体验一周满意后再切；切换前建议先在「设置 → 数据与备份」导出一份完整备份。' },
+          { q: '同一个软件里可以同时混建本地库、挂载库和远程网盘库吗？', a: '可以，完全支持且互相独立；影片墙可按单个媒体库筛选，也可全部合并浏览。' },
+        ],
+        tip: '如果不确定原目录能不能动，先建「只读资料库」试用最保险，100% 零风险。',
+        tipTone: 'success',
+        keywords: ['照抄', '新手方案', '快速开始', '从零开始', 'Emby迁移', 'MDCX', '115网盘', '选型', '案例'],
+      },
+      {
+        id: 'qs-library',
+        title: '第 1 步：新建并授权媒体库',
+        badge: '必看',
+        entry: '侧边栏 → 媒体库 → 新建媒体库',
+        route: '/libraries',
+        guideOpenEditor: 'new',
+        guideTarget: 'lib-editor-types',
+        guideTip: '已为你打开「新建媒体库」弹窗！先在这里选对媒体库类型，再在下方选择你的影片文件夹。',
+        diagram: 'quickstart-flow',
+        description: '按内容分类建库（有番号 / 已整理只读库 / 无番号单部 / 目录合集），互相隔离最省心。',
+        steps: [
+          '飞牛 NAS：点「应用内授权新目录」或在飞牛「应用设置 → 可访问的文件」勾选顶层媒体目录，等待 10–15 秒自动同步挂载后再选子目录。',
+          '标准 Docker：在 Compose 中把宿主机目录挂载到 /media-roots/<名称> 即可浏览选择。',
+          'Windows 桌面：直接点「添加目录」选本地盘或网络映射盘，保存后点「增量扫描 / 全量扫描」。',
+        ],
+        faqs: [
+          { q: '授权媒体目录后需要手动重启应用吗？', a: '飞牛版支持自动同步挂载，勾选顶层目录后约 10–15 秒生效，无需重启；若目录未立刻出现点「刷新」即可。' },
+          { q: '扫描会不会改动、移动或删除我的原视频？', a: '不会。常规扫描与浏览只读取文件信息，绝不移动、改名或删除原视频。' },
+        ],
+        tip: '安全承诺：常规扫描绝不动原片（除非你主动开启「自动归档影片」或执行永久删除）。',
+        tipTone: 'success',
+        keywords: ['新手', '首次安装', '飞牛授权', '挂载', 'media-roots'],
+      },
+      {
+        id: 'qs-network',
+        title: '第 2 步：一键部署 Docker 刮削服务与 4 级代理',
+        entry: '侧边栏 → 设置 → 插件中心',
+        route: '/settings?section=plugins',
+        guideTarget: 'settings-plugins-deploy',
+        guideTip: '这里可一键拉起独立 Docker 项目 lmm-scraper（Amane + MetaTube），下方自动配置 4 级代理与中继。',
+        description: '软件内置一键部署独立刮削容器与 4 级全自动网络探测（含 47839 容器代理中继），开箱即用。',
+        steps: [
+          '在「设置 → 插件中心」顶部，一键部署拉起 Amane + MetaTube（与 LMM 主程序隔离），完成后自动回填地址与 Token。',
+          '滚到下方「外网刮削与更新代理」，默认「自动（推荐）」自动打通代理与 47839 容器中继。',
+          '新扫描的标准影片库会自动进入「任务中心」排队同步封面、标题、演员、厂商与标签。',
+        ],
+        keywords: ['部署', 'Docker', 'DK', 'Amane', 'MetaTube', 'JavBus', 'proxy'],
+      },
+      {
+        id: 'qs-appearance',
+        title: '第 3 步：自由搭配外观配色与影片墙手感',
+        entry: '侧边栏 → 设置 → 常规与外观',
+        route: '/settings?section=general',
+        guideTarget: 'settings-appearance',
+        guideTip: '在这张「外观」卡片里自由组合 4 套背景色与 10 种主题强调色，点击即刻预览。',
+        description: '内置 4 套页面背景（影院深色 / 纯净浅色 / 暖白纸感 / 蓝调深蓝）与 10 种主题强调色，自由搭配即时预览。',
+        steps: [
+          '在「设置 → 常规与外观」里分别挑选页面背景和主题强调色，全站按钮、图标、选中条同步变色。',
+          '点下方「前往影片墙调整」快捷按钮，可直达影片墙并自动弹出显示设置浮层。',
+        ],
+        keywords: ['主题', '换肤', '背景色', '强调色', '深色', '浅色', '暖白', '蓝调'],
+      },
+      {
+        id: 'qs-tasks',
+        title: '第 4 步：在任务中心随时查看后台进度',
+        entry: '侧边栏 → 任务中心',
+        route: '/tasks',
+        guideTarget: 'tasks-stats',
+        guideTip: '顶部统计卡展示全部扫描、同步、截图、字幕、归档与安全删除的实时数量，点卡片可一键筛选。',
+        guideRelay: [{
+          routePrefix: '/tasks',
+          samePage: true,
+          target: 'tasks-schedule',
+          title: '定时计划与批量控制',
+          tip: '点高亮的「定时计划」可管理凌晨体检与自动备份；下方筛选栏支持按状态/类型筛选、重试失败或清理终态。',
+        }],
+        description: '所有耗时操作全部异步进入任务中心，绝不卡死页面，随时可查看中文日志、暂停、重试或取消。',
+        keywords: ['队列', '进度', '日志', '后台任务'],
+      },
+    ],
+  },
+  {
+    id: 'home',
+    group: 'nav',
+    title: '首页',
+    subtitle: '片库总览、最近入库与播放动态、一键直达数据问题处理。',
+    cards: [
+      {
+        id: 'home-overview',
+        title: '首页总览与快捷问题修复卡',
+        entry: '侧边栏 → 首页',
+        route: '/',
+        guideTarget: 'home-core',
+        guideTip: '这里汇总全库影片、收藏、播放过与活动任务数量，点击任一数字卡即可直达对应页面。',
+        guideRelay: [
+          {
+            routePrefix: '/',
+            samePage: true,
+            target: 'home-materials',
+            title: '标准媒体库资料状态',
+            tip: '这里统计标准库已同步/缺少信息/未同步数量；点右上角滑块图标可自由开关 16 项完整度检查规则。',
+          },
+          {
+            routePrefix: '/',
+            samePage: true,
+            target: 'home-need',
+            title: '需要处理（重复 / 失败 / 孤立）',
+            tip: '一键直达重复影片排查、失败任务列表与孤立资源扫描清理，快速释放磁盘空间。',
+          },
+          {
+            routePrefix: '/',
+            samePage: true,
+            target: 'home-data',
+            title: '数据问题处理（含一键补字幕）',
+            tip: '缺失文件、资料不完整、图片异常与缺少字幕四个快捷修复入口都在这里，点「缺少字幕」可一键扫描或批量补全！',
+          },
+        ],
+        description: '一屏掌握片库规模与元数据完整率，直接定位缺失封面、未同步资料与缺少字幕的影片。',
+        steps: [
+          '首页顶部统计卡展示全库影片、收藏、演员、标签数量，点击可直达对应页面。',
+          '「数据问题处理」提供缺资料、缺封面、缺失文件、缺少字幕四个快捷入口，支持一键扫描本地字幕或批量补全。',
+        ],
+        keywords: ['首页', '仪表盘', '缺图', '缺字幕', '总览'],
+      },
+      GUIDE_BUTTON_CARDS.homeButtons,
+      GUIDE_BUTTON_CARDS.homeShortcuts,
+    ],
+  },
+  {
+    id: 'wall',
+    group: 'nav',
+    title: '影片墙',
+    subtitle: '多选编辑、显示设置浮层、吸顶多维筛选、搜索防重下与两步安全删除。',
+    cards: [
+      {
+        id: 'wall-multiselect',
+        title: '「多选编辑」批量管理入口',
+        badge: '高频',
+        entry: '影片墙顶部筛选栏右侧 → 多选编辑（移动端在右上角 ⋮ 菜单）',
+        route: '/media',
+        guideAutoOpen: 'batch',
+        guideTarget: 'wall-batch-edit',
+        guideTip: '已为你直接开启「多选编辑」模式！直接点下方卡片即可多选；下次可点这里右侧「多选编辑」进入，按 Esc 或点「完成」退出。',
+        diagram: 'wall-toolbar',
+        description: '进入批量选择模式，一次性对多部甚至全筛选结果执行同步、打标签、评分、截图、重命名或安全删除。',
+        steps: [
+          '点击「多选编辑」后，点击任意影片卡片即可选中/取消，支持「全选当前页」与「全选当前筛选」。',
+          '顶部高亮批量条支持：批量同步资料、批量编辑标签、批量评分、批量截封面/动图、批量重命名预览与批量删除。',
+          '按 Esc 或点「完成」即可退出多选编辑模式。',
+        ],
+        keywords: ['批量删除', '批量操作', '批量标签', '批量同步', '多选'],
+      },
+      {
+        id: 'wall-display',
+        title: '显示设置浮层：横竖屏、紧凑横屏卡、瀑布流',
+        entry: '影片墙筛选栏 → 右侧主题色「显示设置」图标按钮',
+        route: '/media',
+        guideAutoOpen: 'display',
+        guideTarget: 'wall-display',
+        guideTip: '已为你自动弹出「显示设置」浮层！平时点击这个高亮图标按钮即可随时调整横竖屏、大小与瀑布流。',
+        description: '随时调整影片墙的视觉密度与翻页方式，所有偏好自动持久化。',
+        steps: [
+          '卡片方向：支持「竖版海报卡」与「横屏大卡」（横屏卡采用 3:2 宽幅比例 + 紧凑 2 行底栏，封面不截断）。',
+          '浏览模式：支持「分页浏览」（支持 ←/→ 方向键与 Ctrl+G 跳页）和「无限瀑布流」（带圆形一键回顶按钮）。',
+          '筛选栏默认吸顶，可点击底部小把手收起；点进详情页返回时自动恢复原滚动位置。',
+        ],
+        keywords: ['横屏', '竖屏', '瀑布流', '分页', '吸顶', '滚动恢复'],
+      },
+      {
+        id: 'wall-search-bar',
+        title: '全站搜索、多维筛选与 AI 自然语言搜索',
+        entry: '侧边栏顶部「全局搜索 ( / )」/ 影片墙搜索框与筛选下拉',
+        route: '/media',
+        guideTarget: 'wall-search',
+        guideTip: '在顶部搜索框输入番号、演员或标签即可检索（支持去横杠模糊搜，搜已删番号会自动提醒）；右侧下拉可组合筛选。',
+        description: '按 / 键随时聚焦全局搜索，支持搜番号（含去横杠模糊搜）、标题、演员、厂商、系列、标签与路径。',
+        steps: [
+          '组合筛选覆盖：收藏评分、资料状态、图片状态、媒体库、自定义/同步标签与多种排序。',
+          '配置好 AI 服务后，搜索框右侧会出现「AI 智能搜索」星标按钮，输入自然语言自动转为结构化筛选。',
+          '搜索曾删除的番号且当前库内无片时，顶部自动弹出「已删番号防重下提醒条」。',
+        ],
+        keywords: ['搜索', '筛选', '标签筛选', 'AI 搜索', '快捷键 /'],
+      },
+      {
+        id: 'del-readonly-wizard',
+        title: '安全删除：普通库与只读库混选分两步确认',
+        badge: '安全保护',
+        entry: '影片墙 → 多选编辑 → 删除 / 卡片右键删除',
+        route: '/media',
+        guideAutoOpen: 'batch',
+        guideTarget: 'wall-batch-edit',
+        guideTip: '已为你开启「多选编辑」模式：勾选影片后点顶部删除，混选普通库与只读库时会自动拆成两步安全确认。',
+        diagram: 'two-step-delete',
+        description: '批量删除时如果同时勾选了可写库与只读资料库的影片，系统自动拆成「步骤 1/2 · 普通媒体库」和「步骤 2/2 · 只读资料库」两步分别确认。',
+        steps: [
+          '第 1 步处理普通/标准可写库（显示真实可读路径），也可点「跳过普通库，直接处理只读库」。',
+          '第 2 步专门处理只读资料库：绝不直接删盘，提供「以后扫描自动忽略（默认开）」与「同时移至同库 _LMM_待清理（默认关，自动排除扫描）」。',
+        ],
+        faqs: [
+          { q: '从只读资料库移除后，以后怎么反悔重新导回？', a: '到「媒体库 → 该只读库 ⋮ → 编辑媒体库 → 扫描忽略列表」点「查看列表」，可单条恢复扫描或一键清空。' },
+          { q: '「_LMM_待清理」里的文件会被软件自动删掉吗？', a: '不会。软件只负责帮你把文件归拢到这个目录并自动排除扫描，最终保留还是删除完全由你在文件管理器里自行决定。' },
+        ],
+        keywords: ['Issue #41', '安全删除', '只读库删除', '待清理', '两步确认'],
+      },
+      GUIDE_BUTTON_CARDS.wallButtons,
+    ],
+  },
+  {
+    id: 'libraries',
+    group: 'nav',
+    title: '媒体库',
+    subtitle: '4 种媒体库精准分工、自动归档、单演员二级目录与只读保护。',
+    cards: [
+      {
+        id: 'lib-types',
+        title: '4 种媒体库类型对比与选型指南',
+        badge: '核心概念',
+        entry: '侧边栏 → 媒体库 → 新建 / 编辑媒体库',
+        route: '/libraries',
+        guideOpenEditor: 'new',
+        guideTarget: 'lib-editor-types',
+        guideTip: '已为你打开「新建媒体库」弹窗，高亮区域就是 4 种媒体库类型选择卡！',
+        diagram: 'lib-type-explorer',
+        description: '先在下方选好你的「来源类型」，再点击任意媒体库卡片，直接对比实际行为与原片保护规则。',
+        steps: [
+          '有番号影片用「标准影片库」，已由 Emby / MDCX / Kodi 整理好的本地盘用「只读资料库」。',
+          '无番号单部视频用「普通媒体库」，主播 / 主题 / AI 短剧 / 分季合集用「文件夹媒体库」。',
+        ],
+        faqs: [
+          { q: '为什么网盘来源里不能选「只读资料库」？', a: '只读资料库需要把原目录的 .nfo 与大量剧照复制到本地存储，网盘高频读取极易触发风控，因此仅开放本地磁盘 / NAS 本地使用。' },
+          { q: '建错媒体库类型能直接改吗？', a: '可以在卡片点「⋮ → 编辑媒体库」修改类型，但建议不同类型内容按文件夹分开建库，避免普通视频误触发番号刮削。' },
+        ],
+        keywords: ['Standard', 'Imported', 'Local', 'Folder', '只读', '标准', '普通', '文件夹'],
+      },
+      {
+        id: 'lib-archive-actor',
+        title: '自动归档影片 & 按演员建目录',
+        badge: '新功能',
+        entry: '媒体库 → 标准影片库 ⋮ 编辑 → 第 1 排开关',
+        route: '/libraries',
+        guideOpenEditor: 'standard',
+        guideTarget: 'lib-editor-archive',
+        guideTip: '已为你打开标准影片库编辑弹窗！高亮区域就是「自动归档影片」与「按演员建目录」双开关。',
+        diagram: 'archive-tree',
+        description: '开启后，同步完成的影片会自动将原视频与封面、NFO、字幕统一整理到当前媒体库的 <番号>/ 目录，兼容 Emby / Jellyfin / Kodi / 飞牛影视。',
+        steps: [
+          '右侧「按演员建目录」常驻显示；左侧未开时直接开启右侧，会自动联动开启「自动归档影片」。',
+          '目前支持单演员分类：恰好 1 位演员时归入「演员主名 / 番号 /」二级目录；未知与多演员暂不开放，保持扁平「番号 /」。',
+          '修改归档方式保存后，会先弹出完整「整理预览」，逐片核对路径并确认后才执行。',
+        ],
+        faqs: [
+          { q: '之前没有合并演员已经按旧名归档出好几个文件夹，后续怎么处理？', a: '两步即可自动归拢：① 先在「演员 → 演员整理与修复（或演员详情 → 合并到其他演员…）」把同一位演员的别名条目合并为一个主名；② 再到「媒体库 → 该标准库 ⋮ → 整理文件」，确认开启「按演员建目录」并执行整理预览——系统会自动把旧演员目录里的影片迁到合并后的主名目录下，并自动清理空出来的旧目录！' },
+          { q: '多人合演或暂时没有演员的影片放哪里？', a: '未知与多演员分类暂不开放，这类影片保持扁平放在当前媒体库根目录的「<番号>/」下，不会建出杂乱的多人组合文件夹。' },
+          { q: '以后想改回「原片不动（集中托管）」可以吗？', a: '可以。在编辑弹窗关闭「自动归档影片」保存，或在卡片 ⋮ 点「整理文件」预览切回集中存储。' },
+        ],
+        keywords: ['Issue #27', '归档', '按演员建目录', '二级目录', 'Emby', 'Jellyfin', 'Kodi', '飞牛影视', '合并演员'],
+      },
+      {
+        id: 'lib-sidecar',
+        title: '标准影片库：NFO 自动导入 & 外挂字幕托管开关',
+        entry: '媒体库 → 标准影片库 ⋮ 编辑 → 第 2 排双开关',
+        route: '/libraries',
+        guideOpenEditor: 'standard',
+        guideTarget: 'lib-editor-sidecar',
+        guideTip: '已为你打开标准影片库编辑弹窗！高亮区域就是「自动导入本地 NFO/图片」与「移动外挂字幕到软件目录」双开关。',
+        description: '默认均关闭：不覆盖已有资料、不移动原目录外挂字幕；按需开启后可无覆盖导入现成 NFO/封面，或把匹配的外挂字幕安全归位到软件目录。',
+        steps: [
+          '「扫描时自动导入本地 NFO / 图片」采用严格非覆盖模式，保留手工锁定资料。',
+          '「移动外挂字幕到软件目录」默认关闭（原地识别加载并打「字幕」标签，不移动原字幕文件）。',
+        ],
+        faqs: [
+          { q: '为什么普通媒体库、文件夹库与只读库没有这两个开关？', a: '无番号散片与合集不走番号字幕匹配，为了防止误把无关字幕错挂或挪动，仅在本地标准影片库展示并执行字幕识别/移动。' },
+          { q: '开启「移动外挂字幕到软件目录」会移动原视频吗？', a: '不会。只移动匹配到的 .srt/.ass/.ssa/.vtt 字幕文件，原视频位置完全不动。' },
+        ],
+        keywords: ['NFO', 'sidecar', '本地资料', '外挂字幕', 'Issue #44'],
+      },
+      {
+        id: 'lib-ignored-paths',
+        title: '只读资料库「扫描忽略列表」查看与恢复',
+        badge: '新功能',
+        entry: '媒体库 → 只读资料库 ⋮ 编辑 → 扫描忽略列表',
+        route: '/libraries',
+        guideOpenEditor: 'readonly',
+        guideTarget: 'lib-editor-ignored',
+        guideTip: '这里展示了只读资料库的「扫描忽略列表」，点「查看列表」可单条恢复扫描或一键清空（若尚未建立只读库，新建后即可使用）。',
+        description: '从只读库移除记录并勾选「以后扫描自动忽略」后，被跳过的路径会统一登记在这里，随时可反悔恢复。',
+        steps: [
+          '编辑对应只读资料库，找到「扫描忽略列表（N 条）」点「查看列表」。',
+          '支持单条「恢复扫描」或一键「全部清空」，恢复后再扫描即可重新入库。',
+        ],
+        keywords: ['忽略列表', '恢复扫描', '不再导回', '待清理'],
+      },
+      {
+        id: 'lib-multi-folder',
+        title: '多目录来源、跨库移动重链与离线保护',
+        entry: '媒体库 → ⋮ 编辑 → 媒体文件夹 / 排除规则',
+        route: '/libraries',
+        guideOpenEditor: 'first',
+        guideTarget: 'lib-editor-folders',
+        guideTip: '已为你打开媒体库编辑弹窗并定位到「媒体文件夹」区！点「添加目录」可绑多个路径并配置排除规则。',
+        description: '单个媒体库可绑定任意多个来源目录并配置通配排除规则（如 sample*、trailers/*）。',
+        steps: [
+          '把视频从一个库挪到另一个库后执行扫描，软件自动重链同一影片，完整保留评分、收藏、标签与演员。',
+          '硬盘/NAS 目录或网盘临时掉线时标黄「离线」并跳过删除；外部删掉的文件标为「缺失」，可点卡片「清理缺失」预览清理。',
+        ],
+        keywords: ['跨库移动', '缺失', '离线', '排除规则', '重链'],
+      },
+      GUIDE_BUTTON_CARDS.librariesButtons,
+    ],
+  },
+  {
+    id: 'actors',
+    group: 'nav',
+    title: '演员',
+    subtitle: '资料编辑与头像 4:5 裁剪、自定义演员绑目录、每日体检与 6 维排序。',
+    cards: [
+      {
+        id: 'actor-edit-avatar',
+        title: '演员资料编辑 & 头像更换（4:5 交互裁剪）',
+        badge: '高频',
+        entry: '演员页 → 点击任意演员 → 编辑资料 / 点击头像更换',
+        route: '/actors',
+        guideBanner: true,
+        guideTip: '请先点击下方任意一位演员进入详情页，进入后将自动为你标出「编辑资料」与头像更换入口。',
+        guideRelay: [{
+          routePrefix: '/actors/',
+          target: 'actor-detail-edit',
+          title: '演员资料编辑 & 头像更换',
+          tip: '点高亮的「编辑资料」可修改全部个人档案与绑定专属目录；点击左侧演员头像可本地上传或从参演封面选图并做 4:5 裁剪！',
+        }],
+        diagram: 'actor-crop',
+        description: '自由维护演员的主名、别名、生日、身高、三围、罩杯、血型、出道年、国籍与简介，手工编辑后自动加锁防覆盖。',
+        steps: [
+          '换头像 3 途径：① 本地/手机传图、② 从参演影片封面选图、③ 联网补全官图。',
+          '本地上传与封面选图内置 4:5 交互裁剪，自动修 EXIF 方向并白底补边。',
+          '演员墙顶部「补全全部演员」按 Amane / MetaTube / 日文维基批量补齐缺失档案与头像。',
+        ],
+        faqs: [
+          { q: '手工修改过的演员资料或上传的头像，后续同步会被覆盖吗？', a: '不会。手工改过的字段与上传/裁切的头像会自动加锁，后续联网同步与补全绝不覆盖。' },
+          { q: '同一位演员出现两个别名重复条目怎么合并？', a: '到「演员 → 演员整理与修复」批量合并，或在演员详情页点「⋮ → 合并到其他演员…」，原名会自动保留为别名、作品自动去重合并。' },
+        ],
+        keywords: ['演员头像', '换头像', '演员资料', '编辑演员', '4:5', '裁剪', '三围', '日文维基'],
+      },
+      {
+        id: 'actor-custom',
+        title: '自定义演员 & 绑定媒体库文件夹自动关联',
+        badge: '特色',
+        entry: '侧边栏 → 演员 → 自定义页签 → 新建演员 / 补全关联',
+        route: '/actors?actorTab=custom',
+        guideTarget: 'actors-custom-create',
+        guideTip: '已为你自动切到「自定义」演员视图！点高亮的「新建演员」录入主播/网红并绑定目录，右侧「补全关联」可一键扫描关联。',
+        description: '专为普通媒体库与文件夹媒体库里的主播、网红、素人或个人合集打造，与标准库女优严格隔离。',
+        steps: [
+          '新建或编辑自定义演员时，可直接选择并绑定某个媒体库下的具体子文件夹。',
+          '点顶部「补全关联」会自动扫描绑定文件夹，将目录下所有影片归入该自定义演员名下；支持多名自定义演员合并。',
+          '全库「补全全部演员」会自动跳过仅挂在非标准库的自定义演员，绝不误匹配无关资料。',
+        ],
+        keywords: ['自定义演员', '网红', '主播', '绑定文件夹', '补全关联'],
+      },
+      {
+        id: 'actor-maintenance',
+        title: '演员体检与修复中心 & 手工合并',
+        entry: '侧边栏 → 演员 → 演员整理与修复 / 演员详情页「合并到其他演员」',
+        route: '/actors?actorTab=all',
+        guideTarget: 'actors-maintenance',
+        guideTip: '已自动切回「全部」演员视图！点高亮的「演员整理与修复」打开一站式体检中心；如需手工合并，点任意演员进详情页点 ⋮ 即可。',
+        description: '内置每天凌晨自动演员健康体检与一站式整理工具，保持演员库干净精准。',
+        steps: [
+          '整理中心覆盖：重复别名自动合并、空演员/已识别男优/网页脏词安全清理（默认保护收藏与手工编辑演员）、按番号校正与还原误入自定义演员。',
+          '在任意演员详情页点「合并到其他演员…」，可手工将两位改名或拆分演员合二为一，完整保留作品、头像与别名。',
+        ],
+        keywords: ['演员体检', '整理与修复', '男优清理', '脏词', '别名合并', '手工合并'],
+      },
+      {
+        id: 'actor-sort-filter',
+        title: '演员 6 维档案排序、同步筛选与瀑布流',
+        entry: '侧边栏 → 演员 → 顶部筛选栏',
+        route: '/actors?actorTab=all',
+        guideTarget: 'actors-sort-bar',
+        guideTip: '点击高亮的排序下拉菜单，可按作品数量、身高、胸/腰/臀围、出道年份等 6 个维度升降序排列。',
+        description: '支持按作品数量、身高、胸围、腰围、臀围、出道年份等维度排序，并支持按同步完整度筛选缺资料演员。',
+        keywords: ['6 维排序', '身高', '三围', '同步筛选', '瀑布流'],
+      },
+      GUIDE_BUTTON_CARDS.actorsButtons,
+    ],
+  },
+  {
+    id: 'tags',
+    group: 'nav',
+    title: '标签',
+    subtitle: '新建自定义标签与分组、批量选片、三页签去重、后缀补全与防复活。',
+    cards: [
+      {
+        id: 'tag-custom-create',
+        title: '新建自定义标签、分组管理与批量选片',
+        badge: '高频',
+        entry: '侧边栏 → 标签 → 自定义页签 → 新建标签 / 卡片批量添加',
+        route: '/tags?category=tags',
+        guideTarget: 'tags-custom-create',
+        guideTip: '已为你自动切到「自定义」标签页签！点高亮的「新建标签」即可创建私人标签或主分类，卡片右上角还支持批量添加影片。',
+        description: '按你自己的喜好建立专属二级分类体系，独立于源站同步标签，永不被刮削覆盖。',
+        steps: [
+          '支持新建标签、新建或编辑二级分组，支持直接拖拽调整标签顺序，或在编辑弹窗内一步修改「所属分类」。',
+          '既可以在影片详情页/影片墙多选编辑中打标签，也可以在自定义标签卡片与标签页顶栏点「批量添加影片」反向选片。',
+          '「未分类（NFO 导入）」分组集中纳管历史 NFO 导入的个人标签，方便逐一归位。',
+        ],
+        keywords: ['自定义标签', '新建标签', '二级分类', '批量选片', '拖拽'],
+      },
+      {
+        id: 'tag-duplicates',
+        title: '「整理重复标签」三页签分治 & 自定义标签保护',
+        badge: '新功能',
+        entry: '侧边栏 → 标签 → 整理重复标签',
+        route: '/tags?category=all',
+        guideTarget: 'tags-duplicates',
+        guideTip: '点击高亮的「整理重复标签」按钮，即可按「同步标签 / 导入的 NFO 标签 / 跨源重复」三页签安全合并。',
+        diagram: 'tag-three-tabs',
+        description: '将重复标签拆为「同步标签」「导入的 NFO 标签」「跨源重复」三个独立页签，再也不会把你的自定义标签自动覆盖掉。',
+        steps: [
+          '第 1 页「同步标签」与第 2 页「导入的 NFO 标签」仅清理各自来源内部的简繁异体与同义重复，绝不碰自定义标签。',
+          '第 3 页「跨源重复」顶部「包含自定义标签」开关默认关闭；开启后也默认保护自定义标签并支持逐行切换方向。',
+          '合并后自动写入防复活映射规则，后续刮削或重导 NFO 自动归并。',
+        ],
+        faqs: [
+          { q: '整理重复标签会不会覆盖或删掉我的自定义标签？', a: '不会。前两页完全隔离自定义标签；第 3 页默认关闭「包含自定义标签」（只合并同步与 NFO 标签），即使手动开启也默认保留自定义标签。' },
+          { q: '合并之后下次刮削旧标签还会再冒出来吗？', a: '不会。系统会自动写入防复活重定向映射，后续同步和 NFO 导入自动归并到目标标签。' },
+        ],
+        tip: '建议先清第 1、2 页的内部重复，再去第 3 页核对跨源重复。',
+        tipTone: 'success',
+        keywords: ['重复标签', '去重', '简繁', '同义词', '跨源重复', '防复活'],
+      },
+      {
+        id: 'tag-custom-manage',
+        title: '自定义标签折叠分类 & 文件名后缀补全标签',
+        badge: '新功能',
+        entry: '侧边栏 → 标签 → 自定义页签 → 全部折叠 / 后缀补全标签',
+        route: '/tags?category=tags',
+        guideTarget: 'tags-custom-suffix',
+        guideTip: '已切到「自定义」标签页签！点高亮的「后缀补全标签」按 -C/-U/破解/字幕 自动打标，左侧相邻按钮可一键全部折叠。',
+        description: '长列表一键折叠方便整理，还能扫描文件名后缀一键给全库打上中字、无码破解等常用标签。',
+        steps: [
+          '点击单个分类标题折叠/展开，或点顶栏「全部折叠 / 全部展开」。',
+          '点击顶栏「后缀补全标签」根据文件名中的 `-C`、`-U`、`破解`、`字幕` 等特征批量自动打标。',
+        ],
+        keywords: ['Issue #41', '折叠', '后缀补全', '-C', '-U', '破解'],
+      },
+      {
+        id: 'tag-cross-delete',
+        title: '跨类型合并 & 删除源站主标签（防复活黑名单）',
+        entry: '侧边栏 → 标签 → 全部 / 同步标签页 → 跨类型合并 / 卡片删除图标',
+        route: '/tags?category=genres',
+        guideTarget: 'tags-duplicates',
+        guideTip: '这里可进入重复整理或右侧「跨类型合并」，鼠标移到任意主标签卡片右上角可删除并写入防复活黑名单。',
+        description: '允许把任意源站主标签（Genres）和自定义标签自由合并到指定分类，也支持永久屏蔽不需要的源站垃圾主标签。',
+        steps: [
+          '在标签卡片右上角点删除图标可移除主标签并写入防复活黑名单，后续同步与 NFO 导入不会再自动复活。',
+          '标签页图标颜色统一跟随当前主题强调色，分页胶囊位于列表底部居中。',
+        ],
+        keywords: ['跨类型合并', '删除标签', '防复活', '黑名单'],
+      },
+      GUIDE_BUTTON_CARDS.tagsButtons,
+    ],
+  },
+  {
+    id: 'favorites',
+    group: 'nav',
+    title: '收藏与最近播放',
+    subtitle: '评分即收藏、收藏演员与标签、最近 30 天观影历史。',
+    cards: [
+      {
+        id: 'wall-favorites',
+        title: '评分即收藏 & 最近播放',
+        entry: '侧边栏 → 收藏 / 最近播放',
+        route: '/favorites',
+        guideTarget: 'favorites-tabs',
+        guideTip: '这里可在「影片 / 演员 / 标签」收藏页签间切换；任意影片评 1–5 星即自动收藏，清除评分自动移出。',
+        description: '给任意影片评 1–5 星即自动进入「我的收藏」，清除评分自动移出；「最近播放」自动记录近 30 天看过的影片。',
+        steps: [
+          '在影片墙卡片底栏直接点星即可快速收藏，支持半星或整星评分。',
+          '「我的收藏」还包含「收藏演员」与「收藏标签」页签；「最近播放」支持一键清空历史记录。',
+        ],
+        keywords: ['收藏', '评分', '星级', '历史记录', '最近播放'],
+      },
+    ],
+  },
+  {
+    id: 'ai',
+    group: 'nav',
+    title: 'AI 智能助手',
+    subtitle: '接入 DeepSeek / Ollama / OpenAI 兼容模型，批量翻译与自然语言搜片。',
+    cards: [
+      {
+        id: 'org-ai',
+        title: 'AI 智能助手：批量翻译与自然语言搜索',
+        entry: '侧边栏 → AI 智能助手',
+        route: '/ai-providers',
+        guideTarget: 'ai-configure',
+        guideTip: '点击右上角高亮的「配置 AI 服务」填写 DeepSeek / Ollama / OpenAI 兼容接口，启用后下方即可批量翻译与自然语言搜片。',
+        description: '接入兼容 OpenAI 接口的任意大模型（支持 DeepSeek、本地 Ollama 等），提供日文标题/简介批量翻译与自然语言筛选影片。',
+        steps: [
+          '所有 AI 调用均由你主动配置 API 后才启用，绝不直连数据库或私自改写锁定字段。',
+          '批量翻译任务进入任务中心分阶段展示进度，支持中断续跑。',
+        ],
+        keywords: ['AI', '翻译', 'DeepSeek', 'Ollama', '大模型'],
+      },
+      GUIDE_BUTTON_CARDS.aiButtons,
+    ],
+  },
+  {
+    id: 'tasks',
+    group: 'nav',
+    title: '任务中心',
+    subtitle: '6 张直达统计卡、异步后台队列、中文日志复制与批量补全字幕。',
+    cards: [
+      {
+        id: 'tasks-center',
+        title: '后台任务管理、日志排障与批量补全字幕',
+        entry: '侧边栏 → 任务中心',
+        route: '/tasks',
+        guideTarget: 'tasks-stats',
+        guideTip: '点击顶部任意状态统计卡即可一键筛选任务；每条任务均支持查看中文日志、暂停、重试或删除。',
+        guideRelay: [{
+          routePrefix: '/tasks',
+          samePage: true,
+          target: 'tasks-schedule',
+          title: '定时自动化计划入口',
+          tip: '点这里直达「设置 → 自动化任务」配置夜间体检与定时备份；下方批量栏支持「重试失败」「暂停排队」与「清除终态」。',
+        }],
+        description: '统一调度扫描、刮削、截图/动图、字幕补全、归档迁移、AI 翻译与安全删除任务。',
+        steps: [
+          '顶部「批量补全字幕」按钮可一键为标准库缺少字幕的有番号影片通过 SubtitleCat 慢速防风控补全外挂字幕。',
+          '遇到无资料/无图或网络异常时，任务中心区分温和提示与真实报错，并提供清晰排查建议。',
+        ],
+        keywords: ['任务中心', '日志', '批量补全字幕', 'SubtitleCat', '重试'],
+      },
+      GUIDE_BUTTON_CARDS.tasksButtons,
+    ],
+  },
+  {
+    id: 'settings',
+    group: 'nav',
+    title: '设置',
+    subtitle: '全 10 项设置分组详解：外观、安全、播放器、一键部署 Docker、插件、代理、资源、重命名、快捷键、自动化、备份与诊断。',
+    cards: [
+      {
+        id: 'set-general-appearance',
+        title: '常规与外观：系统语言、托盘行为与 4×10 自由配色',
+        entry: '设置 → 常规与外观',
+        route: '/settings?section=general',
+        guideTarget: 'settings-appearance',
+        guideTip: '这里设置界面语言、桌面最小化到托盘，以及 4 套背景 × 10 种主题强调色自由搭配。',
+        description: '支持切换浅色/暖白/深邃影院/深海蓝调 4 套页面背景与 10 种主题强调色；桌面端可配置关闭主窗口时最小化到系统托盘。',
+        keywords: ['常规', '外观', '语言', '托盘', '强调色', '背景色'],
+      },
+      {
+        id: 'sec-lock-direct',
+        title: '访问安全：密码锁 & 飞牛 47832 独立网页直连',
+        entry: '设置 → 常规与外观 → 访问安全',
+        route: '/settings?section=general',
+        guideTarget: 'settings-access-lock',
+        guideTip: '这里可开启独立访问密码锁，飞牛版还可实时零重启开关 47832 独立网页直连。',
+        description: '多人共用局域网时，可开启独立访问密码锁保护隐私；飞牛 FPK 版支持零重启实时开关 47832 独立网页直连端口。',
+        steps: [
+          '开启密码锁后，侧边栏顶部会出现快捷锁定图标，一键锁屏。',
+          '飞牛 47832 独立直连默认关闭（fail-closed），开启后可用独立浏览器标签全屏访问。',
+        ],
+        keywords: ['密码锁', '隐私', '47832', '直连', '锁定'],
+      },
+      {
+        id: 'set-playback',
+        title: '播放器设置：进度/音量记忆、快进秒数与外置播放器',
+        entry: '设置 → 播放器',
+        route: '/settings?section=playback',
+        guideTarget: 'settings-playback-general',
+        guideTip: '这里集中配置记住进度/音量/默认静音、播完自动下一部、快进快退秒数、字幕字号、核显 VAAPI 与 720p 软解。',
+        description: '所有播放偏好保存在数据库中随升级保留；桌面端还可配置本机 PotPlayer / VLC / MPV / MPC 路径。',
+        steps: [
+          '支持自定义快进/快退步长、默认倍速、默认静音、记住上次进度与播完自动续播下一集/下一部。',
+          '下方可调节外挂字幕字号（16–56px）、开关核显 VAAPI 硬件加速与纯 CPU 软解 720p 流畅模式。',
+        ],
+        keywords: ['播放器', '快进', '静音', '记住进度', '外置播放器', 'PotPlayer', 'VLC'],
+      },
+      {
+        id: 'set-docker-deploy',
+        title: '一键部署 Docker 刮削服务（Amane + MetaTube）',
+        badge: '必看',
+        entry: '设置 → 插件中心 → 顶部 Docker 部署区',
+        route: '/settings?section=plugins',
+        guideTarget: 'settings-plugins-deploy',
+        guideTip: '这里支持飞牛 NAS / Windows 桌面一键拉起独立项目 lmm-scraper（Amane + MetaTube），通用 Docker 也提供一键复制 Compose 模板。',
+        diagram: 'docker-deploy-flow',
+        description: '无需手写命令或折腾网络，软件按需创建完全独立的 Docker Compose 项目 lmm-scraper，与 LMM 主程序互不干扰。',
+        steps: [
+          '飞牛 NAS 与 Windows 桌面端：直接点「一键部署」自动拉起 lmm-amane 与 lmm-metatube 容器，端口占用自动顺延，完成后自动回填地址与 Amane Token。',
+          '通用 Docker 用户：点击「下载 docker-compose.yml」在 NAS Docker 新建独立项目 lmm-scraper 启动。',
+          '默认对接 LMM 内建 47839 代理中继，升级或卸载主程序不会影响独立刮削容器。',
+        ],
+        faqs: [
+          { q: '升级或卸载 LMM 主程序，会删掉一键部署的 Amane / MetaTube 吗？', a: '不会。lmm-scraper 是完全独立的 Compose 项目与数据目录，LMM 升级和卸载绝不触碰它。' },
+          { q: '不部署 Docker 刮削服务，软件还能正常用吗？', a: '可以。浏览、播放、截图、NFO 与内置 JavBus / 日文维基完全独立可用。' },
+        ],
+        keywords: ['一键部署', 'Docker', 'DK', 'lmm-scraper', 'Amane', 'MetaTube', 'Compose'],
+      },
+      {
+        id: 'set-plugins-providers',
+        title: '插件中心：外部同步源、站点 Cookie 与 FFmpeg 工具',
+        entry: '设置 → 插件中心 → 外部同步服务 / FFmpeg 截图工具',
+        route: '/settings?section=plugins',
+        guideTarget: 'settings-plugins-providers',
+        guideTip: '这里管理 Amane（含 5 站 Cookie 与超时并发）、MetaTube（含访问 Token）、JavBus、日文维基兜底与下方 FFmpeg。',
+        description: '多源协同刮削，按优先级自动补全影片标题、演员、标签与高清无水印官图。',
+        steps: [
+          'Amane 增强同步：支持右上角「站点 Cookie」集中配置与测试 5 站 Cookie，并可调节单次等待超时（秒）与最大同步并发数防封控。',
+          'MetaTube 同步服务：支持自定义访问 Token（海外 VPS 鉴权，自动携带 Bearer 头）。',
+          'FFmpeg 截图工具：Docker / NAS 版已内置 VAAPI + libwebp_anim 完整 FFmpeg；Windows 桌面端支持一键下载配置。',
+        ],
+        keywords: ['插件中心', 'Amane', 'Cookie', 'MetaTube', 'Token', 'JavBus', 'FFmpeg', 'Issue #40'],
+      },
+      {
+        id: 'net-autoproxy',
+        title: '外网刮削与更新代理（4 级自动探测 & 47839 中继）',
+        badge: '省心推荐',
+        entry: '设置 → 插件中心 → 外网刮削与更新代理',
+        route: '/settings?section=plugins',
+        guideTarget: 'settings-plugins-network',
+        guideTip: '这里就是全软件唯一的代理配置入口，默认「自动（推荐）」会自动探测并同步作用于容器中继。',
+        diagram: 'autoproxy-chain',
+        description: '默认选择「自动（推荐）」即可全自动打通本机、宿主机与 Docker 容器网络，支持 http:// 与 socks5://。',
+        steps: [
+          '按顺序探测：① 直连 → ② 系统/环境代理 → ③ 已填备用代理 → ④ 自动扫描 34 个常用代理端口并填入。',
+          '内建 47839 代理中继自动服务 Amane / MetaTube 容器，修改代理实时热生效；下方可补充直连排除域名。',
+        ],
+        faqs: [
+          { q: '状态条提示「未检测到代理」怎么排查？', a: '说明 4 级探测均未连通目标站。请确认代理软件已启动，或在备用代理地址填入 http://<宿主机IP>:<端口> 或 socks5:// 地址后再点「自动检测网络」。' },
+          { q: '需要把代理软件打开「允许局域网连接」吗？', a: '同机容器走 LMM 内建 47839 代理中继，通常不需要把代理软件暴露到局域网；只有代理跑在另一台独立设备时才需要填该设备 IP。' },
+        ],
+        keywords: ['代理', 'socks5', '47839', '中继', '7897', 'Clash', 'TUN'],
+      },
+      {
+        id: 'set-media-storage',
+        title: '媒体资源、扫描过滤、动图格式与缩略图缓存',
+        entry: '设置 → 媒体资源',
+        route: '/settings?section=mediaStorage',
+        guideTarget: 'settings-media-storage',
+        guideTip: '这里管理缓存目录、最小文件过滤、自动截图总开关、GIF/动态 WebP 格式、自动补全字幕及下方缩略图缓存清理。',
+        description: '集中管理海报/截图资源目录、扫描与自动同步策略、动图输出格式以及可恢复缩略图缓存。',
+        steps: [
+          '资源根目录：支持更换媒体资源存储位置（飞牛 NAS 更换目录时自动校验迁移既有资源）。',
+          '扫描与自动处理：可设最小体积过滤、开关「失败 3 次暂停同步」、开关「自动生成截图与临时封面」、切换「GIF / 动态 WebP」及字幕语言。',
+          '图片与缓存：可预览并清理/重建 .lmm-cache 缩略图缓存，绝不删除海报/剧照原图。',
+        ],
+        faqs: [
+          { q: '点击「清理缓存」会删掉我的海报、背景图或剧照吗？', a: '绝不会！清理缓存只清理 .lmm-cache 中可自动重建的缩略图缓存，所有海报、背景图、剧照与截图原图完全受保护。' },
+          { q: '关闭「自动生成截图与临时封面」后，还能手动截图吗？', a: '可以。关闭后只是扫描与夜间定时任务不再自动跑 FFmpeg 截屏，详情页和播放器里的手动截图/动图按钮照常可用。' },
+        ],
+        keywords: ['媒体资源', '换目录', '缓存清理', '动态 WebP', '自动截图', '字幕语言'],
+      },
+      {
+        id: 'org-rename',
+        title: '智能重命名模板与干扰词清洗',
+        entry: '设置 → 重命名 / 影片墙多选编辑 → 重命名预览',
+        route: '/settings?section=rename',
+        guideTarget: 'settings-rename',
+        guideTip: '在这里分别配置「有番号」和「无番号」重命名模板与干扰词表，所有重命名都会先预览再执行。',
+        description: '支持分别配置「有番号」与「无番号」命名模板、自定义干扰词表与常用简称规则，所有重命名均先预览再执行。',
+        keywords: ['重命名', '命名模板', '干扰词'],
+      },
+      {
+        id: 'set-shortcuts',
+        title: '全局快捷键管理与防误触保护',
+        entry: '设置 → 快捷键',
+        route: '/settings?section=shortcuts',
+        guideTarget: 'settings-shortcuts',
+        guideTip: '这里查看全部影片墙与播放器快捷键并支持一键开关全局快捷键（输入框与弹窗内自动屏蔽防误触）。',
+        description: '覆盖影片墙翻页（←/→）、快速跳页（Ctrl+G）、全局搜索（/）及播放器空格暂停、方向键快进/调音量、M 静音、S 截图、F 全屏、Esc 关闭。',
+        keywords: ['快捷键', 'Ctrl+G', '方向键', '空格', '截图快捷键'],
+      },
+      {
+        id: 'set-automation',
+        title: '自动化任务：内置定时巡检与维护计划',
+        entry: '设置 → 自动化任务',
+        route: '/settings?section=automation',
+        guideTarget: 'settings-automation',
+        guideTip: '这里可逐项开关内置定时任务（演员健康体检、缺失截图、定时备份、日志清理等）并调整执行时间。',
+        diagram: 'automation-schedule',
+        description: '所有夜间自动巡检计划统一收口在此，默认低打扰错峰执行，也可随时手动点「立即运行」。',
+        steps: [
+          '内置计划涵盖：每天 01:32 只读演员健康体检、01:45 缺失截图自动补全（受手动截图开关控制）、定时数据库安全备份与过期日志清理。',
+        ],
+        keywords: ['自动化', '定时任务', '计划任务', '凌晨体检'],
+      },
+      {
+        id: 'del-history-ledger',
+        title: '数据与备份：数据库备份还原 & 已删番号簿',
+        badge: '新功能',
+        entry: '设置 → 数据与备份',
+        route: '/settings?section=data',
+        guideTarget: 'settings-data-deleted-history',
+        guideTip: '上方管理自动/手动备份与校验恢复，高亮卡片就是「已删番号簿」（支持导入历史删除与导出 CSV）。',
+        diagram: 'deleted-history-loop',
+        description: '同时提供轻量数据库备份恢复与独立「已删番号簿」（1 万条不到 1 MB，硬盘零孤儿残留）。',
+        steps: [
+          '备份与恢复：仅备份 SQLite 与配置（不含原片与图片），支持退出自动备份、定时备份与输入 CONFIRM 重启原子恢复。',
+          '已删番号簿：标准库删除默认记录、只读库可选、普通/文件夹库不记录；搜已删番号自动避雷提醒，重下入库自动消除；支持「导入历史删除」一键补录。',
+        ],
+        faqs: [
+          { q: '软件内导出的 .zip 备份能用来卸载重装 100% 恢复图片吗？', a: '不能单独恢复图片。软件内 .zip 只含数据库与配置（轻量防误操作）；若要卸载重装 100% 还原图片与证书，请同时备份 data/ 与 tls/ 完整目录（详见「升级、恢复与多端部署」）。' },
+          { q: '恢复备份失败或后悔了会弄坏当前库吗？', a: '不会。重启替换前系统会自动把当前数据库留档到 pre-restore/ 目录，随时可找回。' },
+        ],
+        tip: '大版本升级前建议先点「立即备份」，1 秒留好安全回滚点。',
+        tipTone: 'success',
+        keywords: ['Issue #39', '已删番号簿', '防重复下载', '备份', '还原', '历史删除导入'],
+      },
+      {
+        id: 'sec-desktop-remote',
+        title: '系统诊断、运行日志、关于更新 & 桌面连 NAS',
+        entry: '设置 → 系统诊断 / 关于 / 数据服务器',
+        route: '/settings?section=diagnostics',
+        guideTarget: 'settings-diagnostics',
+        guideTip: '这里可一键自检数据库、刮削源与核显状态，下方内置常开详细运行日志（自动滚动限容），支持一键导出脱敏日志包。',
+        diagram: 'backup-safety',
+        description: '遇到网络、播放或刮削问题可一键自检并导出脱敏诊断包；桌面端支持直连飞牛 NAS 与 SHA-256 校验一键更新。',
+        steps: [
+          '「系统诊断」展示数据库完整性、各刮削源连通性与核显状态；运行日志默认常开详细记录并自动滚动限容，点「一键导出日志包」自动脱敏隐藏媒体文件名与密钥。',
+          '「关于」默认开启启动检查更新弹窗，Windows 本地模式支持一键校验更新；「数据服务器」支持桌面端一键连接 NAS 或切回本机模式。',
+        ],
+        keywords: ['诊断', '运行日志', '脱敏', '一键更新', '远程连接', '数据服务器'],
+      },
+      GUIDE_BUTTON_CARDS.settingsButtons,
+    ],
+  },
+
+  // ================= 第二块：专题与子页面 =================
+  {
+    id: 'detail',
+    group: 'topic',
+    title: '影片详情页',
+    subtitle: '毛玻璃氛围详情、手工编辑锁定、候选切换、封面裁切与多文件分集。',
+    cards: [
+      {
+        id: 'detail-manual-edit',
+        title: '元数据手工编辑与防覆盖保护锁',
+        entry: '影片详情页 → 编辑 / NFO',
+        route: '/media',
+        guideBanner: true,
+        guideTip: '请先点击下方任意一部影片进入详情页，进入后将自动为你圈住「编辑 / NFO」按钮位置。',
+        guideRelay: [{
+          routePrefix: '/movies/',
+          target: 'movie-detail-edit',
+          title: '元数据手工编辑与保护锁',
+          tip: '点高亮的「编辑 / NFO」即可修改任意字段或查看 XML 差异；修改过的非空字段会自动加锁防同步覆盖！',
+        }],
+        description: '手工修改过的标题、番号、发行日期、简介、演员、封面等字段会自动加锁，后续自动同步或 NFO 刷新绝不会覆盖。',
+        steps: [
+          '详情页采用海报模糊氛围幕布与毛玻璃信息卡，支持点演员头像直达演员页、点标签直达同类片单。',
+          '点「编辑元数据 / NFO」可修改全部字段，并支持从文件名重新解析番号或从本地 NFO 草稿导入。',
+        ],
+        keywords: ['锁定', '手工编辑', '毛玻璃', '演员编辑'],
+      },
+      {
+        id: 'detail-candidate',
+        title: '番号纠错、候选搜索与单源直连同步',
+        entry: '影片详情页 → 重新同步 ▾ → 选择候选匹配',
+        route: '/media',
+        guideBanner: true,
+        guideTip: '请先点击下方任意一部影片进入详情页，进入后将自动圈住「重新同步 ▾」菜单入口。',
+        guideRelay: [{
+          routePrefix: '/movies/',
+          target: 'movie-detail-resync',
+          title: '重新同步与候选搜索',
+          tip: '点高亮的「重新同步 ▾」展开 5 项菜单：选「选择候选匹配…」可手动纠偏番号、挑封面或用 Amane 单源直连同步。',
+        }],
+        description: '当自动刮削没搜准或番号识别偏差时，可直接打开候选弹窗手动选片。',
+        steps: [
+          '候选弹窗内置智能建议（自动修补缺字母/前缀），支持同时预览封面与发行日期。',
+          '支持「Amane 直连同步」等指定来源抓取，封面自动按「无水印高清官图」梯队择优选择；6 位无码番号严格区分横杠与下划线防串片。',
+        ],
+        keywords: ['候选', '重新同步', '无水印', '番号纠错', '无码'],
+      },
+      {
+        id: 'detail-cover-crop',
+        title: '图片管理、封面替换与智能裁切',
+        entry: '影片详情页 → 剧照 / 截图 / GIF 图片轨',
+        route: '/media',
+        guideBanner: true,
+        guideTip: '请先点击下方任意一部影片进入详情页，进入后将自动定位到剧照/截图/GIF 图片管理区。',
+        guideRelay: [{
+          routePrefix: '/movies/',
+          target: 'movie-detail-gallery',
+          title: '图片管理与封面替换',
+          tip: '在这里切换剧照 / 截图 / GIF；单击缩略图预览、右键可直接设为影片墙/详情封面，末尾「+」支持上传本地图片。',
+        }],
+        description: '支持本地上传图片、从截图设为封面、以及对横版大图进行智能竖版裁切（人脸识别 / 靠左 / 居中 / 靠右）。',
+        steps: [
+          '手工替换或裁切后的封面自动加锁，不会被后续同步覆盖。',
+          '详情页支持查看/编辑 NFO，默认写入软件 MediaStorage 目录，不污染原视频文件夹（除非已开启自动归档）。',
+        ],
+        keywords: ['裁切', '人脸识别', '封面', 'NFO 编辑', 'MediaStorage'],
+      },
+      {
+        id: 'detail-multifile',
+        title: '多文件版本 / 分集管理（CD1 / CD2 / 破解版）',
+        entry: '影片详情页 → 关联文件区',
+        route: '/media',
+        guideBanner: true,
+        guideTip: '请点开一部包含多版本或分集（CD1/CD2）的影片进入详情页，进入后将自动定位到「关联文件」区。',
+        guideRelay: [{
+          routePrefix: '/movies/',
+          target: 'movie-detail-files',
+          title: '关联视频文件与分集切换',
+          tip: '多文件影片会在这里列出全部分段与版本：左键切换播放指定文件，右键可设为默认主版本或单独删除多余副本。',
+        }],
+        description: '同一番号下的多个版本或分段（CD1/CD2）自动聚合在同一影片下，播放时自由切换。',
+        steps: [
+          '支持单独删除多余重复文件（保留影片本体、评分、收藏与标签）；自动识别 `_v1~_v4` 与 `FC2 _1` 防止误删分集。',
+        ],
+        keywords: ['多文件', '分集', 'CD1', 'CD2', '多版本'],
+      },
+      GUIDE_BUTTON_CARDS.detailButtons,
+    ],
+  },
+  {
+    id: 'player',
+    group: 'topic',
+    title: '播放器与时间轴',
+    subtitle: '核显硬编、720p 流畅软解、ISO 直播、动态 WebP 与时间轴打点跳播。',
+    cards: [
+      {
+        id: 'player-transcode',
+        title: '核显 VAAPI 硬编 & 720p 流畅软解',
+        badge: '性能核心',
+        entry: '侧边栏 → 设置 → 播放器',
+        route: '/settings?section=playback',
+        guideTarget: 'settings-playback-transcode',
+        guideTip: '这里可开关核显 VAAPI 硬编与纯 CPU 软解 720p 流畅清晰度，修改后点底部保存生效。',
+        diagram: 'transcode-pipeline',
+        description: 'MP4/H.264/WebM 浏览器原画直放；遇到 WMV / AVI / MKV / HEVC / ISO 时，后端自动切 2 秒低延迟 HLS 流式转码。',
+        steps: [
+          '飞牛 NAS 具备 Intel / AMD 核显时自动挂 /dev/dri 启用 VAAPI 硬编，任一异常无缝回退 CPU。',
+          '纯 CPU NAS 可在「软解转码清晰度」选「720p 流畅」大幅降卡顿与 CPU 占用。',
+          '支持记住进度/音量/倍速/默认静音，以及悬浮影院 / .m3u / 飞牛播放器 / PotPlayer / VLC / MPV 外置打开。',
+        ],
+        faqs: [
+          { q: '为什么有些老片播放转圈或 CPU 占用高？', a: '浏览器无法直接解码 WMV / AVI / 部分 HEVC，会自动切 HLS 软解。纯 CPU 设备可在「设置 → 播放器」把软解清晰度改成「720p 流畅」，或直接点播放器顶栏「外部打开 → 下载 .m3u / 飞牛播放器」零转码直连播放。' },
+          { q: '开启核显 VAAPI 但设备没有核显会报错吗？', a: '不会。后端检测到无 /dev/dri 或编码失败时会自动静默回退到 CPU 软解，不影响正常播放。' },
+        ],
+        keywords: ['VAAPI', '核显', '硬件加速', '软解', '720p', 'HLS', 'WMV', 'm3u', 'PotPlayer', '飞牛播放器'],
+      },
+      {
+        id: 'player-markers',
+        title: '截图/动图精确时间戳 & 进度条时间轴标注',
+        badge: '新功能',
+        entry: '内置悬浮播放器底部工具栏 / 详情页「时间轴标注」与截图区',
+        route: '/media',
+        guideBanner: true,
+        guideTip: '请先点击下方任意一部影片进入详情页，软件会一路引导你开播并圈出播放器底部的打点/截图/GIF 工具栏。',
+        guideRelay: [
+          {
+            routePrefix: '/movies/',
+            target: 'movie-detail-play',
+            title: '打开内置悬浮播放器',
+            tip: '点击高亮的「播放影片」启动悬浮影院，播放窗口弹出后会自动为你标出底部打点、截图与 GIF 按钮！',
+          },
+          {
+            routePrefix: '*',
+            target: 'player-bottom-controls',
+            title: '时间轴打点 · 截图 · GIF',
+            tip: '这里就是底部工具栏：点「标注 (B)」打彩色时间点、点「截图 (S)」置顶截帧、点「GIF」截取动图，全部自动记录精确秒数！',
+          },
+        ],
+        diagram: 'timeline-markers',
+        description: '看片时随手定格精彩画面或打点记笔记，下次点一下直接秒跳到那一秒。',
+        steps: [
+          '播放器内「截图 / 截取动图」自动记录精确秒数；详情页居中显示「▶ 01:23」角标，点击直接秒跳开播。',
+          '点播放器底部「添加标注」可在当前进度添加彩色打点与文字备注；进度条加粗显示所有打点与截图点位，悬停预览、点击秒跳。',
+        ],
+        keywords: ['Issue #32', '时间戳', '打点', '书签', '进度条', '跳播'],
+      },
+      {
+        id: 'player-webp',
+        title: '动态 WebP / GIF 格式选择与自动截图总开关',
+        badge: '新功能',
+        entry: '设置 → 媒体资源 → 动图生成格式 / 自动生成截图与临时封面',
+        route: '/settings?section=mediaStorage',
+        guideTarget: 'settings-media-animated',
+        guideTip: '在这里切换「GIF / 动态 WebP」动图格式，紧邻上方即可一键开关「自动生成截图与临时封面」。',
+        description: '动图支持传统 GIF 与体积省一半以上、真彩更清晰的「动态 WebP」自由切换；支持一键停用自动截图改按需手动生成。',
+        steps: [
+          '首次使用动图功能时会主动弹窗提醒选择 GIF 或动态 WebP；随时可在「设置 → 媒体资源」修改。',
+          '关闭「自动生成截图与临时封面」后，新片扫描与定时任务不再自动跑 FFmpeg 截屏，手动按钮照常可用。',
+        ],
+        keywords: ['GIF', 'WebP', 'FFmpeg', '手动触发', '临时封面', '自动截图'],
+      },
+      {
+        id: 'player-subtitles',
+        title: '外挂字幕加载、字幕字号与桌面外置挂字幕',
+        entry: '设置 → 播放器 → 字幕字号',
+        route: '/settings?section=playback',
+        guideTarget: 'settings-playback-subtitle',
+        guideTip: '这里拖动滑块即可实时调整内置播放器外挂字幕字号；标准库默认原地识别不移动原字幕。',
+        description: '支持 .srt / .ass / .ssa / .vtt 自动加载，可在「设置 → 播放器」调节字幕字号（16–56px，默认 40px）。',
+        steps: [
+          '标准影片库默认原地识别外挂字幕并打上「字幕」标签，不移动原目录字幕（如需集中托管可在标准库编辑页按需开启）。',
+          'Windows 桌面端本机与远程模式唤起 PotPlayer / VLC / MPV / MPC 时均自动挂载外挂字幕。',
+        ],
+        keywords: ['字幕', 'Issue #44', 'SubtitleCat', '字号', 'srt', 'ass', '外挂字幕', 'PotPlayer'],
+      },
+      {
+        id: 'player-iso',
+        title: 'ISO 光盘镜像零解压流式直播',
+        entry: '直接点击 .iso 影片播放',
+        route: '/media',
+        guideBanner: true,
+        guideTip: '在影片墙找到任意 .iso 影片点进详情页，进入后将自动圈住「播放影片」按钮直接流式开播。',
+        guideRelay: [{
+          routePrefix: '/movies/',
+          target: 'movie-detail-play',
+          title: 'ISO 零解压流式开播',
+          tip: '直接点高亮的「播放影片」，后端会自动解析 ISO/UDF 主正片并走 HLS 零解压流式播放。',
+        }],
+        description: '内置 ISO-9660 / Joliet / UDF 1.02–2.50 解析器（含蓝光 Metadata Partition），无需解压镜像即可直接定位主正片流式播放。',
+        keywords: ['ISO', '蓝光', '光盘', 'UDF', 'DVD'],
+      },
+      GUIDE_BUTTON_CARDS.playerButtons,
+    ],
+  },
+  {
+    id: 'datacenter',
+    group: 'topic',
+    title: '数据中心与查重',
+    subtitle: '全库健康度体检、问题清单、视觉画面查重合并与孤立资源清理。',
+    cards: [
+      {
+        id: 'org-datacenter',
+        title: '数据中心：健康度体检、视觉查重与孤立清理',
+        entry: '侧边栏首页入口 → 数据中心（/data-center）',
+        route: '/data-center',
+        guideTarget: 'dc-tabs',
+        guideTip: '在这里切换「概览 / 问题 / 重复影片」三大视图，支持规则查重、同片多文件排查与 64 帧视觉画面查重。',
+        guideRelay: [{
+          routePrefix: '/data-center',
+          samePage: true,
+          target: 'dc-sidecar-import',
+          title: '只读导入 MDCX / Emby 资料',
+          tip: '点右上角高亮按钮可批量预演并只读导入本地现成 NFO、海报与剧照。',
+        }],
+        description: '一站式查看全库元数据完整率、图片完整率、缺失文件与重复影片，支持按问题类型精准定位并批量补齐。',
+        steps: [
+          '「重复影片」页签支持按番号 / 文件大小 / 视觉画面查重，合并时自动保留高分、收藏与全部标签并安全清理冗余副本。',
+          '「智能整理」中的孤立资源扫描可找出已删影片遗留的失效图片/缓存并预览后一键清理。',
+        ],
+        keywords: ['数据中心', '查重', '视觉查重', '孤立资源', '健康度'],
+      },
+      GUIDE_BUTTON_CARDS.datacenterButtons,
+    ],
+  },
+  {
+    id: 'cloud',
+    group: 'topic',
+    title: '远程网盘与防风控',
+    subtitle: 'OpenList / 115 / WebDAV 多层递归防风控扫描、低速截封面与安全删除。',
+    cards: [
+      {
+        id: 'cloud-connect',
+        title: 'OpenList / WebDAV 多层扫描与 115 防风控策略',
+        entry: '媒体库 → 新建媒体库 → 顶部滑块选「远程网盘」',
+        route: '/libraries',
+        guideOpenEditor: 'cloud',
+        guideTarget: 'lib-editor-source',
+        guideTip: '已为你打开「新建媒体库」并切到「远程网盘」！在这里选择来源类型，下方即可绑定 OpenList / 115 或 WebDAV 连接。',
+        diagram: 'cloud-multilevel',
+        description: '专为 115 / 阿里云盘 / PikPak 等网盘设计的低速防风控链路，避免高频请求触发封号或限流。',
+        steps: [
+          '支持最深 12 层多级递归、单库最高 50,000 部文件与实时扫描进度显示；单目录超时 30 秒并瞬断重试 1 次。',
+          '遇 115 限流或个别目录异常时立即暂停后续请求，保留已扫影片安全入库并跳过缺失清理。',
+          '自动跳过自动截帧与文件哈希，掉线标黄「离线」不误删；需补图时点卡片「低速截图」。',
+        ],
+        faqs: [
+          { q: '115 扫描中途限流暂停了，已经扫到的影片会丢吗？', a: '不会。系统会立即把已发现的影片安全提交入库，并跳过缺失清理防止误删；稍等几分钟点卡片「继续扫描」即可继续，无需重头再来。' },
+          { q: '为什么网盘影片默认没有自动截封面？', a: '批量拉取云端视频截帧极易触发网盘风控封号，因此默认关闭；需要封面可在卡片点「低速截图」或在单部影片详情页按需截图。' },
+        ],
+        keywords: ['Issue #43', 'OpenList', 'WebDAV', '115', 'PikPak', '网盘', '防风控', '多级目录', '低速截图'],
+      },
+      {
+        id: 'cloud-delete',
+        title: 'OpenList 网盘删除二次确认与保留原文件兜底',
+        entry: '网盘影片 → 多选编辑 → 删除',
+        route: '/media',
+        guideAutoOpen: 'batch',
+        guideTarget: 'wall-batch-edit',
+        guideTip: '已为你开启多选编辑！勾选网盘影片点顶部「删除」，弹窗始终保留橙色「仅从软件移除记录（保留网盘文件）」安全兜底按钮。',
+        description: '删除 OpenList 网盘影片时醒目标注远端删盘，批量删除需额外勾选确认，并始终保留「仅从软件移除记录（保留网盘文件）」兜底按钮。',
+        keywords: ['网盘删除', 'OpenList 删除', '保留网盘文件'],
+      },
+      GUIDE_BUTTON_CARDS.cloudButtons,
+    ],
+  },
+  GUIDE_OPS_SECTION,
+  GUIDE_HEALTH_SECTION,
+  GUIDE_TROUBLESHOOTING_SECTION,
+]

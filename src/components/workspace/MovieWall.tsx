@@ -16,6 +16,7 @@ import { useLocation, useNavigate } from 'react-router'
 import { MissingMoviesCleanupDialog } from '@/components/MissingMoviesCleanupDialog'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
 import { FloatingPagination } from '@/components/workspace/FloatingPagination'
+import { DeletedHistoryDialog } from '@/components/workspace/DeletedHistoryPanel'
 import { MovieResultContainer, useMovieActions } from '@/components/workspace/MovieResults'
 import { WorkspacePage, refreshAction, type WorkspaceAction, type WorkspaceViewMode } from '@/components/workspace/Workspace'
 import { defaultMovieWallDisplay, normalizeMovieWallDisplay, readCachedMovieWallDisplay, writeCachedMovieWallDisplay, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
@@ -29,7 +30,7 @@ import { prefetchMovieImageTickets } from '@/services/imageResources'
 import type { CoverCropBatchScope } from '@/services/coverCropBatch'
 import { beginPerformanceOperation, performanceDiagnosticsEnabled, recordPerformanceEvent } from '@/services/performanceDiagnostics'
 import { movieWallDiagnostic, movieWallDiagnosticError } from '@/components/workspace/movieWallDiagnostics'
-import type { AdvancedSearchFilters, EntityCard, MediaItem, MediaLibrary, MovieDetail, TagCategory } from '@/types/media'
+import type { AdvancedSearchFilters, DeletedMovieHistoryItem, EntityCard, MediaItem, MediaLibrary, MovieDetail, TagCategory } from '@/types/media'
 import type { AiNaturalSearchParseResult, AiProviderSettings } from '@/types/settings'
 import { playMovieFile } from '@/services/desktopPlayback'
 import { isMetadataHealthFilter, metadataHealthFilters } from '@/features/metadataHealth'
@@ -370,6 +371,25 @@ export function MovieWall({
   const [aiConfigured, setAiConfigured] = useState(false)
   const [aiSearchBusy, setAiSearchBusy] = useState(false)
   const [aiSearchResult, setAiSearchResult] = useState<AiNaturalSearchParseResult>()
+  const [deletedMatches, setDeletedMatches] = useState<DeletedMovieHistoryItem[]>([])
+  const [deletedHistoryOpen, setDeletedHistoryOpen] = useState(false)
+
+  useEffect(() => {
+    const trimmed = query.trim()
+    if (trimmed.length < 2) {
+      setDeletedMatches([])
+      return
+    }
+    const controller = new AbortController()
+    void bridge.matchDeletedHistory(trimmed, controller.signal)
+      .then((rows) => {
+        if (!controller.signal.aborted) setDeletedMatches(rows)
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setDeletedMatches([])
+      })
+    return () => controller.abort()
+  }, [query])
   const [randomLoading, setRandomLoading] = useState(false)
   const [missingCleanupOpen, setMissingCleanupOpen] = useState(false)
   const ratingSaveChains = useRef(new Map<number, Promise<unknown>>())
@@ -1308,7 +1328,8 @@ export function MovieWall({
     closeMenu()
   }
 
-  const headerSearch = <UnifiedSearchField
+  const headerSearch = <Box data-guide-target="wall-search" sx={{ width: '100%', minWidth: 0 }}>
+    <UnifiedSearchField
     value={search}
     onChange={setSearch}
     onSubmit={submitSearch}
@@ -1331,6 +1352,7 @@ export function MovieWall({
     ) : undefined}
     sx={{ width: '100%', minWidth: 0, '& .MuiInputBase-root': { height: 36, borderRadius: 1.25, bgcolor: 'background.paper', boxShadow: 'inset 0 1px 0 rgba(255,255,255,.04)' } }}
   />
+  </Box>
 
   const inlineBatchBar = !isMobile ? batchBar?.(context, { inline: true }) : undefined
 
@@ -1342,20 +1364,23 @@ export function MovieWall({
       { key: 'library', caption: '媒体库', value: labelForLibrary(libraryId, libraries) },
     ].map((item) => <FloatingFilterButton key={item.key} label={item.caption} value={item.value} minWidth={(inlineBatchBar ? { rating: 108, metadata: 118, image: 108, library: 124 } : { rating: 126, metadata: 132, image: 126, library: 142 })[item.key as 'rating' | 'metadata' | 'image' | 'library']} onClick={(event) => openMenu(event.currentTarget, item.key as MenuKind)}/>)}
     {showTagFilter && (
-      <FloatingFilterButton
-        label="标签"
-        value={selectedTagLabel.length > 10 ? `${selectedTagLabel.slice(0, 10)}…` : selectedTagLabel}
-        minWidth={inlineBatchBar ? 108 : 124}
-        onClick={(event) => {
-          setTagPopoverAnchor(event.currentTarget)
-          if (selectedTag) setTagTab(selectedTag.kind)
-          void ensureTagOptionsLoaded()
-        }}
-      />
+      <Box component="span" data-guide-target="wall-tag-filter" sx={{ display: 'inline-flex' }}>
+        <FloatingFilterButton
+          label="标签"
+          value={selectedTagLabel.length > 10 ? `${selectedTagLabel.slice(0, 10)}…` : selectedTagLabel}
+          minWidth={inlineBatchBar ? 108 : 124}
+          onClick={(event) => {
+            setTagPopoverAnchor(event.currentTarget)
+            if (selectedTag) setTagTab(selectedTag.kind)
+            void ensureTagOptionsLoaded()
+          }}
+        />
+      </Box>
     )}
     <FloatingFilterButton label="排序" value={labelForSort(sort)} minWidth={inlineBatchBar ? 116 : 132} onClick={(event) => openMenu(event.currentTarget, 'sort')}/>
     <Tooltip title="显示设置">
       <Button
+        data-guide-target="wall-display"
         size="small"
         ref={displayButtonRef}
         variant="outlined"
@@ -1490,6 +1515,57 @@ export function MovieWall({
       }}
     />
     {isMobile && batchBar?.(context, { inline: false })}
+    {deletedMatches.length > 0 && (
+      <Alert
+        severity="warning"
+        sx={{ mb: 1.25, borderRadius: 2 }}
+        action={
+          <Button size="small" color="inherit" onClick={() => setDeletedHistoryOpen(true)} sx={{ whiteSpace: 'nowrap' }}>
+            查看已删番号簿
+          </Button>
+        }
+      >
+        <Stack spacing={0.5}>
+          {deletedMatches.map((entry) => {
+            const dateText = entry.deletedAt ? entry.deletedAt.slice(0, 10) : ''
+            const ratingText = entry.lastRating && entry.lastRating > 0 ? ` · 删前 ${entry.lastRating}★` : ''
+            const libText = entry.libraryName ? ` · 原库：${entry.libraryName}` : ''
+            const reasonText = entry.reason ? ` · ${entry.reason}` : ''
+            const detailText = [entry.title, entry.actors].filter(Boolean).join(' / ')
+            return (
+              <Stack key={entry.id} direction={{ xs: 'column', sm: 'row' }} spacing={0.75} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
+                <Box sx={{ minWidth: 0 }}>
+                  <Typography variant="body2" sx={{ fontWeight: 750 }}>
+                    防重下提醒：{entry.displayCode} 曾入库并已删除（{dateText}{ratingText}{libText}{reasonText}）
+                  </Typography>
+                  {detailText && (
+                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }} noWrap>
+                      {detailText}
+                    </Typography>
+                  )}
+                </Box>
+                <Button
+                  size="small"
+                  variant="text"
+                  color="inherit"
+                  onClick={() => {
+                    void bridge.removeDeletedHistory(entry.id)
+                      .then(() => {
+                        setDeletedMatches(prev => prev.filter(item => item.id !== entry.id))
+                        setNotice(`已将 ${entry.displayCode} 移出已删番号簿`)
+                      })
+                      .catch((reason: Error) => setNotice(reason.message))
+                  }}
+                  sx={{ flexShrink: 0, alignSelf: { xs: 'flex-start', sm: 'center' }, minWidth: 0, px: 0.75 }}
+                >
+                  移出记录
+                </Button>
+              </Stack>
+            )
+          })}
+        </Stack>
+      </Alert>
+    )}
     {aiSearchResult && (
       <Paper variant="outlined" sx={{ px: 1.25, py: 0.75, mb: 1, borderRadius: 2 }}>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={0.75} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
@@ -1572,6 +1648,17 @@ export function MovieWall({
     ) : total > effectivePageSize ? <FloatingPagination page={page} totalPages={totalPages} onPageChange={goToPage} focusSignal={pageInputFocusSignal} enableKeyboardShortcuts={false} loading={loading && items.length > 0}/> : null}
     <ScrollTopFab visible={waterfall && showBackToTop} isMobile={isMobile}/>
     {childrenAfterResults?.(context)}
+    <DeletedHistoryDialog
+      open={deletedHistoryOpen}
+      initialQuery={query.trim()}
+      onClose={() => {
+        setDeletedHistoryOpen(false)
+        const trimmed = query.trim()
+        if (trimmed.length >= 2) {
+          void bridge.matchDeletedHistory(trimmed).then(setDeletedMatches).catch(() => undefined)
+        }
+      }}
+    />
     <MissingMoviesCleanupDialog
       open={missingCleanupOpen}
       scope={{

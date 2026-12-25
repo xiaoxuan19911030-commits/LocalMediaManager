@@ -519,7 +519,7 @@ export default function TasksPage() {
     setPage(0)
     setStatusFilter(next)
   }
-  const stats = tasks && <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(3, minmax(0, 1fr))', sm: 'repeat(3, minmax(0, 1fr))', md: 'repeat(auto-fit,minmax(150px,1fr))' }, gap: { xs: 0.75, sm: 1.25 } }}>
+  const stats = tasks && <Box data-guide-target="tasks-stats" sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(3, minmax(0, 1fr))', sm: 'repeat(3, minmax(0, 1fr))', md: 'repeat(auto-fit,minmax(150px,1fr))' }, gap: { xs: 0.75, sm: 1.25 } }}>
     <StatCard dense label="任务总数" value={totalAll} icon={<ListAltRoundedIcon/>} tone="info.main" selected={statusFilter === 'all'} onClick={() => selectStatusCard('all')}/>
     <StatCard dense label="进行中" value={active} icon={<HourglassTopRoundedIcon/>} tone="primary.main" selected={statusFilter === 'active'} onClick={() => selectStatusCard('active')}/>
     <StatCard dense label="已完成" value={completed} icon={<CheckCircleRoundedIcon/>} tone="success.main" selected={statusFilter === 'completed'} onClick={() => selectStatusCard('completed')}/>
@@ -616,7 +616,7 @@ export default function TasksPage() {
     </Stack>
   )
 
-  return <WorkspacePage title="任务中心" description="统一查看扫描、同步、截图和文件操作等长任务。" stats={stats} filters={filters} loading={!tasks && !error} error={error} primaryActions={[{ key: 'automation-schedules', label: '定时计划', icon: <ScheduleRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/settings?section=automation') }, refreshAction(() => void load(false))]}>
+  return <WorkspacePage title="任务中心" description="统一查看扫描、同步、截图和文件操作等长任务。" stats={stats} filters={filters} loading={!tasks && !error} error={error} primaryActions={[{ key: 'automation-schedules', label: '定时计划', icon: <ScheduleRoundedIcon/>, variant: 'outlined', guideTarget: 'tasks-schedule', onClick: () => navigate('/settings?section=automation') }, refreshAction(() => void load(false))]}>
     {tasks && (visible.length === 0 ? <EmptyState title="暂无任务" description="当前筛选条件下没有任务。"/> : <Stack spacing={1}>{visible.map(task => <TaskCard key={task.id} task={task} busy={busy} onMutate={mutate} onCancel={() => setCancelTarget(task)} onDelete={() => setDeleteTarget(task)} onAbandonProtection={() => setAbandonTarget(task)} onLogs={() => void openLogs(task)} onOpenMovie={(movieId) => { invalidateBridgeCache(`/api/videos/${movieId}`); window.dispatchEvent(new CustomEvent('lmm:invalidate-movie-cache', { detail: { movieId } })); navigate(`/movies/${movieId}`) }}/>)}</Stack>)}
     {tasks && <Stack direction="row" spacing={2} sx={{ mt: 2, alignItems: 'center' }}><Button disabled={page === 0} onClick={() => { setPage(page - 1); scrollMainTo(0, 'smooth') }}>上一页</Button><Typography variant="body2">第 {page + 1} 页 · 共 {total} 项</Typography><Button disabled={(page + 1) * 50 >= total} onClick={() => { setPage(page + 1); scrollMainTo(0, 'smooth') }}>下一页</Button></Stack>}
     <Dialog open={Boolean(cancelTarget)} onClose={busy ? undefined : () => setCancelTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>清除执行中的任务</DialogTitle><DialogContent dividers><Alert severity="warning">将快速停止“{cancelTarget?.name}”。已经完成并提交的单项不会回滚，未处理项目将停止；历史记录会保留。</Alert></DialogContent><DialogActions><Button onClick={() => setCancelTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancel()} disabled={busy !== undefined}>清除任务</Button></DialogActions></Dialog>

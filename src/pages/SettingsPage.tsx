@@ -9,6 +9,7 @@ import DriveFileRenameOutlineRoundedIcon from '@mui/icons-material/DriveFileRena
 import ExtensionRoundedIcon from '@mui/icons-material/ExtensionRounded'
 import FactCheckRoundedIcon from '@mui/icons-material/FactCheckRounded'
 import FeedbackOutlinedIcon from '@mui/icons-material/FeedbackOutlined'
+import MenuBookRoundedIcon from '@mui/icons-material/MenuBookRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
 import KeyboardRoundedIcon from '@mui/icons-material/KeyboardRounded'
@@ -33,6 +34,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useBlocker, useNavigate, useSearchParams } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
 import { AuthorizedDirectoryDialog } from '@/components/AuthorizedDirectoryDialog'
+import { DeletedHistoryDialog } from '@/components/workspace/DeletedHistoryPanel'
 import { BrandMark } from '@/components/BrandMark'
 import { DesktopOneClickUpdateButton, DesktopUpdateProgressPanel, useDesktopOneClickUpdate } from '@/components/DesktopUpdateAction'
 import { HelpTip } from '@/components/HelpTip'
@@ -115,9 +117,9 @@ const SETTING_SEARCH_KEYWORDS: Record<Category, string> = {
   playback: '播放器 核显 VAAPI 硬件加速 软解 清晰度 720p 原画 转码 字幕 字号 音量 倍速 快进 PotPlayer VLC 外置',
   plugins: '插件 代理 proxy socks5 http Amane MetaTube JavBus FFmpeg 刮削 同步',
   rename: '重命名 模板 番号 干扰词 简称 整理',
-  mediaStorage: '媒体资源 存储目录 封面 截图 扫描 缓存 孤立',
+  mediaStorage: '媒体资源 存储目录 封面 截图 临时封面 自动生成 手动触发 演员层级目录 单演员 归档 扫描 缓存 孤立',
   shortcuts: '快捷键 键盘 翻页 空格',
-  data: '数据 备份 还原 导出 导入',
+  data: '数据 备份 还原 导出 导入 已删 番号簿 防重下 避雷 删除记录',
   automation: '自动化 定时 计划 扫描 体检 清理',
   diagnostics: '诊断 日志 完整性 硬件加速 排错',
   about: '关于 版本 更新 检查更新',
@@ -605,7 +607,7 @@ export default function SettingsPage() {
   const blocker = useBlocker(hasUnsavedChanges)
 
   useEffect(() => {
-    const requested = searchParams.get('section')
+    const requested = searchParams.get('section') ?? searchParams.get('category')
     if (!requested) return
     const normalized: Category | undefined = requested === 'appearance'
       ? 'general'
@@ -1007,8 +1009,8 @@ export default function SettingsPage() {
         : <StatusBadge tone="success" label="已保存"/>
 
   const activeCategorySection = <>
-    {category === 'general' && <Stack spacing={2}><GeneralSection system={draft.system} setSystem={(value) => updateDraft('system', value)} mode={draft.appearance.themeMode} setMode={(value) => updateDraft('appearance', { themeMode: value })}/><AccessLockSettingsSection/></Stack>}
-    {category === 'dataServer' && canConfigureRuntime && <DataServerSection onRuntimeReady={() => void load()}/>}
+    {category === 'general' && <Stack spacing={2}><GeneralSection system={draft.system} setSystem={(value) => updateDraft('system', value)} mode={draft.appearance.themeMode} setMode={(value) => updateDraft('appearance', { themeMode: value })} search={draft.search} setSearch={(value) => updateDraft('search', value)}/><Box data-guide-target="settings-access-lock"><AccessLockSettingsSection/></Box></Stack>}
+    {category === 'dataServer' && canConfigureRuntime && <Box data-guide-target="settings-data-server"><DataServerSection onRuntimeReady={() => void load()}/></Box>}
     {category === 'plugins' && <PluginsSection amane={draft.amane ?? { enabled: false, baseUrl: 'http://127.0.0.1:18086/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3, maxConcurrent: 3, siteCookies: { javDb: '', javBus: '', javLibrary: '', dmm: '', fc2: '' } }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} onSyncAutoDetectedProxyUrl={(detectedUrl, autoSaved) => {
       setDraft(current => {
         if (!current) return current
@@ -1025,20 +1027,20 @@ export default function SettingsPage() {
         })
       }
     }} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} setNotice={setNotice} onSave={() => saveAll()} onReloadSettings={load} onSaveAmane={(nextAmane) => saveAll(false, { amane: nextAmane })} onApplyScraperPreset={(nextAmane, nextMetaTube) => saveAll(false, { amane: nextAmane, metaTube: nextMetaTube })} initialConfigureKey={initialConfigureKey} onInitialConfigureHandled={clearInitialPluginParam}/>}
-    {category === 'rename' && <RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/>}
+    {category === 'rename' && <Box data-guide-target="settings-rename"><RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/></Box>}
     {category === 'mediaStorage' && <Stack spacing={2}>
-      <MediaStorageSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} scan={draft.scan} setScan={(value) => updateDraft('scan', value)} mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} runtimeStorage={runtimeStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/>
-      <ImagesSection cachePreview={cachePreview} setCachePreview={setCachePreview} onClean={() => setConfirm('cache')} onThumbs={() => setConfirm('thumbs')}/>
+      <Box data-guide-target="settings-media-storage"><MediaStorageSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} scan={draft.scan} setScan={(value) => updateDraft('scan', value)} mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} runtimeStorage={runtimeStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/></Box>
+      <Box data-guide-target="settings-media-cache"><ImagesSection cachePreview={cachePreview} setCachePreview={setCachePreview} onClean={() => setConfirm('cache')} onThumbs={() => setConfirm('thumbs')}/></Box>
     </Stack>}
-    {category === 'shortcuts' && <ShortcutSection system={draft.system} setSystem={(value) => updateDraft('system', value)}/>}
-    {category === 'playback' && <PlaybackSection playback={draft.playback} setPlayback={(value) => updateDraft('playback', value)} isMobile={isMobile}/>}
-    {category === 'data' && <DataSection overview={overview ?? emptyDataSafetyOverview} dataBackup={draft.dataBackup} setDataBackup={(value) => updateDraft('dataBackup', value)} backupPath={backupPath} setBackupPath={setBackupPath} validation={backupValidation} setValidation={setBackupValidation} setNotice={setNotice} onBackup={() => setConfirm('backup')} onRestore={() => setConfirm('restore')}/>}
-    {category === 'automation' && <AutomationSection/>}
+    {category === 'shortcuts' && <Box data-guide-target="settings-shortcuts"><ShortcutSection system={draft.system} setSystem={(value) => updateDraft('system', value)}/></Box>}
+    {category === 'playback' && <Box data-guide-target="settings-playback-general"><PlaybackSection playback={draft.playback} setPlayback={(value) => updateDraft('playback', value)} isMobile={isMobile}/></Box>}
+    {category === 'data' && <DataSection overview={overview ?? emptyDataSafetyOverview} dataBackup={draft.dataBackup} setDataBackup={(value) => updateDraft('dataBackup', value)} system={draft.system} setSystem={(value) => updateDraft('system', value)} backupPath={backupPath} setBackupPath={setBackupPath} validation={backupValidation} setValidation={setBackupValidation} setNotice={setNotice} onBackup={() => setConfirm('backup')} onRestore={() => setConfirm('restore')}/>}
+    {category === 'automation' && <Box data-guide-target="settings-automation"><AutomationSection/></Box>}
     {category === 'diagnostics' && <Stack spacing={2}>
-      <LogsSection diagnostics={diagnostics} runDiagnostics={() => { void bridge.settingsDiagnostics().then(setDiagnostics).catch((reason: Error) => setError(reason.message)) }}/>
+      <Box data-guide-target="settings-diagnostics"><LogsSection diagnostics={diagnostics} runDiagnostics={() => { void bridge.settingsDiagnostics().then(setDiagnostics).catch((reason: Error) => setError(reason.message)) }}/></Box>
       <RuntimeLogsSection fnosManaged={runtimeStorage?.fnosManaged}/>
     </Stack>}
-    {category === 'about' && <AboutSection overview={overview ?? emptyDataSafetyOverview} health={health} system={draft.system} setSystem={(value) => updateDraft('system', value)} updateResult={updateResult} checkUpdates={checkUpdates} fnosManaged={runtimeStorage?.fnosManaged}/>}
+    {category === 'about' && <Box data-guide-target="settings-about"><AboutSection overview={overview ?? emptyDataSafetyOverview} health={health} system={draft.system} setSystem={(value) => updateDraft('system', value)} updateResult={updateResult} checkUpdates={checkUpdates} fnosManaged={runtimeStorage?.fnosManaged}/></Box>}
   </>
 
   const sharedDialogs = <>
@@ -1139,7 +1141,7 @@ export default function SettingsPage() {
             <Typography variant="subtitle1" noWrap sx={{ fontWeight: 750, flex: 1, textAlign: 'center', minWidth: 0 }}>{currentTitle}</Typography>
             <Box sx={{ flexShrink: 0 }}>{saveStatusBadge}</Box>
           </Paper>
-          <Box sx={{ pb: 5 }}>{activeCategorySection}</Box>
+          <Box sx={{ pb: 10 }}>{activeCategorySection}</Box>
           <Paper elevation={3} sx={{ position: 'sticky', bottom: 0, zIndex: 4, mt: 1, px: 1.25, py: 0.75, borderTop: 1, borderColor: 'divider', bgcolor: 'background.paper', borderRadius: 2 }}>
             <Stack direction="row" spacing={1} sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
               <Button size="small" variant="text" onClick={() => setRestoreDefaultsOpen(true)}>恢复默认</Button>
@@ -1157,7 +1159,7 @@ export default function SettingsPage() {
     return <WorkspacePage pageBackground="paper" headerMaxWidth={1146} headerAlign="left" title="设置" description="管理应用偏好、同步服务与数据安全。" error={error}>
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: '230px minmax(0,1fr)' }, gap: 2, width: '100%', minWidth: 0, alignItems: 'stretch' }}>
       <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: .75, lg: 1 }, minWidth: 0, maxWidth: '100%', overflow: 'hidden', alignSelf: 'stretch', height: '100%', boxSizing: 'border-box', position: { lg: 'sticky' }, top: 16 }}>
-        <Box sx={{ px: { xs: .5, lg: 1 }, pt: { xs: .25, lg: .75 }, pb: .5, display: { xs: 'none', lg: 'block' } }}>
+        <Box data-guide-target="settings-search" sx={{ px: { xs: .5, lg: 1 }, pt: { xs: .25, lg: .75 }, pb: .5, display: { xs: 'none', lg: 'block' } }}>
           <TextField
             size="small"
             fullWidth
@@ -1202,7 +1204,7 @@ export default function SettingsPage() {
             {saveStatusBadge}
           </Stack>
         </Box>
-        <Box sx={{ pb: 5 }}>{activeCategorySection}</Box>
+        <Box sx={{ pb: 10 }}>{activeCategorySection}</Box>
     <Paper elevation={3} sx={{ position: 'sticky', bottom: 0, zIndex: 4, mt: 1, px: { xs: 1.5, md: 2 }, py: 1.25, border: 1, borderColor: 'divider', bgcolor: 'background.paper', width: '100%', maxWidth: '100%', boxSizing: 'border-box', borderRadius: 2 }}>
       <Stack direction="row" spacing={1.5} sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
         <Button variant="text" onClick={() => setRestoreDefaultsOpen(true)}>恢复默认</Button>
@@ -1289,7 +1291,14 @@ function DataServerSection({ onRuntimeReady }: { onRuntimeReady?: () => void } =
   </SurfaceSection>
 }
 
-function GeneralSection({ system, setSystem, mode, setMode }: { system: SystemSettings; setSystem: (value: SystemSettings) => void; mode: 'light' | 'dark'; setMode: (value: 'light' | 'dark') => void }) {
+function GeneralSection({ system, setSystem, mode, setMode, search, setSearch }: {
+  system: SystemSettings
+  setSystem: (value: SystemSettings) => void
+  mode: 'light' | 'dark'
+  setMode: (value: 'light' | 'dark') => void
+  search: import('@/types/settings').SearchSettings
+  setSearch: (value: import('@/types/settings').SearchSettings) => void
+}) {
   const isDesktop = clientCapabilities().isDesktop
   const navigate = useNavigate()
   const { surfacePreset, setSurfacePreset, accentPreset, setAccentPreset } = useColorMode()
@@ -1310,6 +1319,7 @@ function GeneralSection({ system, setSystem, mode, setMode }: { system: SystemSe
         </>}
       </Stack>
     </SurfaceSection>
+    <Box data-guide-target="settings-appearance">
     <SurfaceSection
       title="外观"
       description="背景底色与强调色独立自由搭配，点击即时预览生效。"
@@ -1417,9 +1427,51 @@ function GeneralSection({ system, setSystem, mode, setMode }: { system: SystemSe
             </Box>
           }
         />
+        {(() => {
+          const rawSort = (search.defaultSort || 'newest').trim().toLowerCase()
+          const [rawBase, rawDir] = rawSort.split(':')
+          const mappedField = rawBase === 'oldest'
+            ? 'newest'
+            : (rawBase === 'title' || rawBase === 'release' || rawBase === 'rating' || rawBase === 'size' || rawBase === 'files' ? rawBase : 'newest')
+          const mappedDir: 'desc' | 'asc' = rawDir === 'asc' || rawDir === 'desc'
+            ? rawDir
+            : (rawBase === 'oldest' || rawBase === 'title' ? 'asc' : 'desc')
+          return (
+            <SettingRow
+              label="影片墙默认排序"
+              description="进入影片墙或点击重置筛选时默认采用的排序方式与方向，保存后生效。"
+              control={
+                <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', justifyContent: { xs: 'flex-start', sm: 'flex-end' } }}>
+                  <TextField
+                    select
+                    size="small"
+                    value={mappedField}
+                    onChange={(event) => setSearch({ ...search, defaultSort: `${event.target.value}:${mappedDir}` })}
+                    sx={{ width: { xs: 148, sm: 152 } }}
+                  >
+                    <MenuItem value="newest">导入时间</MenuItem>
+                    <MenuItem value="title">标题</MenuItem>
+                    <MenuItem value="release">发行日期</MenuItem>
+                    <MenuItem value="rating">收藏评分</MenuItem>
+                    <MenuItem value="size">文件大小</MenuItem>
+                    <MenuItem value="files">文件数量</MenuItem>
+                  </TextField>
+                  <Box sx={{ width: 136, flexShrink: 0 }}>
+                    <SegmentedControl
+                      label=""
+                      value={mappedDir}
+                      options={[{ value: 'desc', label: '倒序' }, { value: 'asc', label: '正序' }]}
+                      onChange={(nextDir) => setSearch({ ...search, defaultSort: `${mappedField}:${nextDir}` })}
+                    />
+                  </Box>
+                </Stack>
+              }
+            />
+          )
+        })()}
         <SettingRow
           label="展示墙布局与预览"
-          description="封面方向（竖版/横屏）、浏览模式（分页/瀑布流）、卡片大小与图片来源均在影片墙顶部橙色按钮内实时预览调整。"
+          description="竖版/横屏、分页/瀑布流、卡片大小与图片来源均可在影片墙顶部实时调整。"
           control={
             <Button
               size="small"
@@ -1433,8 +1485,25 @@ function GeneralSection({ system, setSystem, mode, setMode }: { system: SystemSe
             </Button>
           }
         />
+        <SettingRow
+          label="资料完整度与问题展示"
+          description="自定义「缺少信息检查项」及「多次同步无结果不展示问题」开关，可在首页规则窗实时调整。"
+          control={
+            <Button
+              size="small"
+              variant="outlined"
+              color="warning"
+              startIcon={<TuneRoundedIcon fontSize="small"/>}
+              onClick={() => navigate('/?openHealthRules=1')}
+              sx={{ borderRadius: 99, px: 1.6, fontWeight: 700, whiteSpace: 'nowrap' }}
+            >
+              前往首页调整
+            </Button>
+          }
+        />
       </Stack>
     </SurfaceSection>
+    </Box>
   </Stack>
 }
 
@@ -1516,6 +1585,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   const [scraperVersions, setScraperVersions] = useState<ScraperVersionsOverview>()
   const [amaneWebOpening, setAmaneWebOpening] = useState(false)
   const [showAmaneToken, setShowAmaneToken] = useState(false)
+  const [showMetaTubeToken, setShowMetaTubeToken] = useState(false)
   const [amaneCookieDraft, setAmaneCookieDraft] = useState<AmaneSiteCookies>(() => normalizeAmaneCookiesDraft(amane.siteCookies))
   const [amaneCookieDirty, setAmaneCookieDirty] = useState(false)
   const [cookieDialogOpen, setCookieDialogOpen] = useState(false)
@@ -2300,6 +2370,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   })()
 
   return <Stack spacing={2}>
+    <Box data-guide-target="settings-plugins-deploy">
     {capabilities.canManageLocalDockerScrapers && (
       <SurfaceSection
         title="本机同步服务部署"
@@ -2519,7 +2590,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     {!capabilities.canManageLocalDockerScrapers && fnosScraper?.supported && (
       <SurfaceSection
         title="一键部署 NAS 同步服务（Amane + MetaTube）"
-        description="在 NAS 后台独立部署 Amane（多源同步）与 MetaTube（备用同步），与 LMM 主程序隔离，完成后自动回填地址与 Token。"
+        description="在 NAS 独立部署 Amane 与 MetaTube（与主程序隔离），完成后自动回填配置。"
         action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={fnosScraperBusy} onClick={() => refreshFnosScrapers(true)}>{fnosScraperBusy ? '刷新中…' : '刷新状态'}</Button>}
       >
         <Stack spacing={1.5}>
@@ -2711,7 +2782,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     {!capabilities.canManageLocalDockerScrapers && fnosScraper !== undefined && !fnosScraper.supported && (
       <SurfaceSection
         title="NAS 独立部署同步服务模板（Amane + MetaTube）"
-        description="如果你使用群晖 / 绿联 / 威联通等通用 NAS，或希望手工管理容器，可按下方模板在 Docker Compose 新建独立项目「lmm-scraper」。"
+        description="通用 NAS（群晖 / 绿联 / 威联通等）可复制下方模板新建独立项目「lmm-scraper」。"
       >
         <Stack spacing={1.5}>
           <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: 'action.hover' }}>
@@ -2773,6 +2844,8 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
         </Stack>
       </SurfaceSection>
     )}
+    </Box>
+    <Box data-guide-target="settings-plugins-providers">
     <SurfaceSection
       title="外部同步服务"
       titleExtra={<HelpTip heading="同步服务说明" title="Amane / MetaTube 支持上方一键部署自动接入；JavBus 为内置直连来源，连接检测按需触发。点击「站点 Cookie」可集中测试并同步 5 站 Cookie 到 Amane。" />}
@@ -2859,12 +2932,48 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             <Button size="small" variant="text" onClick={() => openExternalLink('https://github.com/sqzw-x/amane')}>打开 Amane 项目页</Button>
           </Stack>
         </PluginRow>
+        <Box data-guide-target="settings-plugins-metatube">
         <PluginRow title="MetaTube 同步服务" description="备用同步服务：影片搜索、演员、标签、封面和图片。" status={statusFor('MetaTube', Boolean(metaTube.baseUrl.trim()))} tone={statusTone(statusFor('MetaTube', Boolean(metaTube.baseUrl.trim())))} versionBadge={renderVersionBadge(scraperVersions?.metaTube)} enabled={metaTube.enabled} onEnabledChange={enabled => setMetaTube({ ...metaTube, enabled })} expanded={expandedPlugin === 'metatube'} onToggle={() => setExpandedPlugin(expandedPlugin === 'metatube' ? '' : 'metatube')} onSave={onSave} actions={<Button size="small" variant="outlined" onClick={() => updateTestResult('MetaTube', bridge.testMetaTube(metaTube))}>测试同步</Button>}>
           <TextField size="small" fullWidth label="服务地址" placeholder="http://127.0.0.1:8080/" helperText="一键部署会自动填入；如需手工部署或查看端口说明，请参考安装与配置指南。" value={metaTube.baseUrl} onChange={event => setMetaTube({ ...metaTube, baseUrl: event.target.value })}/>
+          <TextField
+            size="small"
+            fullWidth
+            label="访问 Token（选填）"
+            type={showMetaTubeToken ? 'text' : 'password'}
+            placeholder="未启用鉴权可留空"
+            helperText="当 MetaTube 部署在 VPS 或公网并自定义了访问 Token 时填写，请求将自动携带 Authorization: Bearer 凭证。"
+            value={metaTube.apiToken ?? ''}
+            onChange={event => setMetaTube({ ...metaTube, apiToken: event.target.value, apiTokenUpdateRequested: true })}
+            slotProps={{
+              input: {
+                endAdornment: (
+                  <InputAdornment position="end">
+                    <Tooltip title={showMetaTubeToken ? '隐藏 Token' : '显示 Token'}>
+                      <IconButton size="small" onClick={() => setShowMetaTubeToken(v => !v)} edge="end">
+                        {showMetaTubeToken ? <VisibilityOffRoundedIcon fontSize="small"/> : <VisibilityRoundedIcon fontSize="small"/>}
+                      </IconButton>
+                    </Tooltip>
+                    {Boolean(metaTube.apiToken?.trim()) && (
+                      <Button
+                        size="small"
+                        variant="text"
+                        color="inherit"
+                        sx={{ minWidth: 0, ml: 0.5, px: 0.75, fontSize: '0.75rem' }}
+                        onClick={() => setMetaTube({ ...metaTube, apiToken: '', apiTokenUpdateRequested: true })}
+                      >
+                        清除
+                      </Button>
+                    )}
+                  </InputAdornment>
+                ),
+              },
+            }}
+          />
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             <Button size="small" variant="text" onClick={() => openExternalLink('https://github.com/metatube-community/metatube-sdk-go')}>打开 MetaTube 项目页</Button>
           </Stack>
         </PluginRow>
+        </Box>
         <PluginRow title="JavBus 在线数据源" description="内置直连：影片标题、导演、系列与封面补充。" status={statusFor('JavBus', Boolean((javBus.baseUrl || 'https://www.javbus.com/').trim()))} tone={statusTone(statusFor('JavBus', Boolean((javBus.baseUrl || 'https://www.javbus.com/').trim())))} enabled={javBus.enabled} onEnabledChange={enabled => setJavBus({ ...javBus, enabled })} expanded={expandedPlugin === 'javbus'} onToggle={() => setExpandedPlugin(expandedPlugin === 'javbus' ? '' : 'javbus')} onSave={onSave} actions={<Button size="small" variant="outlined" onClick={() => updateTestResult('JavBus', bridge.testJavBus(javBus))}>测试搜索</Button>}>
           <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
             <Typography variant="caption" color="text.secondary">内置直连来源，无需额外下载服务或放入插件目录。</Typography>
@@ -2926,6 +3035,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
         </PluginRow>
       </Stack>
     </SurfaceSection>
+    </Box>
     <Dialog open={cookieDialogOpen} onClose={() => setCookieDialogOpen(false)} fullWidth maxWidth="md">
       <DialogTitle sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', pr: 1.5 }}>
         <Box component="span">站点 Cookie 设置（自动同步到 Amane）</Box>
@@ -3066,10 +3176,11 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
         </Button>
       </DialogActions>
     </Dialog>
+    <Box data-guide-target="settings-plugins-network">
     <SurfaceSection
       title="外网刮削与更新代理"
       titleExtra={<HelpTip heading="自动网络与统一代理说明" title={'• 默认「自动（推荐）」模式无需手填，按顺序自动选择：1) 直连能通就直连（兼容 TUN / 旁路由 / 海外）→ 2) 系统代理 / 环境变量 → 3) 已填备用代理 → 4) 自动扫描本机常用代理端口并填入。\n• 这是全软件唯一的代理配置入口，同时作用于本机刮削、图片下载、软件更新，以及通过 LMM 内置中继（47839 端口）联网的 Amane / MetaTube 容器，实时热生效，无需开启「允许局域网」。\n• 只有代理跑在局域网另一台独立设备（或自定义冷门端口/需账密）时才需填写地址；支持 http://、https://、socks5:// 与 socks5h://（纯 SOCKS5 端口可直接填 socks5://127.0.0.1:10808）。\n• 本机、局域网及国内主流网盘默认直连；「直连排除域名」用于补充必须直连的外网域名。'} />}
-      description="默认全自动探测（直连 → 系统代理 → 备用地址 → 自动查找本机端口），统一作用于本机与同步容器。"
+      description="默认 4 级自动探测，统一作用于本机与 47839 同步容器中继。"
     >
       <Stack spacing={1.5}>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '180px minmax(0,1fr)' }, gap: 1.5 }}>
@@ -3187,7 +3298,9 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
         })()}
       </Stack>
     </SurfaceSection>
+    </Box>
     {diagnosticsError && <Alert severity="warning">{diagnosticsError}</Alert>}
+    <Box data-guide-target="settings-plugins-ffmpeg">
     <SurfaceSection
       title="FFmpeg 截图工具"
       titleExtra={<HelpTip heading={(capabilities.isWeb || capabilities.isRemoteServer) ? 'NAS 内置 FFmpeg 说明' : 'Windows FFmpeg 安装指引'} title={(capabilities.isWeb || capabilities.isRemoteServer)
@@ -3253,6 +3366,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
         )}
       </Stack>
     </SurfaceSection>
+    </Box>
     <FfmpegSettingsDialog open={ffmpegSettingsOpen} value={ffmpegSettings} detection={personDetection}
       onChange={setFfmpegSettings} onClose={() => setFfmpegSettingsOpen(false)} onSave={() => void saveFfmpegSettings()}/>
   </Stack>
@@ -3518,7 +3632,7 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
           label="最小影片文件大小（MB）"
           description="忽略小于此大小的视频文件；0 表示不跳过"
           helpHeading="文件过滤说明"
-          helpTip="可用于自动跳过广告短片或样片文件，按实际视频体积判断；修改保存后从下次扫描开始生效。"
+          helpTip="可用于自动跳过广告短片或样片文件，按实际视频体积判断（同时作用于本地盘与远程网盘）；修改保存后从下次扫描生效，此前已入库的小文件重扫标为缺失后点「清理缺失记录」即可移除。"
           control={
             <TextField
               type="number"
@@ -3542,11 +3656,29 @@ function MediaStorageSection({ metaTube, setMetaTube, scan, setScan, mediaStorag
           helpTip={'仅统计自动同步中的番号不可用、无匹配结果和资源不存在。\n代理未开启、Docker 未启动、网络或网络盘异常、图片与 NFO 写入失败均不计入；手动同步始终可用。'}
           control={<SettingSwitch disabled={!metaTube.autoExecute} checked={metaTube.skipRepeatedResourceFailures} onChange={event => setMetaTube({ ...metaTube, skipRepeatedResourceFailures: event.target.checked })}/>}/>
         <Divider/>
+        <Box data-guide-target="settings-media-auto-capture">
+        <SettingRow
+          label="自动生成截图与临时封面"
+          description="关闭后仅按需手动截屏；扫描、同步与定时任务不再自动截屏。"
+          helpHeading="手动触发模式说明"
+          helpTip={'开启（默认）：按既有插件与自动化设置执行自动截图和无海报临时封面兜底。\n关闭（仅手动触发）：统一停用导入后自动截图、同步后临时封面兜底与凌晨 01:45 缺失截图自动补全；详情页「截取画面」「制作 GIF」及智能整理「一键补全缺失截图」等手动入口始终可用。'}
+          control={<SettingSwitch checked={scan.autoScreenshotAndCoverEnabled !== false} onChange={event => setScan({ ...scan, autoScreenshotAndCoverEnabled: event.target.checked })}/>}/>
+        </Box>
+        <Divider/>
+        <Box data-guide-target="settings-media-animated">
+        <SettingRow
+          label="动图（GIF 截图）生成格式"
+          description="默认 GIF 兼容广；动态 WebP 真彩清晰且体积省一半。"
+          helpHeading="动图格式对比"
+          helpTip={'• 普通 GIF（.gif · 默认）：传统通用格式，老旧软件与聊天工具兼容性最好。\n• 动态 WebP（.webp · 推荐）：真彩色无 256 色颗粒感、体积通常只有 GIF 的 1/3～1/2，Windows / Mac / 手机相册与主流浏览器均原生支持。\n• 同时作用于播放器内制作动图与影片墙右键/后台生成动图。'}
+          control={<AnimatedFormatInlineControl/>}/>
+        </Box>
+        <Divider/>
         <SettingRow
           label="扫描后自动补全字幕"
           description="默认关闭；开启后扫描完自动为标准库无字幕有番号影片联网检索外挂字幕"
           helpHeading="字幕优先级与防重叠规则"
-          helpTip={'• 本地外挂字幕永远优先：每次扫描都会先将媒体库中识别到的 .srt/.ass/.ssa/.vtt 字幕自动剪切归位到 MediaStorage。\n• 仅对仍无字幕、且未带硬字幕（-C / _C / 中字 / 已有「字幕」标签）的标准库有番号影片联网检索所选语言字幕。\n• 绝不覆盖已有本地字幕；全程单并发慢速随机间隔，遇限流自动退避并保留断点续跑。'}
+          helpTip={'• 本地外挂字幕永远优先：每次扫描都会先原地识别媒体库中的 .srt/.ass/.ssa/.vtt 字幕（如需移入软件目录可在标准影片库编辑中开启）。\n• 仅对仍无字幕、且未带硬字幕（-C / _C / 中字 / 已有「字幕」标签）的标准库有番号影片联网检索所选语言字幕。\n• 绝不覆盖已有本地字幕；全程单并发慢速随机间隔，遇限流自动退避并保留断点续跑。'}
           control={<SettingSwitch checked={Boolean(scan.autoDownloadSubtitlesAfterScan)} onChange={event => setScan({ ...scan, autoDownloadSubtitlesAfterScan: event.target.checked })}/>}/>
         <SettingRow
           label="字幕下载语言"
@@ -3784,12 +3916,13 @@ function PlaybackSection({ playback, setPlayback, isMobile }: { playback: Playba
     <SettingRow label="快进一次" description="右方向键或快进操作跳过的时间。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(playback.seekForwardSeconds)} options={[5, 10, 20, 30, 60].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setPlayback({ ...playback, seekForwardSeconds: Number(next) })}/></Box>}/>
     <SettingRow label="快退一次" description="左方向键或快退操作返回的时间。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(playback.seekBackwardSeconds)} options={[3, 5, 10, 20, 30].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setPlayback({ ...playback, seekBackwardSeconds: Number(next) })}/></Box>}/>
     <SettingRow label="记住播放进度" description="下次打开同一影片时从上次位置继续播放。" control={<SettingSwitch checked={playback.rememberProgress} onChange={event => setPlayback({ ...playback, rememberProgress: event.target.checked })}/>}/>
-    <SettingRow label="播完自动播放下一部" description="使用内置播放器播放结束时，自动续播合集下一集、分集下一段或列表下一部影片。" control={<SettingSwitch checked={playback.autoPlayNext} onChange={event => setPlayback({ ...playback, autoPlayNext: event.target.checked })}/>}/>
+    <SettingRow label="播完自动播放下一部" description="播放结束自动续播合集下一集、下一段或下一部。" control={<SettingSwitch checked={playback.autoPlayNext} onChange={event => setPlayback({ ...playback, autoPlayNext: event.target.checked })}/>}/>
     <SettingRow label="记住播放音量" description="下次打开播放器时恢复上次音量。" control={<SettingSwitch checked={playback.rememberVolume} onChange={event => setPlayback({ ...playback, rememberVolume: event.target.checked })}/>}/>
     <SettingRow label="默认静音播放" description="每次打开影片时默认以静音开始播放。" control={<SettingSwitch checked={playback.defaultMuted} onChange={event => setPlayback({ ...playback, defaultMuted: event.target.checked })}/>}/>
+    <Box data-guide-target="settings-playback-subtitle">
     <SettingRow
       label="字幕字号"
-      description="设置内置播放器外挂字幕的显示大小（16px–56px，默认 40px）。"
+      description="内置播放器外挂字幕大小（16–56px，默认 40px）。"
       control={
         <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', width: { xs: '100%', sm: 240 } }}>
           <Slider
@@ -3816,15 +3949,17 @@ function PlaybackSection({ playback, setPlayback, isMobile }: { playback: Playba
         </Stack>
       }
     />
+    </Box>
+    <Box data-guide-target="settings-playback-transcode">
     <SettingRow
       label="硬件加速转码（VAAPI）"
-      description="Linux / NAS 容器自动探测 Intel / AMD 核显（/dev/dri）加速 .wmv / .avi / .iso 等转码播放；无核显或驱动异常时自动无感回退 CPU 软解。"
+      description="自动探测核显（/dev/dri）硬编转码；无核显或异常自动回退 CPU。"
       control={
         <Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 156, sm: 220 } }}>
           <SegmentedControl
             label=""
             value={playback.hardwareTranscodeMode === 'off' ? 'off' : 'auto'}
-            options={[{ value: 'auto', label: '自动（推荐）' }, { value: 'off', label: '关闭（仅 CPU）' }]}
+            options={[{ value: 'auto', label: '自动' }, { value: 'off', label: '关闭（仅 CPU）' }]}
             onChange={hardwareTranscodeMode => setPlayback({ ...playback, hardwareTranscodeMode })}
           />
         </Box>
@@ -3832,18 +3967,19 @@ function PlaybackSection({ playback, setPlayback, isMobile }: { playback: Playba
     />
     <SettingRow
       label="软解转码清晰度"
-      description="仅在无核显使用 CPU 软解 .wmv / .mkv / .iso 等老格式时生效；选「720p 流畅」可大幅提速并降低 CPU 占用，直连 MP4 与核显硬编始终保持原画。"
+      description="仅 CPU 软解时生效；选「720p 流畅」可降卡顿，直放与核显始终原画。"
       control={
         <Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 156, sm: 220 } }}>
           <SegmentedControl
             label=""
             value={playback.softwareTranscodeResolution === '720p' ? '720p' : 'original'}
-            options={[{ value: 'original', label: '原画（默认）' }, { value: '720p', label: '720p 流畅' }]}
+            options={[{ value: 'original', label: '原画' }, { value: '720p', label: '720p 流畅' }]}
             onChange={softwareTranscodeResolution => setPlayback({ ...playback, softwareTranscodeResolution })}
           />
         </Box>
       }
     />
+    </Box>
   </Stack></SurfaceSection>
 }
 function SegmentedControl<T extends string>({ label, value, options, onChange, disabled = false }: { label: string; value: T; options: { value: T; label: ReactNode }[]; onChange: (value: T) => void; disabled?: boolean }) {
@@ -3886,10 +4022,12 @@ function ShortcutSection({ system, setSystem }: { system: SystemSettings; setSys
     </Stack>
   </SurfaceSection>
 }
-function DataSection({ overview, dataBackup, setDataBackup, backupPath, setBackupPath, validation, setValidation, setNotice, onBackup, onRestore }: {
+function DataSection({ overview, dataBackup, setDataBackup, system, setSystem, backupPath, setBackupPath, validation, setValidation, setNotice, onBackup, onRestore }: {
   overview: DataSafetyOverview
   dataBackup: DataBackupSettings
   setDataBackup: (v: DataBackupSettings) => void
+  system: SystemSettings
+  setSystem: (v: SystemSettings) => void
   backupPath: string
   setBackupPath: (v: string) => void
   validation?: BackupValidation
@@ -3899,13 +4037,18 @@ function DataSection({ overview, dataBackup, setDataBackup, backupPath, setBacku
   onRestore: () => void
 }) {
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [deletedHistoryOpen, setDeletedHistoryOpen] = useState(false)
+  const [deletedHistoryCount, setDeletedHistoryCount] = useState<number | null>(null)
   const [visibleBackupDirectory, setVisibleBackupDirectory] = useState('')
   const [backupSchedule, setBackupSchedule] = useState<Awaited<ReturnType<typeof bridge.automationPlans>>[number]['schedules'][number]>()
   const [backupPlanEnabled, setBackupPlanEnabled] = useState(false)
   const [backupScheduleOpen, setBackupScheduleOpen] = useState(false)
   const [backupRunAt, setBackupRunAt] = useState('10:00')
   const [backupScheduleBusy, setBackupScheduleBusy] = useState(false)
-  useEffect(() => { void bridge.automationPlans().then(plans => { const plan = plans.find(item => item.planKey === 'database_backup'); const schedule = plan?.schedules[0]; setBackupPlanEnabled(Boolean(plan?.isEnabled)); if (schedule) { setBackupSchedule(schedule); setBackupRunAt(schedule.runAt || '10:00') } }).catch(() => undefined) }, [])
+  useEffect(() => {
+    void bridge.automationPlans().then(plans => { const plan = plans.find(item => item.planKey === 'database_backup'); const schedule = plan?.schedules[0]; setBackupPlanEnabled(Boolean(plan?.isEnabled)); if (schedule) { setBackupSchedule(schedule); setBackupRunAt(schedule.runAt || '10:00') } }).catch(() => undefined)
+    void bridge.deletedHistoryList('', 1, 0).then(res => setDeletedHistoryCount(res.total)).catch(() => undefined)
+  }, [])
   const toggleScheduledBackup = async (enabled: boolean) => {
     if (!backupSchedule) return
     setBackupScheduleBusy(true)
@@ -3996,6 +4139,7 @@ function DataSection({ overview, dataBackup, setDataBackup, backupPath, setBacku
       </Stack>
     </SurfaceSection>
     <Dialog open={backupScheduleOpen} onClose={() => setBackupScheduleOpen(false)} fullWidth maxWidth="sm"><DialogTitle>配置定时自动备份</DialogTitle><DialogContent dividers><Stack spacing={1.5} sx={{ pt: .5 }}><Typography variant="body2" color="text.secondary">每天创建并校验数据库与配置备份，不包含原始影片和原始图片。保存后更新后续调度；自动备份保留最近 {dataBackup.retentionCount} 份有效备份。</Typography><TextField label="执行时间" type="time" value={backupRunAt} onChange={event => setBackupRunAt(event.target.value)} fullWidth/></Stack></DialogContent><DialogActions><Button onClick={() => setBackupScheduleOpen(false)}>取消</Button><Button variant="contained" onClick={() => void saveScheduledBackup()} disabled={backupScheduleBusy}>保存</Button></DialogActions></Dialog>
+    <Box data-guide-target="settings-data-backup">
     <SurfaceSection
       title="备份与恢复"
       titleExtra={<HelpTip heading="恢复安全机制" title="恢复备份时会先校验文件完整性并创建恢复计划，替换操作在重启流程中完成，避免运行中覆盖数据库。" />}
@@ -4009,6 +4153,40 @@ function DataSection({ overview, dataBackup, setDataBackup, backupPath, setBacku
       {backupPath && <Typography variant="body2" color="text.secondary" sx={{ mt: 1, overflowWrap: 'anywhere' }}>已选择：{pathBaseName(backupPath)}</Typography>}
       {validation && <Alert severity={validation.valid ? 'success' : 'error'} sx={{ mt: 1 }}>{validation.valid ? '备份校验通过' : validation.errors.join('；')}</Alert>}
     </SurfaceSection>
+    </Box>
+    <Box data-guide-target="settings-data-deleted-history">
+    <SurfaceSection
+      title="已删番号簿（防重复下载）"
+      description="标准库删片可记番号与删前评分，无磁盘残留；普通/文件夹库不记录。"
+    >
+      <Stack spacing={1.5}>
+        <SettingRow
+          label="删除标准库影片时默认记入已删番号簿"
+          description="搜已删番号自动避雷提醒，重新入库自动清除。"
+          control={
+            <SettingSwitch
+              checked={system.recordDeletedMovieHistory ?? true}
+              onChange={(event) => setSystem({ ...system, recordDeletedMovieHistory: event.target.checked })}
+            />
+          }
+        />
+        <SettingRow
+          label="查看与管理已删番号"
+          description={deletedHistoryCount === null ? '正在读取记录数量…' : `当前共记录 ${deletedHistoryCount.toLocaleString()} 条已删 / 避雷番号`}
+          control={
+            <Button variant="outlined" size="small" onClick={() => setDeletedHistoryOpen(true)}>
+              {deletedHistoryCount !== null ? `查看记录（${deletedHistoryCount}）` : '查看记录'}
+            </Button>
+          }
+        />
+      </Stack>
+    </SurfaceSection>
+    </Box>
+    <DeletedHistoryDialog
+      open={deletedHistoryOpen}
+      onClose={() => setDeletedHistoryOpen(false)}
+      onTotalChange={(nextTotal) => setDeletedHistoryCount(nextTotal)}
+    />
   </Stack>
 }
 function RuntimeLogsSection({ fnosManaged }: { fnosManaged?: boolean }) {
@@ -4084,7 +4262,7 @@ function RuntimeLogsSection({ fnosManaged }: { fnosManaged?: boolean }) {
   return <SurfaceSection
     title="运行日志"
     titleExtra={<HelpTip heading="日志包范围与隐私脱敏" title={'一键导出日志包包含完整排障诊断信息：系统与代理/AI 脱敏摘要、后端运行日志、4xx/慢请求摘要、桌面端部署日志、Docker 刮削器状态与最近 150 行日志、网盘/远程故障日志、最近 30 条失败任务日志与前端超时/异常缓冲。\n绝不打包数据库、原始影片或图片，并自动剔除密码、Token、Cookie、API Key、代理账密与签名直链参数。'} />}
-    description="默认常开详细运行日志（自动滚动限容 ≤20 MB，不占硬盘）；反馈问题时可随时一键导出脱敏日志包。"
+    description="常开滚动日志（≤20 MB），排障可一键导出脱敏日志包。"
   >
     <Stack spacing={1.75}>
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1 }}>
@@ -4100,7 +4278,7 @@ function RuntimeLogsSection({ fnosManaged }: { fnosManaged?: boolean }) {
 
       <SettingRow
         label="导出时隐藏媒体文件名"
-        description="默认开启；隐藏本地/NAS 影片文件路径与文件名，只保留问题定位所需的错误上下文。"
+        description="默认开启，导出时隐藏媒体路径与文件名。"
         control={<SettingSwitch checked={hideMediaFileNames} onChange={event => setHideMediaFileNames(event.target.checked)}/>}
       />
 
@@ -4155,6 +4333,7 @@ function AboutSection({ overview, health, system, setSystem, updateResult, check
   checkUpdates: () => void
   fnosManaged?: boolean
 }) {
+  const navigate = useNavigate()
   const showGatewayStatus = !clientCapabilities().canConfigureRuntime
   const desktopUpdate = useDesktopOneClickUpdate(updateResult)
   return <Stack spacing={2}>
@@ -4162,15 +4341,25 @@ function AboutSection({ overview, health, system, setSystem, updateResult, check
       title="关于"
       description="本地优先、可维护的现代媒体管理工具。"
       action={
-        <Button
-          size="small"
-          variant="outlined"
-          startIcon={<FeedbackOutlinedIcon/>}
-          endIcon={<OpenInNewRoundedIcon fontSize="small"/>}
-          onClick={() => openFeedbackPage({ template: 'choose', version: buildInfo.version, fnosManaged })}
-        >
-          问题反馈与建议
-        </Button>
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<MenuBookRoundedIcon/>}
+            onClick={() => navigate('/guide')}
+          >
+            内置功能指南
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<FeedbackOutlinedIcon/>}
+            endIcon={<OpenInNewRoundedIcon fontSize="small"/>}
+            onClick={() => openFeedbackPage({ template: 'choose', version: buildInfo.version, fnosManaged })}
+          >
+            问题反馈与建议
+          </Button>
+        </Stack>
       }
     >
       <Stack spacing={1}>
@@ -4230,6 +4419,81 @@ function confirmWarnings(value?: string) {
   return []
 }
 
+function AnimatedFormatInlineControl() {
+  const [settings, setSettings] = useState<FfmpegPluginSettings | null>(null)
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    void bridge.ffmpegSettings()
+      .then(res => { if (active) setSettings(res) })
+      .catch(() => undefined)
+    return () => { active = false }
+  }, [])
+
+  const format: 'gif' | 'webp' = settings?.animatedImageFormat === 'webp' ? 'webp' : 'gif'
+
+  const handleSelect = async (next: 'gif' | 'webp') => {
+    if (saving || next === format) return
+    setSaving(true)
+    try {
+      const current = settings ?? await bridge.ffmpegSettings()
+      const saved = await bridge.saveFfmpegSettings({ ...current, animatedImageFormat: next })
+      setSettings(saved)
+      showToast({
+        message: next === 'webp' ? '动图格式已切换为动态 WebP（.webp · 高清小体积）' : '动图格式已切换为普通 GIF（.gif）',
+        severity: 'success',
+      })
+    } catch (reason) {
+      showToast({ message: reason instanceof Error ? reason.message : '保存动图格式失败', severity: 'error' })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Box
+      sx={{
+        display: 'inline-flex',
+        p: 0.3,
+        borderRadius: 99,
+        bgcolor: 'action.hover',
+        border: 1,
+        borderColor: 'divider',
+        gap: 0.25,
+      }}
+    >
+      {([
+        { value: 'gif' as const, label: '普通 GIF（默认）' },
+        { value: 'webp' as const, label: '动态 WebP（高清省空间）' },
+      ]).map(opt => {
+        const active = format === opt.value
+        return (
+          <Button
+            key={opt.value}
+            size="small"
+            disabled={saving}
+            variant={active ? 'contained' : 'text'}
+            color={active ? 'primary' : 'inherit'}
+            onClick={() => void handleSelect(opt.value)}
+            sx={{
+              borderRadius: 99,
+              px: 1.35,
+              py: 0.35,
+              minHeight: 28,
+              fontSize: '0.76rem',
+              fontWeight: active ? 750 : 500,
+              boxShadow: 'none',
+            }}
+          >
+            {opt.label}
+          </Button>
+        )
+      })}
+    </Box>
+  )
+}
+
 function FfmpegSettingsDialog({ open, value, detection, onChange, onClose, onSave }: {
   open: boolean
   value?: FfmpegPluginSettings
@@ -4251,6 +4515,18 @@ function FfmpegSettingsDialog({ open, value, detection, onChange, onClose, onSav
         {(capabilities.isWeb || capabilities.isRemoteServer)
           ? <Typography variant="body2" color="text.secondary">FFmpeg 由 Server 容器自动检测和管理，Web/远程模式不暴露服务器内部路径。</Typography>
           : <Stack spacing={1}><TextField label="FFmpeg" value={pathBaseName(value.executablePath, '自动检测')} slotProps={{ input: { readOnly: true } }} helperText="默认自动检测；只有需要覆盖时才指定 FFmpeg.exe。"/><Stack direction="row" spacing={1}><Button variant="outlined" onClick={() => void chooseExecutable()}>选择 FFmpeg.exe</Button><Button variant="text" onClick={() => set('executablePath', '')}>恢复自动检测</Button></Stack></Stack>}
+        <Divider/><Typography variant="subtitle2">动图（GIF 截图）格式</Typography>
+        <TextField
+          select
+          size="small"
+          label="动图输出格式"
+          value={value.animatedImageFormat === 'webp' ? 'webp' : 'gif'}
+          onChange={event => set('animatedImageFormat', event.target.value === 'webp' ? 'webp' : 'gif')}
+          helperText="默认普通 GIF（.gif）；动态 WebP（.webp）为真彩色且体积通常小一半以上，主流系统与浏览器通用。"
+        >
+          <MenuItem value="gif">普通 GIF（.gif · 传统通用，默认）</MenuItem>
+          <MenuItem value="webp">动态 WebP（.webp · 高清小体积，推荐）</MenuItem>
+        </TextField>
         <Divider/><Typography variant="subtitle2">截图</Typography>
         <TextField type="number" label="截图任务并行数量" value={value.parallelCount} onChange={event => set('parallelCount', Number(event.target.value))} slotProps={{ htmlInput: { min: 1, max: 5, step: 1 } }} helperText="默认 1，范围 1–5；FFmpeg 自动管理单个任务的线程。"/>
         <FormControlLabel control={<SettingSwitch checked={value.autoScreenshotAfterLocalImport} onChange={event => set('autoScreenshotAfterLocalImport', event.target.checked)}/>} label="导入媒体库后自动生成截图"/>
@@ -4598,7 +4874,7 @@ function RenameSettingsSection({ value, setValue }: { value: RenameSettings; set
       <Stack spacing={1.5}>
         <SettingRow
           label="重命名保留番号版本后缀"
-          description="保留原文件名中的 -C / -UC / -U / -LTX / -UMR / -LEAK 等版本标记；关闭后仅保留纯净番号（分集 -cd1 / -part1 始终保留防撞车）。"
+          description="保留 -C / -UC / -U 等版本后缀；分集标记始终保留。"
           control={
             <SettingSwitch
               checked={preserveCodeSuffix}
@@ -4641,7 +4917,7 @@ function RenameSettingsSection({ value, setValue }: { value: RenameSettings; set
         <SettingRow label="文件夹库前置作者文件夹名" description="按作者/系列目录整理时自动加前缀" helpHeading="去重说明" helpTip="已含同名或已匹配自定义演员时会自动去重，避免重复拼接。" control={<SettingSwitch checked={value.prependFolderForFolderLibrary ?? true} onChange={event => setValue({ ...value, prependFolderForFolderLibrary: event.target.checked })}/>}/>
         <SettingRow
           label="标题主体柔和截断上限"
-          description="超长国产/欧美片名按词句柔和截断并保护末尾分集号，只影响文件名不改动数据库原标题。"
+          description="超长无番号片名柔和截断并保留分集号，不改数据库原标题。"
           control={
             <TextField
               select
