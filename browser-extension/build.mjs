@@ -74,21 +74,25 @@ for (const file of fs.readdirSync(path.join(__dirname, 'icons'))) {
 
 // Package zip using strict POSIX forward-slash entry names so Chrome/Edge
 // direct drag-and-drop zip installation unpacks every subdirectory cleanly.
+// Build into an ASCII temp filename first, then rename via Node's native UTF-16
+// Win32 API so Unicode Chinese filenames never trip Windows PowerShell codepages.
 const releaseDir = path.join(repoRoot, 'artifacts', 'fnos-release')
 fs.mkdirSync(releaseDir, { recursive: true })
-const zipName = `localmediamanager-browser-extension-${version}.zip`
+const zipName = `Local Media Manager（浏览器插件）-${version}.zip`
 const zipPath = path.join(releaseDir, zipName)
-fs.rmSync(zipPath, { force: true })
+const tmpZipPath = path.join(releaseDir, `_tmp-lmm-ext-${version}.zip`)
+if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath)
+if (fs.existsSync(tmpZipPath)) fs.unlinkSync(tmpZipPath)
 
 const psZipScript = [
   'Add-Type -AssemblyName System.IO.Compression',
   'Add-Type -AssemblyName System.IO.Compression.FileSystem',
   `$src = (Resolve-Path "${distDir}").Path`,
-  `$dst = "${zipPath}"`,
-  'if (Test-Path $dst) { Remove-Item -Force $dst }',
+  `$dst = "${tmpZipPath}"`,
+  'if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force }',
   '$zip = [System.IO.Compression.ZipFile]::Open($dst, [System.IO.Compression.ZipArchiveMode]::Create)',
   'try {',
-  '  Get-ChildItem -Path $src -Recurse -File | ForEach-Object {',
+  '  Get-ChildItem -LiteralPath $src -Recurse -File | ForEach-Object {',
   '    $rel = $_.FullName.Substring($src.Length).TrimStart("\\", "/").Replace("\\", "/")',
   '    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, $rel, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null',
   '  }',
@@ -102,7 +106,7 @@ execFileSync('powershell.exe', ['-NoProfile', '-Command', psZipScript], { stdio:
 // Verify strict POSIX forward-slash zip entries (zero backslashes, zero stray files)
 const verifyPs = [
   'Add-Type -AssemblyName System.IO.Compression.FileSystem',
-  `$z = [System.IO.Compression.ZipFile]::OpenRead("${zipPath}")`,
+  `$z = [System.IO.Compression.ZipFile]::OpenRead("${tmpZipPath}")`,
   'try {',
   '  $names = $z.Entries | ForEach-Object { $_.FullName }',
   '  $bad = $names | Where-Object { $_ -like "*\\*" -or $_ -like "*webview-bootstrap*" }',
@@ -111,6 +115,8 @@ const verifyPs = [
   '} finally { $z.Dispose() }',
 ].join('; ')
 execFileSync('powershell.exe', ['-NoProfile', '-Command', verifyPs], { stdio: 'inherit' })
+
+fs.renameSync(tmpZipPath, zipPath)
 
 const skipDesktopRootCopy = process.argv.includes('--skip-desktop-root-copy')
 const desktopDir = path.join(process.env.USERPROFILE || 'C:\\Users\\Administrator', 'Desktop')

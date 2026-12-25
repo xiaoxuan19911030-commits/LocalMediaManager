@@ -1,4 +1,4 @@
-# Local Media Manager（浏览器插件）
+# LMM浏览器插件（Chrome / Edge）
 
 Chrome / Edge Manifest V3 配套浏览器插件（固定扩展 ID：`npmjemnfjigkfjohlhlkhlohopiebbmd`，后续新版直接拖入或覆盖解压目录即可原地升级并保留已连接配置）。
 
@@ -16,5 +16,5 @@ Chrome / Edge Manifest V3 配套浏览器插件（固定扩展 ID：`npmjemnfjig
 ## 安装与升级方式（Chrome / Edge 开发者模式）
 
 1. 打开 `chrome://extensions/`（或 Edge `edge://extensions/`），开启右上角 **开发者模式**。
-2. 直接把随发布包附带的 `localmediamanager-browser-extension-<版本>.zip` 拖入扩展管理页面即可安装（或解压到固定目录后点击 **加载已解压的扩展程序**）。
+2. 直接把随发布包附带的 `Local Media Manager（浏览器插件）-<版本>.zip` 拖入扩展管理页面即可安装（或解压到固定目录后点击 **加载已解压的扩展程序**）。
 3. 后续升级新版时，直接拖入新版 `.zip` 或覆盖原解压目录即可原地升级，扩展 ID 与配对配置自动保留。
