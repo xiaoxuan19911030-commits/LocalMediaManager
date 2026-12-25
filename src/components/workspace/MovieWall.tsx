@@ -298,16 +298,19 @@ export function MovieWall({
   const hasExplicitInitialSearch = normalizedInitialSearch.length > 0 && normalizedInitialSearch !== (saved.query ?? '')
   const [page, setPage] = useState(canReuseSavedState && !hasExplicitInitialSearch ? saved.page ?? 1 : 1)
   const [displayPopoverAnchor, setDisplayPopoverAnchor] = useState<HTMLElement | null>(null)
+  const displayPopoverCloseRef = useRef<(() => void) | null>(null)
   useEffect(() => {
     const params = new URLSearchParams(location.search)
     if (params.get('openDisplay') !== '1') return
     params.delete('openDisplay')
     const nextSearch = params.toString()
-    const raf = window.requestAnimationFrame(() => {
-      if (displayButtonRef.current) setDisplayPopoverAnchor(displayButtonRef.current)
+    const timer = window.setTimeout(() => {
+      const target = displayButtonRef.current
+        ?? (document.querySelector('[data-guide-target="wall-display"]') as HTMLElement | null)
+      if (target) setDisplayPopoverAnchor(target)
       navigate(`${location.pathname}${nextSearch ? `?${nextSearch}` : ''}`, { replace: true })
-    })
-    return () => window.cancelAnimationFrame(raf)
+    }, 40)
+    return () => window.clearTimeout(timer)
   }, [location.pathname, location.search, navigate])
   const [waterfallLoading, setWaterfallLoading] = useState(false)
   const [waterfallError, setWaterfallError] = useState('')
@@ -1387,7 +1390,14 @@ export function MovieWall({
         color="primary"
         aria-label="显示设置"
         title="显示设置"
-        onClick={(event) => setDisplayPopoverAnchor(current => current ? null : event.currentTarget)}
+        onClick={(event) => {
+          if (displayPopoverAnchor) {
+            if (displayPopoverCloseRef.current) displayPopoverCloseRef.current()
+            else setDisplayPopoverAnchor(null)
+            return
+          }
+          setDisplayPopoverAnchor(event.currentTarget)
+        }}
         aria-haspopup="dialog"
         aria-expanded={Boolean(displayPopoverAnchor)}
         sx={(theme) => ({
@@ -1509,6 +1519,7 @@ export function MovieWall({
       open={Boolean(displayPopoverAnchor)}
       anchorEl={displayPopoverAnchor}
       value={movieWallDisplay}
+      closeRef={displayPopoverCloseRef}
       onClose={() => setDisplayPopoverAnchor(null)}
       onChange={(next) => {
         setMovieWallDisplay(updateMovieWallDisplay(next))

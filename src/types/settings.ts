@@ -994,3 +994,19 @@ export interface StorageLayoutMigrationLaunchResult {
   totalMovies: number
   message: string
 }
+
+export interface ExtensionStatus {
+  enabled: boolean
+  hasToken: boolean
+  tokenMasked: string
+  javBusBaseUrl: string
+  javBusMirrorUrls: string[]
+}
+
+export interface ExtensionTokenResult {
+  enabled: boolean
+  token: string
+  tokenMasked: string
+  javBusBaseUrl: string
+  javBusMirrorUrls: string[]
+}

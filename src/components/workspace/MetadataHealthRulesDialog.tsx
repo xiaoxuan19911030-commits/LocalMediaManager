@@ -2,8 +2,9 @@ import CheckBoxOutlineBlankRoundedIcon from '@mui/icons-material/CheckBoxOutline
 import CheckBoxRoundedIcon from '@mui/icons-material/CheckBoxRounded'
 import { Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Stack, Switch, Typography } from '@mui/material'
 import { alpha, useTheme } from '@mui/material/styles'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { MetadataHealthField } from '@/types/media'
+import { computeShrinkDelta, prefersReducedMotion, SHRINK_ANIMATION_MS, triggerTargetLandingCue } from '@/utils/shrinkLandingCue'
 
 export interface MetadataHealthFieldOption {
   key: string
@@ -66,6 +67,7 @@ export interface MetadataHealthRulesDialogProps {
   fields?: MetadataHealthField[]
   mode?: 'immediate' | 'draft'
   busy?: boolean
+  returnTargetEl?: HTMLElement | null
   onClose: () => void
   onApply: (nextFields: string[], nextHideRepeatedNoResult: boolean) => void | Promise<void>
 }
@@ -78,19 +80,78 @@ export function MetadataHealthRulesDialog({
   fields,
   mode = 'immediate',
   busy = false,
+  returnTargetEl,
   onClose,
   onApply,
 }: MetadataHealthRulesDialogProps) {
   const theme = useTheme()
   const [draft, setDraft] = useState<string[]>(() => normalizeMetadataHealthFields(enabledFields))
   const [draftHideNoResult, setDraftHideNoResult] = useState<boolean>(hideRepeatedNoResult)
+  const [shrinking, setShrinking] = useState(false)
+  const [shrinkDelta, setShrinkDelta] = useState<{ dx: number; dy: number } | null>(null)
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  const closeTimerRef = useRef<number | null>(null)
+  const prevOpenRef = useRef(false)
 
   useEffect(() => {
-    if (open) {
+    const justOpened = open && !prevOpenRef.current
+    prevOpenRef.current = open
+    if (justOpened) {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current)
+        closeTimerRef.current = null
+      }
+      setShrinking(false)
+      setShrinkDelta(null)
       setDraft(normalizeMetadataHealthFields(enabledFields))
       setDraftHideNoResult(hideRepeatedNoResult)
     }
   }, [enabledFields, hideRepeatedNoResult, open])
+
+  useEffect(() => () => {
+    if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current)
+  }, [])
+
+  const closeWithShrink = useCallback(() => {
+    if (shrinking) return
+    const target = returnTargetEl ?? (document.querySelector('[data-guide-target="home-health-rules"]') as HTMLElement | null)
+    const paperEl = (contentRef.current?.closest('.MuiDialog-paper') as HTMLElement | null)
+      ?? (document.querySelector('.MuiDialog-root .MuiDialog-paper') as HTMLElement | null)
+    if (!target) {
+      onClose()
+      return
+    }
+    if (prefersReducedMotion()) {
+      onClose()
+      triggerTargetLandingCue(target, theme.palette.primary.main, '平时点这里即可调整')
+      return
+    }
+    const delta = computeShrinkDelta(paperEl, target)
+    if (!delta) {
+      onClose()
+      triggerTargetLandingCue(target, theme.palette.primary.main, '平时点这里即可调整')
+      return
+    }
+    setShrinkDelta(delta)
+    setShrinking(true)
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null
+      setShrinking(false)
+      setShrinkDelta(null)
+      onClose()
+      triggerTargetLandingCue(target, theme.palette.primary.main, '平时点这里即可调整')
+    }, SHRINK_ANIMATION_MS)
+  }, [onClose, returnTargetEl, shrinking, theme.palette.primary.main])
+
+  const handleApplyClick = async () => {
+    if (busy || shrinking) return
+    try {
+      await onApply(draft, draftHideNoResult)
+      closeWithShrink()
+    } catch {
+      // Caller handles error toast; keep dialog open
+    }
+  }
 
   const missingByKey = useMemo(() => {
     const map = new Map<string, number>()
@@ -171,14 +232,39 @@ export function MetadataHealthRulesDialog({
   )
 
   return (
-    <Dialog open={open} onClose={busy ? undefined : onClose} maxWidth="sm" fullWidth>
+    <Dialog
+      open={open}
+      onClose={busy || shrinking ? undefined : closeWithShrink}
+      maxWidth="sm"
+      fullWidth
+      slotProps={{
+        backdrop: {
+          sx: shrinking
+            ? { opacity: '0 !important', transition: 'opacity 360ms ease !important' }
+            : undefined,
+        },
+        paper: {
+          sx: shrinking && shrinkDelta
+            ? {
+                transform: `translate3d(${shrinkDelta.dx.toFixed(1)}px, ${shrinkDelta.dy.toFixed(1)}px, 0) scale(0.055)`,
+                opacity: 0.08,
+                borderRadius: '36px',
+                boxShadow: `0 8px 28px ${alpha(theme.palette.primary.main, 0.36)}`,
+                transition: `transform ${SHRINK_ANIMATION_MS}ms cubic-bezier(0.4, 0, 0.2, 1), opacity ${SHRINK_ANIMATION_MS}ms cubic-bezier(0.4, 0, 0.2, 1), border-radius ${SHRINK_ANIMATION_MS}ms cubic-bezier(0.4, 0, 0.2, 1)`,
+                pointerEvents: 'none',
+                willChange: 'transform, opacity',
+              }
+            : { willChange: 'transform, opacity' },
+        },
+      }}
+    >
       <DialogTitle sx={{ pb: 0.75 }}>
         缺少信息检查项
         <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.25, fontWeight: 400 }}>
           取消勾选仅忽略缺失提示与统计，不会修改影片已有资料；当前已选 {draft.length} / {ALL_METADATA_HEALTH_FIELDS.length} 项。
         </Typography>
       </DialogTitle>
-      <DialogContent dividers>
+      <DialogContent dividers ref={contentRef}>
         <Stack spacing={2.25}>
           {enabledOptions.length > 0 && (
             <Stack spacing={1}>
@@ -249,8 +335,8 @@ export function MetadataHealthRulesDialog({
           恢复默认 (9 项)
         </Button>
         <Stack direction="row" spacing={1}>
-          <Button size="small" disabled={busy} onClick={onClose}>取消</Button>
-          <Button size="small" variant="contained" disabled={busy} onClick={() => void onApply(draft, draftHideNoResult)}>
+          <Button size="small" disabled={busy || shrinking} onClick={closeWithShrink}>取消</Button>
+          <Button size="small" variant="contained" disabled={busy || shrinking} onClick={() => void handleApplyClick()}>
             {busy ? '应用中…' : mode === 'draft' ? '确定' : '应用规则'}
           </Button>
         </Stack>

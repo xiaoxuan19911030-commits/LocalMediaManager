@@ -57,6 +57,7 @@ export interface FeatureGuideSection {
 
 export const GUIDE_HOT_TAGS: Array<{ label: string; query: string }> = [
   { label: '常见报错排障', query: '报错' },
+  { label: '浏览器插件', query: '浏览器插件' },
   { label: '一键部署 Docker', query: 'Docker' },
   { label: '媒体库类型', query: '媒体库类型' },
   { label: '演员头像裁剪', query: '头像' },
@@ -263,9 +264,9 @@ export const FEATURE_GUIDE_SECTIONS: FeatureGuideSection[] = [
         guideAutoOpen: 'display',
         guideTarget: 'wall-display',
         guideTip: '已为你自动弹出「显示设置」浮层！平时点击这个高亮图标按钮即可随时调整横竖屏、大小与瀑布流。',
-        description: '随时调整影片墙的视觉密度与翻页方式，所有偏好自动持久化。',
+        description: '随时调整影片墙的视觉密度与翻页方式，所有偏好自动持久化；关闭浮层时会播放缩小飞入按钮引导动画，提示平时点哪里再次调整。',
         steps: [
-          '卡片方向：支持「竖版海报卡」与「横屏大卡」（横屏卡采用 3:2 宽幅比例 + 紧凑 2 行底栏，封面不截断）。',
+          '卡片方向：支持「竖版海报卡」与「横屏大卡」——横屏卡采用 3:2 宽幅比例与统一三列同构 2 行底栏（第 1 排左日期 / 中居中加粗番号或片名 / 右评分；第 2 排居中展示标题、无番号单视频体积或合集体积与子目录数）。',
           '浏览模式：支持「分页浏览」（支持 ←/→ 方向键与 Ctrl+G 跳页）和「无限瀑布流」（带圆形一键回顶按钮）。',
           '筛选栏默认吸顶，可点击底部小把手收起；点进详情页返回时自动恢复原滚动位置。',
         ],
@@ -350,7 +351,7 @@ export const FEATURE_GUIDE_SECTIONS: FeatureGuideSection[] = [
         description: '开启后，同步完成的影片会自动将原视频与封面、NFO、字幕统一整理到当前媒体库的 <番号>/ 目录，兼容 Emby / Jellyfin / Kodi / 飞牛影视。',
         steps: [
           '右侧「按演员建目录」常驻显示；左侧未开时直接开启右侧，会自动联动开启「自动归档影片」。',
-          '目前支持单演员分类：恰好 1 位演员时归入「演员主名 / 番号 /」二级目录；未知与多演员暂不开放，保持扁平「番号 /」。',
+          '目前支持单演员分类（暂不支持多演员归并）：恰好 1 位演员时归入「演员主名 / 番号 /」二级目录；未知与多演员保持扁平「番号 /」。',
           '修改归档方式保存后，会先弹出完整「整理预览」，逐片核对路径并确认后才执行。',
         ],
         faqs: [
@@ -577,12 +578,12 @@ export const FEATURE_GUIDE_SECTIONS: FeatureGuideSection[] = [
         title: '评分即收藏 & 最近播放',
         entry: '侧边栏 → 收藏 / 最近播放',
         route: '/favorites',
-        guideTarget: 'favorites-tabs',
-        guideTip: '这里可在「影片 / 演员 / 标签」收藏页签间切换；任意影片评 1–5 星即自动收藏，清除评分自动移出。',
+        guideTarget: 'favorites-wall',
+        guideTip: '这里专注展示你已评分收藏的影片；任意影片评 1–5 星即自动收藏，清除评分自动移出。',
         description: '给任意影片评 1–5 星即自动进入「我的收藏」，清除评分自动移出；「最近播放」自动记录近 30 天看过的影片。',
         steps: [
           '在影片墙卡片底栏直接点星即可快速收藏，支持半星或整星评分。',
-          '「我的收藏」还包含「收藏演员」与「收藏标签」页签；「最近播放」支持一键清空历史记录。',
+          '「我的收藏」专注展示已收藏影片；收藏演员与收藏标签可分别在「演员」与「标签」页直接筛选。「最近播放」支持一键清空历史记录。',
         ],
         keywords: ['收藏', '评分', '星级', '历史记录', '最近播放'],
       },
@@ -720,6 +721,27 @@ export const FEATURE_GUIDE_SECTIONS: FeatureGuideSection[] = [
           'FFmpeg 截图工具：Docker / NAS 版已内置 VAAPI + libwebp_anim 完整 FFmpeg；Windows 桌面端支持一键下载配置。',
         ],
         keywords: ['插件中心', 'Amane', 'Cookie', 'MetaTube', 'Token', 'JavBus', 'FFmpeg', 'Issue #40'],
+      },
+      {
+        id: 'set-plugins-extension',
+        title: 'Local Media Manager（浏览器插件）：JavBus 查重标记 & 一键同步 Cookie',
+        badge: '新功能',
+        entry: '设置 → 插件中心 → 浏览器配套插件',
+        route: '/settings?section=plugins',
+        guideTarget: 'settings-plugins-extension',
+        guideTip: '安装插件后只要浏览器里已打开并解锁 LMM 页面即可自动静默连接；也可在此点「一键连接浏览器插件」或复制桌面端配对码。',
+        description: '官方 Chrome / Edge MV3 浏览器插件（固定扩展 ID，支持直接拖入新版 .zip 原地覆盖升级保留配置）：逛 JavBus（含自定义镜像）时在封面右下角显示深色磨砂「已入库 / 已删除」角标并叠加自然「影院暗幕」，支持隐藏已入库/已删除卡片、详情页一键记入已删除、标准片库统计与 5 站 Cookie 一键同步。',
+        steps: [
+          '安装与原地升级：打开 Chrome / Edge 扩展管理开启「开发者模式」，将发布包附带的 localmediamanager-browser-extension-<版本>.zip 直接拖入页面即可安装；后续新版直接拖入覆盖升级，已配对配置自动保留。',
+          '零点击自动配对：安装或打开已解锁的任意 LMM 网页标签时，插件自动静默完成连接并弹出轻提示；也可在「设置 → 插件中心 → 浏览器配套插件」随时点「一键连接浏览器插件」，或在 Windows 桌面端「复制一键配对码」粘贴到插件弹窗。',
+          '列表页与详情页查重：JavBus 列表页封面右下角显示绿点「已入库」（点击直达 LMM 详情）与灰点「已删除」，配自然影院暗幕（悬停恢复 100% 原图）；详情页固定在封面大图右下角不挤占右栏排版（不与油猴脚本冲突），未入库影片可点「+ 记入已删除」一步登记。',
+          '一键同步 5 站 Cookie 与全网划词：打开 JavBus / JavDB / JavLibrary / DMM / FC2 时点插件图标即可一键同步当前站点 Cookie 到 LMM 并下发至 Amane；在任意网页选中番号右键即可在 LMM 查重。',
+        ],
+        faqs: [
+          { q: '以后升级新版浏览器插件，需要重新配对或会多出两个插件吗？', a: '不会。插件已锁定固定扩展 ID，直接拖入新版 .zip 或覆盖原解压目录即可原地升级，已连接的服务地址、Token 与自定义镜像域名全部保留。' },
+          { q: '浏览器插件拿到 Token 后，能删除影片或修改软件设置吗？', a: '不能。插件专用 Token 采用最小权限白名单，仅允许查询番号状态、新增已删除记录与同步站点 Cookie，访问其他任意设置/删除接口均被后端 401 拒绝，也可随时在设置页一键暂停或重置 Token。' },
+        ],
+        keywords: ['浏览器插件', 'Chrome', 'Edge', 'JavBus', '已入库', '已删除', '影院暗幕', 'Cookie', '配对码', '自动连接', '扩展', '划词查重'],
       },
       {
         id: 'net-autoproxy',

@@ -73,6 +73,7 @@ try {
   $tar = $artifacts['ImageTar']
   $fpk = $artifacts['FnosFpk']
   $nsis = $artifacts['WindowsNsis']
+  $extZip = if ($artifacts.ContainsKey('BrowserExtension')) { $artifacts['BrowserExtension'] } else { $null }
 
   if ([string]::IsNullOrWhiteSpace($VerifyNote)) {
     $verifyLatest = Join-Path $repoRoot 'artifacts\verify\verify-latest.json'
@@ -95,6 +96,15 @@ try {
   $tarDesktop = if ($tar['desktopPath']) { [string]$tar['desktopPath'] } else { "C:\Users\Administrator\Desktop\LocalMediaManager-$Version\$(Split-Path -Leaf $tar['repoPath'])" }
   $fpkDesktop = if ($fpk['desktopPath']) { [string]$fpk['desktopPath'] } else { "C:\Users\Administrator\Desktop\LocalMediaManager-$Version\$(Split-Path -Leaf $fpk['repoPath'])" }
   $nsisDesktop = if ($nsis['desktopPath']) { [string]$nsis['desktopPath'] } else { "C:\Users\Administrator\Desktop\LocalMediaManager-$Version\$(Split-Path -Leaf $nsis['repoPath'])" }
+  $extRow = ''
+  $extSnippetPart = ''
+  $extLogPart = ''
+  if ($extZip) {
+    $extDesktop = if ($extZip['desktopPath']) { [string]$extZip['desktopPath'] } else { "C:\Users\Administrator\Desktop\LocalMediaManager-$Version\$(Split-Path -Leaf $extZip['repoPath'])" }
+    $extRow = "`n| 浏览器配套插件（Chrome / Edge MV3） | ``$(To-RepoRel $extZip['repoPath'])`` | ``$extDesktop`` | $(Format-Size ([long]$extZip['bytes'])) | ``$($extZip['sha256'])`` |"
+    $extSnippetPart = "；浏览器插件 ``$(To-RepoRel $extZip['repoPath'])`` SHA-256 ``$($extZip['sha256'])``"
+    $extLogPart = "；浏览器插件 ``$($extZip['sha256'])``"
+  }
 
   $reportText = @"
 # Local Media Manager $Version 本地发布报告（待安装验收）
@@ -117,7 +127,7 @@ $highlightLines
 |---|---|---|---|---|
 | NAS 合并镜像 tar（3 核心镜像） | ``$(To-RepoRel $tar['repoPath'])`` | ``$tarDesktop`` | $(Format-Size ([long]$tar['bytes'])) | ``$($tar['sha256'])`` |
 | fnOS 安装包 FPK | ``$(To-RepoRel $fpk['repoPath'])`` | ``$fpkDesktop`` | $(Format-Size ([long]$fpk['bytes'])) | ``$($fpk['sha256'])`` |
-| Windows x64 NSIS 桌面安装包 | ``$(To-RepoRel $nsis['repoPath'])`` | ``$nsisDesktop`` | $(Format-Size ([long]$nsis['bytes'])) | ``$($nsis['sha256'])`` |
+| Windows x64 NSIS 桌面安装包 | ``$(To-RepoRel $nsis['repoPath'])`` | ``$nsisDesktop`` | $(Format-Size ([long]$nsis['bytes'])) | ``$($nsis['sha256'])`` |$extRow
 
 ### 3 核心 Linux/amd64 镜像（``pull_policy: never``）
 
@@ -170,7 +180,7 @@ $highlightLines
 ## $today — ${Version}：本地正式构建完成（已构建、未部署）
 
 - 源码提交：关联改动 ``$FeatureCommit``、版本发布 ``$shortRev``；正式产物绑定完整 OCI revision ``$revision``。
-- 产物（仓库原件与桌面 ``C:\Users\Administrator\Desktop\LocalMediaManager-$Version\`` 副本 SHA-256 核对一致）：镜像 tar ``$(To-RepoRel $tar['repoPath'])`` SHA-256 ``$($tar['sha256'])``；FPK ``$(To-RepoRel $fpk['repoPath'])`` SHA-256 ``$($fpk['sha256'])``；Windows 安装包 ``$(To-RepoRel $nsis['repoPath'])`` SHA-256 ``$($nsis['sha256'])``。
+- 产物（仓库原件与桌面 ``C:\Users\Administrator\Desktop\LocalMediaManager-$Version\`` 副本 SHA-256 核对一致）：镜像 tar ``$(To-RepoRel $tar['repoPath'])`` SHA-256 ``$($tar['sha256'])``；FPK ``$(To-RepoRel $fpk['repoPath'])`` SHA-256 ``$($fpk['sha256'])``；Windows 安装包 ``$(To-RepoRel $nsis['repoPath'])`` SHA-256 ``$($nsis['sha256'])``$extSnippetPart。
 - 镜像（linux/amd64）：Server ``$($images['Server']['id'])``；Remote Edge ``$($images['RemoteEdge']['id'])``；Gateway ``$($images['Gateway']['id'])``。
 - 验证：$VerifyNote
 - NAS：未连接、未上传、未安装、未升级、未 push；升级前建议先备份 ``/data``。
@@ -180,7 +190,7 @@ $highlightLines
 ## $today - LMM-$Version-RELEASE
 
 - **版本与提交：** $prevVersion → $Version（``$shortRev`` / OCI ``$revision``），报告见 ``$(To-RepoRel $reportPath)``。
-- **产物 SHA-256：** tar ``$($tar['sha256'])``；FPK ``$($fpk['sha256'])``；NSIS ``$($nsis['sha256'])``。
+- **产物 SHA-256：** tar ``$($tar['sha256'])``；FPK ``$($fpk['sha256'])``；NSIS ``$($nsis['sha256'])``$extLogPart。
 - **验证：** $VerifyNote
 - **边界：** 仅本地提交、构建与归档；未 ``git push``、未推 GHCR、未部署 NAS。
 "@

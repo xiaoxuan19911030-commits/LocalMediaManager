@@ -31,7 +31,7 @@ export const GUIDE_BUTTON_CARDS: Record<string, FeatureGuideCard> = {
         {
           location: '资料状态规则',
           buttons: ['检测项 N/16（滑块图标）', '恢复默认 (9 项)'],
-          note: '打开「缺少信息检查项」弹窗，在默认 9 项核心字段（番号、标题、日期、片商、演员、来源标签、封面、背景图、NFO）与 7 项可选字段（导演、系列、简介、时长、我的标签、剧照、截图）间自由勾选。',
+          note: '打开「缺少信息检查项」弹窗，在默认 9 项核心字段（番号、标题、日期、片商、演员、来源标签、封面、背景图、NFO）与 7 项可选字段（导演、系列、简介、时长、我的标签、剧照、截图）间自由勾选；保存或关闭时会缩小飞入滑块图标提示入口位置。',
         },
         {
           location: '状态与问题卡片',
@@ -121,7 +121,7 @@ export const GUIDE_BUTTON_CARDS: Record<string, FeatureGuideCard> = {
         {
           location: '「显示」浮层',
           buttons: ['封面方向（竖版 / 横屏）', '浏览模式（分页 / 瀑布流）', '卡片大小 70%–150%', '图片来源（海报 / 缩略图 / 背景图）'],
-          note: '横竖屏切换自动联动推荐图片来源（仍允许手动改选）；瀑布流触底自动续载并显示右下角「回到顶部」；分页模式底部居中悬浮分页胶囊。',
+          note: '横屏大卡统一采用 3:2 比例与三列同构 2 行底栏（第 1 排日期 / 番号或标题 / 评分，第 2 排标题、单视频体积或合集体积与子目录数）；横竖屏切换自动联动推荐图片来源；关闭浮层播放缩小飞入按钮引导动画；瀑布流触底自动续载并显示右下角「回到顶部」。',
         },
         {
           location: '右上角快捷按钮',
@@ -399,8 +399,8 @@ export const GUIDE_BUTTON_CARDS: Record<string, FeatureGuideCard> = {
         },
         {
           location: '插件中心与一键部署',
-          buttons: [{ label: '一键部署 / 更新刮削服务', tone: 'primary' }, '下载 docker-compose.yml', '站点 Cookie (5 站)', '检测全部来源', '同步源调试（展开调试）', '一键下载并配置 FFmpeg'],
-          note: '飞牛/Windows 均可一键部署独立项目 lmm-scraper（Amane + MetaTube），与主程序隔离；不部署插件也能靠内置 JavBus（含批量测通镜像池）与日文维基开箱即用。',
+          buttons: [{ label: '一键部署 / 更新刮削服务', tone: 'primary' }, '下载 docker-compose.yml', '站点 Cookie (5 站)', '一键连接浏览器插件', '复制一键配对码', '检测全部来源', '同步源调试（展开调试）', '一键下载并配置 FFmpeg'],
+          note: '飞牛/Windows 均可一键部署独立项目 lmm-scraper（Amane + MetaTube），与主程序隔离；配套「Local Media Manager（浏览器插件）」支持全新安装零点击自动配对、JavBus 影院暗幕与已入库/已删除角标、标准片库统计及 5 站 Cookie 一键同步。',
         },
         {
           location: '4 级代理与中继',

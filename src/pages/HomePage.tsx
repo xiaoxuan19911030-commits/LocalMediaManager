@@ -157,6 +157,7 @@ export default function HomePage() {
   const [recommendationsLoading, setRecommendationsLoading] = useState(false)
   const [rulesDialogOpen, setRulesDialogOpen] = useState(false)
   const [savingRules, setSavingRules] = useState(false)
+  const healthRulesButtonRef = useRef<HTMLButtonElement | null>(null)
   const [searchParams, setSearchParams] = useSearchParams()
   const openHealthRulesRequested = searchParams.get('openHealthRules') === '1'
 
@@ -809,11 +810,11 @@ export default function HomePage() {
     setSavingRules(true)
     try {
       await bridge.saveMetadataHealthRules(nextFields, nextHideRepeatedNoResult)
-      setRulesDialogOpen(false)
-      await load(false, true, false, true)
+      void load(false, true, false, true)
       setNotice(`已更新资料完整性规则（检查项 ${nextFields.length}/${ALL_METADATA_HEALTH_FIELDS.length}${nextHideRepeatedNoResult ? ' · 已开启多次无结果隐藏' : ''}）`)
     } catch (reason) {
       setNotice(reason instanceof Error ? reason.message : '保存检查项失败。')
+      throw reason
     } finally {
       setSavingRules(false)
     }
@@ -827,6 +828,7 @@ export default function HomePage() {
       fields={dashboardView.metadataHealth.fields}
       mode="immediate"
       busy={savingRules}
+      returnTargetEl={healthRulesButtonRef.current}
       onClose={() => setRulesDialogOpen(false)}
       onApply={saveHealthRules}
     />
@@ -981,6 +983,8 @@ export default function HomePage() {
         action={
           <Tooltip title={`检测项 ${enabledRuleFields.length}/${ALL_METADATA_HEALTH_FIELDS.length}`}>
             <IconButton
+              ref={healthRulesButtonRef}
+              data-guide-target="home-health-rules"
               size="small"
               aria-label={`检测项 ${enabledRuleFields.length}/${ALL_METADATA_HEALTH_FIELDS.length}`}
               onClick={() => setRulesDialogOpen(true)}

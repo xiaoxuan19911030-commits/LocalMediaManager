@@ -74,6 +74,7 @@ export interface MediaItem {
   folderItemCount?: number
   folderSubfolderCount?: number
   folderTotalBytes?: number
+  fileSizeBytes?: number
   storageType?: 'local' | 'cloud_mount' | 'remote_cloud'
   libraryType?: LibraryType
 }
@@ -1051,6 +1052,9 @@ export interface CodeCheckItem {
   lastRating?: number | null
   reason?: string | null
   libraryName?: string | null
+  hasSubtitle?: boolean
+  isUncensored?: boolean
+  is4k?: boolean
 }
 export interface CodeCheckResponse {
   items: CodeCheckItem[]

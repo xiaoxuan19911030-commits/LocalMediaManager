@@ -76,7 +76,9 @@ try {
     'deploy/docker/docker-compose.yml',
     'src-tauri/Cargo.toml',
     'src-tauri/Cargo.lock',
-    'src-tauri/tauri.conf.json'
+    'src-tauri/tauri.conf.json',
+    'browser-extension/manifest.json',
+    'browser-extension/src/popup/popup.html'
   )
 
   $dirty = @(git status --porcelain)

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Local Media Manager（浏览器插件）</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <img src="../icons/icon32.png" alt="LMM" class="logo" />
+        <div>
+          <h1>Local Media Manager（浏览器插件）</h1>
+          <div class="sub" id="versionLine">v3.7.1</div>
+        </div>
+      </div>
+      <span class="status-dot is-idle" id="statusBadge">检测中…</span>
+    </header>
+
+    <section class="card" id="summaryCard">
+      <div class="summary-row">
+        <div class="summary-main" id="serverSummary">尚未连接 LMM 服务</div>
+        <button type="button" class="btn-link" id="openLmmBtn" hidden>打开 LMM</button>
+      </div>
+      <div class="summary-meta" id="libraryStats">在 LMM「设置 → 插件中心 → 浏览器配套插件」点一键连接即可自动配对。</div>
+    </section>
+
+    <section class="card" id="siteActionCard">
+      <div class="card-title">当前标签页</div>
+      <div class="site-host" id="currentHostText">正在读取当前页面…</div>
+      <div class="btn-stack">
+        <button type="button" class="btn btn-primary" id="syncCookieBtn" hidden>一键同步当前站点 Cookie 到 LMM</button>
+        <button type="button" class="btn btn-outline" id="addMirrorBtn" hidden>将当前域名添加为 JavBus 镜像</button>
+      </div>
+      <div class="feedback" id="siteFeedback" hidden></div>
+    </section>
+
+    <section class="card">
+      <div class="card-title">JavBus 卡片展示</div>
+      <div class="toggle-list">
+        <label class="toggle-row">
+          <span>隐藏已入库卡片</span>
+          <input type="checkbox" id="toggleHideOwned" />
+        </label>
+        <label class="toggle-row">
+          <span>隐藏已删除卡片</span>
+          <input type="checkbox" id="toggleHideDeleted" />
+        </label>
+      </div>
+    </section>
+
+    <details class="card" id="connectDetails">
+      <summary class="details-summary">连接与配对设置</summary>
+      <div class="connect-body">
+        <p class="hint">
+          推荐在浏览器中打开 LMM「设置 → 插件中心 → 浏览器配套插件」直接点「一键连接浏览器插件」，将双向自动同步地址、Token 与 JavBus 镜像域名。
+        </p>
+
+        <div class="field-group">
+          <label for="pairCodeInput">一键配对码（桌面端复制粘贴）</label>
+          <div class="row-inline">
+            <input type="text" id="pairCodeInput" placeholder="粘贴 lmm-pair://..." autocomplete="off" />
+            <button type="button" class="btn btn-primary btn-sm" id="applyPairCodeBtn">配对</button>
+          </div>
+        </div>
+
+        <div class="divider"><span>或手动填写</span></div>
+
+        <div class="field-group">
+          <label for="serverUrlInput">LMM 服务地址</label>
+          <input type="url" id="serverUrlInput" placeholder="http://127.0.0.1:47831 或 NAS 地址" autocomplete="off" />
+        </div>
+        <div class="field-group">
+          <label for="tokenInput">插件专用 Token</label>
+          <input type="password" id="tokenInput" placeholder="lmm_ext_..." autocomplete="off" />
+        </div>
+        <div class="row-inline">
+          <button type="button" class="btn btn-outline full" id="saveManualBtn">保存并测试连接</button>
+        </div>
+        <div class="feedback" id="connectFeedback" hidden></div>
+      </div>
+    </details>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

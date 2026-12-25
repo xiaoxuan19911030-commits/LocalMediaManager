@@ -1098,6 +1098,14 @@ export const bridge = {
     request<import('@/types/media').ImportHistoricalDeletedResult>('/api/deleted-history/import-historical', { method: 'POST', body: JSON.stringify(payload) }),
   checkCodes: (codes: string[]) =>
     request<import('@/types/media').CodeCheckResponse>('/api/codes/check', { method: 'POST', body: JSON.stringify({ codes }) }),
+  extensionStatus: () =>
+    request<import('@/types/settings').ExtensionStatus>('/api/extension/status'),
+  ensureExtensionToken: () =>
+    request<import('@/types/settings').ExtensionTokenResult>('/api/extension/token/ensure', { method: 'POST' }),
+  resetExtensionToken: () =>
+    request<import('@/types/settings').ExtensionTokenResult>('/api/extension/token/reset', { method: 'POST' }),
+  setExtensionEnabled: (enabled: boolean) =>
+    request<import('@/types/settings').ExtensionStatus>('/api/extension/enabled', { method: 'PUT', body: JSON.stringify({ enabled }) }),
   previewMissingMoviesPurge: (value: import('@/types/media').MissingMoviesPurgePreviewCommand) =>
     request<import('@/types/media').MissingMoviesPurgePreview>('/api/delete/missing-movies/preview', { method: 'POST', body: JSON.stringify(value) }, true, 120_000),
   executeMissingMoviesPurge: async (value: import('@/types/media').MissingMoviesPurgeExecuteCommand) => {

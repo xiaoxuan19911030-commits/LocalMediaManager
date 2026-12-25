@@ -7,6 +7,7 @@ param(
   [switch]$RunFullTests,
   [switch]$SkipFnosPackage,
   [switch]$SkipDesktopPackage,
+  [switch]$SkipBrowserExtension,
   [switch]$SkipDockerLoadCheck,
   [switch]$SkipDesktopCopy,
   [switch]$SkipCleanup
@@ -64,7 +65,7 @@ try {
   [IO.File]::WriteAllText($logPath, ("=== Local Media Manager Release Build $Version ($(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')) ===`r`n"), [Text.UTF8Encoding]::new($false))
 
   $gateLines = New-Object System.Collections.Generic.List[string]
-  $gatePattern = '^(LMM_|SERVER_|IMAGE_|FINAL_FPK_|COMPOSE_|WEB_|FNOS_|NATIVE_CONTROLLER_|RELEASE_|VERSION_SYNC=)'
+  $gatePattern = '^(LMM_|SERVER_|IMAGE_|FINAL_FPK_|COMPOSE_|WEB_|FNOS_|NATIVE_CONTROLLER_|RELEASE_|VERSION_SYNC=|EXT_BUILD_OK)'
 
   function Append-BuildLog([string]$Text) {
     [IO.File]::AppendAllText($logPath, $Text + "`r`n", [Text.UTF8Encoding]::new($false))
@@ -143,6 +144,12 @@ try {
       node --experimental-strip-types --test tests/*.test.ts
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       node tests/webview-diagnostic.test.mjs
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      if (Test-Path -LiteralPath 'browser-extension\tsconfig.json' -PathType Leaf) {
+        node .\node_modules\typescript\bin\tsc --noEmit -p browser-extension\tsconfig.json
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        node --experimental-strip-types --test browser-extension/tests/extension.test.ts
+      }
     }
   }
 
@@ -288,6 +295,32 @@ try {
       sha256 = (Get-FileHash -LiteralPath $nsisItem.FullName -Algorithm SHA256).Hash
       fileVersion = $verInfo.FileVersion
       productVersion = $verInfo.ProductVersion
+      desktopPath = $null
+    }
+  }
+
+  # 4b. Browser Companion Extension Build (Chrome / Edge MV3 .zip)
+  $extBuildScript = Join-Path $repoRoot 'browser-extension\build.mjs'
+  if (-not $SkipBrowserExtension -and (Test-Path -LiteralPath $extBuildScript -PathType Leaf)) {
+    Invoke-LoggedStep -Name "Browser Extension Build & Test ($Version)" -Command {
+      node .\node_modules\typescript\bin\tsc --noEmit -p browser-extension\tsconfig.json
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      node --experimental-strip-types --test browser-extension/tests/extension.test.ts
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      $extDist = Join-Path $repoRoot 'browser-extension\dist'
+      if (Test-Path -LiteralPath $extDist) { Remove-Item -LiteralPath $extDist -Recurse -Force }
+      node browser-extension\build.mjs --skip-desktop-root-copy
+    }
+
+    $extZipPath = Join-Path $outputRoot ("localmediamanager-browser-extension-{0}.zip" -f $Version)
+    if (-not (Test-Path -LiteralPath $extZipPath -PathType Leaf)) {
+      throw "Missing browser extension zip: $extZipPath"
+    }
+    $extItem = Get-Item -LiteralPath $extZipPath
+    $artifactsSummary['BrowserExtension'] = [ordered]@{
+      repoPath = $extItem.FullName
+      bytes = $extItem.Length
+      sha256 = (Get-FileHash -LiteralPath $extItem.FullName -Algorithm SHA256).Hash
       desktopPath = $null
     }
   }

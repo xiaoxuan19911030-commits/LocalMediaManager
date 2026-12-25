@@ -15,7 +15,26 @@ public static class BridgeRequestSecurity
     ];
 
     public static bool IsAllowedBrowserOrigin(string origin) =>
-        AllowedOrigins.Contains(origin, StringComparer.OrdinalIgnoreCase);
+        AllowedOrigins.Contains(origin, StringComparer.OrdinalIgnoreCase)
+        || IsValidExtensionOrigin(origin, "chrome-extension://")
+        || IsValidExtensionOrigin(origin, "moz-extension://");
+
+    private static bool IsValidExtensionOrigin(string origin, string schemePrefix)
+    {
+        if (!origin.StartsWith(schemePrefix, StringComparison.OrdinalIgnoreCase)) return false;
+        ReadOnlySpan<char> host = origin.AsSpan(schemePrefix.Length);
+        return host.Length > 0 && !host.Contains('/') && !host.Contains(' ');
+    }
+
+    /// <summary>
+    /// Minimal-privilege route whitelist for dedicated browser extension tokens
+    /// (X-LMM-Extension-Token). Destructive or administrative endpoints are never allowed.
+    /// </summary>
+    public static bool IsExtensionWhitelistedPath(string method, string path) =>
+        (method.Equals("GET", StringComparison.OrdinalIgnoreCase) && path.Equals("/api/extension/ping", StringComparison.OrdinalIgnoreCase))
+        || (method.Equals("POST", StringComparison.OrdinalIgnoreCase) && path.Equals("/api/codes/check", StringComparison.OrdinalIgnoreCase))
+        || (method.Equals("POST", StringComparison.OrdinalIgnoreCase) && path.Equals("/api/deleted-history", StringComparison.OrdinalIgnoreCase))
+        || (method.Equals("POST", StringComparison.OrdinalIgnoreCase) && path.Equals("/api/extension/sync-site-cookie", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Explicit internal-session gate for sensitive NAS host operations.
     /// Remote Edge/Gateway must inject this header after their LAN checks.</summary>

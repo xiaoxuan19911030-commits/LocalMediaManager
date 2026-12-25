@@ -35,6 +35,7 @@ import { useBlocker, useNavigate, useSearchParams } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
 import { AuthorizedDirectoryDialog } from '@/components/AuthorizedDirectoryDialog'
 import { DeletedHistoryDialog } from '@/components/workspace/DeletedHistoryPanel'
+import { ExtensionPairingCard } from '@/components/workspace/ExtensionPairingCard'
 import { BrandMark } from '@/components/BrandMark'
 import { DesktopOneClickUpdateButton, DesktopUpdateProgressPanel, useDesktopOneClickUpdate } from '@/components/DesktopUpdateAction'
 import { HelpTip } from '@/components/HelpTip'
@@ -115,7 +116,7 @@ const SETTING_SEARCH_KEYWORDS: Record<Category, string> = {
   general: '常规 外观 主题 背景色 强调色 影院 浅色 暖白 蓝调 深色 语言 托盘 密码锁 门禁 独立网页 封面方向 瀑布流 分页 卡片大小 图片来源 展示墙',
   dataServer: '数据服务器 远程连接 NAS 局域网 端口 地址',
   playback: '播放器 核显 VAAPI 硬件加速 软解 清晰度 720p 原画 转码 字幕 字号 音量 倍速 快进 PotPlayer VLC 外置',
-  plugins: '插件 代理 proxy socks5 http Amane MetaTube JavBus FFmpeg 刮削 同步',
+  plugins: '插件 浏览器 扩展 Chrome Edge Cookie 配对 代理 proxy socks5 http Amane MetaTube JavBus FFmpeg 刮削 同步',
   rename: '重命名 模板 番号 干扰词 简称 整理',
   mediaStorage: '媒体资源 存储目录 封面 截图 临时封面 自动生成 手动触发 演员层级目录 单演员 归档 扫描 缓存 孤立',
   shortcuts: '快捷键 键盘 翻页 空格',
@@ -1479,7 +1480,7 @@ function GeneralSection({ system, setSystem, mode, setMode, search, setSearch }:
               color="warning"
               startIcon={<TuneRoundedIcon fontSize="small"/>}
               onClick={() => navigate('/media?openDisplay=1')}
-              sx={{ borderRadius: 99, px: 1.6, fontWeight: 700, whiteSpace: 'nowrap' }}
+              sx={{ borderRadius: 99, px: 1.6, minWidth: 168, fontWeight: 700, whiteSpace: 'nowrap' }}
             >
               前往影片墙调整
             </Button>
@@ -1495,7 +1496,7 @@ function GeneralSection({ system, setSystem, mode, setMode, search, setSearch }:
               color="warning"
               startIcon={<TuneRoundedIcon fontSize="small"/>}
               onClick={() => navigate('/?openHealthRules=1')}
-              sx={{ borderRadius: 99, px: 1.6, fontWeight: 700, whiteSpace: 'nowrap' }}
+              sx={{ borderRadius: 99, px: 1.6, minWidth: 168, fontWeight: 700, whiteSpace: 'nowrap' }}
             >
               前往首页调整
             </Button>
@@ -3367,6 +3368,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
       </Stack>
     </SurfaceSection>
     </Box>
+    <ExtensionPairingCard setNotice={setNotice} />
     <FfmpegSettingsDialog open={ffmpegSettingsOpen} value={ffmpegSettings} detection={personDetection}
       onChange={setFfmpegSettings} onClose={() => setFfmpegSettingsOpen(false)} onSave={() => void saveFfmpegSettings()}/>
   </Stack>

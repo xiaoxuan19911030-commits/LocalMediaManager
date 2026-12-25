@@ -105,6 +105,10 @@ builder.Services.AddSingleton(new MovieGroupingWorkflowService(databasePath));
 builder.Services.AddSingleton(new TagCatalogService(databasePath));
 builder.Services.AddSingleton(serviceProvider => new DeletedMovieHistoryService(
     databasePath, serviceProvider.GetRequiredService<IMovieNumberExtractor>()));
+builder.Services.AddSingleton(serviceProvider => new ExtensionIntegrationService(
+    databasePath,
+    serviceProvider.GetRequiredService<MetadataProviderSettingsService>(),
+    serviceProvider.GetRequiredService<AmaneConfigSyncService>()));
 builder.Services.AddSingleton(serviceProvider => new ActorCatalogService(
     databasePath,
     orphanImageRoot: imageRoot,
@@ -649,6 +653,16 @@ app.Use(async (context, next) => {
         await next();
         return;
     }
+    string? extHeader = context.Request.Headers[ExtensionIntegrationService.ExtensionTokenHeader].FirstOrDefault();
+    if (!string.IsNullOrWhiteSpace(extHeader)
+        && BridgeRequestSecurity.IsExtensionWhitelistedPath(context.Request.Method, path)) {
+        ExtensionIntegrationService extSvc = context.RequestServices.GetRequiredService<ExtensionIntegrationService>();
+        if (await extSvc.ValidateTokenAsync(extHeader, context.RequestAborted)) {
+            context.Items["LMM.ExtensionTokenValid"] = true;
+            await next();
+            return;
+        }
+    }
     if (!accessLock.IsUnlocked(context)) {
         // Cover art and media are also exposed by non-/api paths in some
         // packaging modes; never let those bypass the user unlock state.
@@ -801,6 +815,16 @@ app.Use(async (context, next) => {
         bool validInternalSession = !string.IsNullOrWhiteSpace(sessionToken)
             && context.Request.Headers.TryGetValue("X-LMM-Session", out var suppliedSession)
             && suppliedSession == sessionToken;
+        bool validExtensionToken = context.Items.TryGetValue("LMM.ExtensionTokenValid", out object? extFlag)
+            && extFlag is true
+            && BridgeRequestSecurity.IsExtensionWhitelistedPath(context.Request.Method, path);
+        if (!validExtensionToken
+            && BridgeRequestSecurity.IsExtensionWhitelistedPath(context.Request.Method, path)
+            && context.Request.Headers.TryGetValue(ExtensionIntegrationService.ExtensionTokenHeader, out var extSupplied)
+            && !string.IsNullOrWhiteSpace(extSupplied.FirstOrDefault())) {
+            ExtensionIntegrationService extSvc = context.RequestServices.GetRequiredService<ExtensionIntegrationService>();
+            validExtensionToken = await extSvc.ValidateTokenAsync(extSupplied.FirstOrDefault(), context.RequestAborted);
+        }
         if (validInternalSession || lanAccess) {
             context.Items["LMM.HasSessionAuth"] = true;
         }
@@ -810,7 +834,7 @@ app.Use(async (context, next) => {
             await context.Response.WriteAsJsonAsync(new { code = "REMOTE_PAIRING_REMOVED", message = "局域网模式不使用设备配对或刷新令牌。" });
             return;
         }
-        if (BridgeRequestSecurity.RequiresSession(context.Request.Method, path) && !ticketAccess && !lanAccess) {
+        if (BridgeRequestSecurity.RequiresSession(context.Request.Method, path) && !ticketAccess && !lanAccess && !validExtensionToken) {
             if (remoteManagement) {
                 if (!validInternalSession) {
                     context.Response.StatusCode = string.IsNullOrWhiteSpace(sessionToken) ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status401Unauthorized;
@@ -1675,6 +1699,20 @@ app.MapPost("/api/deleted-history/import-historical", async (ImportHistoricalDel
     Results.Ok(await service.ImportHistoricalAsync(command, token)));
 app.MapPost("/api/codes/check", async (CodeCheckRequest command, DeletedMovieHistoryService service, CancellationToken token) =>
     Results.Ok(await service.CheckCodesAsync(command?.Codes, token)));
+app.MapGet("/api/extension/status", async (ExtensionIntegrationService service, CancellationToken token) =>
+    Results.Ok(await service.ReadStatusAsync(token)));
+app.MapPost("/api/extension/token/ensure", async (ExtensionIntegrationService service, CancellationToken token) =>
+    Results.Ok(await service.EnsureTokenAsync(token)));
+app.MapPost("/api/extension/token/reset", async (ExtensionIntegrationService service, CancellationToken token) =>
+    Results.Ok(await service.ResetTokenAsync(token)));
+app.MapPut("/api/extension/enabled", async (ExtensionToggleCommand command, ExtensionIntegrationService service, CancellationToken token) =>
+    Results.Ok(await service.SetEnabledAsync(command?.Enabled ?? true, token)));
+app.MapGet("/api/extension/ping", async (ExtensionIntegrationService service, CancellationToken token) =>
+    Results.Ok(await service.ReadPingAsync(ProductVersion.Current, devBuildTag ?? "", token)));
+app.MapPost("/api/extension/sync-site-cookie", async (ExtensionSyncSiteCookieCommand command, ExtensionIntegrationService service, CancellationToken token) => {
+    try { return Results.Ok(await service.SyncSiteCookieAsync(command, token)); }
+    catch (ArgumentException error) { return Results.BadRequest(new { message = error.Message }); }
+});
 app.MapPost("/api/videos/{movieId:long}/images/{imageType}/replace", async (long movieId, string imageType, ImageReplaceCommand command, ImageWorkflowService service, CancellationToken token) =>
     Results.Ok(await service.ReplaceAsync(movieId, imageType, command.Path, token)));
 app.MapPost("/api/videos/{movieId:long}/images/{imageType}/upload", async (long movieId, string imageType, bool? force, double? captureSeconds, HttpRequest request, ImageWorkflowService service, CancellationToken token) => {

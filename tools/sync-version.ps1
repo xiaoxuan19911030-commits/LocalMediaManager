@@ -39,5 +39,13 @@ if (Test-Path -LiteralPath $deployCompose -PathType Leaf) {
   Update-Text $deployCompose '(?m)(image:\s*ghcr\.io/xiaoxuan19911030-commits/localmediamanager-web:\$\{LMM_VERSION:-)[^}]+(\})' ('${1}' + $version + '${2}')
   Update-Text $deployCompose '(?m)(image:\s*ghcr\.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:\$\{LMM_VERSION:-)[^}]+(\})' ('${1}' + $version + '${2}')
 }
+$extManifest = Join-Path $PSScriptRoot '..\browser-extension\manifest.json'
+if (Test-Path -LiteralPath $extManifest -PathType Leaf) {
+  Update-Text $extManifest '"version"\s*:\s*"[^"]+"' ('"version": "' + $version + '"')
+}
+$extPopupHtml = Join-Path $PSScriptRoot '..\browser-extension\src\popup\popup.html'
+if (Test-Path -LiteralPath $extPopupHtml -PathType Leaf) {
+  Update-Text $extPopupHtml '(<div class="sub" id="versionLine">)v[^<]+(</div>)' ('${1}v' + $version + '${2}')
+}
 
 Write-Output "VERSION_SYNC=PASS ($version)"

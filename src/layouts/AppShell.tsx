@@ -29,7 +29,7 @@ import { preloadRoute } from '@/app/router'
 import { copyTextToClipboard } from '@/utils/clipboard'
 import { ensureVisiblePathMappings } from '@/services/visiblePath'
 import { warmupFnosHostBridge } from '@/services/pathPicker'
-import { GlobalToastHost } from '@/services/toast'
+import { GlobalToastHost, showToast } from '@/services/toast'
 import { accessLock, ACCESS_LOCK_CHANGED_EVENT } from '@/services/accessLock'
 
 const defaultPlaybackSettings: PlaybackSettings = { playerPath: '', useSystemDefault: true, rememberPosition: true, rememberSize: true, defaultMode: 'floating', seekForwardSeconds: 30, seekBackwardSeconds: 5, rememberProgress: true, playbackRate: 1, autoPlayNext: false, rememberVolume: true, defaultMuted: false, volume: 1, windowX: 0, windowY: 0, windowWidth: 960, windowHeight: 540 }
@@ -106,6 +106,72 @@ export default function AppShell(){
     warmupFnosHostBridge()
     return()=>{active=false;document.removeEventListener('visibilitychange',onVisibility);if(timer!==undefined)window.clearTimeout(timer)}
   },[])
+  useEffect(()=>{
+    if(bridgeOnline!==true||clientCapabilities().isDesktop)return
+    let disposed=false
+    let inFlight=false
+    let autoPaired=false
+    let awaitingAutoAck=false
+    let retryTimer:number|undefined
+    let ackTimeout:number|undefined
+    const pingExtension=()=>{
+      if(disposed)return
+      window.postMessage({source:'lmm-web',type:'LMM_EXT_PING'},window.location.origin)
+    }
+    const onMessage=(event:MessageEvent)=>{
+      if(disposed||(event.source!==window&&event.origin!==window.location.origin))return
+      const data=event.data as Record<string,unknown>|null
+      if(!data||data.source!=='lmm-ext')return
+      if(data.type==='LMM_EXT_PAIR_ACK'){
+        if(awaitingAutoAck){
+          awaitingAutoAck=false
+          inFlight=false
+          if(ackTimeout!==undefined){window.clearTimeout(ackTimeout);ackTimeout=undefined}
+          if(Boolean(data.ok)){
+            autoPaired=true
+            showToast({severity:'success',message:'已自动连接 Local Media Manager（浏览器插件）'})
+          }
+        }
+        return
+      }
+      if(data.type==='LMM_EXT_PONG'&&data.paired===false&&!inFlight&&!autoPaired){
+        inFlight=true
+        void (async()=>{
+          try{
+            const status=await bridge.extensionStatus()
+            if(disposed||status.enabled===false){inFlight=false;return}
+            const ensured=await bridge.ensureExtensionToken()
+            if(disposed||ensured.enabled===false){inFlight=false;return}
+            const serverUrl=window.location.origin.replace(/\/+$/,'')
+            awaitingAutoAck=true
+            ackTimeout=window.setTimeout(()=>{awaitingAutoAck=false;inFlight=false},3000)
+            window.postMessage({
+              source:'lmm-web',
+              type:'LMM_EXT_PAIR',
+              payload:{
+                serverUrl,
+                token:ensured.token,
+                javBusBaseUrl:ensured.javBusBaseUrl,
+                javBusMirrorUrls:ensured.javBusMirrorUrls,
+              },
+            },window.location.origin)
+          }catch{
+            awaitingAutoAck=false
+            inFlight=false
+          }
+        })()
+      }
+    }
+    window.addEventListener('message',onMessage)
+    pingExtension()
+    retryTimer=window.setTimeout(pingExtension,600)
+    return()=>{
+      disposed=true
+      window.removeEventListener('message',onMessage)
+      if(retryTimer!==undefined)window.clearTimeout(retryTimer)
+      if(ackTimeout!==undefined)window.clearTimeout(ackTimeout)
+    }
+  },[bridgeOnline])
   useEffect(()=>{
     if(bridgeOnline!==true){
       if(bridgeOnline===false)setActiveTaskCount(0)

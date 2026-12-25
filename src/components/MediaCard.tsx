@@ -398,36 +398,100 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
           ? { px: compact ? 0.85 : 1.15, pt: compact ? 0.55 : 0.7, pb: compact ? 0.5 : 0.65, flex: '1 1 auto', display: 'flex', flexDirection: 'column', gap: 0.3, '&:last-child': { pb: compact ? 0.5 : 0.65 } }
           : { px: compact ? 0.65 : 1, pt: compact ? 0.45 : 0.65, pb: compact ? 0.5 : 0.65, flex: '1 1 auto', display: 'flex', flexDirection: 'column', '&:last-child': { pb: compact ? 0.5 : 0.65 } }}>
         {!isMobile && display.posterOrientation === 'landscape' ? (
-          <>
-            <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 0.75, minWidth: 0 }}>
-              <Tooltip title={primaryText} placement="top">
-                <Typography noWrap sx={{ fontWeight: 850, fontSize: compact ? '0.82rem' : '0.9rem', lineHeight: 1.3, flexShrink: 0, maxWidth: isCollection ? '100%' : '48%' }}>
-                  {isCollection ? primaryText : (item.code || `#${item.dataId}`)}
+          (() => {
+            const hasDistinctCode = !isCollection && Boolean(item.code) && item.code !== displayTitle
+            const landscapeRow1Left = isCollection
+              ? (item.importedAt?.slice(0, 10) || '日期未知')
+              : (item.releaseDate?.slice(0, 10) || item.importedAt?.slice(0, 10) || '日期未知')
+            const landscapeRow1Center = isCollection
+              ? primaryText
+              : (hasDistinctCode ? item.code : (displayTitle || item.code || `影片 ${item.dataId}`))
+            const landscapeRow2Text = isCollection
+              ? ([
+                  item.folderTotalBytes ? formatBytes(item.folderTotalBytes) : '',
+                  item.folderSubfolderCount
+                    ? `${item.folderSubfolderCount} 个子目录`
+                    : (item.folderLibraryName || '文件夹合集'),
+                ].filter(Boolean).join(' · ') || '\u00A0')
+              : (hasDistinctCode
+                  ? (secondaryTitle || '\u00A0')
+                  : (item.fileSizeBytes ? formatBytes(item.fileSizeBytes) : '\u00A0'))
+            return <>
+              <Box
+                data-lmm-landscape-row1="1"
+                sx={{
+                  display: 'grid',
+                  gridTemplateColumns: 'auto minmax(0, 1fr) auto',
+                  alignItems: 'center',
+                  columnGap: 0.75,
+                  minWidth: 0,
+                }}
+              >
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  noWrap
+                  sx={{
+                    fontSize: compact ? '0.68rem' : '0.73rem',
+                    lineHeight: 1.25,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {landscapeRow1Left}
                 </Typography>
-              </Tooltip>
-              {!isCollection && secondaryTitle && (
-                <Tooltip title={secondaryTitle} placement="top">
-                  <Typography variant="caption" color="text.secondary" noWrap sx={{ flex: 1, minWidth: 0, fontSize: compact ? '0.73rem' : '0.78rem', lineHeight: 1.3 }}>
-                    {secondaryTitle}
+                <Tooltip title={landscapeRow1Center} placement="top">
+                  <Typography
+                    align="center"
+                    noWrap
+                    sx={{
+                      fontWeight: 850,
+                      fontSize: compact ? '0.82rem' : '0.9rem',
+                      lineHeight: 1.25,
+                      minWidth: 0,
+                    }}
+                  >
+                    {landscapeRow1Center}
                   </Typography>
                 </Tooltip>
-              )}
-            </Box>
-            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 0.85, mt: 'auto', minWidth: 0 }}>
-              <Typography variant="caption" color="text.secondary" noWrap sx={{ fontSize: compact ? '0.7rem' : '0.75rem', lineHeight: 1.2 }}>
-                {isCollection
-                  ? `${item.importedAt?.slice(0, 10) || '日期未知'}${item.folderTotalBytes ? ` · ${formatBytes(item.folderTotalBytes)}` : ''}`
-                  : (item.releaseDate?.slice(0, 10) || item.importedAt?.slice(0, 10) || '日期未知')}
-              </Typography>
-              <Box onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} sx={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
-                <Tooltip title={onRatingClick && !isCollection ? '收藏评分：点击 1–5 星自动加入「我的收藏」' : ''}>
-                  <Box sx={{ display: 'inline-flex' }}>
-                    <Rating size="small" readOnly={!onRatingClick || isCollection} value={Math.max(0, Math.min(5, item.grade))} onChange={(_, value) => onRatingClick?.(item, value)} sx={{ display: 'flex', '& .MuiRating-icon': { mx: .03, fontSize: compact ? '0.92rem' : '1.02rem' } }} />
-                  </Box>
-                </Tooltip>
+                <Box
+                  onClick={(event) => event.stopPropagation()}
+                  onDoubleClick={(event) => event.stopPropagation()}
+                  sx={{ display: 'inline-flex', alignItems: 'center', justifySelf: 'end', flexShrink: 0 }}
+                >
+                  <Tooltip title={onRatingClick && !isCollection ? '收藏评分：点击 1–5 星自动加入「我的收藏」' : ''}>
+                    <Box sx={{ display: 'inline-flex' }}>
+                      <Rating
+                        size="small"
+                        readOnly={!onRatingClick || isCollection}
+                        value={Math.max(0, Math.min(5, item.grade))}
+                        onChange={(_, value) => onRatingClick?.(item, value)}
+                        sx={{ display: 'flex', '& .MuiRating-icon': { mx: .02, fontSize: compact ? '0.9rem' : '1rem' } }}
+                      />
+                    </Box>
+                  </Tooltip>
+                </Box>
               </Box>
-            </Box>
-          </>
+              <Tooltip title={landscapeRow2Text.trim() || primaryText} placement="top">
+                <Typography
+                  data-lmm-landscape-row2="1"
+                  variant="caption"
+                  color="text.secondary"
+                  align="center"
+                  noWrap
+                  sx={{
+                    display: 'block',
+                    width: '100%',
+                    fontWeight: 400,
+                    fontSize: compact ? '0.72rem' : '0.78rem',
+                    lineHeight: 1.3,
+                    mt: 'auto',
+                  }}
+                >
+                  {landscapeRow2Text}
+                </Typography>
+              </Tooltip>
+            </>
+          })()
         ) : (
           <>
             <Tooltip title={primaryText} placement="top"><Typography align="center" noWrap sx={isMobile ? { fontWeight: 700, fontSize: compact ? '0.68rem' : '0.74rem', lineHeight: 1.25, height: compact ? 15 : 16 } : { fontWeight: 800, fontSize: compact ? '0.8rem' : '0.94rem', lineHeight: 1.25, height: compact ? 17 : 19 }}>{isCollection ? primaryText : (item.code || `#${item.dataId}`)}</Typography></Tooltip>

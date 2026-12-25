@@ -41,7 +41,10 @@ public sealed record CodeCheckItemDto(
     string? DeletedAt = null,
     double? LastRating = null,
     string? Reason = null,
-    string? LibraryName = null);
+    string? LibraryName = null,
+    bool HasSubtitle = false,
+    bool IsUncensored = false,
+    bool Is4k = false);
 
 public sealed record CodeCheckResponseDto(
     IReadOnlyList<CodeCheckItemDto> Items,
@@ -490,21 +493,27 @@ public sealed partial class DeletedMovieHistoryService(string databasePath, IMov
             if (compact.Length > 0) compactSet.Add(compact);
         }
 
-        // 1. Load matching owned movies (exact normalized + compact)
+        // 1. Load matching owned movies (exact normalized + compact), preferring
+        // active movies with present media files and user ratings over stale duplicates.
         bool hasUserState = await SqlitePriority.TableExistsAsync(conn, "UserMovieState", token);
+        bool hasMediaFiles = await SqlitePriority.TableExistsAsync(conn, "MediaFiles", token);
         string userStateJoin = hasUserState ? "LEFT JOIN UserMovieState s ON s.MovieId = m.Id" : "";
         string ratingExpr = hasUserState
-            ? "CASE WHEN COALESCE(s.HasUserRating, 0) = 1 AND COALESCE(s.UserRating, 0) > 0 THEN s.UserRating ELSE NULL END"
+            ? "CASE WHEN COALESCE(s.HasUserRating, CASE WHEN COALESCE(s.UserRating, 0) > 0 THEN 1 ELSE 0 END) = 1 AND COALESCE(s.UserRating, 0) > 0 THEN s.UserRating ELSE NULL END"
             : "NULL";
+        string presentOrderExpr = hasMediaFiles
+            ? "EXISTS(SELECT 1 FROM MediaFiles mf WHERE mf.MovieId = m.Id AND COALESCE(mf.ExistsState,'') <> 'Missing')"
+            : "1";
         var ownedByNorm = new Dictionary<string, (long Id, double? Rating, string Title)>(StringComparer.OrdinalIgnoreCase);
         var ownedByCompact = new Dictionary<string, (long Id, double? Rating, string Title, string Norm)>(StringComparer.OrdinalIgnoreCase);
         await using (SqliteCommand mq = conn.CreateCommand()) {
             mq.CommandText = $"""
-                SELECT m.Id, UPPER(TRIM(COALESCE(m.Code,''))), {ratingExpr}, COALESCE(m.Title,'')
+                SELECT m.Id, UPPER(TRIM(COALESCE(m.Code,''))), {ratingExpr} AS EffectiveRating, COALESCE(m.Title,'')
                   FROM Movies m
                   {userStateJoin}
                  WHERE UPPER(TRIM(COALESCE(m.Code,''))) IN (SELECT value FROM json_each($norms))
                     OR REPLACE(REPLACE(REPLACE(UPPER(TRIM(COALESCE(m.Code,''))), '-', ''), '_', ''), ' ', '') IN (SELECT value FROM json_each($compacts))
+                 ORDER BY {presentOrderExpr} DESC, COALESCE(EffectiveRating, 0) DESC, m.Id DESC
                 """;
             mq.Parameters.AddWithValueSafe("$norms", JsonSerializer.Serialize(normalizedSet.ToArray()));
             mq.Parameters.AddWithValueSafe("$compacts", JsonSerializer.Serialize(compactSet.ToArray()));
@@ -518,6 +527,57 @@ public sealed partial class DeletedMovieHistoryService(string databasePath, IMov
                 ownedByNorm.TryAdd(code, (id, rating is > 0 ? rating : null, title));
                 string c = CompactCode(code);
                 if (c.Length > 0) ownedByCompact.TryAdd(c, (id, rating is > 0 ? rating : null, title, code));
+            }
+        }
+
+        // 1b. Batch load feature badges (subtitle / uncensored / 4K) for matched owned movies
+        var ownedMovieIds = ownedByNorm.Values.Select(v => v.Id)
+            .Concat(ownedByCompact.Values.Select(v => v.Id))
+            .Distinct()
+            .ToArray();
+        var subMovies = new HashSet<long>();
+        var uncensoredMovies = new HashSet<long>();
+        var fourKMovies = new HashSet<long>();
+        if (ownedMovieIds.Length > 0) {
+            string idsJson = JsonSerializer.Serialize(ownedMovieIds);
+            if (await SqlitePriority.TableExistsAsync(conn, "MovieTags", token)
+                && await SqlitePriority.TableExistsAsync(conn, "Tags", token)) {
+                await using SqliteCommand tq = conn.CreateCommand();
+                tq.CommandText = """
+                    SELECT mt.MovieId, LOWER(TRIM(COALESCE(t.Name,'')))
+                      FROM MovieTags mt
+                      JOIN Tags t ON t.Id = mt.TagId
+                     WHERE mt.MovieId IN (SELECT value FROM json_each($ids))
+                    """;
+                tq.Parameters.AddWithValueSafe("$ids", idsJson);
+                await using SqliteDataReader tr = await tq.ExecuteReaderAsync(token);
+                while (await tr.ReadAsync(token)) {
+                    long mid = tr.GetInt64(0);
+                    string tag = tr.IsDBNull(1) ? "" : tr.GetString(1);
+                    if (tag is "字幕" or "中字" or "中文字幕" or "subtitle" or "sub") subMovies.Add(mid);
+                    if (tag is "无码" or "无码破解" or "ai-破解" or "破解" or "uncensored") uncensoredMovies.Add(mid);
+                    if (tag is "4k" or "uhd" or "2160p") fourKMovies.Add(mid);
+                }
+            }
+            if (await SqlitePriority.TableExistsAsync(conn, "MediaFiles", token)) {
+                await using SqliteCommand fq = conn.CreateCommand();
+                fq.CommandText = """
+                    SELECT MovieId, MediaType, COALESCE(FileName,''), COALESCE(ResolutionHeight, 0)
+                      FROM MediaFiles
+                     WHERE MovieId IN (SELECT value FROM json_each($ids))
+                       AND COALESCE(ExistsState,'') <> 'Missing'
+                    """;
+                fq.Parameters.AddWithValueSafe("$ids", idsJson);
+                await using SqliteDataReader fr = await fq.ExecuteReaderAsync(token);
+                while (await fr.ReadAsync(token)) {
+                    long mid = fr.GetInt64(0);
+                    string mediaType = fr.IsDBNull(1) ? "" : fr.GetString(1);
+                    string fileName = fr.IsDBNull(2) ? "" : fr.GetString(2);
+                    int height = fr.IsDBNull(3) ? 0 : fr.GetInt32(3);
+                    if (mediaType.Equals("Subtitle", StringComparison.OrdinalIgnoreCase)) subMovies.Add(mid);
+                    if (height >= 2000 || fileName.Contains("4K", StringComparison.OrdinalIgnoreCase) || fileName.Contains("2160p", StringComparison.OrdinalIgnoreCase))
+                        fourKMovies.Add(mid);
+                }
             }
         }
 
@@ -553,12 +613,18 @@ public sealed partial class DeletedMovieHistoryService(string databasePath, IMov
 
             if (ownedByNorm.TryGetValue(norm, out var ownedExact)) {
                 ownedCount++;
-                results.Add(new(raw, norm, "owned", MovieId: ownedExact.Id, Rating: ownedExact.Rating, Title: ownedExact.Title));
+                results.Add(new(raw, norm, "owned", MovieId: ownedExact.Id, Rating: ownedExact.Rating, Title: ownedExact.Title,
+                    HasSubtitle: subMovies.Contains(ownedExact.Id),
+                    IsUncensored: uncensoredMovies.Contains(ownedExact.Id),
+                    Is4k: fourKMovies.Contains(ownedExact.Id)));
                 continue;
             }
             if (!strictUncensored && ownedByCompact.TryGetValue(compact, out var ownedFuzzy)) {
                 ownedCount++;
-                results.Add(new(raw, norm, "owned", MovieId: ownedFuzzy.Id, Rating: ownedFuzzy.Rating, Title: ownedFuzzy.Title));
+                results.Add(new(raw, norm, "owned", MovieId: ownedFuzzy.Id, Rating: ownedFuzzy.Rating, Title: ownedFuzzy.Title,
+                    HasSubtitle: subMovies.Contains(ownedFuzzy.Id),
+                    IsUncensored: uncensoredMovies.Contains(ownedFuzzy.Id),
+                    Is4k: fourKMovies.Contains(ownedFuzzy.Id)));
                 continue;
             }
             if (deletedByNorm.TryGetValue(norm, out var delExact)) {

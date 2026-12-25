@@ -1,0 +1,331 @@
+/* LMM Browser Extension — Scoped JavBus Overlay Styles (List Scheme C + Detail Scheme 3) */
+
+.lmm-ext-badge-bar {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  left: 4px;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 3px;
+  pointer-events: none;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+
+.lmm-ext-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4.5px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  background: rgba(15, 23, 42, 0.8);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  white-space: nowrap;
+}
+
+button.lmm-ext-pill {
+  cursor: pointer;
+  transition: transform 140ms ease, background 140ms ease;
+}
+
+button.lmm-ext-pill:hover {
+  transform: translateY(-1px);
+  background: rgba(15, 23, 42, 0.92);
+}
+
+.lmm-ext-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.lmm-ext-dot-owned {
+  background: #10b981;
+}
+
+.lmm-ext-dot-deleted {
+  background: #94a3b8;
+}
+
+.lmm-ext-dot-unowned {
+  background: #f59e0b;
+}
+
+.lmm-ext-editions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+html[data-lmm-show-editions="0"] .lmm-ext-editions {
+  display: none !important;
+}
+
+.lmm-ext-mini-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 4.5px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.4;
+  background: rgba(15, 23, 42, 0.74);
+  color: #e2e8f0;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+}
+
+/* Cinema soft dark scrim — natural colors, zero ghostly white washout */
+[data-lmm-status="owned"] .photo-frame::after,
+[data-lmm-status="deleted"] .photo-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+
+[data-lmm-status="owned"] .photo-frame::after {
+  background: rgba(15, 23, 42, 0.24);
+  opacity: 1;
+}
+
+[data-lmm-status="deleted"] .photo-frame::after {
+  background: rgba(15, 23, 42, 0.44);
+  opacity: 1;
+}
+
+[data-lmm-status="owned"]:hover .photo-frame::after,
+[data-lmm-status="deleted"]:hover .photo-frame::after {
+  opacity: 0;
+}
+
+/* Soft subtitle attenuation (restores 100% on hover) */
+[data-lmm-status="owned"] .photo-info {
+  opacity: 0.72;
+  transition: opacity 200ms ease;
+}
+
+[data-lmm-status="deleted"] .photo-info {
+  opacity: 0.56;
+  transition: opacity 200ms ease;
+}
+
+[data-lmm-status="owned"]:hover .photo-info,
+[data-lmm-status="deleted"]:hover .photo-info {
+  opacity: 1;
+}
+
+/* Optional hide toggles */
+html[data-lmm-hide-owned="1"] [data-lmm-status="owned"] {
+  display: none !important;
+}
+
+html[data-lmm-hide-deleted="1"] [data-lmm-status="deleted"] {
+  display: none !important;
+}
+
+/* Detail page Scheme 3 — Cover bottom-right frosted overlay (zero right-column shift) */
+.lmm-ext-s3-overlay {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 30;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: calc(100% - 16px);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+}
+
+.lmm-ext-s3-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4.5px 11px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  background: rgba(15, 23, 42, 0.82);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
+  white-space: nowrap;
+}
+
+button.lmm-ext-s3-pill {
+  cursor: pointer;
+  transition: background 140ms ease, transform 140ms ease;
+}
+
+button.lmm-ext-s3-pill:hover {
+  background: rgba(15, 23, 42, 0.94);
+  transform: translateY(-1px);
+}
+
+.lmm-ext-s3-meta {
+  font-weight: 500;
+  color: #cbd5e1;
+  font-size: 11.5px;
+  border-left: 1px solid rgba(255, 255, 255, 0.18);
+  padding-left: 7px;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lmm-ext-s3-action {
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(15, 23, 42, 0.78);
+  color: #f8fafc;
+  border-radius: 5px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.3);
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.lmm-ext-s3-action:hover:not(:disabled) {
+  background: rgba(16, 185, 129, 0.88);
+  border-color: rgba(16, 185, 129, 0.95);
+}
+
+.lmm-ext-s3-action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.lmm-ext-s3-action-ok {
+  background: rgba(5, 150, 105, 0.9);
+  border-color: rgba(52, 211, 153, 0.65);
+}
+
+.lmm-ext-s3-editing {
+  padding: 3px 6px 3px 8px;
+  gap: 5px;
+}
+
+.lmm-ext-s3-input {
+  height: 22px;
+  width: 148px;
+  padding: 0 6px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.95);
+  color: #0f172a;
+  font-size: 11px;
+  outline: none;
+}
+
+.lmm-ext-s3-input:focus {
+  border-color: #10b981;
+}
+
+/* Optional bottom-right collapsible floating control bar (default OFF) */
+.lmm-ext-floating-bar {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2147483000;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.9);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(10px);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-size: 12px;
+}
+
+.lmm-ext-floating-bar.is-collapsed {
+  padding: 4px;
+}
+
+.lmm-ext-fb-title {
+  font-weight: 800;
+  color: #34d399;
+  padding: 0 4px 0 2px;
+}
+
+.lmm-ext-fb-stats {
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+  padding-right: 4px;
+}
+
+.lmm-ext-fb-error {
+  color: #fbbf24;
+  max-width: 260px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lmm-ext-fb-btn,
+.lmm-ext-fb-chip {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f1f5f9;
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 650;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.lmm-ext-fb-btn:hover,
+.lmm-ext-fb-chip:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.lmm-ext-fb-btn.is-active {
+  background: rgba(16, 185, 129, 0.28);
+  border-color: rgba(52, 211, 153, 0.72);
+  color: #a7f3d0;
+}
+
+.lmm-ext-fb-collapse {
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+
+.lmm-ext-fb-collapse:hover {
+  color: #ffffff;
+}
