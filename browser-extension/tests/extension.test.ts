@@ -5,7 +5,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { extractCodeFromHref, extractCodeFromText, isStrictUncensoredCode, normalizeCode } from '../src/shared/codeExtractor.ts'
 import { detectCookieSiteFromUrl, formatCookieHeader, isJavBusDomain, mergeJavBusMirrors } from '../src/shared/siteConfig.ts'
-import { decodePairCode, normalizeConfig, normalizeServerUrl } from '../src/shared/storage.ts'
+import { decodePairCode, isApiOnlyServerUrl, normalizeConfig, normalizeServerUrl } from '../src/shared/storage.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const extRoot = path.resolve(__dirname, '..')
@@ -78,7 +78,14 @@ test('storage decodes lmm-pair:// URL-safe base64 pairing code and normalizes de
 
   assert.equal(decodePairCode('not-a-pair-code'), null)
   assert.equal(normalizeServerUrl('http://127.0.0.1:47831///'), 'http://127.0.0.1:47831')
+  assert.equal(normalizeServerUrl('http://192.0.2.10:5666/app/localmediamanager/'), 'http://192.0.2.10:5666/app/localmediamanager')
   assert.equal(normalizeServerUrl('ftp://invalid'), '')
+
+  assert.equal(isApiOnlyServerUrl('http://127.0.0.1:47831'), true)
+  assert.equal(isApiOnlyServerUrl('https://192.0.2.10:47843'), true)
+  assert.equal(isApiOnlyServerUrl('http://192.0.2.10:5666/app/localmediamanager'), false)
+  assert.equal(isApiOnlyServerUrl('http://192.0.2.10:47832'), false)
+  assert.equal(isApiOnlyServerUrl('http://192.0.2.10:8089'), false)
 
   const cfg = normalizeConfig({ serverUrl: 'http://127.0.0.1:47831/' })
   assert.equal(cfg.cardVisualMode, 'scrim')

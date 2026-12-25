@@ -4,7 +4,7 @@
   "short_name": "LMM浏览器插件",
   "version": "3.7.1",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwwaKB/+9QtD/fxkaPNBHCMkXv2O19EPetBt9NzApJ7wxhxJUf0mquRqV2+kb+kRz7YZsKBF7Bsr2WinnS/9/y+tsaAcrkGwCM1uY53JHyu/wkSOXWXKkv6bEW8ukvJ2BybpyXLbRwCl5e0WWW1LdmeAI9qCx8aWBPZJxSyewprRBl7wKJZApdeShfJSQwT28phtxtFAqndjBhdjMwpEiOyMDMa5M6JzWUC4XMFOLPo2LmJh2FFAn56HUurcslAjM3j2/w9wYUhWp4/1+TdoIKFoxlWrJRRSX+m7g7XZwaxhQ5XcQLuHMcvXY+h40M8cGl4vwtAcoYOiA/+BFFvTpSQIDAQAB",
-  "description": "在 JavBus（含自定义镜像域名）自动标记 LMM 已入库与已删除番号，支持影院暗幕变暗与隐藏控制、一键同步站点 Cookie 到 LMM 及全网划词查重。",
+  "description": "自动标记 LMM 已入库与已删除番号，支持影院暗幕变暗与隐藏控制、一键同步站点 Cookie 到 LMM。",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",

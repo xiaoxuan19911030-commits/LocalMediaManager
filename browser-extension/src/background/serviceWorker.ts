@@ -1,6 +1,6 @@
 import { extractCodeFromText } from '../shared/codeExtractor'
 import { detectCookieSiteFromUrl, extractHostname, formatCookieHeader, mergeJavBusMirrors } from '../shared/siteConfig'
-import { applyPairPayload, normalizeServerUrl, readConfig, writeConfig } from '../shared/storage'
+import { applyPairPayload, isApiOnlyServerUrl, normalizeServerUrl, readConfig, writeConfig } from '../shared/storage'
 import type {
   CodeCheckItem,
   CodeCheckResponse,
@@ -49,7 +49,9 @@ async function apiFetch<T>(
     response = await fetch(`${base}${path}`, {
       ...init,
       headers,
-      credentials: 'omit',
+      // Include browser session cookies so fnOS desktop gateway (:5666/app/localmediamanager)
+      // seamlessly reuses the current browser's fnOS login session.
+      credentials: 'include',
     })
   } catch {
     throw new Error(`无法连接到 LMM（${base}），请确认服务正在运行且网络可达。`)
@@ -66,9 +68,12 @@ async function apiFetch<T>(
       ? (parsed as { message: string }).message
       : ''
     if (response.status === 401 || response.status === 403) {
-      throw new Error(serverMsg || '插件专用 Token 无效或接口已关闭，请在 LMM「设置 → 插件中心」重新一键连接。')
+      throw new Error(serverMsg || '插件专用 Token 无效、接口已关闭或飞牛登录态已失效，请在 LMM「设置 → 插件中心」重新一键连接。')
     }
     throw new Error(serverMsg || `LMM 接口返回异常（HTTP ${response.status}）`)
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('LMM 服务未返回有效数据（如使用飞牛 :5666 入口，请确认已在当前浏览器登录飞牛，或开启 47832 独立直连端口后重新连接）。')
   }
   return parsed as T
 }
@@ -200,14 +205,31 @@ async function syncSiteCookie(siteKey: SupportedCookieSiteKey, tabUrl: string): 
 async function handlePair(payload: PairPayload): Promise<{ config: ExtensionConfig; ping: ExtensionPingResponse }> {
   const next = await applyPairPayload(payload)
   clearCodeCache()
-  const ping = await pingLmm(next.serverUrl, next.token)
+  let ping: ExtensionPingResponse
+  try {
+    ping = await pingLmm(next.serverUrl, next.token)
+  } catch (primaryErr) {
+    // If user manually typed a bare fnOS origin (e.g. http://NAS:5666) without the
+    // /app/localmediamanager gateway prefix, automatically probe with the prefix once.
+    const canProbeFnosPrefix = Boolean(next.serverUrl)
+      && !next.serverUrl.toLowerCase().includes('/app/localmediamanager')
+      && !isApiOnlyServerUrl(next.serverUrl)
+    if (!canProbeFnosPrefix) throw primaryErr
+    const fnosCandidate = `${next.serverUrl}/app/localmediamanager`
+    try {
+      ping = await pingLmm(fnosCandidate, next.token)
+      await writeConfig({ serverUrl: fnosCandidate })
+    } catch {
+      throw primaryErr
+    }
+  }
   const refreshed = await readConfig()
   return { config: refreshed, ping }
 }
 
 async function openLmmMovie(movieId?: number | null, code?: string) {
   const cfg = await readConfig()
-  if (!cfg.serverUrl) return
+  if (!cfg.serverUrl || isApiOnlyServerUrl(cfg.serverUrl)) return
   const target = movieId && movieId > 0
     ? `${cfg.serverUrl}/#/movies/${movieId}`
     : `${cfg.serverUrl}/#/media?q=${encodeURIComponent(code ?? '')}`

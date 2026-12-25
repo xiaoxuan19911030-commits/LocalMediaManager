@@ -23,7 +23,7 @@ import { DEFAULT_RELEASES_URL, dismissUpdateDialogForVersion, getCachedUpdateChe
 import { DesktopOneClickUpdateButton, DesktopUpdateProgressPanel, useDesktopOneClickUpdate } from '@/components/DesktopUpdateAction'
 import type { BridgeHealth, VideoSubtitleTrack } from '@/types/media'
 import type { PlaybackSettings, UpdateCheckResult } from '@/types/settings'
-import { clientCapabilities } from '@/services/clientPlatform'
+import { clientCapabilities, webServerOrigin } from '@/services/clientPlatform'
 import { confirmExitIfTasksRunning, runAutoBackupIfDue } from '@/services/desktopShutdown'
 import { preloadRoute } from '@/app/router'
 import { copyTextToClipboard } from '@/utils/clipboard'
@@ -129,7 +129,7 @@ export default function AppShell(){
           if(ackTimeout!==undefined){window.clearTimeout(ackTimeout);ackTimeout=undefined}
           if(Boolean(data.ok)){
             autoPaired=true
-            showToast({severity:'success',message:'已自动连接 Local Media Manager（浏览器插件）'})
+            showToast({severity:'success',message:'已自动连接 LMM浏览器插件'})
           }
         }
         return
@@ -142,7 +142,7 @@ export default function AppShell(){
             if(disposed||status.enabled===false){inFlight=false;return}
             const ensured=await bridge.ensureExtensionToken()
             if(disposed||ensured.enabled===false){inFlight=false;return}
-            const serverUrl=window.location.origin.replace(/\/+$/,'')
+            const serverUrl=webServerOrigin().replace(/\/+$/,'')
             awaitingAutoAck=true
             ackTimeout=window.setTimeout(()=>{awaitingAutoAck=false;inFlight=false},3000)
             window.postMessage({

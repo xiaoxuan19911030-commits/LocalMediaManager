@@ -1106,6 +1106,8 @@ export const bridge = {
     request<import('@/types/settings').ExtensionTokenResult>('/api/extension/token/reset', { method: 'POST' }),
   setExtensionEnabled: (enabled: boolean) =>
     request<import('@/types/settings').ExtensionStatus>('/api/extension/enabled', { method: 'PUT', body: JSON.stringify({ enabled }) }),
+  createExtensionHandoff: () =>
+    request<import('@/types/settings').ExtensionHandoffCreated>('/api/extension/handoff', { method: 'POST' }),
   previewMissingMoviesPurge: (value: import('@/types/media').MissingMoviesPurgePreviewCommand) =>
     request<import('@/types/media').MissingMoviesPurgePreview>('/api/delete/missing-movies/preview', { method: 'POST', body: JSON.stringify(value) }, true, 120_000),
   executeMissingMoviesPurge: async (value: import('@/types/media').MissingMoviesPurgeExecuteCommand) => {

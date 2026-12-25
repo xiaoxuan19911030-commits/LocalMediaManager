@@ -400,7 +400,7 @@ export const GUIDE_BUTTON_CARDS: Record<string, FeatureGuideCard> = {
         {
           location: '插件中心与一键部署',
           buttons: [{ label: '一键部署 / 更新刮削服务', tone: 'primary' }, '下载 docker-compose.yml', '站点 Cookie (5 站)', '一键连接浏览器插件', '复制一键配对码', '检测全部来源', '同步源调试（展开调试）', '一键下载并配置 FFmpeg'],
-          note: '飞牛/Windows 均可一键部署独立项目 lmm-scraper（Amane + MetaTube），与主程序隔离；配套「Local Media Manager（浏览器插件）」支持全新安装零点击自动配对、JavBus 影院暗幕与已入库/已删除角标、标准片库统计及 5 站 Cookie 一键同步。',
+          note: '飞牛/Windows 均可一键部署独立项目 lmm-scraper（Amane + MetaTube），与主程序隔离；配套「LMM浏览器插件」支持网页零点击自动配对与桌面端一键唤起浏览器连接、JavBus 影院暗幕与已入库/已删除角标、标准片库统计及 5 站 Cookie 一键同步。',
         },
         {
           location: '4 级代理与中继',

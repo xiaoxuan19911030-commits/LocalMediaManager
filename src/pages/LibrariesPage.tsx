@@ -1107,12 +1107,12 @@ function LibraryEditor({ editor, editorError, busy, fnosManaged, existingMovieCo
                   />
                   <HelpTip
                     heading="按演员建目录规则"
-                    title={'• 开启后会自动启用左侧「自动归档影片」。\n• 目前支持单演员按「演员主名 / 番号 /」二级目录归档；未知与多演员暂不开放，保持「番号 /」。\n• 演员合并或改名不会静默搬移旧片，保存后可预览整理。'}
+                    title={'• 开启后会自动启用左侧「自动归档影片」。\n• 目前支持单演员按「演员主名 / 番号 /」二级目录归档；多演员归档暂不开放，未知与多演员保持「番号 /」。\n• 演员合并或改名不会静默搬移旧片，保存后可预览整理。'}
                   />
                 </Stack>
                 <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.45, lineHeight: 1.45 }}>
                   {editor.value.archiveActorFolderEnabled
-                    ? '开启：单演员按 <演员>/<番号>/ 二级归档。目前支持单演员分类，未知、多演员暂不开放。'
+                    ? '开启：单演员按 <演员>/<番号>/ 二级归档（目前支持单演员，多演员归档暂不开放）。'
                     : '关闭：统一按 <番号>/ 扁平归档。'}
                 </Typography>
               </Box>

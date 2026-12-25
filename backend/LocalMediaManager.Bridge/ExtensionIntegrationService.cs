@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -45,6 +46,21 @@ public sealed record ExtensionSyncSiteCookieResultDto(
     bool SyncedToAmane,
     string Message);
 
+public sealed record ExtensionHandoffCreatedDto(
+    string HandoffId,
+    int ExpiresInSeconds,
+    bool Enabled,
+    string TokenMasked,
+    string JavBusBaseUrl,
+    IReadOnlyList<string> JavBusMirrorUrls);
+
+public sealed record ExtensionHandoffRedeemCommand(string HandoffId);
+
+public sealed record ExtensionHandoffRedeemDto(
+    string Token,
+    string JavBusBaseUrl,
+    IReadOnlyList<string> JavBusMirrorUrls);
+
 /// <summary>
 /// Manages dedicated minimal-privilege credentials and endpoints for the LMM
 /// browser extension (bidirectional pairing, read-only code status checks,
@@ -58,6 +74,15 @@ public sealed class ExtensionIntegrationService(
     public const string ExtensionTokenHeader = "X-LMM-Extension-Token";
     private const string KeyEnabled = "extension.enabled";
     private const string KeyApiToken = "extension.apiToken";
+    private const int HandoffTtlSeconds = 60;
+
+    private sealed record HandoffEntry(
+        string Token,
+        string JavBusBaseUrl,
+        IReadOnlyList<string> JavBusMirrorUrls,
+        DateTimeOffset ExpiresAtUtc);
+
+    private readonly ConcurrentDictionary<string, HandoffEntry> handoffs = new(StringComparer.Ordinal);
 
     private static readonly Dictionary<string, (string AppSettingsKey, string Label)> SupportedCookieSites =
         new(StringComparer.OrdinalIgnoreCase)
@@ -218,6 +243,252 @@ public sealed class ExtensionIntegrationService(
             ? $"已将 {site.Label} Cookie 同步保存到 LMM 并下发至 Amane。"
             : $"已将 {site.Label} Cookie 保存到 LMM 站点 Cookie 设置{extra}";
         return new(true, rawKey, site.Label, cookie.Length, syncedToAmane, msg);
+    }
+
+    public async Task<ExtensionHandoffCreatedDto> CreateHandoffAsync(CancellationToken token = default)
+    {
+        PruneExpiredHandoffs();
+        ExtensionTokenResultDto ensured = await EnsureTokenAsync(token);
+        string handoffId = GenerateHandoffId();
+        handoffs[handoffId] = new(
+            ensured.Token,
+            ensured.JavBusBaseUrl,
+            ensured.JavBusMirrorUrls,
+            DateTimeOffset.UtcNow.AddSeconds(HandoffTtlSeconds));
+        return new(
+            handoffId,
+            HandoffTtlSeconds,
+            ensured.Enabled,
+            ensured.TokenMasked,
+            ensured.JavBusBaseUrl,
+            ensured.JavBusMirrorUrls);
+    }
+
+    public bool HasActiveHandoff(string? handoffId)
+    {
+        if (string.IsNullOrWhiteSpace(handoffId)) return false;
+        string key = handoffId.Trim();
+        if (!handoffs.TryGetValue(key, out HandoffEntry? entry)) return false;
+        if (entry.ExpiresAtUtc < DateTimeOffset.UtcNow) {
+            handoffs.TryRemove(key, out _);
+            return false;
+        }
+        return true;
+    }
+
+    public ExtensionHandoffRedeemDto? RedeemHandoff(string? handoffId)
+    {
+        PruneExpiredHandoffs();
+        if (string.IsNullOrWhiteSpace(handoffId)) return null;
+        string key = handoffId.Trim();
+        if (!handoffs.TryRemove(key, out HandoffEntry? entry)) return null;
+        if (entry.ExpiresAtUtc < DateTimeOffset.UtcNow) return null;
+        return new(entry.Token, entry.JavBusBaseUrl, entry.JavBusMirrorUrls);
+    }
+
+    public static string RenderPairPageHtml(string? handoffId, bool active)
+    {
+        if (!active || string.IsNullOrWhiteSpace(handoffId)) {
+            return """
+                <!doctype html>
+                <html lang="zh-CN">
+                <head>
+                  <meta charset="utf-8" />
+                  <meta name="viewport" content="width=device-width,initial-scale=1" />
+                  <meta name="referrer" content="no-referrer" />
+                  <title>LMM浏览器插件 · 配对链接已失效</title>
+                  <style>
+                    body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#0f172a;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif}
+                    main{max-width:440px;width:100%;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:28px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.35)}
+                    h1{margin:0 0 10px;font-size:19px}
+                    p{margin:0;color:#94a3b8;font-size:14px;line-height:1.6}
+                  </style>
+                </head>
+                <body>
+                  <main>
+                    <h1>一次性配对链接已使用或已过期</h1>
+                    <p>为保障安全，桌面端一键配对链接仅 60 秒内单次有效。请回到 Local Media Manager 桌面端重新点击「一键连接浏览器插件」。</p>
+                  </main>
+                </body>
+                </html>
+                """;
+        }
+
+        string safeIdJson = JsonSerializer.Serialize(handoffId.Trim());
+        return """
+            <!doctype html>
+            <html lang="zh-CN">
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width,initial-scale=1" />
+              <meta name="referrer" content="no-referrer" />
+              <title>正在连接 LMM浏览器插件…</title>
+              <style>
+                :root{color-scheme:light dark}
+                body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#f1f5f9;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif}
+                @media(prefers-color-scheme:dark){body{background:#0f172a;color:#f1f5f9}.card{background:#1e293b;border-color:#334155}.muted{color:#94a3b8}.addr{background:#0f172a;border-color:#334155;color:#cbd5e1}}
+                .card{max-width:460px;width:100%;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:28px;text-align:center;box-shadow:0 16px 40px rgba(15,23,42,.12)}
+                .badge{width:54px;height:54px;border-radius:50%;margin:0 auto 14px;display:grid;place-items:center;font-size:26px;font-weight:800;background:rgba(16,185,129,.14);color:#059669}
+                .badge.warn{background:rgba(245,158,11,.15);color:#d97706}
+                .badge.err{background:rgba(239,68,68,.14);color:#dc2626}
+                h1{margin:0 0 8px;font-size:19px}
+                .muted{margin:0;color:#64748b;font-size:13.5px;line-height:1.6}
+                .addr{margin:14px 0 0;padding:8px 12px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12.5px;color:#334155;word-break:break-all}
+                .actions{margin-top:18px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+                button{border:1px solid transparent;border-radius:9px;padding:8px 16px;font-size:13px;font-weight:700;cursor:pointer}
+                .primary{background:#059669;color:#fff}
+                .primary:hover{background:#047857}
+                .outline{background:transparent;color:inherit;border-color:#94a3b8}
+              </style>
+            </head>
+            <body>
+              <main class="card">
+                <div id="badge" class="badge">…</div>
+                <h1 id="title">正在连接 LMM浏览器插件…</h1>
+                <p id="desc" class="muted">请稍候，正在自动同步服务地址、专用 Token 与 JavBus 镜像域名。</p>
+                <div id="addr" class="addr"></div>
+                <div id="actions" class="actions" hidden></div>
+              </main>
+              <script>
+              (function () {
+                var handoffId = __HANDOFF_ID__;
+                var basePath = window.location.pathname.replace(/\/api\/extension\/pair-page\/?$/i, '');
+                var serverUrl = (window.location.origin + basePath).replace(/\/+$/, '');
+                var badgeEl = document.getElementById('badge');
+                var titleEl = document.getElementById('title');
+                var descEl = document.getElementById('desc');
+                var addrEl = document.getElementById('addr');
+                var actionsEl = document.getElementById('actions');
+                addrEl.textContent = '服务地址：' + serverUrl;
+
+                var redeemed = null;
+                var pairedDone = false;
+                var pairSent = false;
+
+                function encodePairCode(payload) {
+                  var bytes = new TextEncoder().encode(JSON.stringify(payload));
+                  var bin = '';
+                  for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+                  return 'lmm-pair://' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+                }
+
+                function showFallbackCopy(reasonText, isError) {
+                  badgeEl.className = 'badge ' + (isError ? 'err' : 'warn');
+                  badgeEl.textContent = isError ? '!' : '?';
+                  titleEl.textContent = isError ? '自动连接失败' : '未在当前浏览器检测到 LMM浏览器插件';
+                  descEl.textContent = reasonText;
+                  actionsEl.innerHTML = '';
+                  if (redeemed) {
+                    var copyBtn = document.createElement('button');
+                    copyBtn.className = 'primary';
+                    copyBtn.textContent = '复制一键配对码';
+                    copyBtn.onclick = function () {
+                      var code = encodePairCode({
+                        serverUrl: serverUrl,
+                        token: redeemed.token,
+                        javBusBaseUrl: redeemed.javBusBaseUrl,
+                        javBusMirrorUrls: redeemed.javBusMirrorUrls
+                      });
+                      if (navigator.clipboard && navigator.clipboard.writeText) {
+                        navigator.clipboard.writeText(code).then(function () {
+                          copyBtn.textContent = '已复制，请粘贴到插件弹窗';
+                        }).catch(function () { window.prompt('请复制配对码：', code); });
+                      } else {
+                        window.prompt('请复制配对码：', code);
+                      }
+                    };
+                    actionsEl.appendChild(copyBtn);
+                  }
+                  actionsEl.hidden = false;
+                }
+
+                function sendPairToExtension() {
+                  if (!redeemed || pairedDone) return;
+                  pairSent = true;
+                  window.postMessage({
+                    source: 'lmm-web',
+                    type: 'LMM_EXT_PAIR',
+                    payload: {
+                      serverUrl: serverUrl,
+                      token: redeemed.token,
+                      javBusBaseUrl: redeemed.javBusBaseUrl,
+                      javBusMirrorUrls: redeemed.javBusMirrorUrls
+                    }
+                  }, window.location.origin);
+                }
+
+                window.addEventListener('message', function (event) {
+                  if (event.source !== window || event.origin !== window.location.origin) return;
+                  var data = event.data;
+                  if (!data || data.source !== 'lmm-ext') return;
+                  if (data.type === 'LMM_EXT_PONG' && redeemed && !pairedDone) {
+                    sendPairToExtension();
+                  } else if (data.type === 'LMM_EXT_PAIR_ACK' && !pairedDone) {
+                    if (data.ok) {
+                      pairedDone = true;
+                      badgeEl.className = 'badge';
+                      badgeEl.textContent = '✓';
+                      titleEl.textContent = '已自动连接 LMM浏览器插件';
+                      descEl.textContent = data.message || '服务地址与专用 Token 已同步完成，现在可以关闭此标签页。';
+                      actionsEl.innerHTML = '';
+                      var closeBtn = document.createElement('button');
+                      closeBtn.className = 'outline';
+                      closeBtn.textContent = '关闭此页面';
+                      closeBtn.onclick = function () { window.close(); };
+                      actionsEl.appendChild(closeBtn);
+                      actionsEl.hidden = false;
+                    } else {
+                      pairedDone = true;
+                      showFallbackCopy(data.message || '插件配对返回失败，请检查网络或复制配对码手动重试。', true);
+                    }
+                  }
+                });
+
+                fetch(serverUrl + '/api/extension/handoff/redeem', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ handoffId: handoffId })
+                })
+                  .then(function (res) {
+                    if (!res.ok) throw new Error('配对票据已使用或已过期（HTTP ' + res.status + '），请回桌面端重新点击「一键连接浏览器插件」。');
+                    return res.json();
+                  })
+                  .then(function (data) {
+                    redeemed = data;
+                    sendPairToExtension();
+                    window.postMessage({ source: 'lmm-web', type: 'LMM_EXT_PING' }, window.location.origin);
+                    setTimeout(function () { if (!pairedDone) sendPairToExtension(); }, 450);
+                    setTimeout(function () { if (!pairedDone) sendPairToExtension(); }, 1100);
+                    setTimeout(function () {
+                      if (!pairedDone) {
+                        showFallbackCopy('请确认已在当前浏览器安装并启用 LMM浏览器插件；若你的主力浏览器不是系统默认浏览器，可点下方「复制一键配对码」到该浏览器插件弹窗粘贴。', false);
+                      }
+                    }, 3600);
+                  })
+                  .catch(function (err) {
+                    showFallbackCopy(err && err.message ? err.message : '配对票据无效或已过期。', true);
+                  });
+              })();
+              </script>
+            </body>
+            </html>
+            """.Replace("__HANDOFF_ID__", safeIdJson, StringComparison.Ordinal);
+    }
+
+    private void PruneExpiredHandoffs()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        foreach (var pair in handoffs) {
+            if (pair.Value.ExpiresAtUtc < now)
+                handoffs.TryRemove(pair.Key, out _);
+        }
+    }
+
+    private static string GenerateHandoffId()
+    {
+        byte[] bytes = RandomNumberGenerator.GetBytes(32);
+        string b64 = Convert.ToBase64String(bytes).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+        return "lmm_ho_" + b64;
     }
 
     private async Task<JavBusSettingsDto> ReadJavBusSafeAsync()

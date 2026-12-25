@@ -27,6 +27,22 @@ export function normalizeServerUrl(url: string | null | undefined): string {
   }
 }
 
+/**
+ * Pure API ports (Windows Desktop local Bridge :47831 and Remote Edge :47843)
+ * do not host the static web SPA; avoid opening broken /#/movies 404 tabs for them.
+ */
+export function isApiOnlyServerUrl(url: string | null | undefined): boolean {
+  const normalized = normalizeServerUrl(url)
+  if (!normalized) return false
+  try {
+    const parsed = new URL(normalized)
+    const rootPath = parsed.pathname === '/' || parsed.pathname === ''
+    return rootPath && (parsed.port === '47831' || parsed.port === '47843')
+  } catch {
+    return false
+  }
+}
+
 export function normalizeConfig(raw?: Partial<ExtensionConfig> | null): ExtensionConfig {
   const domains = raw?.javbusDomains
     ? normalizeDomainList([...BUILTIN_JAVBUS_DOMAINS, ...raw.javbusDomains])

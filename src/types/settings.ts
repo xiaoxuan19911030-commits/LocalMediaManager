@@ -1010,3 +1010,12 @@ export interface ExtensionTokenResult {
   javBusBaseUrl: string
   javBusMirrorUrls: string[]
 }
+
+export interface ExtensionHandoffCreated {
+  handoffId: string
+  expiresInSeconds: number
+  enabled: boolean
+  tokenMasked: string
+  javBusBaseUrl: string
+  javBusMirrorUrls: string[]
+}

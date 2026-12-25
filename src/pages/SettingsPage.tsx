@@ -2662,20 +2662,31 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
               </Alert>
             )
           })()}
-          {fnosScraper.lastFailure && (
-            <Alert severity="warning">
-              <Typography variant="body2" sx={{ fontWeight: 800 }}>
-                上次失败：{fnosScraper.lastFailure.action || fnosScraper.lastFailure.stage} · {new Date(fnosScraper.lastFailure.updatedAt * 1000).toLocaleString()}
-              </Typography>
-              <Typography variant="body2">{fnosScraper.lastFailure.error || fnosScraper.lastFailure.message}</Typography>
-              {fnosScraper.lastFailure.serviceDiagnostics && Object.entries(fnosScraper.lastFailure.serviceDiagnostics).map(([service, text]) => (
-                <Box component="details" key={service} sx={{ mt: 0.5 }}>
-                  <Typography component="summary" variant="caption" sx={{ cursor: 'pointer' }}>{service} 诊断</Typography>
-                  <Box component="pre" sx={{ m: 0, mt: 0.25, maxHeight: 160, overflow: 'auto', whiteSpace: 'pre-wrap', fontSize: '0.68rem' }}>{text}</Box>
-                </Box>
-              ))}
-            </Alert>
-          )}
+          {(() => {
+            const lf = fnosScraper.lastFailure
+            if (!lf) return null
+            const bothHealthyRunning = fnosScraper.amaneRunning && fnosScraper.metaTubeRunning && fnosScraper.state !== 'failed'
+            const isStaleRecovery = bothHealthyRunning && (
+              lf.action === 'deploy'
+              || lf.action === 'start'
+              || (lf.updatedAt > 0 && (Date.now() / 1000 - lf.updatedAt) > 600)
+            )
+            if (isStaleRecovery) return null
+            return (
+              <Alert severity="warning">
+                <Typography variant="body2" sx={{ fontWeight: 800 }}>
+                  上次失败：{lf.action || lf.stage} · {new Date(lf.updatedAt * 1000).toLocaleString()}
+                </Typography>
+                <Typography variant="body2">{lf.error || lf.message}</Typography>
+                {lf.serviceDiagnostics && Object.entries(lf.serviceDiagnostics).map(([service, text]) => (
+                  <Box component="details" key={service} sx={{ mt: 0.5 }}>
+                    <Typography component="summary" variant="caption" sx={{ cursor: 'pointer' }}>{service} 诊断</Typography>
+                    <Box component="pre" sx={{ m: 0, mt: 0.25, maxHeight: 160, overflow: 'auto', whiteSpace: 'pre-wrap', fontSize: '0.68rem' }}>{text}</Box>
+                  </Box>
+                ))}
+              </Alert>
+            )
+          })()}
           {!fnosScraper.composeExists && (fnosScraper.amaneExists || fnosScraper.metaTubeExists) && (
             <Alert severity="info">
               检测到宿主机已存在同名容器（lmm-amane / lmm-metatube）；如需改由此处一键托管，请先在飞牛 Docker 移除旧容器。

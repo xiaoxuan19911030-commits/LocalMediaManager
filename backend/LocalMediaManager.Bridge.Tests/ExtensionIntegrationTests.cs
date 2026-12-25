@@ -223,4 +223,33 @@ public sealed class ExtensionIntegrationTests : IDisposable
         Assert.NotNull(uncodedCard);
         Assert.Equal(500, uncodedCard!.FileSizeBytes);
     }
+
+    [Fact]
+    public async Task Handoff_SingleUseCreatesRedeemsOnceAndRejectsReplayOrUnknown()
+    {
+        var (ext, _, _) = await CreateServicesAsync();
+
+        // Handoff creation must NOT be exposed to extension tokens
+        Assert.False(BridgeRequestSecurity.IsExtensionWhitelistedPath("POST", "/api/extension/handoff"));
+
+        ExtensionHandoffCreatedDto created = await ext.CreateHandoffAsync();
+        Assert.StartsWith("lmm_ho_", created.HandoffId);
+        Assert.Equal(60, created.ExpiresInSeconds);
+        Assert.True(ext.HasActiveHandoff(created.HandoffId));
+
+        string activeHtml = ExtensionIntegrationService.RenderPairPageHtml(created.HandoffId, true);
+        Assert.Contains("/api/extension/handoff/redeem", activeHtml);
+        Assert.Contains("LMM浏览器插件", activeHtml);
+
+        // First redeem succeeds and returns valid token
+        ExtensionHandoffRedeemDto? redeemed = ext.RedeemHandoff(created.HandoffId);
+        Assert.NotNull(redeemed);
+        Assert.StartsWith("lmm_ext_", redeemed!.Token);
+        Assert.True(await ext.ValidateTokenAsync(redeemed.Token));
+
+        // Second redeem (replay) is strictly rejected
+        Assert.False(ext.HasActiveHandoff(created.HandoffId));
+        Assert.Null(ext.RedeemHandoff(created.HandoffId));
+        Assert.Null(ext.RedeemHandoff("lmm_ho_unknown"));
+    }
 }

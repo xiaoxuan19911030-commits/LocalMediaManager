@@ -7,7 +7,7 @@
 
 import { extractCodeFromHref, extractCodeFromText } from '../shared/codeExtractor'
 import { isJavBusDomain } from '../shared/siteConfig'
-import { CONFIG_STORAGE_KEY } from '../shared/storage'
+import { CONFIG_STORAGE_KEY, isApiOnlyServerUrl } from '../shared/storage'
 import type { CodeCheckItem, CodeCheckResponse, ExtensionConfig } from '../shared/types'
 
 interface CheckCodesReply {
@@ -140,8 +140,8 @@ function formatDeletedTooltip(item: CodeCheckItem): string {
   return parts.join(' · ')
 }
 
-function formatOwnedTooltip(code: string, item: CodeCheckItem): string {
-  const parts: string[] = [`在 LMM 中打开：${code}`]
+function formatOwnedTooltip(code: string, item: CodeCheckItem, apiOnly: boolean): string {
+  const parts: string[] = [apiOnly ? `已在 LMM 入库：${code}（当前连桌面端 API，请在桌面端查看）` : `在 LMM 中打开：${code}`]
   if (item.rating && item.rating > 0) parts.push(`评分 ${item.rating}★`)
   const flags = [item.hasSubtitle ? '中字' : '', item.isUncensored ? '无码' : '', item.is4k ? '4K' : ''].filter(Boolean)
   if (flags.length > 0) parts.push(flags.join('/'))
@@ -163,21 +163,24 @@ function renderCardOverlay(card: HTMLElement, code: string, item: CodeCheckItem)
 
   const bar = document.createElement('div')
   bar.className = 'lmm-ext-badge-bar'
+  const apiOnly = isApiOnlyServerUrl(currentConfig?.serverUrl)
 
   if (item.status === 'owned') {
-    const badge = document.createElement('button')
-    badge.type = 'button'
+    const badge = document.createElement(apiOnly ? 'span' : 'button')
+    if (badge instanceof HTMLButtonElement) badge.type = 'button'
     badge.className = 'lmm-ext-pill lmm-ext-pill-owned'
     const dot = document.createElement('span')
     dot.className = 'lmm-ext-dot lmm-ext-dot-owned'
     badge.appendChild(dot)
     badge.appendChild(document.createTextNode('已入库'))
-    badge.title = formatOwnedTooltip(code, item)
-    badge.addEventListener('click', (event) => {
-      event.preventDefault()
-      event.stopPropagation()
-      void sendRuntime({ type: 'OPEN_LMM_MOVIE', movieId: item.movieId, code })
-    })
+    badge.title = formatOwnedTooltip(code, item, apiOnly)
+    if (!apiOnly) {
+      badge.addEventListener('click', (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        void sendRuntime({ type: 'OPEN_LMM_MOVIE', movieId: item.movieId, code })
+      })
+    }
     bar.appendChild(badge)
   } else if (item.status === 'deleted') {
     const badge = document.createElement('span')
@@ -268,10 +271,11 @@ function renderDetailBanner(detail: DetailPageInfo, item: CodeCheckItem, noteExp
   banner.addEventListener('click', (e) => e.stopPropagation())
 
   if (item.status === 'owned') {
-    const pill = document.createElement('button')
-    pill.type = 'button'
+    const apiOnly = isApiOnlyServerUrl(currentConfig?.serverUrl)
+    const pill = document.createElement(apiOnly ? 'span' : 'button')
+    if (pill instanceof HTMLButtonElement) pill.type = 'button'
     pill.className = 'lmm-ext-s3-pill'
-    pill.title = formatOwnedTooltip(detail.code, item)
+    pill.title = formatOwnedTooltip(detail.code, item, apiOnly)
 
     const dot = document.createElement('span')
     dot.className = 'lmm-ext-dot lmm-ext-dot-owned'
@@ -281,14 +285,17 @@ function renderDetailBanner(detail: DetailPageInfo, item: CodeCheckItem, noteExp
     const flags = [item.hasSubtitle ? '中字' : '', item.isUncensored ? '无码' : '', item.is4k ? '4K' : ''].filter(Boolean)
     const meta = document.createElement('span')
     meta.className = 'lmm-ext-s3-meta'
-    meta.textContent = flags.length > 0 ? `${flags.join(' · ')} · 点此在 LMM 查看` : '点此在 LMM 查看'
+    if (apiOnly) {
+      meta.textContent = flags.length > 0 ? `${flags.join(' · ')} · 桌面端片库` : '桌面端片库'
+    } else {
+      meta.textContent = flags.length > 0 ? `${flags.join(' · ')} · 点此在 LMM 查看` : '点此在 LMM 查看'
+      pill.addEventListener('click', (e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        void sendRuntime({ type: 'OPEN_LMM_MOVIE', movieId: item.movieId, code: detail.code })
+      })
+    }
     pill.appendChild(meta)
-
-    pill.addEventListener('click', (e) => {
-      e.preventDefault()
-      e.stopPropagation()
-      void sendRuntime({ type: 'OPEN_LMM_MOVIE', movieId: item.movieId, code: detail.code })
-    })
     banner.appendChild(pill)
   } else if (item.status === 'deleted') {
     const pill = document.createElement('span')

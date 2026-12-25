@@ -11,7 +11,8 @@ import { HelpTip } from '@/components/HelpTip'
 import { SurfaceSection } from '@/components/ProductComponents'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { bridge, serverOrigin } from '@/services/bridge'
-import { isDesktopClient } from '@/services/clientPlatform'
+import { isDesktopClient, webServerOrigin } from '@/services/clientPlatform'
+import { openExternalUrl } from '@/services/updateCheck'
 import { copyTextToClipboard } from '@/utils/clipboard'
 import type { ExtensionStatus } from '@/types/settings'
 
@@ -25,7 +26,7 @@ interface DetectedExtensionState {
 
 function resolveReachableServerUrl(): string {
   if (typeof window !== 'undefined' && !isDesktopClient()) {
-    return window.location.origin.replace(/\/+$/, '')
+    return webServerOrigin().replace(/\/+$/, '')
   }
   return serverOrigin().replace(/\/+$/, '')
 }
@@ -117,6 +118,27 @@ export function ExtensionPairingCard({ setNotice }: { setNotice: (msg: string) =
     setBusy('pair')
     setPairFeedback(null)
     try {
+      const serverUrl = resolveReachableServerUrl()
+
+      // Windows Desktop client (Local or Remote NAS): mint a 60s single-use
+      // handoff ticket and open the system browser so the extension auto-pairs in 1 click.
+      if (isDesktopClient()) {
+        const handoff = await bridge.createExtensionHandoff()
+        setStatus({
+          enabled: handoff.enabled,
+          hasToken: true,
+          tokenMasked: handoff.tokenMasked,
+          javBusBaseUrl: handoff.javBusBaseUrl,
+          javBusMirrorUrls: handoff.javBusMirrorUrls,
+        })
+        const pairPageUrl = `${serverUrl}/api/extension/pair-page?handoff=${encodeURIComponent(handoff.handoffId)}`
+        await openExternalUrl(pairPageUrl)
+        const msg = '已在系统默认浏览器打开 60 秒一次性自动配对页，LMM浏览器插件将自动完成连接（若主力浏览器非默认浏览器，可点右侧「复制一键配对码」手动粘贴）。'
+        setPairFeedback({ severity: 'success', text: msg })
+        setNotice('已拉起浏览器执行一键连接 LMM浏览器插件')
+        return
+      }
+
       const ensured = await bridge.ensureExtensionToken()
       setStatus({
         enabled: ensured.enabled,
@@ -125,18 +147,17 @@ export function ExtensionPairingCard({ setNotice }: { setNotice: (msg: string) =
         javBusBaseUrl: ensured.javBusBaseUrl,
         javBusMirrorUrls: ensured.javBusMirrorUrls,
       })
-      const serverUrl = resolveReachableServerUrl()
 
-      const ack = await new Promise<{ ok: boolean; message?: string }>((resolve) => {
+      const ack = await new Promise<{ ok: boolean; timedOut: boolean; message?: string }>((resolve) => {
         const timeout = window.setTimeout(() => {
           if (pendingPairResolveRef.current) {
             pendingPairResolveRef.current = null
-            resolve({ ok: false, message: '未收到浏览器插件回执' })
+            resolve({ ok: false, timedOut: true, message: '未收到浏览器插件回执' })
           }
-        }, 1800)
+        }, 6000)
         pendingPairResolveRef.current = (ok, message) => {
           window.clearTimeout(timeout)
-          resolve({ ok, message })
+          resolve({ ok, timedOut: false, message })
         }
         window.postMessage({
           source: 'lmm-web',
@@ -151,9 +172,14 @@ export function ExtensionPairingCard({ setNotice }: { setNotice: (msg: string) =
       })
 
       if (ack.ok) {
-        const msg = ack.message || `已自动配对浏览器插件，服务地址（${serverUrl}）与专用 Token 已双向同步。`
+        const msg = ack.message || `已自动配对 LMM浏览器插件，服务地址（${serverUrl}）与专用 Token 已双向同步。`
         setPairFeedback({ severity: 'success', text: msg })
         setNotice(msg)
+      } else if (!ack.timedOut) {
+        setPairFeedback({
+          severity: 'warning',
+          text: `连接 LMM浏览器插件失败：${ack.message || '请确认服务地址与登录态正常后重试。'}`,
+        })
       } else {
         const pairCode = encodePairCode({
           serverUrl,
@@ -164,11 +190,11 @@ export function ExtensionPairingCard({ setNotice }: { setNotice: (msg: string) =
         try { await copyTextToClipboard(pairCode) } catch { /* ignore */ }
         setPairFeedback({
           severity: 'info',
-          text: '当前页面未检测到浏览器插件响应（如在桌面客户端内使用属正常现象）。已自动将「一键配对码」复制到剪贴板，打开浏览器插件弹窗粘贴即可一步完成连接。',
+          text: '当前页面未检测到 LMM浏览器插件响应（请确认已在当前浏览器安装并启用插件）。已自动将「一键配对码」复制到剪贴板，打开插件弹窗粘贴即可一步完成连接。',
         })
       }
     } catch (reason) {
-      setNotice(reason instanceof Error ? reason.message : '配对浏览器插件失败')
+      setNotice(reason instanceof Error ? reason.message : '配对 LMM浏览器插件失败')
     } finally {
       setBusy(null)
     }
@@ -255,10 +281,10 @@ export function ExtensionPairingCard({ setNotice }: { setNotice: (msg: string) =
   return (
     <Box data-guide-target="settings-plugins-extension">
       <SurfaceSection
-        title="浏览器配套插件"
+        title="LMM浏览器插件"
         titleExtra={
           <HelpTip
-            heading="Local Media Manager（浏览器插件）"
+            heading="LMM浏览器插件（Chrome / Edge）"
             title={
               '1. 在浏览器浏览 JavBus（含自定义镜像域名）时，自动标记「已入库」与「已删除」，采用影院暗幕柔和变暗，并支持隐藏开关与详情页一键记入已删除；\n'
               + '2. 插件弹窗支持「一键同步当前站点 Cookie 到 LMM」（支持 JavBus / JavDB / JavLibrary / DMM / FC2）；\n'
@@ -304,7 +330,7 @@ export function ExtensionPairingCard({ setNotice }: { setNotice: (msg: string) =
             ) : (
               <StatusBadge
                 tone="neutral"
-                label={isDesktopClient() ? '桌面端请使用配对码连接浏览器' : '当前浏览器未检测到插件'}
+                label={isDesktopClient() ? '桌面端支持一键唤起浏览器连接' : '当前浏览器未检测到插件'}
               />
             )}
             <Chip
@@ -321,25 +347,12 @@ export function ExtensionPairingCard({ setNotice }: { setNotice: (msg: string) =
             )}
           </Stack>
 
-          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
-            <Button
-              size="small"
-              variant={extState.detected ? 'contained' : 'outlined'}
-              startIcon={extState.paired ? <CheckCircleRoundedIcon /> : <LinkRoundedIcon />}
-              disabled={loading || status?.enabled === false || Boolean(busy)}
-              onClick={() => void handleOneClickPair()}
-            >
-              {busy === 'pair' ? '正在同步配对…' : (extState.paired ? '重新一键同步连接' : '一键连接浏览器插件')}
-            </Button>
-            <Button
-              size="small"
-              variant={extState.detected ? 'outlined' : 'contained'}
-              startIcon={<ContentCopyRoundedIcon />}
-              disabled={loading || status?.enabled === false || Boolean(busy)}
-              onClick={() => void handleCopyPairCode()}
-            >
-              {busy === 'copy' ? '生成中…' : '复制一键配对码'}
-            </Button>
+          <Stack
+            direction="row"
+            spacing={1}
+            useFlexGap
+            sx={{ flexWrap: 'wrap', alignItems: 'center', justifyContent: { xs: 'flex-start', sm: 'flex-end' } }}
+          >
             {status?.hasToken && (
               <Button
                 size="small"
@@ -352,6 +365,24 @@ export function ExtensionPairingCard({ setNotice }: { setNotice: (msg: string) =
                 重置专用 Token
               </Button>
             )}
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<ContentCopyRoundedIcon />}
+              disabled={loading || status?.enabled === false || Boolean(busy)}
+              onClick={() => void handleCopyPairCode()}
+            >
+              {busy === 'copy' ? '生成中…' : '复制一键配对码'}
+            </Button>
+            <Button
+              size="small"
+              variant="contained"
+              startIcon={extState.paired ? <CheckCircleRoundedIcon /> : <LinkRoundedIcon />}
+              disabled={loading || status?.enabled === false || Boolean(busy)}
+              onClick={() => void handleOneClickPair()}
+            >
+              {busy === 'pair' ? '正在同步配对…' : (extState.paired ? '重新一键同步连接' : '一键连接浏览器插件')}
+            </Button>
           </Stack>
 
           {pairFeedback && (
@@ -361,7 +392,7 @@ export function ExtensionPairingCard({ setNotice }: { setNotice: (msg: string) =
           )}
 
           <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.5 }}>
-            在浏览器中安装或覆盖升级「Local Media Manager（浏览器插件）」后，只要已打开且解锁任意 LMM 网页标签，插件将自动静默完成配对连接；你也可以随时在本页点击「一键连接浏览器插件」重新同步地址、专用 Token 与 JavBus 镜像域名。在 Windows 桌面端使用时，点「复制一键配对码」到浏览器插件弹窗粘贴即可一步完成。
+            在浏览器中安装或覆盖升级「LMM浏览器插件」后，只要已打开且解锁任意 LMM 网页标签，插件将自动静默完成配对连接；在 Windows 桌面端点击「一键连接浏览器插件」会自动拉起系统默认浏览器并经 60 秒一次性安全票据完成自动配对（主力浏览器非默认浏览器时点「复制一键配对码」粘贴即可）。
           </Typography>
         </Stack>
       </SurfaceSection>

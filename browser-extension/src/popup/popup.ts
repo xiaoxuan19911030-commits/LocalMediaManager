@@ -1,5 +1,5 @@
 import { detectCookieSiteFromUrl, extractHostname, isJavBusDomain } from '../shared/siteConfig'
-import { decodePairCode } from '../shared/storage'
+import { decodePairCode, isApiOnlyServerUrl } from '../shared/storage'
 import type {
   ExtensionConfig,
   ExtensionPingResponse,
@@ -42,7 +42,7 @@ function renderConnectionFields(cfg: ExtensionConfig) {
   $<HTMLInputElement>('tokenInput').value = cfg.token
   const paired = Boolean(cfg.serverUrl && cfg.token)
   $<HTMLDetailsElement>('connectDetails').open = !paired
-  $<HTMLButtonElement>('openLmmBtn').hidden = !cfg.serverUrl
+  $<HTMLButtonElement>('openLmmBtn').hidden = !cfg.serverUrl || isApiOnlyServerUrl(cfg.serverUrl)
 }
 
 function renderCurrentSite(cfg: ExtensionConfig) {

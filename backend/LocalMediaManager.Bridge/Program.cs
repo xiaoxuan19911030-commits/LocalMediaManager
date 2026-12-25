@@ -636,7 +636,9 @@ app.Use(async (context, next) => {
         || path.Equals("/api/access-lock/status", StringComparison.OrdinalIgnoreCase)
         || path.Equals("/api/access-lock/unlock", StringComparison.OrdinalIgnoreCase)
         || path.Equals("/api/access-lock/reset", StringComparison.OrdinalIgnoreCase)
-        || path.Equals("/api/access-lock/lock", StringComparison.OrdinalIgnoreCase);
+        || path.Equals("/api/access-lock/lock", StringComparison.OrdinalIgnoreCase)
+        || (HttpMethods.IsGet(context.Request.Method) && path.Equals("/api/extension/pair-page", StringComparison.OrdinalIgnoreCase))
+        || (HttpMethods.IsPost(context.Request.Method) && path.Equals("/api/extension/handoff/redeem", StringComparison.OrdinalIgnoreCase));
     bool corsPreflight = HttpMethods.IsOptions(context.Request.Method)
         && context.Request.Headers.ContainsKey("Access-Control-Request-Method");
     string? suppliedTicket = context.Request.Query["ticket"].FirstOrDefault();
@@ -834,7 +836,10 @@ app.Use(async (context, next) => {
             await context.Response.WriteAsJsonAsync(new { code = "REMOTE_PAIRING_REMOVED", message = "局域网模式不使用设备配对或刷新令牌。" });
             return;
         }
-        if (BridgeRequestSecurity.RequiresSession(context.Request.Method, path) && !ticketAccess && !lanAccess && !validExtensionToken) {
+        bool extensionHandoffPublic =
+            (HttpMethods.IsGet(context.Request.Method) && path.Equals("/api/extension/pair-page", StringComparison.OrdinalIgnoreCase))
+            || (HttpMethods.IsPost(context.Request.Method) && path.Equals("/api/extension/handoff/redeem", StringComparison.OrdinalIgnoreCase));
+        if (BridgeRequestSecurity.RequiresSession(context.Request.Method, path) && !ticketAccess && !lanAccess && !validExtensionToken && !extensionHandoffPublic) {
             if (remoteManagement) {
                 if (!validInternalSession) {
                     context.Response.StatusCode = string.IsNullOrWhiteSpace(sessionToken) ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status401Unauthorized;
@@ -1712,6 +1717,22 @@ app.MapGet("/api/extension/ping", async (ExtensionIntegrationService service, Ca
 app.MapPost("/api/extension/sync-site-cookie", async (ExtensionSyncSiteCookieCommand command, ExtensionIntegrationService service, CancellationToken token) => {
     try { return Results.Ok(await service.SyncSiteCookieAsync(command, token)); }
     catch (ArgumentException error) { return Results.BadRequest(new { message = error.Message }); }
+});
+app.MapPost("/api/extension/handoff", async (ExtensionIntegrationService service, CancellationToken token) =>
+    Results.Ok(await service.CreateHandoffAsync(token)));
+app.MapGet("/api/extension/pair-page", (HttpContext http, string? handoff, ExtensionIntegrationService service) => {
+    http.Response.Headers["Cache-Control"] = "no-store, no-cache, must-revalidate";
+    http.Response.Headers["Referrer-Policy"] = "no-referrer";
+    bool active = service.HasActiveHandoff(handoff);
+    string html = ExtensionIntegrationService.RenderPairPageHtml(handoff, active);
+    return Results.Content(html, "text/html; charset=utf-8", statusCode: active ? StatusCodes.Status200OK : StatusCodes.Status410Gone);
+});
+app.MapPost("/api/extension/handoff/redeem", (HttpContext http, ExtensionHandoffRedeemCommand? command, ExtensionIntegrationService service) => {
+    http.Response.Headers["Cache-Control"] = "no-store, no-cache, must-revalidate";
+    ExtensionHandoffRedeemDto? redeemed = service.RedeemHandoff(command?.HandoffId);
+    if (redeemed is null)
+        return Results.Json(new { message = "配对票据已使用或已过期，请返回桌面端重新点击「一键连接浏览器插件」。" }, statusCode: StatusCodes.Status410Gone);
+    return Results.Ok(redeemed);
 });
 app.MapPost("/api/videos/{movieId:long}/images/{imageType}/replace", async (long movieId, string imageType, ImageReplaceCommand command, ImageWorkflowService service, CancellationToken token) =>
     Results.Ok(await service.ReplaceAsync(movieId, imageType, command.Path, token)));
