@@ -44,11 +44,12 @@ jobs:
             const LABEL_NEXT = '已完成·下版上线';
             const LABEL_RESOLVED = '已在正式版上线';
             const LABEL_WONTFIX = '暂不计划';
+            const LABEL_DEFERRED = '短期暂不做计划';
             const LABEL_DUPLICATE = '重复问题';
 
             const PROTECTED_LABELS = new Set(['📌 置顶必读', '📖 使用说明']);
             const PROCESS_LABELS = [LABEL_PENDING, LABEL_LONG_TERM, LABEL_WIP, LABEL_NEXT];
-            const TERMINAL_LABELS = [LABEL_RESOLVED, LABEL_DUPLICATE, LABEL_WONTFIX];
+            const TERMINAL_LABELS = [LABEL_RESOLVED, LABEL_DUPLICATE, LABEL_WONTFIX, LABEL_DEFERRED];
             const TERMINAL_SET = new Set(TERMINAL_LABELS);
 
             const AUTO_CLOSE_HOURS = 48;
@@ -132,6 +133,15 @@ jobs:
                   `如在 **${AUTO_CLOSE_HOURS} 小时**内没有新的补充说明，系统将自动关闭本 Issue；如有更多使用场景或补充信息，直接回复即可。`,
                   '',
                   `<!-- lmm-auto:terminal-notice:${LABEL_WONTFIX} -->`,
+                ].join('\n');
+              }
+              if (label === LABEL_DEFERRED) {
+                return [
+                  `🗓️ 该建议/问题已标记为「**${LABEL_DEFERRED}**」（已了解需求，当前阶段短期暂不排期）。`,
+                  '',
+                  `如在 **${AUTO_CLOSE_HOURS} 小时**内没有新的补充说明，系统将自动关闭本 Issue；后续如有更多使用场景或补充建议，直接在本帖下方回复即可。`,
+                  '',
+                  `<!-- lmm-auto:terminal-notice:${LABEL_DEFERRED} -->`,
                 ].join('\n');
               }
               return [
@@ -367,7 +377,7 @@ jobs:
                 const comments = await listAllComments(issueNumber);
                 if (comments.some((c) => c.body?.includes(releaseMarker))) continue;
 
-                for (const name of [...PROCESS_LABELS, LABEL_WONTFIX, LABEL_DUPLICATE]) {
+                for (const name of [...PROCESS_LABELS, LABEL_WONTFIX, LABEL_DEFERRED, LABEL_DUPLICATE]) {
                   if (hasLabel(issue, name)) {
                     await removeLabelSafe(issueNumber, name);
                   }
@@ -448,28 +458,30 @@ jobs:
                 }
 
                 const isResolved = terminalLabel === LABEL_RESOLVED;
-                const closingBody = isResolved
-                  ? [
-                      `🔒 该问题已标记为「**${LABEL_RESOLVED}**」超过 **${AUTO_CLOSE_HOURS} 小时**且无新反馈，系统已自动关闭。`,
-                      '',
-                      '如后续更新体验仍有异常，**直接在本帖下方回复即可自动重新打开**，无需重新开贴。',
-                      '',
-                      `<!-- lmm-auto:auto-closed:${LABEL_RESOLVED} -->`,
-                    ].join('\n')
-                  : [
-                      `🔒 该问题已标记为「**${terminalLabel}**」超过 **${AUTO_CLOSE_HOURS} 小时**且无新补充，系统已自动关闭。`,
-                      '',
-                      '如有新的情况或补充说明，欢迎直接在本帖下方回复。',
-                      '',
-                      `<!-- lmm-auto:auto-closed:${terminalLabel} -->`,
-                    ].join('\n');
+                if (terminalLabel !== LABEL_DEFERRED) {
+                  const closingBody = isResolved
+                    ? [
+                        `🔒 该问题已标记为「**${LABEL_RESOLVED}**」超过 **${AUTO_CLOSE_HOURS} 小时**且无新反馈，系统已自动关闭。`,
+                        '',
+                        '如后续更新体验仍有异常，**直接在本帖下方回复即可自动重新打开**，无需重新开贴。',
+                        '',
+                        `<!-- lmm-auto:auto-closed:${LABEL_RESOLVED} -->`,
+                      ].join('\n')
+                    : [
+                        `🔒 该问题已标记为「**${terminalLabel}**」超过 **${AUTO_CLOSE_HOURS} 小时**且无新补充，系统已自动关闭。`,
+                        '',
+                        '如有新的情况或补充说明，欢迎直接在本帖下方回复。',
+                        '',
+                        `<!-- lmm-auto:auto-closed:${terminalLabel} -->`,
+                      ].join('\n');
 
-                await github.rest.issues.createComment({
-                  owner,
-                  repo,
-                  issue_number: issue.number,
-                  body: closingBody,
-                });
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number: issue.number,
+                    body: closingBody,
+                  });
+                }
 
                 await github.rest.issues.update({
                   owner,
