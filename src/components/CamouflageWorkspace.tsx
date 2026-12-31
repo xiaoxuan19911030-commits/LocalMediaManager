@@ -1054,7 +1054,7 @@ export default function CamouflageWorkspace({
   const inDetailView = Boolean(selectedPublicMovieId || selectedDemoMovie)
 
   return (
-    <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: 'background.default', color: 'text.primary' }}>
+    <Box sx={{ display: 'flex', height: '100%', bgcolor: 'background.default', color: 'text.primary' }}>
       {!isMobile ? (
         <Box
           component="aside"
@@ -1112,9 +1112,11 @@ export default function CamouflageWorkspace({
       <Box
         component="main"
         ref={mainRef}
+        tabIndex={0}
         sx={{
           flex: 1,
           minWidth: 0,
+          overflowY: 'auto',
           px: { xs: 1.5, md: 2.25 },
           pt: isMobile ? 7.5 : 0,
           pb: isMobile ? 9 : 4,

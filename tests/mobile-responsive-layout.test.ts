@@ -65,3 +65,14 @@ test('mobile UI polish prevents horizontal overflow, removes redundant top bar, 
   assert.match(tags, /gridTemplateColumns:\s*'repeat\(2, minmax\(0, 1fr\)\)'/)
   assert.match(actorDetail, /aria-label="演员更多操作"/)
 })
+
+test('public cinema keeps its keyboard and pagination scroll target inside the viewport', () => {
+  const workspace = readFileSync(resolve(root, 'src/components/CamouflageWorkspace.tsx'), 'utf8')
+  const shell = workspace.match(/<Box sx=\{\{ display: 'flex', [^>]+>\s*\{!isMobile \?/)?.[0] ?? ''
+  const main = workspace.match(/<Box\s+component="main"[^>]*>/)?.[0] ?? ''
+
+  assert.match(shell, /\bheight: '100%'/)
+  assert.match(main, /ref=\{mainRef\}/)
+  assert.match(main, /tabIndex=\{0\}/)
+  assert.match(main, /overflowY: 'auto'/)
+})
